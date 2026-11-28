@@ -129,7 +129,20 @@ class StoredReceipt:
                 and self.publication_minimum_px in (1600,PUBLICATION_MIN_NATIVE)
                 and valid_sha(self.qa_record_sha)
                 and valid_sha(self.operator_policy_receipt_sha))
-        return bool(self.preview_only_canary is False and (legacy or native) and self.storage_verified is True and self.qa_status=="pass"
+        # New method-specific receipts still require a matching operator-approved
+        # plan and trusted QA ledger. Role-scoped dimensions are checked below.
+        hybrid=(self.generation_method=="HYBRID_COMPOSITOR"
+                and type(self.publication_minimum_px) is int
+                and self.publication_minimum_px in (1280,1600)
+                and (self.width>=1600 or 1280<=self.width<=1440)
+                and valid_sha(self.qa_record_sha)
+                and valid_sha(self.operator_policy_receipt_sha))
+        derived=(self.generation_method=="DETERMINISTIC_INFOGRAPHIC"
+                 and self.publication_minimum_px==1600
+                 and valid_sha(self.qa_record_sha)
+                 and valid_sha(self.operator_policy_receipt_sha))
+        return bool(self.preview_only_canary is False and (legacy or native or hybrid or derived)
+                    and self.storage_verified is True and self.qa_status=="pass"
                     and self.width==self.height and self.width>=self.publication_minimum_px)
 
 
@@ -340,8 +353,15 @@ def verify_role(pack: Pack, worker: str, epoch: int, image_token: str, now: int,
             and isinstance(receipt.drive_file_id, str) and _ID.fullmatch(receipt.drive_file_id)
             is not None, "invalid_verified_receipt")
     require(type(receipt.width) is int and type(receipt.height) is int
-            and receipt.width == receipt.height and PILOT_MIN_NATIVE <= receipt.width <= 8192,
-            "invalid_native_dimensions")
+            and receipt.width == receipt.height, "invalid_native_dimensions")
+    if receipt.generation_method in ("HYBRID_COMPOSITOR","DETERMINISTIC_INFOGRAPHIC"):
+        from . import v7_output
+        require(receipt.generation_method in v7_output.allowed_methods(role)
+                and receipt.publication_minimum_px==v7_output.dimension_minimum(receipt.generation_method,role)
+                and v7_output.valid_output_dimensions(receipt.generation_method,role,receipt.width,receipt.height)
+                and receipt.publication_ready,"v7_output_dimensions_invalid")
+    else:
+        require(PILOT_MIN_NATIVE <= receipt.width <= 8192,"invalid_native_dimensions")
     if r.status == "verified":
         require(r.receipt == receipt, "immutable_role_receipt")
         return "already_verified"

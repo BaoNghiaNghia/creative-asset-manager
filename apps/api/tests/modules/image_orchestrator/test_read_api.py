@@ -122,6 +122,28 @@ class ReadApiTests(unittest.TestCase):
         self.assertFalse(data["imageClaimAllowed"])
         self.assertFalse(data["rendererAllowed"])
 
+    def test_v7_gate_separate_from_v61_registry(self):
+        from app.modules.image_orchestrator import v7_output,v7_rollout
+        self.principal=ImageIdentity(TENANT,"muse-image-01","muse")
+        data=self.client.get(PREFIX+"/skill-registry").json()
+        contract=data["v7OutputContract"]
+        gate=data["v7AutomationGate"]
+        self.assertEqual(contract["protocol"],v7_output.PROTOCOL)
+        self.assertEqual(contract["nativeMinimumPx"],1600)
+        self.assertEqual(data["publicationMinimumPx"],2000)
+        self.assertEqual(contract["contractSha256"],p.canonical_sha(
+            {k:v for k,v in contract.items() if k!="contractSha256"}))
+        self.assertEqual(gate["protocol"],v7_rollout.PROTOCOL)
+        self.assertEqual(gate["gateSha256"],p.canonical_sha(
+            {k:v for k,v in gate.items() if k!="gateSha256"}))
+        self.assertFalse(gate["rendererCallsAuthorized"])
+        self.assertNotIn("canary",gate)
+        self.assertEqual(self.client.get(PREFIX+"/v7/automation-gate").json(),
+                         {"outputContract":contract,"automationGate":gate})
+        self.principal=ImageIdentity(TENANT,OWNER,"muse")
+        self.assertEqual(self.client.get(PREFIX+"/v7/automation-gate").status_code,403)
+        self.assertNotIn("v7OutputContract",self.client.get(PREFIX+"/skill-registry").json())
+
     def test_disabled_discovery_not_queue_empty(self):
         r=self.client.get(PREFIX+"/image-commands")
         self.assertEqual(r.status_code,200)

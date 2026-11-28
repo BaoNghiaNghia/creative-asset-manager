@@ -13,7 +13,7 @@ from . import model
 from .qa_submission import ImageQARecordSubmission
 from app.modules.render_resources.model import RenderResource
 
-EXPECTED_REVISION = "0221_cam_image_qa_records"
+EXPECTED_REVISION = "0222_cam_image_v7_crop"
 TABLES = (
     model.ImageFlowControl, model.ImageBatch, model.ImagePack, model.ImageRole,
     model.ImageCommand, model.ImageCapabilityState, model.ImageUploadIntent,

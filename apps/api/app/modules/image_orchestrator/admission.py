@@ -29,6 +29,8 @@ def validate_plan(plan,pack):
               plan.get("artworkSha256")==pack.artwork_sha256 and
               plan.get("sourceSha256")==pack.source_sha256 and
               plan.get("storagePlacement")=="front","image_plan_source_mismatch")
+    from . import v7_output
+    v7_output.profile_from_plan(plan)
     placement = print_box.validate(plan.get("placementLock"),
         artwork_sha=pack.artwork_sha256, placement_sha=pack.placement_sha256,
         mockup_size=plan.get("mockupSize"))

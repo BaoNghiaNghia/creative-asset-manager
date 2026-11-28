@@ -91,6 +91,62 @@ class ApprovalTests(unittest.TestCase):
         return self.op(lambda svc,_:svc.prepare_upload(self.scope,g["epoch"],g["imageLease"],
             role,"attempt",NOW,IMG,1600,1600,ART,self.pack.placement_sha,rid,SOURCE,p.SKILL_SHA256))
 
+    def test_v7_role03_1400_crop_trusted_ledger_storage_and_readback(self):
+        from app.modules.image_orchestrator import v7_output as v
+        from app.modules.image_orchestrator.central_read_api import _receipt
+        from dataclasses import replace
+        self.plan["v7Output"]={"protocol":v.PROTOCOL,
+            "creativePlanSha256":"1"*64,"operatorPolicyReceiptSha256":"2"*64,
+            "runnerBundleSha256":"3"*64,
+            "roleMethods":{f"{n:02d}":v.INFOGRAPHIC if n==13 else
+                v.HYBRID if n in (1,3) else v.NATIVE for n in range(1,14)},
+            "nativeMinimumPx":1600,"role03CropMinimumPx":1280,
+            "role03CropMaximumPx":1440,"mappingPolicy":v.MAPPING,
+            "sizingPolicy":v.SIZING}
+        self.evidence["operatorPolicyReceiptSha256"]="2"*64
+        with Session(self.engine) as db,db.begin():
+            row=db.get(ImagePack,(TENANT,self.pack.pack_id))
+            row.approved_plan=self.plan
+            row.plan_sha256=p.canonical_sha(self.plan)
+        profile=v.profile_from_plan(self.plan)
+        g=self.start(role=3)
+        origin={"verifiedOriginEvidenceSha256":"4"*64,"upscaled":False,
+            "blankSha256":"5"*64,"blankProviderReceiptSha256":"6"*64,
+            "safeMaskSha256":"7"*64,"geometryEvidenceSha256":"8"*64,
+            "compositionReceiptSha256":"9"*64,"compositorSha256":"0"*64,
+            "fullCompositeSha256":"a"*64,"artworkSha256":ART,
+            "placementLockSha256":self.pack.placement_sha,"mappingPolicy":v.MAPPING,
+            "blankNativeDimensions":[1600,1600],"crop":[100,100,1500,1500]}
+        record=v.assess(profile,self.pack,role=3,epoch=g["epoch"],
+            attempt_id="attempt",plan_sha=p.canonical_sha(self.plan),method=v.HYBRID,
+            image_sha=IMG,reviewed_sha=IMG,width=1400,height=1400,origin=origin,
+            checks={k:True for k in v.checks_for(3)},reviewer="review-fixture",
+            worker=WORKER,evidence_sha="4"*64)
+        with self.assertRaisesRegex(p.Conflict,"qa_evidence_invalid"):
+            self.review(role=3)
+        with self.assertRaisesRegex(p.Conflict,"qa_evidence_invalid"):
+            self.review(role=3,evidence={**record,"nativeOriginVerified":True})
+        rid=self.review(role=3,evidence=record)
+        with self.assertRaisesRegex(p.Conflict,"v7_qa_publication_ineligible"):
+            self.prepare(g,rid,role=3)
+        ticket=self.op(lambda svc,_:svc.prepare_upload(self.scope,g["epoch"],g["imageLease"],
+            3,"attempt",NOW,IMG,1400,1400,ART,self.pack.placement_sha,rid,SOURCE,p.SKILL_SHA256))["ticket"]
+        self.assertEqual(ticket.publication_scope,(1280,v.HYBRID,record["qaRecordSha256"],"2"*64))
+        receipt=p.StoredReceipt(IMG,1400,1400,"fixture_drive_id",IMG,"pass",True,
+            self.pack.placement_sha,*ticket.publication_scope)
+        with self.assertRaisesRegex(p.Conflict,"native_publication_scope_mismatch"):
+            self.op(lambda svc,_:svc.accept_storage(self.scope,g["imageLease"],NOW,ticket,
+                replace(receipt,generation_method=v.NATIVE)))
+        result=self.op(lambda svc,_:svc.accept_storage(self.scope,g["imageLease"],NOW,ticket,receipt))
+        self.assertTrue(result["storageVerified"])
+        self.assertFalse(result["previewOnly"])
+        with Session(self.engine) as db:
+            pack=db.get(ImagePack,(TENANT,self.pack.pack_id))
+            role=db.get(ImageRole,(TENANT,self.pack.pack_id,3))
+            self.assertEqual(_receipt(role,pack)["generationMethod"],v.HYBRID)
+            self.assertEqual(_receipt(role,pack)["dimensions"]["width"],1400)
+            self.assertTrue(_receipt(role,pack)["publicationReady"])
+
     def native_profile(self,minimum=1600):
         from app.modules.image_orchestrator import native_first as n
         self.plan["nativeFirst"]={"promptTemplateSha256":"1"*64,

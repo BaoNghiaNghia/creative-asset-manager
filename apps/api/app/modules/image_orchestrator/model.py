@@ -128,7 +128,8 @@ class ImageUploadIntent(Base):
         ForeignKeyConstraint(["tenant_id", "pack_id", "role"],
                              ["cam_image_roles.tenant_id", "cam_image_roles.pack_id",
                               "cam_image_roles.role"], name="fk_cam_image_upload_role"),
-        CheckConstraint("width BETWEEN 1600 AND 4096 AND width = height",
+        CheckConstraint("width BETWEEN 1280 AND 4096 AND width = height AND "
+                        "(width >= 1600 OR (role = 3 AND width <= 1440))",
                         name="ck_cam_image_upload_dimensions"),
         CheckConstraint("status IN ('pending','verified','reconcile_required')",
                         name="ck_cam_image_upload_status"),

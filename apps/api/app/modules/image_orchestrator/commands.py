@@ -300,9 +300,13 @@ class CommandService:
                        source_sha: str,skill_sha: str,*,batch_id=None,output_index=None,
                        generation_method=None,qa_record_sha=None):
         row,resource,_=self._lock_existing(scope)
-        p.require(p.valid_sha(image_sha) and type(width) is int and type(height) is int and
-                  width==height and 1600<=width<=4096 and width*height<=16000000,
-                  "invalid_native_dimensions")
+        from . import v7_output
+        v7_profile=v7_output.profile_from_plan(row.approved_plan)
+        dims_ok=(v7_output.valid_output_dimensions(v7_profile.method(role),role,width,height)
+                 if v7_profile is not None else
+                 type(width) is int and type(height) is int and width==height and
+                 1600<=width<=4096 and width*height<=16000000)
+        p.require(p.valid_sha(image_sha) and dims_ok,"invalid_native_dimensions")
         p.require(isinstance(qa_id,str) and p._ID.fullmatch(qa_id),"invalid_qa_receipt_id")
         def apply(pack,_):
             cmd=self._command(scope);self._fence(cmd,resource,epoch,now)

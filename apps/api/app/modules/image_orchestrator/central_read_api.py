@@ -130,7 +130,10 @@ def skill_registry(response: Response, identity: Identity, db: Database):
                    "garmentGeometryProtocol":"CAM_SMS_GARMENT_GEOMETRY_V1",
                    "garmentGeometryMetadataOnly":True}
         from .garment_geometry import SNAPSHOT_SHA256
+        from . import v7_output,v7_rollout
         candidate["garmentGeometrySnapshotSha256"]=SNAPSHOT_SHA256
+        candidate["v7OutputContract"]=v7_output.contract()
+        candidate["v7AutomationGate"]=v7_rollout.describe(db,identity,schema_evidence(db))
     return {**_registry(), **candidate, **_gate(identity, db),
             **({"protocol":candidate["protocol"]} if candidate else {}),
             "skillProtocol":p.PROTOCOL,
@@ -150,6 +153,16 @@ def _require_candidate_reader(db,identity):
         raise HTTPException(403,"dedicated_image_worker_required")
     if not schema_evidence(db)["centralSchemaReady"]:
         raise HTTPException(503,"image_central_schema_unverified")
+
+
+@router.get("/v7/automation-gate")
+def v7_automation_gate(response: Response,identity: Identity,db: Database):
+    _no_cache(response)
+    if identity.kind!="muse" or identity.worker!="muse-image-01":
+        raise HTTPException(403,"dedicated_image_worker_required")
+    from . import v7_rollout,v7_output
+    return {"outputContract":v7_output.contract(),
+            "automationGate":v7_rollout.describe(db,identity,schema_evidence(db))}
 
 
 @router.get("/image-candidates")
@@ -282,12 +295,23 @@ def _receipt(row: ImageRole, pack: ImagePack) -> dict | None:
             and p._ID.fullmatch(item.drive_file_id)
             and type(item.width) is int and type(item.height) is int
             and item.width == item.height
-            and p.PILOT_MIN_NATIVE <= item.width <= 8192
         ):
             return None
-        from . import native_first as native
+        from . import native_first as native,v7_output as v7
+        v7_profile=v7.profile_from_plan(pack.approved_plan)
         profile=native.profile_from_plan(pack.approved_plan)
-        if profile is None:
+        if v7_profile is not None:
+            method=v7_profile.method(row.role)
+            if (p.canonical_sha(pack.approved_plan)!=pack.plan_sha256
+                or item.generation_method!=method
+                or item.publication_minimum_px!=v7.dimension_minimum(method,row.role)
+                or item.operator_policy_receipt_sha!=v7_profile.operator_policy_sha
+                or not v7.valid_output_dimensions(method,row.role,item.width,item.height)
+                or not item.publication_ready):
+                return None
+        elif not p.PILOT_MIN_NATIVE<=item.width<=8192:
+            return None
+        elif profile is None:
             if item.publication_scope!=(p.PUBLICATION_MIN_NATIVE,None,None,None):
                 return None
         elif (p.canonical_sha(pack.approved_plan)!=pack.plan_sha256
@@ -308,12 +332,12 @@ def _receipt(row: ImageRole, pack: ImagePack) -> dict | None:
         "publicationReady": item.publication_ready,
         "status": "verified",
     }
-    if profile is not None:
+    if profile is not None or v7_profile is not None:
         result.update(generationMethod=item.generation_method,
             minimumPublicationPx=item.publication_minimum_px,
             qaRecordSha256=item.qa_record_sha,
             physicalCalibrationVerified=False)
-        result["qa"]["policy"]="CAM_IMAGE_NATIVE_FIRST_V5_CANDIDATE"
+        result["qa"]["policy"]=v7.PROTOCOL if v7_profile is not None else "CAM_IMAGE_NATIVE_FIRST_V5_CANDIDATE"
     return result
 
 
@@ -486,8 +510,8 @@ def image_qa_status(response: Response, identity: Identity, db: Database,
     native_record=None
     if qa and not qa.revoked and qa.reviewed_by!=identity.worker and approvals._bound_qa(
             pack,role,attemptId,imageSha256,qa.verdict,qa.evidence,qa.reviewed_by):
-        from . import native_first as native
-        if native.profile_from_plan(pack.approved_plan) is not None:
+        from . import native_first as native,v7_output
+        if native.profile_from_plan(pack.approved_plan) is not None or v7_output.profile_from_plan(pack.approved_plan) is not None:
             native_record=qa.evidence
         status=qa.verdict
         if status=="pass":

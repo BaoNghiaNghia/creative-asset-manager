@@ -40,6 +40,8 @@ def active_approval(db,identity):
         .where(ImagePlanApproval.tenant_id==identity.tenant,
                ImagePlanApproval.revoked.is_(False)).limit(100)).all()
     for approval,pack in rows:
+        if not isinstance(pack.approved_plan,dict) or "v7Output" in pack.approved_plan:
+            continue  # never grant a V7 plan through the V6.1 live adapter
         if (approval.plan_sha256==pack.plan_sha256
             and approvals._plan_evidence(pack,approval.evidence)
             and approvals.execution_evidence_valid(approval.evidence.get("executionEvidence"))
@@ -65,6 +67,8 @@ def pending_repair_bundle_matches(pack):
 
 
 def runtime_plan_authorized(db,identity,pack):
+    if isinstance(pack.approved_plan,dict) and "v7Output" in pack.approved_plan:
+        return False
     if (identity.worker!=WORKER or identity.kind!="muse" or not pending_repair_bundle_matches(pack)
             or not approvals.authorize_plan(db,identity,pack)):
         return False
@@ -93,6 +97,8 @@ def runtime_plan_authorized(db,identity,pack):
 def admission_ready(db,identity,pack):
     # Read-only version of the claim-time approval check; do not lock plans
     # during discovery. Claim itself rechecks every invariant under lock.
+    if isinstance(pack.approved_plan,dict) and "v7Output" in pack.approved_plan:
+        return False  # V7 wire/runner activation must be separate.
     approval=db.get(ImagePlanApproval,(identity.tenant,pack.pack_id))
     if (approval is None or approval.revoked or approval.plan_sha256!=pack.plan_sha256
             or not approvals._plan_evidence(pack,approval.evidence)
