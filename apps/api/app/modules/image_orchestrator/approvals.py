@@ -275,7 +275,10 @@ def record_qa(db: Session, tenant: str, pack_id: str, role: int,
         p.require(p.valid_sha(submitted_record_sha),'qa_record_review_binding_required')
         rid=p.canonical_sha(['CAM_IMAGE_V61_QA_RESERVATION',tenant,pack_id,pack.epoch,
                              role,attempt_id,pack.plan_sha256])
-        require_submission(db,pack,role,attempt_id,pack.epoch,rid,submitted_record_sha)
+        submission=require_submission(db,pack,role,attempt_id,pack.epoch,rid,submitted_record_sha)
+        p.require("localRejection" not in submission.record and
+                  "dispatchReconciliation" not in submission.record,
+                  "qa_record_is_not_reviewable_candidate")
     previous=_locked(db,ImageQAApproval,tenant_id=tenant,receipt_id=rid)
     if previous:
         p.require(not previous.revoked and previous.evidence==evidence

@@ -10,7 +10,7 @@ import hashlib
 import time
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated,Literal
 from fastapi import APIRouter,Depends,HTTPException
 from pydantic import BaseModel,ConfigDict,Field,StrictBool
 from sqlalchemy import select
@@ -249,6 +249,33 @@ async def admit_pack(body,tenant,db,*,server_proof=None,automatic=False):
     except Exception:
         db.rollback()
         raise HTTPException(503,"image_admission_provider_unavailable") from None
+
+class UnrenderedRecovery(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    evidence:dict
+    evidenceSha256:str=Field(pattern=SHA)
+    operatorReviewEvidenceSha256:str=Field(pattern=SHA)
+    decision:Literal["I_REVIEWED_ORIGINAL_NO_DISPATCH_AND_IDLE_EVIDENCE"]
+
+@router.post("/reconcile-unrendered",include_in_schema=False)
+def reconcile_unrendered(body:UnrenderedRecovery,tenant:Operator,db:Database):
+    """Trusted CAM operator only; not a Muse worker recovery permission."""
+    from . import unrendered_recovery
+    if not schema_evidence(db)["centralSchemaReady"] or not image_worker_configured():
+        raise HTTPException(503,"image_runtime_not_configured")
+    try:
+        backup_receipt()
+        lock_tenant(db,tenant)
+        result=unrendered_recovery.reconcile(db,tenant,body.evidence,
+            body.evidenceSha256,body.operatorReviewEvidenceSha256,int(time.time()))
+        db.commit()
+        return result
+    except (p.Conflict,KeyError,ValueError,TypeError) as exc:
+        db.rollback()
+        raise HTTPException(409,str(exc) if isinstance(exc,p.Conflict) else "image_unrendered_recovery_invalid") from None
+    except Exception:
+        db.rollback()
+        raise HTTPException(503,"image_unrendered_recovery_unavailable") from None
 
 class WornRepair(BaseModel):
     model_config=ConfigDict(extra="forbid")

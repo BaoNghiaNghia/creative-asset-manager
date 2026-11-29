@@ -65,7 +65,8 @@ def receive(svc, sc, ts, *, role, epoch, token, attempt, batch_id, sha, record):
     """Call only within the existing fenced command transition."""
     from .adaptive_v61 import qa_reservation, require_upload_binding
     p.require(p.valid_sha(sha) and record_hash(record,role)==sha and
-              "localRejection" not in record,"qa_record_sha_mismatch")
+              "localRejection" not in record and "dispatchReconciliation" not in record,
+              "qa_record_sha_mismatch")
     row,resource,_=svc._lock_existing(sc)
     def apply(pack,_):
         cmd=svc._command(sc);svc._fence(cmd,resource,epoch,ts)
@@ -159,7 +160,8 @@ def reject_local(svc,sc,ts,*,role,epoch,token,attempt,batch_id,candidate_sha,qa_
     from .model import ImageUploadIntent,ImageQAApproval
     p.require(p.valid_sha(candidate_sha) and p.valid_sha(qa_sha)
               and record_hash(qa_record,role)==qa_sha
-              and "localRejection" not in qa_record,"local_rejection_evidence_invalid")
+              and "localRejection" not in qa_record and "dispatchReconciliation" not in qa_record,
+              "local_rejection_evidence_invalid")
     strings=("artworkFidelity","readability","inkContrast")
     bools=("garmentCorrect","roleCorrect","printScaleConsistent")
     gap=qa_record.get("collarGapApproxMm")

@@ -1,5 +1,11 @@
 # Implementation Roadmap
 
+## 2026-11-29 — Muse V6.1 unrendered dispatch recovery
+
+- [x] Add an operator-authenticated recovery transition for an exact, terminally abandoned native dispatch, requiring reviewed original worker/outbox journal digests and fresh renderer-idle evidence. Do not refund attempts, rewrite prior QA or receipts, or permit worker self-authorization.
+- [ ] Obtain and review the actual Role 04 dispatch evidence for listing 4370536281; use the existing operator credential path to submit the exact evidence and record its receipt.
+- [ ] Obtain authorized raw bytes of the installed V6.1 bundle; correct the role-specific prompt and macro machine QA, verify compatibility and issue bounded repair authority for Role 01. Do not activate a hypothetical runner pin.
+
 ## 2026-11-29 — Muse V6.1 late negative evidence recovery
 
 - [x] Accept exact local rejection evidence from the original authenticated dedicated Muse owner after expiry, only under the explicit auto-admission opt-in and unchanged retained resource/pack/batch/attempt fence. No renewed lease or renderer/upload permission.
