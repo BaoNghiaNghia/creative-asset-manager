@@ -56,6 +56,14 @@ class VisualChecks(BaseModel):
     printScaleConsistency: StrictBool
     noMajorDefects: StrictBool
 
+class V7FoldedChecks(VisualChecks):
+    neckTag: StrictBool
+
+class V7InfographicChecks(VisualChecks):
+    approvedPhotoSources: StrictBool
+
+V7_VISUAL_POLICY = "CAM_IMAGE_V7_EXACT_PNG_VISUAL_QA_V1"
+
 class LegacyChecks(BaseModel):
     model_config=ConfigDict(extra="forbid")
     artworkFidelity: StrictBool
@@ -150,8 +158,12 @@ def review_prompt(ctx,ink_size):
         "based on the worker's self-report."
     )
 
-async def review_exact(ctx: ReviewContext,png: bytes):
-    """External provider I/O, no open command DB transaction."""
+async def _review_visual(ctx: ReviewContext,png: bytes,model,policy=POLICY):
+    """Independent visual provider I/O; no open command DB transaction.
+
+    A visual verdict never attests provider origin, physical calibration,
+    upload, or publication. The V7 adapter binds those separately.
+    """
     from app.core.config import get_settings
     from app.core.database import SessionLocal
     from app.domain.providers.contracts import AiMetadataAnalysisInput
@@ -172,12 +184,6 @@ async def review_exact(ctx: ReviewContext,png: bytes):
             remote_id=remote_id,sha256=sha,max_bytes=32*1024*1024)
         references.append((role,raw,sha))
     board,dimensions,ink_size=await run_in_threadpool(comparison_board,response.body,png,ctx,references)
-    profile=native.profile_from_plan(ctx.plan)
-    if profile is not None:
-        p.require(ctx.native_origin_attested is True,"review_native_origin_unverified")
-        model=VisualChecks
-    else:
-        model=FoldedChecks if ctx.role==4 else InfographicChecks if ctx.role==13 else LegacyChecks
     reference_note=(" The lower row contains reduced-size views of CAM-verified Original "
                     "role images, ordered as roles "+",".join(str(x[0]) for x in references)+
                     ". Use these to assess scale consistency and, for role 13, source-photo fidelity."
@@ -196,11 +202,11 @@ async def review_exact(ctx: ReviewContext,png: bytes):
             image_bytes=board,image_mime_type="image/png",
             image_width=dimensions[0],image_height=dimensions[1],
             metadata_profile="cam_independent_image_qa",
-            metadata_profile_version=POLICY,
+            metadata_profile_version=policy,
             json_schema=model.model_json_schema(),
             analysis_id=ctx.qa_id))
         checks=model.model_validate(dict(result.metadata)).model_dump()
-        proof=p.canonical_sha({"policy":POLICY,"provider":result.provider,
+        proof=p.canonical_sha({"policy":policy,"provider":result.provider,
             "model":result.model,"providerRequestId":result.provider_request_id,
             "boardSha256":hashlib.sha256(board).hexdigest(),
             "imageSha256":ctx.image_sha,"artworkSha256":ctx.artwork_sha,
@@ -209,6 +215,40 @@ async def review_exact(ctx: ReviewContext,png: bytes):
             "checks":checks,"role":ctx.role,"attemptId":ctx.attempt,"epoch":ctx.epoch})
     finally:
         await registry.aclose()
+    return checks,proof
+
+async def review_v7_visual(ctx: ReviewContext,png: bytes):
+    """V7 visual-only result from the independent CAM reviewer.
+
+    Supports private replay without fabricating a production V7 plan or a
+    provider-origin attestation. Callers must validate the exact-byte origin
+    separately before they may issue a trusted production QA record.
+    """
+    from . import v7_output as v7
+    model=V7FoldedChecks if ctx.role==4 else V7InfographicChecks if ctx.role==13 else VisualChecks
+    checks,proof=await _review_visual(ctx,png,model,V7_VISUAL_POLICY)
+    p.require(set(checks)==v7.checks_for(ctx.role) and p.valid_sha(proof)
+              and all(type(value) is bool for value in checks.values()),"v7_qa_checks_invalid")
+    return {"policy":V7_VISUAL_POLICY,"reviewedBy":REVIEWER,"role":ctx.role,
+            "packId":ctx.pack_id,"epoch":ctx.epoch,"attemptId":ctx.attempt,
+            "imageSha256":ctx.image_sha,"artworkSha256":ctx.artwork_sha,
+            "placementLockSha256":ctx.placement_sha,"planSha256":ctx.plan_sha,
+            "stageEvidenceSha256":ctx.qa_record_sha,"checks":checks,
+            "reviewEvidenceSha256":proof,"visualQaPass":all(checks.values()),
+            "providerOriginAttested":False,"physicalCalibrationVerified":False,
+            "publicationAuthorized":False}
+
+async def review_exact(ctx: ReviewContext,png: bytes):
+    """Legacy reviewer. A V7 plan may not fall through to legacy QA."""
+    from . import v7_output as v7
+    p.require(v7.profile_from_plan(ctx.plan) is None,"v7_independent_review_adapter_required")
+    profile=native.profile_from_plan(ctx.plan)
+    if profile is not None:
+        p.require(ctx.native_origin_attested is True,"review_native_origin_unverified")
+        model=VisualChecks
+    else:
+        model=FoldedChecks if ctx.role==4 else InfographicChecks if ctx.role==13 else LegacyChecks
+    checks,proof=await _review_visual(ctx,png,model)
     # Do not claim that a vision review measures physical dimensions or
     # proves native origin. Native profile requires a separate actual
     # capability/origin attestation and explicit policy scope.

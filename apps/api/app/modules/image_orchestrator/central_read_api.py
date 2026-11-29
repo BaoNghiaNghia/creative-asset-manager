@@ -130,8 +130,9 @@ def skill_registry(response: Response, identity: Identity, db: Database):
                    "garmentGeometryProtocol":"CAM_SMS_GARMENT_GEOMETRY_V1",
                    "garmentGeometryMetadataOnly":True}
         from .garment_geometry import SNAPSHOT_SHA256
-        from . import v7_output,v7_rollout,v7_stage_store
+        from . import v7_output,v7_rollout,v7_stage_store,v7_result_flow
         candidate["v7PrivateReplayContract"]=v7_stage_store.contract()
+        candidate["v7ResultFlowContract"]=v7_result_flow.contract()
         candidate["garmentGeometrySnapshotSha256"]=SNAPSHOT_SHA256
         candidate["v7OutputContract"]=v7_output.contract()
         candidate["v7AutomationGate"]=v7_rollout.describe(db,identity,schema_evidence(db))
