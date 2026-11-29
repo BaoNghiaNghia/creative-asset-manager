@@ -42,6 +42,18 @@ def _number(value):
             and 0 < value <= 500 and round(value, 2) == value)
 
 
+V7_WIDTH_SOURCE="sms_preview_150pct_width_height_gated_preview_only"
+
+
+def _aspect(value,width_source):
+    # Existing V3 locks remain byte-identical. New V7 locks may retain eight
+    # decimal places from the measured alpha bounding box, not a 2dp proxy.
+    if width_source!=V7_WIDTH_SOURCE:
+        return _number(value)
+    return (type(value) in (int,float) and math.isfinite(value)
+            and 0.0001<=value<=500 and round(value,8)==value)
+
+
 def lock_digest(body):
     # For this bounded ASCII/numeric contract JSON.stringify emits integral
     # numbers without .0. Rebuild insertion order explicitly; DB JSON order
@@ -63,8 +75,8 @@ def validate(lock, *, artwork_sha, placement_sha, mockup_size):
               and isinstance(lock["placement_side"], str) and lock["placement_side"] in SIDES
               and p.valid_sha(artwork_sha) and lock["artwork_sha256"]==artwork_sha
               and isinstance(lock["width_source"], str)
-              and lock["width_source"] in ("sms_preview_advisory","explicit_design_width")
-              and _number(lock["print_width_mm"]) and _number(lock["ink_aspect_ratio"])
+              and lock["width_source"] in ("sms_preview_advisory","explicit_design_width",V7_WIDTH_SOURCE)
+              and _number(lock["print_width_mm"]) and _aspect(lock["ink_aspect_ratio"],lock["width_source"])
               and p.valid_sha(placement_sha) and lock["lock_sha256"]==placement_sha,
               "placement_lock_unverified")
     p.require(lock_digest(lock)==placement_sha,"placement_lock_unverified")
