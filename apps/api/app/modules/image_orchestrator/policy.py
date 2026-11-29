@@ -34,6 +34,12 @@ REPAIR_METADATA_KEY = "_operatorRepairGrantV1"
 MAX_WAVE_CLAIMS = 5
 PILOT_MIN_NATIVE = 1600
 PUBLICATION_MIN_NATIVE = 2000
+V61_GALLERY_MIN_NATIVE = 1600
+V61_GALLERY_POLICY = "CAM_V61_VISUAL_QA_GALLERY_1600_V1"
+
+def v61_gallery_policy(plan):
+    return (isinstance(plan,dict) and plan.get("v61GalleryPolicy")==V61_GALLERY_POLICY
+            and "v7Output" not in plan and "nativeFirst" not in plan)
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _LISTING = re.compile(r"[0-9]{5,20}\Z")
@@ -124,6 +130,10 @@ class StoredReceipt:
     @property
     def publication_ready(self) -> bool:
         legacy=self.publication_scope==(PUBLICATION_MIN_NATIVE,None,None,None)
+        v61_gallery=(self.generation_method is None
+                     and self.publication_minimum_px==V61_GALLERY_MIN_NATIVE
+                     and valid_sha(self.qa_record_sha)
+                     and valid_sha(self.operator_policy_receipt_sha))
         native=(self.generation_method=="NATIVE_IMAGEGEN"
                 and type(self.publication_minimum_px) is int
                 and self.publication_minimum_px in (1600,PUBLICATION_MIN_NATIVE)
@@ -141,7 +151,7 @@ class StoredReceipt:
                  and self.publication_minimum_px==1600
                  and valid_sha(self.qa_record_sha)
                  and valid_sha(self.operator_policy_receipt_sha))
-        return bool(self.preview_only_canary is False and (legacy or native or hybrid or derived)
+        return bool(self.preview_only_canary is False and (legacy or v61_gallery or native or hybrid or derived)
                     and self.storage_verified is True and self.qa_status=="pass"
                     and self.width==self.height and self.width>=self.publication_minimum_px)
 

@@ -31,7 +31,10 @@ def execution_evidence_valid(value):
         "driveEvidenceSha256","backupReceiptSha256","restoreEvidenceSha256",
         "backupOnlyCanary","serverOnlyLegacyFence","legacyClientDrainVerified",
         "nativeOutputPx","previewOnlyCanary"}
-    if not isinstance(value,dict) or set(value)!=keys or value["scope"]!="single_pack":
+    if not isinstance(value,dict) or set(value) not in (keys,keys|{"publicationPolicy"}) or value["scope"]!="single_pack":
+        return False
+    gallery=value.get("publicationPolicy")==p.V61_GALLERY_POLICY
+    if "publicationPolicy" in value and (not gallery or value["previewOnlyCanary"] is not False):
         return False
     if not all(p.valid_sha(value[k]) for k in ("resourceEvidenceSha256",
             "cronNativeEvidenceSha256","driveEvidenceSha256","backupReceiptSha256")):
@@ -45,7 +48,7 @@ def execution_evidence_valid(value):
     if not (value["serverOnlyLegacyFence"] or value["legacyClientDrainVerified"]):return False
     size=value["nativeOutputPx"]
     return (type(size) is int and 1600<=size<=4000 and
-            (size>=2000 or value["previewOnlyCanary"]))
+            (size>=2000 or value["previewOnlyCanary"] or gallery))
 
 
 def _plan_evidence(pack,evidence):
@@ -60,6 +63,9 @@ def _plan_evidence(pack,evidence):
     return (isinstance(evidence,dict) and
         set(evidence) in (required,required|{"executionEvidence"}) and
         ("executionEvidence" not in evidence or execution_evidence_valid(evidence["executionEvidence"])) and
+        (p.v61_gallery_policy(pack.approved_plan)==
+             ((evidence.get("executionEvidence") or {}).get("publicationPolicy")==p.V61_GALLERY_POLICY)) and
+        (not p.v61_gallery_policy(pack.approved_plan) or (profile is None and v7_profile is None)) and
         all(p.valid_sha(evidence[k]) for k in required) and
         evidence["originalBytesSha256"]==pack.artwork_sha256 and
         evidence["paletteEvidenceSha256"]==admission.PALETTE_SHA and
@@ -198,6 +204,14 @@ def publication_scope(db,identity,pack,role,image_sha,qa_id,width,height):
                 v7_profile.operator_policy_sha)
     profile=native.profile_from_plan(pack.approved_plan)
     if profile is None:
+        if p.v61_gallery_policy(pack.approved_plan):
+            p.require(authorize_plan(db,identity,pack) and not preview_canary(db,pack)
+                      and authorize_qa(db,identity,pack,role,image_sha,qa_id)
+                      and type(width) is int and width==height and 1600<=width<=4096,
+                      "v61_gallery_qa_unverified")
+            qa=_locked(db,ImageQAApproval,tenant_id=identity.tenant,receipt_id=qa_id)
+            return (p.V61_GALLERY_MIN_NATIVE,None,qa.evidence["reviewEvidenceSha256"],
+                    p.canonical_sha([p.V61_GALLERY_POLICY,pack.plan_sha256]))
         return (p.PUBLICATION_MIN_NATIVE,None,None,None)
     p.require(authorize_qa(db,identity,pack,role,image_sha,qa_id),"native_qa_unverified")
     qa=_locked(db,ImageQAApproval,tenant_id=identity.tenant,receipt_id=qa_id)

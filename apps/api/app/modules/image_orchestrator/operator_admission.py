@@ -45,13 +45,17 @@ class Admit(BaseModel):
     previewOnlyCanary:StrictBool=False
     activate:StrictBool=False
 
+# Tue/Fri 22:00 Asia/Ho_Chi_Minh: maximum scheduled gap 96h.
+# Use the existing verified-receipt retention window (96h + 12h grace).
+BACKUP_MAX_AGE_HOURS=108
+
 def backup_receipt():
     from app.core.config import get_settings
     from app.modules.database_backup.verified_receipt import has_recent_verified_receipt,RECEIPT_NAME
     directory=get_settings().DATABASE_BACKUP_STAGING_DIRECTORY
-    p.require(has_recent_verified_receipt(directory,max_age_hours=24),"recent_backup_receipt_required")
+    p.require(has_recent_verified_receipt(directory,max_age_hours=BACKUP_MAX_AGE_HOURS),"recent_backup_receipt_required")
     raw=(Path(directory)/RECEIPT_NAME).read_bytes()
-    p.require(len(raw)<=1024 and has_recent_verified_receipt(directory,max_age_hours=24),
+    p.require(len(raw)<=1024 and has_recent_verified_receipt(directory,max_age_hours=BACKUP_MAX_AGE_HOURS),
               "recent_backup_receipt_required")
     return hashlib.sha256(raw).hexdigest()
 
@@ -60,12 +64,15 @@ def validate_request(body):
               "explicit_restore_or_backup_only_scope_required")
     p.require(body.serverOnlyLegacyFence != bool(body.legacyCutoverEvidenceSha256),
               "explicit_legacy_fence_scope_required")
-    p.require(body.nativeOutputPx>=p.PUBLICATION_MIN_NATIVE or body.previewOnlyCanary,
+    gallery=p.v61_gallery_policy(body.plan)
+    p.require("v61GalleryPolicy" not in body.plan or (gallery and not body.previewOnlyCanary),
+              "v61_gallery_policy_invalid")
+    p.require(body.nativeOutputPx>=p.PUBLICATION_MIN_NATIVE or body.previewOnlyCanary or gallery,
               "native_publication_resolution_not_verified")
     fields={"skillSha256","garmentSku","artworkSha256","sourceSha256",
         "storagePlacement","placementLock","mockupSize","paletteSha256",
         "roleColors","infographicSwatches","infographicSourceRoles"}
-    p.require(fields.issubset(body.plan) and set(body.plan)<=fields|{"smsAdvisoryWidthMm"},
+    p.require(fields.issubset(body.plan) and set(body.plan)<=fields|{"smsAdvisoryWidthMm","v61GalleryPolicy"},
               "image_plan_fields_invalid")
 
 def legacy_proof(db,tenant,body):
@@ -83,6 +90,10 @@ def legacy_proof(db,tenant,body):
 
 @router.post("/admit")
 async def admit(body:Admit,tenant:Operator,db:Database):
+    return await admit_pack(body,tenant,db)
+
+async def admit_pack(body,tenant,db,*,server_proof=None,automatic=False):
+    """Reuse the operator admission transaction; server_proof is internal only."""
     from .candidate_discovery import inspect_listing
     from .live_preflight import preflight
     if not schema_evidence(db)["centralSchemaReady"] or not image_worker_configured():
@@ -95,6 +106,7 @@ async def admit(body:Admit,tenant:Operator,db:Database):
         plan_sha=p.canonical_sha(plan)
         candidate=db.get(ImagePack,(tenant,ident.pack_id))
         if candidate is not None:
+            p.require(not automatic,"automatic_candidate_already_admitted")
             approval=db.get(ImagePlanApproval,(tenant,ident.pack_id))
             p.require(approval is not None and not approval.revoked and
                 candidate.plan_sha256==plan_sha,"image_pack_requires_reconciliation")
@@ -126,7 +138,8 @@ async def admit(body:Admit,tenant:Operator,db:Database):
                 db.commit()
             return {"status":"already_admitted","packId":ident.pack_id,
                     "imageClaimAllowed":bool(cap and cap.claim_allowed)}
-        proof=await preflight(db,tenant,body.listingId,plan["artworkSha256"])
+        proof=(server_proof if server_proof is not None else
+               await preflight(db,tenant,body.listingId,plan["artworkSha256"]))
         p.require(proof["reason"]=="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE" and
             proof["sourceVisualQaVerified"] and proof["driveDestinationVerified"],
             "candidate_source_not_ready")
@@ -146,6 +159,25 @@ async def admit(body:Admit,tenant:Operator,db:Database):
             fresh["sourceSha256"]==plan["sourceSha256"],"candidate_changed")
         from .single_product_queue import another_working_pack
         p.require(not another_working_pack(db,tenant),"another_image_pack_incomplete")
+        if automatic:
+            # Existing claim lock order: capability -> resource -> flow.
+            # Recheck the live opt-in/STOP and exact capability evidence while
+            # these rows are locked, after all external preflight I/O.
+            from .auto_admission import automation_context
+            from app.modules.render_resources import service as resources
+            db.scalar(select(ImageCapabilityState).where(
+                ImageCapabilityState.tenant_id==tenant,
+                ImageCapabilityState.worker_id==WORKER).with_for_update()
+                .execution_options(populate_existing=True))
+            resources._lock(db,tenant,RESOURCE,False)
+            repo.lock_flow(db,tenant)
+            authority=automation_context(db,tenant)
+            p.require(authority is not None and body.activate
+                and p.v61_gallery_policy(plan) and not body.previewOnlyCanary
+                and body.resourceEvidenceSha256==authority["resourceEvidenceSha256"]
+                and body.cronNativeEvidenceSha256==authority["cronNativeEvidenceSha256"]
+                and body.nativeOutputPx==authority["nativeOutputPx"]
+                and not another_working_pack(db,tenant),"automatic_admission_stopped")
         p.require(db.scalar(job_query(tenant).where(Job.entity_id==body.listingId,
             Job.status.in_(("pending","processing"))).limit(1)) is None,"legacy_image_attempt_unresolved")
         legacy_sha=legacy_proof(db,tenant,body)
@@ -184,27 +216,29 @@ async def admit(body:Admit,tenant:Operator,db:Database):
             "backupOnlyCanary":body.backupOnlyCanary,
             "serverOnlyLegacyFence":body.serverOnlyLegacyFence,
             "legacyClientDrainVerified":bool(body.legacyCutoverEvidenceSha256),
-            "nativeOutputPx":body.nativeOutputPx,"previewOnlyCanary":body.previewOnlyCanary}
+            "nativeOutputPx":body.nativeOutputPx,"previewOnlyCanary":body.previewOnlyCanary,
+            **({"publicationPolicy":p.V61_GALLERY_POLICY} if p.v61_gallery_policy(plan) else {})}
         approvals.record_plan(db,tenant,ident.pack_id,{
             "originalBytesSha256":proof["artworkSha256"],
             "sourceVisualReviewSha256":proof["sourceVisualReviewSha256"],
             "placementEvidenceSha256":ident.placement_sha,
             "legacyDrainEvidenceSha256":legacy_sha,
             "paletteEvidenceSha256":admission.PALETTE_SHA,
-            "executionEvidence":evidence},"cam-operator-image-v61",now)
+            "executionEvidence":evidence},"cam-auto-image-v61" if automatic else "cam-operator-image-v61",now)
         ensure_commands(db,tenant,ident.pack_id)
         # Resource evidence is an explicit trusted operator attestation, not
         # a worker bearer claim. The actual live PNG/Drive preflight ran above.
-        resource.integration_verified=body.activate
-        cap.claim_allowed=body.activate
-        flow.running=body.activate
-        flow.revision+=1
+        if not automatic:
+            resource.integration_verified=body.activate
+            cap.claim_allowed=body.activate
+            flow.running=body.activate
+            flow.revision+=1
         db.commit()
         return {"status":"admitted","packId":ident.pack_id,"listingId":body.listingId,
             "imageClaimAllowed":body.activate,"roles":13,"commands":2,
             "activationScope":"single_pack","fullRestoreVerified":not body.backupOnlyCanary,
             "legacyClientDrainVerified":bool(body.legacyCutoverEvidenceSha256),
-            "publicationMinimumPx":p.PUBLICATION_MIN_NATIVE,
+            "publicationMinimumPx":p.V61_GALLERY_MIN_NATIVE if p.v61_gallery_policy(plan) else p.PUBLICATION_MIN_NATIVE,
             "previewOnlyCanary":body.previewOnlyCanary,"videoQueueTouched":False}
     except (p.Conflict,KeyError,ValueError,TypeError) as exc:
         db.rollback()

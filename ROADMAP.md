@@ -1,5 +1,13 @@
 # Implementation Roadmap
 
+## 2026-11-29 — Muse V6.1 continuous admission and native 1600px CAM gallery
+
+- [x] Add default-off server-only admission sweep with existing source, single-product, capability, resource, backup and legacy fences; fresh C1717 plan uses existing 150% SMS sizing and nine eligible colors.
+- [x] Accept verified backup receipt within 108h (96h scheduled gap + 12h grace).
+- [x] Immutable per-plan 1600px gallery policy with independent exact-PNG QA and verified Drive receipts; leave prior previews intact.
+- [ ] Operator opt-in and live first fresh gallery pack/automatic next product verification. Do not reset outstanding uncertain attempts.
+- Reference: `docs/operations/CAM_MUSE_V61_AUTO_ADMISSION.md`.
+
 ## 2026-11-19 — CAM Agent Harness V2 Phase 4C.2B session fence
 
 - [x] Add a default-OFF, per-attempt, tenant-bound executor-session digest to existing Image Agent processing claims; reuse current PostgreSQL rows and fencing token.

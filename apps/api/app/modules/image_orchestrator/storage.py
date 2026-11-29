@@ -52,7 +52,9 @@ def project_gallery(db: Session,ticket: UploadTicket,receipt: p.StoredReceipt,
               receipt.storage_verified is True and
               ticket.publication_scope==receipt.publication_scope and
               ticket.preview_only_canary==receipt.preview_only_canary,"gallery_receipt_mismatch")
-    if ticket.generation_method is not None:
+    if ticket.generation_method is not None or (
+            ticket.publication_minimum_px==p.V61_GALLERY_MIN_NATIVE and
+            ticket.operator_policy_receipt_sha is not None):
         p.require(receipt.publication_ready,"native_qa_publication_ineligible")
     picked=db.scalar(select(Picked).where(Picked.tenant_id==ticket.tenant,
                         Picked.listing_key==ticket.listing).with_for_update())

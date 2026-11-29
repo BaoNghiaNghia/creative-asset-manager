@@ -314,7 +314,13 @@ def _receipt(row: ImageRole, pack: ImagePack) -> dict | None:
         elif not p.PILOT_MIN_NATIVE<=item.width<=8192:
             return None
         elif profile is None:
-            if item.publication_scope!=(p.PUBLICATION_MIN_NATIVE,None,None,None):
+            if p.v61_gallery_policy(pack.approved_plan):
+                if (p.canonical_sha(pack.approved_plan)!=pack.plan_sha256
+                    or item.publication_scope!=(p.V61_GALLERY_MIN_NATIVE,None,item.qa_record_sha,
+                       p.canonical_sha([p.V61_GALLERY_POLICY,pack.plan_sha256]))
+                    or not item.publication_ready):
+                    return None
+            elif item.publication_scope!=(p.PUBLICATION_MIN_NATIVE,None,None,None):
                 return None
         elif (p.canonical_sha(pack.approved_plan)!=pack.plan_sha256
                 or item.generation_method!=native.NATIVE
@@ -334,6 +340,10 @@ def _receipt(row: ImageRole, pack: ImagePack) -> dict | None:
         "publicationReady": item.publication_ready,
         "status": "verified",
     }
+    if p.v61_gallery_policy(pack.approved_plan):
+        result.update(publicationPolicy=p.V61_GALLERY_POLICY,
+            minimumPublicationPx=item.publication_minimum_px,
+            physicalCalibrationVerified=False,providerOriginAttested=False)
     if profile is not None or v7_profile is not None:
         result.update(generationMethod=item.generation_method,
             minimumPublicationPx=item.publication_minimum_px,
@@ -443,7 +453,11 @@ def image_status(response: Response, identity: Identity, db: Database,
                     "calls":[{"callId":v["callId"],"role":v["role"],
                         "attemptId":v["attempt"],"generationMethod":v["method"]}
                         for v in info["calls"].values()]}
+        from .approvals import preview_canary
         payload.update(roles=mapped,repairGrant=repair,packEpoch=pack.epoch,
+            previewOnlyCanary=preview_canary(db,pack),
+            publicationMinimumPx=(p.V61_GALLERY_MIN_NATIVE if
+                p.v61_gallery_policy(pack.approved_plan) else p.PUBLICATION_MIN_NATIVE),
             waveCommands={wave:detail["status"] for wave,detail in wave_commands.items()},
             waveCommandDetails=wave_commands,activeBatch=active_batch,
             reconciliationRequired=any(r["status"] in

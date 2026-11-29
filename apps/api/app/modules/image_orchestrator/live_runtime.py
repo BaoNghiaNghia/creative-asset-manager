@@ -39,7 +39,9 @@ def active_approval(db,identity):
         (ImagePlanApproval.tenant_id==ImagePack.tenant_id)&
         (ImagePlanApproval.pack_id==ImagePack.pack_id))
         .where(ImagePlanApproval.tenant_id==identity.tenant,
-               ImagePlanApproval.revoked.is_(False)).limit(100)).all()
+               ImagePlanApproval.revoked.is_(False))
+        .order_by(ImagePlanApproval.approved_at.desc(),ImagePlanApproval.pack_id)
+        .limit(100)).all()
     for approval,pack in rows:
         if not isinstance(pack.approved_plan,dict) or "v7Output" in pack.approved_plan:
             continue  # never grant a V7 plan through the V6.1 live adapter
@@ -183,7 +185,8 @@ def descriptors(db,identity,limit=20):
             "planSha256":pack.plan_sha256,"skillRegistry":{"skillSha256":p.SKILL_SHA256},
             "imageJobClaim":{"body":{"wave":cmd.wave}},
             "imageOriginalPath":f"/api/v1/muse-bridge/jobs/{pack.listing_key}/image-original?artworkSha256={pack.artwork_sha256}",
-            "allowedRoles":missing,"barrier":barrier,"publicationMinimumPx":p.PUBLICATION_MIN_NATIVE,
+            "allowedRoles":missing,"barrier":barrier,"publicationMinimumPx":(
+                p.V61_GALLERY_MIN_NATIVE if p.v61_gallery_policy(plan) else p.PUBLICATION_MIN_NATIVE),
             **({"repairGrant":repair,"expectedPreviousEpoch":pack.epoch} if repair else {})})
         if len(result)>=limit:break
     return result

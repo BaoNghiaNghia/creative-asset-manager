@@ -1,3 +1,9 @@
+## 2026-11-29 — Muse V6.1 continuous admission and gallery policy
+
+- Server-only opt-in admission, existing tenant/worker/bundle capability, STOP and resource locks. One preflight per sweep, cursor wraps, no automatic lease reset or privilege from a worker assertion.
+- Backup receipt window 108h; fresh 1600px gallery plans require an immutable operator policy and independent QA before exact-byte Drive verification and transactional projection. Historical 2000px and private preview policies are preserved. No new migration, dependency or secret; no changes to Muse Video or Chrome Extension behavior.
+- Initial targeted regression 65 passed; full image-orchestrator and verified-backup receipt regression 321 passed, 2 skipped. No live provider/Drive validation; existing active pack must be reconciled separately. Opt-in requires operator service configuration. Rollback and scope in `docs/operations/CAM_MUSE_V61_AUTO_ADMISSION.md`.
+
 ## 2026-11-19 — Agent Harness V2 executor session fence (backend-only)
 
 - Only newly claimed opt-in `orchestrator_v1` jobs bind a device-generated UUIDv4 digest to the existing PostgreSQL processing row and attempt. No new schema, queue, backup or provider call.

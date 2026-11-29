@@ -306,6 +306,46 @@ class ApprovalTests(unittest.TestCase):
             self.assertIsNone(db.get(Gallery,(TENANT,self.pack.listing,ticket.gallery_id,1)))
             self.assertTrue(db.get(ImageRole,(TENANT,self.pack.pack_id,1)).receipt_state["preview_only_canary"])
 
+    def test_v61_explicit_gallery_1600_requires_trusted_qa_and_projects(self):
+        from app.modules.etsy_spy.model import EtsySpyPicked as Picked,EtsySpyListingImage as Gallery,EtsySpyListingImageDeletion as Deleted
+        from app.modules.image_orchestrator.storage import DriveEvidence,project_gallery
+        from app.modules.image_orchestrator.central_read_api import _receipt
+        from dataclasses import replace
+        from test_live_admission import evidence
+        Base.metadata.create_all(self.engine,tables=[Picked.__table__,Gallery.__table__,Deleted.__table__])
+        self.plan["v61GalleryPolicy"]=p.V61_GALLERY_POLICY
+        self.evidence["executionEvidence"]={**evidence(),"nativeOutputPx":1600,
+            "publicationPolicy":p.V61_GALLERY_POLICY}
+        with Session(self.engine) as db,db.begin():
+            db.add(Picked(tenant_id=TENANT,listing_key=self.pack.listing))
+            row=db.get(ImagePack,(TENANT,self.pack.pack_id))
+            row.approved_plan=self.plan;row.plan_sha256=p.canonical_sha(self.plan)
+        g=self.start()
+        with self.assertRaises(p.Conflict):
+            self.prepare(g,"0"*64)
+        rid=self.review()
+        ticket=self.prepare(g,rid)["ticket"]
+        self.assertFalse(ticket.preview_only_canary)
+        self.assertEqual(ticket.publication_minimum_px,1600)
+        receipt=p.StoredReceipt(IMG,1600,1600,"fixture_drive_id",IMG,"pass",True,
+            self.pack.placement_sha,*ticket.publication_scope)
+        self.assertTrue(receipt.publication_ready)
+        self.assertFalse(replace(receipt,preview_only_canary=True).publication_ready)
+        self.assertFalse(replace(receipt,width=1599,height=1599).publication_ready)
+        ev=DriveEvidence("fixture_drive_id","fixture_thumbnail","fixture_folder_id","fixture_thumb_folder","e"*64)
+        result=self.op(lambda svc,_:svc.accept_storage(self.scope,g["imageLease"],NOW,ticket,receipt,
+            project=lambda db,t,r:project_gallery(db,t,r,ev)))
+        self.assertFalse(result["previewOnly"])
+        self.assertTrue(result["storageVerified"])
+        with Session(self.engine) as db:
+            gallery=db.get(Gallery,(TENANT,self.pack.listing,ticket.gallery_id,1))
+            self.assertEqual(gallery.native_width,1600)
+            role=db.get(ImageRole,(TENANT,self.pack.pack_id,1))
+            pack=db.get(ImagePack,(TENANT,self.pack.pack_id))
+            self.assertTrue(_receipt(role,pack)["publicationReady"])
+            role.receipt_state={**role.receipt_state,"operator_policy_receipt_sha":"0"*64}
+            self.assertIsNone(_receipt(role,pack))
+
     def test_successful_storage_with_trusted_qa_stays_preview(self):
         g=self.start()
         rid=self.review()
