@@ -44,7 +44,7 @@ from .auto_later_keywords import (keywords_for_tenant, batch_auto_later_labels,
                                   title_occasion_sql, other_occasion_sql)
 from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY,
                      category_rank_expression)
-from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue)
+from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
 from .tiktok_skill import (
     JOB_TYPE as TIKTOK_LISTING_JOB_TYPE,
@@ -1035,6 +1035,7 @@ def listings(
     # One batched query for both extraction-capable listing views.
     extraction_by_key: dict[str, dict] = {}
     designs_by_key: dict[str, list[dict]] = {}
+    overrides_by_key: dict[str, str] = {}
     if pick_state in {"picked", "eligible"} and rows:
         ids = {listing.listing_key for listing, _ in rows}
         jobs = db.scalars(select(ProcessingJobModel).where(
@@ -1045,6 +1046,8 @@ def listings(
                    desc(ProcessingJobModel.id))).all()
         replaced_designs: set[str] = set()
         for job in jobs:
+            if override_url := thumbnail_override_url(job):
+                overrides_by_key.setdefault(job.entity_id, override_url)
             if job.cancellation_requested:
                 continue
             if job.entity_id not in replaced_designs:
@@ -1108,6 +1111,10 @@ def listings(
                        later_match=later_by_key.get(listing.listing_key),
                        later_manual=listing.listing_key in seed_ids,
                        auto_later_keyword=auto_by_key.get(listing.listing_key)),
+         **({"thumbnailUrl": overrides_by_key[listing.listing_key],
+             "fullImageUrl": overrides_by_key[listing.listing_key],
+             "thumbnailOverrideUrl": overrides_by_key[listing.listing_key]}
+            if listing.listing_key in overrides_by_key else {}),
          **({"tiktokListing": tiktok_by_key.get(listing.listing_key, {"status": "not_queued", "draft_only": True}),
              "smsPush": sms_by_key.get(listing.listing_key),
              "listingImages": listing_image_badges.get(listing.listing_key, []),
@@ -1401,6 +1408,59 @@ async def backfill_picked_extractions(
             **results, "limit": max_jobs, "manual_qa_required": True,
             "rights_status": "unverified"}
 
+@router.post("/listings/{listing_key}/thumbnail/reextract")
+async def replace_listing_thumbnail(
+    listing_key: str, request: Request,
+    principal: CurrentPrincipal = Depends(MANAGE),
+    db: Session = Depends(get_db),
+):
+    """Save an explicit Etsy CDN source and queue one immutable extraction."""
+    if not re.fullmatch(r"[0-9]{5,20}", listing_key):
+        raise HTTPException(422, "Invalid Etsy Listing ID")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(422, "JSON object required") from None
+    source_url = verified_image_url(body.get("image_url")) if isinstance(body, dict) and set(body) == {"image_url"} else None
+    if not source_url:
+        raise HTTPException(422, "Use a direct HTTPS Etsy CDN image URL")
+    tenant = principal.active_tenant_id
+    lock_extraction_queue(db, tenant)
+    listing = None
+    for scope in ("picked", "eligible"):
+        listing = db.scalar(select(Listing).where(
+            *_listing_state_conditions(tenant, scope), Listing.listing_key == listing_key,
+        ).order_by(desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
+        if listing is not None:
+            break
+    if listing is None:
+        raise HTTPException(404, "Eligible or Picked listing not found")
+    if not extraction_enabled() or (scope == "eligible" and not eligible_extraction_enabled()):
+        raise HTTPException(503, "Design extraction is disabled")
+    from .image_agent import orchestrator_enabled, design_storage_capacity, storage_capacity
+    if not (design_storage_capacity() if orchestrator_enabled() else storage_capacity())["ready"]:
+        raise HTTPException(503, "Design extraction storage is not ready")
+    active = db.scalars(select(ProcessingJobModel).where(
+        ProcessingJobModel.tenant_id == tenant,
+        ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+        ProcessingJobModel.entity_type == "etsy_listing",
+        ProcessingJobModel.entity_id == listing_key,
+        ProcessingJobModel.cancellation_requested.is_(False),
+        ProcessingJobModel.status.in_(("pending", "retry", "processing")),
+    ).with_for_update()).all()
+    if len(active) == 1 and thumbnail_override_url(active[0]) == source_url:
+        return {"ok": True, "already_queued": True, "job_id": active[0].id,
+                "status": active[0].status, "thumbnailUrl": source_url}
+    if any(job.status == "processing" for job in active):
+        raise HTTPException(409, "An extraction is running; retry when it finishes")
+    for job in active:
+        job.cancellation_requested = True
+    job = create_thumbnail_reextraction(db, tenant, listing, source_url, scope)
+    db.commit()
+    return {"ok": True, "already_queued": False, "job_id": job.id,
+            "status": job.status, "thumbnailUrl": source_url}
+
+
 @router.post("/listings/{listing_key}/extraction/retry")
 async def retry_picked_design_extraction(
     listing_key: str, request: Request,
@@ -1438,7 +1498,8 @@ async def retry_picked_design_extraction(
         raise HTTPException(503, "Design extraction storage is not ready")
 
     tenant = principal.active_tenant_id
-    # One Picked lock serializes concurrent retry clicks across API processes.
+    # Serialize source changes and retries using the extraction queue lock.
+    lock_extraction_queue(db, tenant)
     picked = db.scalar(select(Picked).where(
         Picked.tenant_id == tenant, Picked.listing_key == listing_key,
     ).with_for_update())
@@ -1462,7 +1523,7 @@ async def retry_picked_design_extraction(
         raise HTTPException(409, "Design image has changed; refresh the gallery")
     previous_payload = old.payload_json if isinstance(old.payload_json, dict) else {}
     source = previous_payload.get("source")
-    source_url = verified_image_url(
+    source_url = latest_thumbnail_override(db, tenant, listing_key) or verified_image_url(
         source.get("url") if isinstance(source, dict) else None)
     if not source_url:
         raise HTTPException(409, "Original Etsy image source is unavailable")

@@ -165,6 +165,7 @@ export type Listing = {
   laterScore?: number | null; laterSeedKey?: string | null;
   pageTitle: string; url: string | null; badge: string | null;
   thumbnailUrl?: string | null; fullImageUrl?: string | null;
+  thumbnailOverrideUrl?: string | null;
   searchBadge: string | null; bought24h: number | null; views24h: number | null;
   inCarts: number | null; itemReviews?: number | null;
   cartLowerBound?: boolean | null;

@@ -551,7 +551,10 @@ def read_agent_extraction_queue(
     job = ProcessingJobModel
     waiting = job.status.in_(("pending", "retry"))
     eligible = job.attempt_count < job.max_attempts
-    manual = job.payload_json["retry"]["source_job_id"].as_string().is_not(None)
+    manual = or_(
+        job.payload_json["retry"]["source_job_id"].as_string().is_not(None),
+        job.payload_json["thumbnail_override_url"].as_string().is_not(None),
+    )
     rows = db.execute(select(
         func.count().filter(waiting & eligible & (job.next_attempt_at <= now)),
         func.count().filter(waiting & eligible & (job.next_attempt_at > now)),

@@ -3716,3 +3716,77 @@ def test_eligible_extraction_excludes_stale_and_preserves_picked_priority(scenar
     assert client.post(path + "/result", headers=auth, json={
         "job_id": claim["task"]["id"], "lease_token": claim["lease_token"], "status": "needs_ai", "engine": "ai_review"}).status_code == 409
     assert client.post(path + "/claim", headers=auth).json()["task"] is None
+
+
+@pytest.mark.parametrize("scope", ["eligible", "picked"])
+def test_thumbnail_override_reextract_preserves_design_and_scope(scenario, monkeypatch, tmp_path, scope):
+    client, db, principal = scenario
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAM_ETSY_ELIGIBLE_EXTRACTION_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED", "1")
+    monkeypatch.setattr("app.modules.etsy_spy.image_agent.design_storage_capacity", lambda: {"ready": True})
+    agent, headers = pair(client, db)
+    original_url = "https://i.etsystatic.com/123/il_fullxfull.original.jpg"
+    new_url = "https://i.etsystatic.com/123/il_fullxfull.replacement.jpg"
+    later_url = "https://i.etsystatic.com/123/il_fullxfull.later.jpg"
+    source = batch("thumbnail-override-1")
+    source["records"]["listings"][0]["fullImageUrl"] = original_url
+    assert sync(client, agent, headers, source).status_code == 200
+    base = "/api/v1/etsy-spy/listings/1234567890"
+    if scope == "picked":
+        assert client.put(base + "/pick", json={"picked": True}).status_code == 200
+    else:
+        from app.modules.etsy_spy.extraction import enqueue_next_eligible
+        assert enqueue_next_eligible(db, "boostgame") is not None
+        db.commit()
+    old = db.query(ProcessingJobModel).filter_by(job_type="etsy_design_extract").one()
+    old.status = "completed"
+    old.payload_json = {**old.payload_json, "result": {"status": "needs_review", "output_sha256": "a"*64}}
+    db.commit()
+    route = base + "/thumbnail/reextract"
+    for invalid in ("http://i.etsystatic.com/a.jpg", "https://evil.example/a.jpg",
+                    "https://i.etsystatic.com.evil.example/a.jpg", "https://i.etsystatic.com/a.jpg?x=1"):
+        assert client.post(route, json={"image_url": invalid}).status_code == 422
+    principal.active_tenant_id = "another-tenant"
+    assert client.post(route, json={"image_url": new_url}).status_code == 404
+    principal.active_tenant_id = "boostgame"
+    principal.effective_permissions = frozenset({"etsy_spy.read"})
+    assert client.post(route, json={"image_url": new_url}).status_code == 403
+    principal.effective_permissions = frozenset({"etsy_spy.read", "etsy_spy.manage"})
+    response = client.post(route, json={"image_url": new_url})
+    assert response.status_code == 200, response.text
+    first = response.json()
+    assert first["thumbnailUrl"] == new_url and first["status"] == "pending"
+    retry = db.get(ProcessingJobModel, first["job_id"])
+    assert retry.payload_json["source"]["url"] == new_url
+    assert retry.payload_json["source_scope"] == scope
+    assert retry.payload_json["retry"]["kind"] == "thumbnail_override"
+    assert retry.priority == 30
+    again = client.post(route, json={"image_url": new_url}).json()
+    assert again["already_queued"] is True and again["job_id"] == retry.id
+    row = client.get("/api/v1/etsy-spy/listings", params={"pick_state": scope}).json()["items"][0]
+    assert row["thumbnailUrl"] == row["fullImageUrl"] == row["thumbnailOverrideUrl"] == new_url
+    assert row["designs"][0]["job_id"] == old.id
+    # Another source replaces an unclaimed job without touching old PNGs.
+    replaced = client.post(route, json={"image_url": later_url})
+    assert replaced.status_code == 200, replaced.text
+    active = db.get(ProcessingJobModel, replaced.json()["job_id"])
+    db.refresh(retry)
+    assert retry.cancellation_requested is True
+    active.status = "processing"
+    db.commit()
+    assert client.post(route, json={"image_url": new_url}).status_code == 409
+    active.status = "completed"
+    active.payload_json = {**active.payload_json, "result": {"status": "needs_review", "output_sha256": "b"*64}}
+    db.commit()
+    row = client.get("/api/v1/etsy-spy/listings", params={"pick_state": scope}).json()["items"][0]
+    assert row["thumbnailUrl"] == later_url
+    assert [asset["job_id"] for asset in row["designs"]] == [active.id]
+    assert old.payload_json["result"]["output_sha256"] == "a"*64
+    if scope == "eligible":
+        assert db.query(EtsySpyPicked).count() == 0
+        assert client.put(base + "/pick", json={"picked": True}).status_code == 200
+        assert db.query(ProcessingJobModel).filter_by(job_type="etsy_design_extract").count() == 3
+        row = client.get("/api/v1/etsy-spy/listings?pick_state=picked").json()["items"][0]
+        assert row["thumbnailUrl"] == later_url

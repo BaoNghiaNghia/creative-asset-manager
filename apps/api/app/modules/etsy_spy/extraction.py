@@ -118,6 +118,51 @@ def enqueue_next_eligible(db: Session, tenant: str) -> ProcessingJobModel | None
     return None
 
 
+def thumbnail_override_url(job: ProcessingJobModel) -> str | None:
+    payload = job.payload_json if isinstance(job.payload_json, dict) else {}
+    return verified_image_url(payload.get("thumbnail_override_url"))
+
+
+def latest_thumbnail_override(db: Session, tenant: str, listing_key: str) -> str | None:
+    job = db.scalar(select(ProcessingJobModel).where(
+        ProcessingJobModel.tenant_id == tenant,
+        ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+        ProcessingJobModel.entity_type == "etsy_listing",
+        ProcessingJobModel.entity_id == listing_key,
+        ProcessingJobModel.payload_json["thumbnail_override_url"].as_string().is_not(None),
+    ).order_by(ProcessingJobModel.created_at.desc(), ProcessingJobModel.id.desc()).limit(1))
+    return thumbnail_override_url(job) if job else None
+
+
+def create_thumbnail_reextraction(
+    db: Session, tenant: str, listing: EtsySpyListing, source_url: str,
+    source_scope: str,
+) -> ProcessingJobModel:
+    """Caller owns the tenant extraction lock; no Skill/SMS side effects."""
+    source_hash = sha256(source_url.encode("utf-8")).hexdigest()
+    generation = uuid4().hex
+    job = ProcessingJobModel(
+        tenant_id=tenant, job_type=EXTRACTION_JOB_TYPE, entity_type="etsy_listing",
+        entity_id=listing.listing_key,
+        idempotency_key=f"etsy-extract:{EXTRACTION_VERSION}:thumbnail:{listing.listing_key}:{generation}",
+        payload_json={
+            "schema": "cam-etsy-extraction-v1", "listing_key": listing.listing_key,
+            "listing_title": listing.title[:500],
+            "source": {"type": "etsy_cdn", "url": source_url},
+            "source_url_sha256": source_hash, "thumbnail_override_url": source_url,
+            "pick_generation": generation[:24], "source_scope": source_scope,
+            "engine": "auto", "fallback": "ai_review", "rights_status": "unverified",
+            "print_ready": False, "manual_qa_required": True,
+            "retry": {"kind": "thumbnail_override"},
+        },
+        provider_key=EXTRACTION_ENGINE, provider_scope="external",
+        priority=30, max_attempts=3, status="pending",
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
 def create_extraction_on_pick(
     db: Session, tenant_id: str, listing: EtsySpyListing, picked_at: datetime,
     *, source_scope: str = "picked",
@@ -129,13 +174,14 @@ def create_extraction_on_pick(
     """
     if not extraction_enabled():
         return None
+    lock_extraction_queue(db, tenant_id)
     metadata = listing.metadata_json if isinstance(listing.metadata_json, dict) else {}
-    source_url = verified_image_url(metadata.get("fullImageUrl")) or verified_image_url(
+    override = latest_thumbnail_override(db, tenant_id, listing.listing_key)
+    source_url = override or verified_image_url(metadata.get("fullImageUrl")) or verified_image_url(
         metadata.get("thumbnailUrl"))
     if not source_url:
         return None
     source_revision = sha256(source_url.encode("utf-8")).hexdigest()
-    lock_extraction_queue(db, tenant_id)
     # A design already queued/saved from Eligible survives Pick. An in-flight
     # job cannot be duplicated even if a newer Scout observation arrives.
     existing = db.scalar(select(ProcessingJobModel).where(
@@ -143,7 +189,8 @@ def create_extraction_on_pick(
         ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
         ProcessingJobModel.entity_id == listing.listing_key,
         ProcessingJobModel.cancellation_requested.is_(False),
-        ProcessingJobModel.payload_json["source_scope"].as_string() == ELIGIBLE_SOURCE,
+        or_(ProcessingJobModel.payload_json["source_scope"].as_string() == ELIGIBLE_SOURCE,
+            ProcessingJobModel.payload_json["thumbnail_override_url"].as_string().is_not(None)),
         or_(ProcessingJobModel.status.in_(("pending", "retry", "processing")),
             ProcessingJobModel.payload_json["source_url_sha256"].as_string() == source_revision),
     ).order_by(ProcessingJobModel.created_at.desc()).limit(1))

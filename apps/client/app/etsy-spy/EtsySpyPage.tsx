@@ -213,18 +213,134 @@ function safeEtsyImageUrl(value: unknown): string | null {
 
 // Images do not need to rerender when Scout sync updates keyword, carts, or
 // queue status in the same listing. React.memo compares these primitive props.
-const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, url, title }: {
+export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, url, title,
+  listingKey, canEdit = false, onChanged }: {
   thumb: string | null; full: string | null; url: string | null | undefined; title: string;
+  listingKey?: string; canEdit?: boolean; onChanged?: () => void;
 }) {
   const [broken, setBroken] = useState(false);
+  const [menu, setMenu] = useState<{x: number; y: number} | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [input, setInput] = useState("");
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const submitLock = useRef(false);
+  const trigger = useRef<HTMLElement | null>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const valid = safeEtsyImageUrl(input.trim());
   useEffect(() => { setBroken(false); }, [thumb]);
-  if (!thumb || broken) return <span className="etsy-product-glyph" aria-hidden="true">E</span>;
-  return <a className="etsy-product-thumbnail-link" href={full ?? thumb ?? url ?? "#"}
-    target="_blank" rel="noopener noreferrer"
-    title="View full Etsy product image" aria-label={"View full image of " + title}>
-    <EtsyDeferredImage className="etsy-product-thumbnail" src={thumb} alt=""
-      width={68} height={68} onFailure={() => setBroken(true)} />
-  </a>;
+  useEffect(() => { if (menu) menuButton.current?.focus(); }, [menu]);
+  useEffect(() => { if (editing) inputRef.current?.focus(); }, [editing]);
+  const close = () => {
+    if (submitLock.current) return;
+    setMenu(null); setEditing(false); trigger.current?.focus();
+  };
+  useEffect(() => {
+    if (!menu && !editing) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !submitLock.current) {
+        setMenu(null); setEditing(false); trigger.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, [menu, editing]);
+  const openMenu = (event: React.MouseEvent<HTMLElement>) => {
+    if (!canEdit || !listingKey) return;
+    event.preventDefault(); event.stopPropagation();
+    trigger.current = event.currentTarget;
+    setMenu({x: Math.max(8, Math.min(event.clientX, window.innerWidth - 278)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 60))});
+  };
+  const keyMenu = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!canEdit || !listingKey || !(event.key === "ContextMenu" ||
+      (event.shiftKey && event.key === "F10"))) return;
+    event.preventDefault();
+    trigger.current = event.currentTarget;
+    const r = event.currentTarget.getBoundingClientRect();
+    setMenu({x: Math.max(8, Math.min(r.left, window.innerWidth - 278)),
+      y: Math.max(8, Math.min(r.bottom, window.innerHeight - 60))});
+  };
+  const startEditing = () => {
+    setMenu(null); setInput(""); setLoaded(null); setFailed(null); setError(""); setEditing(true);
+  };
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!canEdit || !listingKey || !valid || loaded !== valid || submitLock.current) return;
+    submitLock.current = true; setSaving(true); setError("");
+    try {
+      await spyFetch("/listings/" + encodeURIComponent(listingKey) + "/thumbnail/reextract", {
+        method: "POST", body: JSON.stringify({image_url: valid}),
+      });
+      setEditing(false); onChanged?.(); trigger.current?.focus();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Khong the doi thumbnail.");
+    } finally { submitLock.current = false; setSaving(false); }
+  };
+  return <>
+    {(!thumb || broken) ?
+      <span className="etsy-product-glyph" tabIndex={canEdit ? 0 : undefined}
+        aria-label={canEdit ? "Doi thumbnail" : undefined} aria-hidden={!canEdit}
+        onContextMenu={openMenu} onKeyDown={keyMenu}>E</span> :
+      <a className="etsy-product-thumbnail-link" href={full ?? thumb ?? url ?? "#"}
+        target="_blank" rel="noopener noreferrer"
+        onContextMenu={openMenu} onKeyDown={keyMenu}
+        title={canEdit ? "View full image (right-click to replace thumbnail)" : "View full Etsy product image"}
+        aria-label={"View full image of " + title}>
+        <EtsyDeferredImage className="etsy-product-thumbnail" src={thumb} alt=""
+          width={68} height={68} onFailure={() => setBroken(true)} />
+      </a>}
+    {menu && createPortal(<div className="etsy-thumbnail-menu-layer" onClick={close}>
+      <div className="etsy-thumbnail-menu" role="menu"
+        style={{left: menu.x, top: menu.y}} onClick={event => event.stopPropagation()}>
+        <button type="button" ref={menuButton} role="menuitem" onClick={startEditing}>
+          <span aria-hidden="true">↻</span> Đổi thumbnail &amp; tách lại design
+        </button>
+      </div>
+    </div>, document.body)}
+    {editing && createPortal(<div className="etsy-thumbnail-dialog-backdrop" onMouseDown={event => {
+      if (event.target === event.currentTarget) close();
+    }}>
+      <form className="etsy-thumbnail-dialog" role="dialog" aria-modal="true"
+        aria-label="Đổi thumbnail và tách lại design" onSubmit={submit}
+        onKeyDown={event => {
+          if (event.key !== "Tab") return;
+          const nodes = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input:not(:disabled),button:not(:disabled)"));
+          if (!nodes.length) return;
+          if (event.shiftKey && document.activeElement === nodes[0]) { event.preventDefault(); nodes.at(-1)?.focus(); }
+          else if (!event.shiftKey && document.activeElement === nodes.at(-1)) { event.preventDefault(); nodes[0].focus(); }
+        }}>
+        <div className="etsy-thumbnail-dialog-heading">
+          <div><h2>Đổi thumbnail</h2><p>#{listingKey} · {title}</p></div>
+          <button type="button" className="etsy-thumbnail-close" aria-label="Đóng" disabled={saving} onClick={close}>×</button>
+        </div>
+        <label htmlFor={"etsy-thumbnail-url-" + listingKey}>Link ảnh mới (Etsy CDN)</label>
+        <input id={"etsy-thumbnail-url-" + listingKey} ref={inputRef} type="url"
+          value={input} disabled={saving} maxLength={1600}
+          placeholder="https://i.etsystatic.com/.../il_fullxfull.jpg"
+          onChange={event => { setInput(event.target.value); setLoaded(null); setFailed(null); setError(""); }} />
+        <div className="etsy-thumbnail-preview-grid">
+          <div><span>Ảnh hiện tại</span>{thumb && <img src={thumb} alt="Ảnh hiện tại" />}</div>
+          <div><span>Ảnh mới</span>{valid && failed !== valid ?
+            <img key={valid} src={valid} alt="Ảnh mới" referrerPolicy="no-referrer"
+              onLoad={() => setLoaded(valid)} onError={() => { setLoaded(null); setFailed(valid); }} /> :
+            <p>{failed && failed === valid ? "Không tải được ảnh" : "Dán link ảnh để xem trước"}</p>}</div>
+        </div>
+        <p className="etsy-thumbnail-hint">Ảnh mới sẽ được lưu và đưa vào hàng đợi tách design. Design cũ vẫn được giữ đến khi có kết quả mới.</p>
+        {input.trim() && !valid && <p role="alert" className="etsy-thumbnail-error">Chỉ hỗ trợ link ảnh HTTPS trực tiếp từ i.etsystatic.com hoặc img.etsystatic.com.</p>}
+        {error && <p role="alert" className="etsy-thumbnail-error">{error}</p>}
+        <div className="etsy-thumbnail-actions">
+          <button type="button" disabled={saving} onClick={close}>Hủy</button>
+          <button type="submit" disabled={saving || !valid || loaded !== valid}>
+            {saving ? "Đang lưu…" : "Lưu & tách lại design"}
+          </button>
+        </div>
+      </form>
+    </div>, document.body)}
+  </>;
 });
 
 export function EtsyDemandBadge({ label }: { label: string | null | undefined }) {
@@ -327,6 +443,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
   const previewThumb = safeEtsyImageUrl(item.thumbnailUrl ?? item.metadata?.thumbnailUrl);
   const previewFull = safeEtsyImageUrl(item.fullImageUrl ?? item.metadata?.fullImageUrl);
   const previewSource = fullImageFailed ? previewThumb : previewFull ?? previewThumb;
+  useEffect(() => { setFullImageFailed(false); }, [previewFull]);
   // Full image is loaded only on hover in a viewport-anchored body portal.
   // Never couple its position or visibility to the sidebar/navigation height.
   useEffect(() => {
@@ -377,7 +494,8 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
     <td className="etsy-title" data-etsy-col="pageTitle">
       <div className="etsy-product-identity">
         <ProductThumbnail thumb={previewThumb} full={previewFull}
-          url={item.url} title={item.pageTitle} />
+          url={item.url} title={item.pageTitle} listingKey={item.listingKey}
+          canEdit={canPick && showDesign} onChanged={onListingQueued} />
         <div className="etsy-product-copy">
           <strong title={item.pageTitle}>{item.pageTitle}</strong>
           <div className="etsy-title-meta">
