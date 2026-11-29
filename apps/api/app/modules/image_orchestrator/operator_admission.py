@@ -250,25 +250,60 @@ async def admit_pack(body,tenant,db,*,server_proof=None,automatic=False):
         db.rollback()
         raise HTTPException(503,"image_admission_provider_unavailable") from None
 
+class RepairAfterRecovery(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    roles:list[Literal[1,3]]=Field(min_length=1,max_length=2)
+    bundleSha256:str=Field(pattern=SHA)
+    promptEvidenceSha256:str=Field(pattern=SHA)
+    installedBundleEvidenceSha256:str=Field(pattern=SHA)
+
 class UnrenderedRecovery(BaseModel):
     model_config=ConfigDict(extra="forbid")
     evidence:dict
     evidenceSha256:str=Field(pattern=SHA)
     operatorReviewEvidenceSha256:str=Field(pattern=SHA)
     decision:Literal["I_REVIEWED_ORIGINAL_NO_DISPATCH_AND_IDLE_EVIDENCE"]
+    repair:RepairAfterRecovery|None=None
 
 @router.post("/reconcile-unrendered",include_in_schema=False)
 def reconcile_unrendered(body:UnrenderedRecovery,tenant:Operator,db:Database):
     """Trusted CAM operator only; not a Muse worker recovery permission."""
-    from . import unrendered_recovery
+    from . import unrendered_recovery,worn_repair
     if not schema_evidence(db)["centralSchemaReady"] or not image_worker_configured():
         raise HTTPException(503,"image_runtime_not_configured")
     try:
         backup_receipt()
         lock_tenant(db,tenant)
+        ts=int(time.time())
+        if body.repair is not None:
+            from .adaptive_v61 import REGISTRY
+            p.require(REGISTRY.get("repairSubsetSupported") is True,
+                      "repair_corrected_bundle_not_active")
+            worn_repair.verify_bundle(body.repair.bundleSha256,
+                                      body.repair.promptEvidenceSha256)
+            # Match claim/grant lock ordering: capability, resource, flow.
+            # Recovery and repair share the transaction and retain this lock.
+            cap=db.scalar(select(ImageCapabilityState).where(
+                ImageCapabilityState.tenant_id==tenant,
+                ImageCapabilityState.worker_id==WORKER).with_for_update())
+            p.require(cap is not None,"repair_resource_not_configured")
         result=unrendered_recovery.reconcile(db,tenant,body.evidence,
-            body.evidenceSha256,body.operatorReviewEvidenceSha256,int(time.time()))
+            body.evidenceSha256,body.operatorReviewEvidenceSha256,ts)
+        if body.repair is not None:
+            # One transaction: do not let auto-admission see a terminal HOLD
+            # between the reviewed dispatch closure and the bounded repair.
+            repair=worn_repair.grant(db,tenant,body.evidence["listingId"],
+                body.evidence["packId"],body.evidence["epoch"],
+                body.repair.bundleSha256,body.repair.promptEvidenceSha256,ts,
+                requested_roles=body.repair.roles,
+                installation_evidence_sha=body.repair.installedBundleEvidenceSha256)
+            result={**result,"repair":repair}
         db.commit()
+        if body.repair is not None:
+            import logging
+            logging.getLogger("uvicorn.error").info(
+                "CAM operator reviewed Muse repair installation pack=%s evidence_sha=%s",
+                body.evidence["packId"],body.repair.installedBundleEvidenceSha256)
         return result
     except (p.Conflict,KeyError,ValueError,TypeError) as exc:
         db.rollback()
@@ -284,6 +319,8 @@ class WornRepair(BaseModel):
     expectedEpoch:int=Field(ge=1,strict=True)
     bundleSha256:str=Field(pattern=SHA)
     promptEvidenceSha256:str=Field(pattern=SHA)
+    roles:list[Literal[1,3]]=Field(default_factory=lambda:[1,3],min_length=1,max_length=2)
+    installedBundleEvidenceSha256:str|None=Field(default=None,pattern=SHA)
 
 @router.post("/repair-held-preview")
 def repair_held_preview(body:WornRepair,tenant:Operator,db:Database):
@@ -297,8 +334,15 @@ def repair_held_preview(body:WornRepair,tenant:Operator,db:Database):
         backup_receipt()
         lock_tenant(db,tenant)
         result=worn_repair.grant(db,tenant,body.listingId,body.packId,body.expectedEpoch,
-            body.bundleSha256,body.promptEvidenceSha256,int(time.time()))
+            body.bundleSha256,body.promptEvidenceSha256,int(time.time()),
+            requested_roles=body.roles,
+            installation_evidence_sha=body.installedBundleEvidenceSha256)
         db.commit()
+        if body.installedBundleEvidenceSha256 is not None:
+            import logging
+            logging.getLogger("uvicorn.error").info(
+                "CAM operator reviewed Muse repair installation pack=%s evidence_sha=%s",
+                body.packId,body.installedBundleEvidenceSha256)
         return result
     except (p.Conflict,KeyError,ValueError,TypeError) as exc:
         db.rollback()

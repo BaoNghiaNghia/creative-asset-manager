@@ -50,7 +50,7 @@ def terminal_blocked(db, pack):
             return True
     return False
 
-def another_working_pack(db, tenant):
+def another_working_pack(db, tenant, *, exclude_pack_id=None):
     """Call under the existing tenant admission lock.
 
     All incomplete packs except conclusively quiescent exhausted holds block
@@ -58,9 +58,11 @@ def another_working_pack(db, tenant):
     """
     incomplete=select(ImageRole.pack_id).where(
         ImageRole.tenant_id==tenant,ImageRole.status!="verified").distinct()
-    packs=db.scalars(select(ImagePack).where(
+    query=select(ImagePack).where(
         ImagePack.tenant_id==tenant,ImagePack.pack_id.in_(incomplete))
-        .execution_options(yield_per=100))
+    if exclude_pack_id is not None:
+        query=query.where(ImagePack.pack_id!=exclude_pack_id)
+    packs=db.scalars(query.execution_options(yield_per=100))
     try:
         return any(not terminal_blocked(db,row) for row in packs)
     finally:

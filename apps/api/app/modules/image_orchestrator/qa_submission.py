@@ -166,12 +166,16 @@ def reject_local(svc,sc,ts,*,role,epoch,token,attempt,batch_id,candidate_sha,qa_
     bools=("garmentCorrect","roleCorrect","printScaleConsistent")
     gap=qa_record.get("collarGapApproxMm")
     defects=qa_record.get("majorDefects")
+    # Corrected macro/infographic records use null instead of inventing
+    # a measurement. Preserve exact historical numeric negative records.
+    gap_applicable=role not in (2,13) or gap is not None
     p.require(all(qa_record.get(k) in ("pass","fail") for k in strings)
         and all(type(qa_record.get(k)) is bool for k in bools)
-        and type(gap) in (int,float) and math.isfinite(gap)
+        and "collarGapApproxMm" in qa_record
+        and (not gap_applicable or (type(gap) in (int,float) and math.isfinite(gap)))
         and isinstance(defects,list),"local_rejection_evidence_invalid")
     failed=any(qa_record[k]=="fail" for k in strings) or any(
-        not qa_record[k] for k in bools) or not 120<=gap<=180 or bool(defects)
+        not qa_record[k] for k in bools) or (gap_applicable and not 120<=gap<=180) or bool(defects)
     p.require(failed and reason==("qa_failed_fidelity" if
         qa_record["artworkFidelity"]=="fail" else "qa_failed_other"),
         "local_rejection_not_a_negative_qa")

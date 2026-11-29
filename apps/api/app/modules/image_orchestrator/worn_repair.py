@@ -23,8 +23,18 @@ def verify_bundle(bundle_sha,evidence_sha):
               and evidence_sha==REGISTRY.get("wornRepairEvidenceSha256"),
               "corrected_worn_runner_not_verified")
 
-def grant(db,tenant,listing,pack_id,expected_epoch,bundle_sha,evidence_sha,now,*,test_sqlite=False):
+def grant(db,tenant,listing,pack_id,expected_epoch,bundle_sha,evidence_sha,now,*,
+          test_sqlite=False,requested_roles=(1,3),installation_evidence_sha=None):
     verify_bundle(bundle_sha,evidence_sha)
+    from .adaptive_v61 import REGISTRY
+    corrected=REGISTRY.get("repairSubsetSupported") is True
+    p.require(isinstance(requested_roles,(list,tuple)) and bool(requested_roles)
+              and all(type(n) is int and n in (1,3) for n in requested_roles)
+              and len(set(requested_roles))==len(requested_roles),"repair_roles_invalid")
+    requested=sorted(requested_roles)
+    p.require((corrected and p.valid_sha(installation_evidence_sha)) or
+              (not corrected and requested==[1,3] and installation_evidence_sha is None),
+              "repair_corrected_installation_evidence_required")
     flags={"test_sqlite":test_sqlite}
     repo._transaction(db,**flags)
     cap=db.scalar(select(ImageCapabilityState).where(
@@ -44,16 +54,20 @@ def grant(db,tenant,listing,pack_id,expected_epoch,bundle_sha,evidence_sha,now,*
     if existing is not None:
         p.require(existing["bundleSha256"]==bundle_sha and
                   existing["promptEvidenceSha256"]==evidence_sha and
-                  existing["expectedEpoch"]==expected_epoch,"repair_grant_already_issued")
+                  existing["expectedEpoch"]==expected_epoch and
+                  set(existing["roles"])=={str(n) for n in requested},
+                  "repair_grant_already_issued")
         return {"status":"already_authorized","packId":pack_id,"repairGrant":existing}
     p.require(resource.integration_verified and not resource.shared_with_video
               and resource.owner_flow is None and resource.expires_at is None
               and flow.running and pack.lease is None and not pack.uncertain
               and pack.owner==WORKER and pack.epoch==expected_epoch,
               "repair_pack_not_idle_or_epoch_changed")
-    p.require(approvals.preview_canary(db,row) and
-              runtime_plan_authorized(db,ImageIdentity(tenant,WORKER,"muse"),row),
-              "repair_preview_plan_unverified")
+    p.require(approvals.preview_canary(db,row),"repair_preview_plan_unverified")
+    if corrected:
+        from .single_product_queue import another_working_pack
+        p.require(not another_working_pack(db,tenant,exclude_pack_id=pack_id),
+                  "repair_another_pack_active")
     p.require(old.pack_ids==[pack_id] and old.release_decision is not None
               and old.release_decision.get("open") is True
               and pack_id in old.release_decision.get("isolated",[])
@@ -63,26 +77,34 @@ def grant(db,tenant,listing,pack_id,expected_epoch,bundle_sha,evidence_sha,now,*
         ImageCommand.tenant_id==tenant,ImageCommand.pack_id==pack_id)
         .order_by(ImageCommand.wave).with_for_update().execution_options(populate_existing=True)))
     p.require([c.wave for c in cmds]==[1,2] and
-              cmds[0].status=="hold" and cmds[0].claim_epoch==expected_epoch
+              cmds[0].status in (("hold","pending") if corrected else ("hold",))
+              and cmds[0].claim_epoch==expected_epoch
               and not cmds[0].image_granted and cmds[1].status=="pending"
               and cmds[1].claim_epoch is None and not cmds[1].started
               and pack.wave_claims[1]<p.MAX_WAVE_CLAIMS,"repair_command_state_changed")
-    p.require(all(pack.roles[n].status=="verified" and pack.roles[n].receipt
+    others=[n for n in p.WAVES[1] if n not in requested]
+    preserved=[n for n in others if pack.roles[n].status=="verified"]
+    ordinary=[n for n in others if pack.roles[n].status=="pending"]
+    p.require(set(others)==set(preserved)|set(ordinary) and
+              (corrected or preserved==[2,4]) and
+              all(pack.roles[n].receipt
                   and pack.roles[n].receipt.storage_verified is True
                   and pack.roles[n].receipt.preview_only_canary is True
-                  and not pack.roles[n].receipt.publication_ready for n in (2,4))
+                  and not pack.roles[n].receipt.publication_ready for n in preserved)
+              and all(pack.roles[n].receipt is None and p.role_can_start(pack,n)
+                      for n in ordinary)
               and all(pack.roles[n].status=="pending" and pack.roles[n].attempts==0
                       and pack.roles[n].attempt_id is None for n in range(5,14)),
               "repair_preserved_roles_changed")
     intents=list(db.scalars(select(ImageUploadIntent).where(
         ImageUploadIntent.tenant_id==tenant,ImageUploadIntent.pack_id==pack_id)
         .with_for_update()))
-    p.require(len(intents)==2 and {i.role for i in intents}=={2,4}
+    p.require(len(intents)==len(preserved) and {i.role for i in intents}==set(preserved)
               and all(i.status=="verified" and i.attempt_id==pack.roles[i.role].attempt_id
                       and i.image_sha256==pack.roles[i.role].receipt.image_sha for i in intents),
               "repair_upload_history_changed")
     slots={}
-    for n in (1,3):
+    for n in requested:
         r=pack.roles[n]
         p.require(r.status=="hold" and r.attempts==p.MAX_ROLE_ATTEMPTS
                   and r.receipt is None and r.failure_code in
@@ -119,13 +141,19 @@ def grant(db,tenant,listing,pack_id,expected_epoch,bundle_sha,evidence_sha,now,*
                       pack_ids=[pack_id],release_decision=None))
     db.flush()
     pack.repair_grant=value
-    for n in (1,3):pack.roles[n].status="pending"
+    for n in requested:pack.roles[n].status="pending"
     repo._store(row,pack,roles)
     row.batch_id=new_id
     cmds[0].status="pending"
     cmds[0].started=False
     # Keep historical epoch/ACK fields. Next claim issues a strictly newer lease.
     db.flush()
+    # Full ordinary claim authorization is re-evaluated AFTER the new
+    # grant changes the exhausted role to pending. No bypass of current
+    # source, gallery, resource, approval or live registry checks.
+    p.require(runtime_plan_authorized(db,ImageIdentity(tenant,WORKER,"muse"),row),
+              "repair_preview_plan_unverified")
     return {"status":"repair_authorized","packId":pack_id,"batchId":new_id,
             "commandId":cmds[0].command_id,"repairGrant":value,
-            "preservedRoles":[2,4],"allowedRoles":[1,3],"publicationReady":False}
+            "preservedRoles":preserved,"allowedRoles":requested,
+            "ordinaryRemainingRoles":ordinary,"publicationReady":False}

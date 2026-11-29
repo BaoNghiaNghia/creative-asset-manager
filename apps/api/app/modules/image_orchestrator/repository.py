@@ -109,7 +109,8 @@ def validate_repair(pack):
               "previousBatchId","issuedAt","expectedEpoch","bundleSha256","promptEvidenceSha256","roles"}
               and grant["protocol"]==p.REPAIR_PROTOCOL and grant["packId"]==pack.identity.pack_id
               and all(p.valid_sha(grant[k]) for k in ("grantId","planSha256","bundleSha256","promptEvidenceSha256"))
-              and isinstance(grant["roles"],dict) and set(grant["roles"])=={"1","3"},
+              and isinstance(grant["roles"],dict) and bool(grant["roles"])
+              and set(grant["roles"])<={"1","3"},
               "repair_grant_corrupt")
     immutable=deepcopy(grant)
     expected=immutable.pop("grantId")
@@ -120,8 +121,9 @@ def validate_repair(pack):
               type(grant["expectedEpoch"]) is int and 1<=grant["expectedEpoch"]<=pack.epoch
               and type(grant["issuedAt"]) is int and grant["issuedAt"]>=0,
               "repair_grant_corrupt")
-    for role in (1,3):
-        slot=grant["roles"][str(role)]
+    for key in sorted(grant["roles"]):
+        role=int(key)
+        slot=grant["roles"][key]
         r=pack.roles[role]
         p.require(isinstance(slot,dict) and set(slot)=={"priorAttemptIds","repairAttemptId"}
                   and isinstance(slot["priorAttemptIds"],list)
@@ -156,7 +158,8 @@ def _store(row: ImagePack, pack: p.Pack, roles: list[ImageRole]):
         p.require(pack.repair_grant is not None,"repair_grant_immutable")
         old=deepcopy(previous)
         new=deepcopy(pack.repair_grant)
-        for role in ("1","3"):
+        p.require(set(old["roles"])==set(new["roles"]),"repair_grant_immutable")
+        for role in sorted(old["roles"]):
             before=old["roles"][role].pop("repairAttemptId")
             after=new["roles"][role].pop("repairAttemptId")
             p.require(before is None or before==after,"repair_attempt_immutable")

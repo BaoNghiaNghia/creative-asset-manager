@@ -58,6 +58,14 @@ REGISTRY = {
 }
 
 
+# Only an explicitly configured, pre-verified exact bundle can select the
+# corrected registry. Unknown hashes do not activate any candidate.
+import os as _os
+from .role_aware_bundle import choose as _choose_bundle
+BUNDLE_SHA256,REGISTRY=_choose_bundle(
+    _os.getenv("CAM_MUSE_V61_AUTO_BUNDLE_SHA256",""),BUNDLE_SHA256,REGISTRY)
+
+
 def barrier_view(pack, decision):
     """Server-owned, pack/owner-scoped monotonic snapshot, not bearer auth.
 

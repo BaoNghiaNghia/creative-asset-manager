@@ -1,5 +1,12 @@
 # Implementation Roadmap
 
+## 2026-11-29 — Muse V6.1 role-aware repair
+
+- [x] Verify original 57-file bundle and actual Muse evidence report. Correct macro QA applicability, worn and folded geometry prompts, merged vision/machine failures, and retry recovery; keep original artwork, placement lock, renderer, cron and historical receipts.
+- [x] Prepare exact corrected 59-file bundle `60a36e0ddd979928511bb49ba0f4db079ce7170cdf9f0cdcd2f48f1ef55494b5`. Add server pin selection only through the existing explicit operator bundle opt-in and preserve the old registry by default.
+- [x] Support a bounded single worn-role repair, ordinary remaining roles and atomic operator-reviewed no-dispatch reconciliation plus repair. Keep the independent reviewer and single-product fences.
+- [ ] Verify actual Muse installation and fresh original Role 04 dispatch/idle evidence, explicitly select the corrected pin, then reconcile and issue Role 01 repair in one transaction. Verify actual 13/13 and next admission; fixture success is not live delivery.
+
 ## 2026-11-29 — Muse V6.1 unrendered dispatch recovery
 
 - [x] Add an operator-authenticated recovery transition for an exact, terminally abandoned native dispatch, requiring reviewed original worker/outbox journal digests and fresh renderer-idle evidence. Do not refund attempts, rewrite prior QA or receipts, or permit worker self-authorization.
