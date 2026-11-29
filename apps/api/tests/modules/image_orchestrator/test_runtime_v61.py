@@ -215,6 +215,52 @@ class RuntimeV61Tests(unittest.TestCase):
               "batchManifest":m,"manifestSha256":wire.manifest_sha256(m)}
         self.assertEqual(f.job("batch-claim",body).status_code,200)
 
+    def test_late_rejection_only_resolves_original_fence(self):
+        from app.modules.image_orchestrator import recovery,auto_admission,live_runtime
+        from app.modules.image_orchestrator.model import ImageCommand
+        from app.modules.render_resources.model import RenderResource
+        f=self.f
+        expired=fixture.NOW+3601
+        with Session(f.engine) as db,db.begin():
+            db.get(RenderResource,(fixture.TENANT,"shared")).shared_with_video=False
+        with patch.object(v,"now",return_value=expired),patch.object(write_api,"now",return_value=expired),patch.object(live_runtime,"WORKER",fixture.WORKER),patch.object(live_runtime,"RESOURCE","shared"):
+            with patch.object(auto_admission,"enabled",return_value=False):
+                self.assertEqual(self.local_reject().status_code,409)
+            with patch.object(auto_admission,"enabled",return_value=True):
+                self.assertEqual(self.local_reject(imageLease=self.c["lease"]).status_code,409)
+                self.assertEqual(self.local_reject(epoch=self.c["epoch"]+1).status_code,409)
+                self.assertEqual(self.local_reject(batchId="f"*32).status_code,409)
+                self.assertEqual(self.local_reject(record=RECORD).status_code,409)
+                self.assertEqual(self.submit().status_code,409)
+                self.assertEqual(self.upload().status_code,409)
+                r=self.local_reject()
+                self.assertEqual(r.status_code,200,r.text)
+                self.assertEqual(r.json()["attemptCount"],1)
+                self.assertEqual(r.json()["roleStatus"],"pending")
+                self.assertEqual(self.local_reject().json(),r.json())
+                self.assertEqual(self.local_reject(candidateSha256="b"*64).status_code,409)
+                self.assertEqual(self.submit().status_code,409)
+                self.assertEqual(self.upload().status_code,409)
+        with Session(f.engine) as db,db.begin():
+            pack=db.get(ImagePack,(fixture.TENANT,f.pack.pack_id))
+            self.assertEqual(pack.lease_state["expires_at"],fixture.NOW+3600)
+            self.assertEqual(db.get(ImageCommand,(fixture.TENANT,f.cid)).status,"claimed")
+            result=recovery.recover_expired(db,fixture.TENANT,f.cid,expired,
+                routine=True,test_sqlite=True)
+            self.assertEqual(result["action"],"resumed_resolved")
+        with Session(f.engine) as db:
+            pack=db.get(ImagePack,(fixture.TENANT,f.pack.pack_id))
+            self.assertIsNone(pack.lease_state)
+            self.assertEqual(db.get(ImageRole,(fixture.TENANT,f.pack.pack_id,1)).attempts,1)
+            self.assertEqual(db.get(ImageCommand,(fixture.TENANT,f.cid)).status,"pending")
+            self.assertIsNone(db.get(RenderResource,(fixture.TENANT,"shared")).owner_flow)
+            self.assertIsNotNone(db.get(q.ImageQARecordSubmission,(fixture.TENANT,self.rid)))
+        with patch.object(write_api,"now",return_value=expired):
+            fresh=f.command("claim")
+            self.assertEqual(fresh.status_code,200,fresh.text)
+            self.assertGreater(fresh.json()["epoch"],self.c["epoch"])
+        self.assertEqual(f.writes,0)
+
     def test_expired_resolved_adaptive_attempt_resumes_missing_roles(self):
         from app.modules.image_orchestrator import recovery
         from app.modules.image_orchestrator.model import ImageCommand

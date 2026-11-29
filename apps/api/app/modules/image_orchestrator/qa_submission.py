@@ -104,6 +104,47 @@ def storage_receipt_id(pack, row):
     return p.canonical_sha(["CAM_IMAGE_STORAGE_RECEIPT_V1",pack.tenant_id,
                             pack.pack_id,row.role,row.attempt_id,row.receipt_state])
 
+def _rejection_lease(svc, row, pack, cmd, resource, epoch, token, ts):
+    """Negative evidence only, not a late authorization to execute.
+
+    An expired grant remains a binding to the original dispatch until
+    routine recovery resolves it. An authenticated dedicated Muse worker
+    may irrevocably decline its own candidate under the explicit CAM
+    auto-admission opt-in. This exception is private to reject_local;
+    all claim, heartbeat, start, review, upload and complete gates retain
+    their ordinary unexpired lease requirement.
+    """
+    import hmac
+    from . import auto_admission, live_runtime
+    from app.modules.render_resources import service as res
+    lease=pack.lease
+    if lease is None or lease.expires_at>ts:
+        svc._fence(cmd,resource,epoch,ts)
+        return p.authorized(pack,svc.worker,epoch,token,ts)
+    p.require(auto_admission.enabled(svc.tenant)
+        and svc.identity.kind=="muse" and svc.worker==live_runtime.WORKER
+        and resource.resource_id==live_runtime.RESOURCE
+        and resource.integration_verified and not resource.shared_with_video
+        and cmd.status=="claimed" and cmd.started and cmd.image_granted
+        and cmd.claim_epoch==epoch==pack.epoch==lease.epoch
+        and cmd.wave==lease.wave and cmd.resource_id==resource.resource_id
+        and cmd.resource_epoch==resource.epoch
+        and pack.owner==lease.owner==svc.worker
+        and resource.expires_at is not None
+        and resource.expires_at==lease.expires_at<=ts
+        and bool(lease.adaptive_batches)
+        and isinstance(token,str) and hmac.compare_digest(lease.image_hash,p.digest(token))
+        and isinstance(row.approved_plan,dict)
+        and p.canonical_sha(row.approved_plan)==row.plan_sha256,
+        "late_rejection_fence_mismatch")
+    res._owned(resource,"image",svc.worker,cmd.command_id,resource.epoch)
+    # This still requires the approved runtime, not an arbitrary worker
+    # assertion. No lease time/credential, role counter, or grant is changed.
+    p.require(svc.runtime.authorize_plan(svc.db,svc.identity,row),
+              "image_plan_unverified")
+    return lease
+
+
 def reject_local(svc,sc,ts,*,role,epoch,token,attempt,batch_id,candidate_sha,qa_sha,qa_record,reason):
     """Irrevocably discard a specific worker candidate, not an outage.
 
@@ -137,8 +178,8 @@ def reject_local(svc,sc,ts,*,role,epoch,token,attempt,batch_id,candidate_sha,qa_
     envelope_sha=record_hash(envelope,role)
     row,resource,_=svc._lock_existing(sc)
     def apply(pack,_):
-        cmd=svc._command(sc);svc._fence(cmd,resource,epoch,ts)
-        lease=p.authorized(pack,svc.worker,epoch,token,ts)
+        cmd=svc._command(sc)
+        lease=_rejection_lease(svc,row,pack,cmd,resource,epoch,token,ts)
         p.require(cmd.image_granted and role in p.WAVES[lease.wave] and
                   lease.adaptive_batches,"local_rejection_attempt_not_active")
         rid=qa_reservation(pack,role,attempt,row.plan_sha256)

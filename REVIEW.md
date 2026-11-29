@@ -1,3 +1,8 @@
+## 2026-11-29 — Muse V6.1 late negative evidence recovery
+
+- Private exception in reject-local only: valid dedicated worker authentication, explicit scheduler opt-in, exact original retained expired lease hash as dispatch binding (not active execution authorization), unchanged epoch/resource/manifest, approved plan, immutable negative QA record and candidate digest, no prior review/upload. The ordinary lease expiry checks for claim/heartbeat/start/review/upload/complete are unchanged. No raw lease is logged, renewed or exported.
+- Routine recovery safely releases the resolved expired command on its next sweep. Tests exercise wrong lease/epoch/batch, opt-out, invalid or changed QA, no late upload, same attempt count, fresh epoch claim. Targeted regression 21 passed; full image-orchestrator and verified-backup regression 326 passed, 2 skipped. Actual Muse evidence is still required; no production record was fabricated.
+
 ## 2026-11-29 — Muse V6.1 continuous queue maintenance
 
 - Routine maintenance uses existing exact resource and command fences. Expired unresolved dispatch/upload states are preserved, not re-rendered or released on timeout. Fully resolved adaptive attempts can resume missing roles; idle isolated single packs with verified Wave 1 can re-enter Wave 2 using the existing immutable barrier recovery.

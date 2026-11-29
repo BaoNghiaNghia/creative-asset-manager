@@ -1,5 +1,11 @@
 # Implementation Roadmap
 
+## 2026-11-29 — Muse V6.1 late negative evidence recovery
+
+- [x] Accept exact local rejection evidence from the original authenticated dedicated Muse owner after expiry, only under the explicit auto-admission opt-in and unchanged retained resource/pack/batch/attempt fence. No renewed lease or renderer/upload permission.
+- [x] Existing routine recovery requeues the command after all uncertain outcomes are resolved. Preserve spent attempts and immutable receipt history.
+- [ ] Receive real retained candidate SHA and QA record from Muse for listing 4370536281; confirm fresh claim and subsequent 13/13/next-product progress.
+
 ## 2026-11-29 — Muse V6.1 continuous queue maintenance
 
 - [x] Run bounded recovery and Wave 2 maintenance before automatic admission. Preserve an unresolved expired dispatch's original fence and manifest; resume expired adaptive commands only when all outcomes are already resolved and no upload intent is outstanding.
