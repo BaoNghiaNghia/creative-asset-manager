@@ -99,3 +99,133 @@ def test_live_scope_and_finished_repair_protected(db):
     assert m._video_job_claim_contract(j)["forceFreshVideoAspectRatios"]==["16:9"]
     j.output_receipts={**j.output_receipts,"videoRegeneration":{"requiredVideoAspectRatios":["9:16"]}}
     assert m._video_job_claim_contract(j)["forceFreshVideoAspectRatios"]==[]
+
+
+def test_vertical_phase_review_does_not_consume_video_budget(db):
+    j=job(db,1,attempts=2)
+    command(db,j,"reviewed","review_artwork",age=40)
+    command(db,j,scope=["9:16"],age=30)
+    command(db,j,scope=["9:16"],age=20)
+    db.commit()
+    assert q.reconcile_queue(db,TENANT,NOW)["newVideoCommands"]==1
+    assert j.attempts==2
+    assert q.reconcile_queue(db,TENANT,NOW)["newVideoCommands"]==0
+
+
+def test_horizontal_budget_does_not_charge_known_vertical_failures(db):
+    j=job(db,1,True,attempts=4)
+    for n in range(3):
+        command(db,j,scope=["9:16"],age=40+n)
+    command(db,j,scope=["16:9"],age=20)
+    db.commit()
+    result=q.reconcile_queue(db,TENANT,NOW)
+    assert result["newVideoCommands"]==1
+    assert db.get(C,(TENANT,result["newCommands"][0]["commandId"])).details["requiredVideoAspectRatios"]==["16:9"]
+    assert j.attempts==4
+
+
+def test_unknown_scope_stays_charged_and_integrity_refusal_stays_held(db):
+    a=job(db,1,True,attempts=2)
+    for n in range(3): command(db,a,age=20+n)
+    b=job(db,2,True,attempts=4)
+    c=command(db,b,scope=["16:9"])
+    c.details={**c.details,"notes":"integrity_check_failed; not retried per policy"}
+    db.commit()
+    result=q.reconcile_queue(db,TENANT,NOW)
+    assert result["newVideoCommands"]==0
+    assert result["refillExcludedByReason"]["phase_recovery_cap"]==1
+    assert result["refillExcludedByReason"]["explicit_hold_history"]==1
+
+
+def test_operator_park_without_pending_command_and_release(db):
+    from app.modules.muse_bridge import skip_reconciliation as s
+    from fastapi import HTTPException
+    j=job(db,1,attempts=2)
+    before=deepcopy(j.output_receipts)
+    command(db,j,"reviewed","review_artwork",age=40)
+    command(db,j,scope=["9:16"],age=30)
+    command(db,j,scope=["9:16"],age=20)
+    db.commit()
+    payload=s.OperatorPark(artworkSha256=SHA,parkId=uuid4(),note="Operator approved dense print park")
+    assert s.park(db,TENANT,j.listing_key,payload,NOW)["parkActive"]
+    assert s.park(db,TENANT,j.listing_key,payload,NOW)["reused"]
+    report=q.reconcile_queue(db,TENANT,NOW)
+    assert report["newVideoCommands"]==0
+    assert report["refillExcludedByReason"]["operator_park"]==1
+    assert s.summary(db,TENANT,NOW)["operatorParkedListings"]==1
+    assert s.summary(db,"other",NOW)["operatorParkedListings"]==0
+    assert j.attempts==2
+    for k,v in before.items(): assert j.output_receipts[k]==v
+    with pytest.raises(HTTPException):
+        s.unpark(db,TENANT,j.listing_key,s.OperatorUnpark(artworkSha256=SHA,parkId=uuid4()),NOW)
+    db.rollback()
+    release=s.OperatorUnpark(artworkSha256=SHA,parkId=payload.parkId)
+    assert not s.unpark(db,TENANT,j.listing_key,release,NOW)["parkActive"]
+    assert s.park(db,TENANT,j.listing_key,payload,NOW)["parkActive"] is False
+    assert q.reconcile_queue(db,TENANT,NOW)["newVideoCommands"]==1
+
+
+def test_operator_park_never_transfers_lease_or_clears_other_hold(db):
+    from app.modules.muse_bridge import skip_reconciliation as s
+    from fastapi import HTTPException
+    j=job(db,1,attempts=4)
+    c=command(db,j,status="claimed",scope=["9:16"])
+    c.lease_hash="d"*64
+    c.lease_expires_at=NOW+timedelta(minutes=30)
+    db.commit()
+    p=s.OperatorPark(artworkSha256=SHA,parkId=uuid4(),note="Operator approved dense print park")
+    with pytest.raises(HTTPException): s.park(db,TENANT,j.listing_key,p,NOW)
+    db.rollback()
+    assert c.status=="claimed" and c.lease_hash=="d"*64
+    with pytest.raises(HTTPException): s.park(db,"other",j.listing_key,p,NOW)
+    db.rollback()
+    with pytest.raises(HTTPException):
+        s.park(db,TENANT,j.listing_key,s.OperatorPark(artworkSha256="e"*64,parkId=uuid4(),note=p.note),NOW)
+    db.rollback()
+    assert not s.park_active(j)
+    # Isolated fixture: no lease after worker terminal completion.
+    c.status="failed";c.lease_hash=None;c.lease_expires_at=None
+    j.output_receipts={**j.output_receipts,s.KEY:{"policy":s.POLICY,"reason":"terminal_hold","artworkSha256":SHA}}
+    db.commit()
+    assert s.park(db,TENANT,j.listing_key,p,NOW)["otherHoldActive"]
+    assert not s.unpark(db,TENANT,j.listing_key,s.OperatorUnpark(artworkSha256=SHA,parkId=p.parkId),NOW)["parkActive"]
+    assert s.active(j,NOW) and not q.can_refill(j,[],NOW,m)
+
+
+def test_repeated_design_lock_failures_wait_for_explicit_park_release(db):
+    from app.modules.muse_bridge import skip_reconciliation as s
+    j=job(db,1,attempts=2)
+    command(db,j,"reviewed","review_artwork",age=40)
+    for n in range(2):
+        c=command(db,j,scope=["9:16"],age=20+n)
+        c.details={**c.details,"notes":"FAILED design lock: renderer changed small letters"}
+    db.commit()
+    assert q.reconcile_queue(db,TENANT,NOW)["refillExcludedByReason"]["repeat_design_lock_failure"]==1
+    assert q.can_refill(j,q._history(db,TENANT,j.listing_key),NOW,m) is False
+    p=s.OperatorPark(artworkSha256=SHA,parkId=uuid4(),note="Operator approved dense print park")
+    s.park(db,TENANT,j.listing_key,p,NOW)
+    s.unpark(db,TENANT,j.listing_key,s.OperatorUnpark(artworkSha256=SHA,parkId=p.parkId),NOW)
+    assert q.reconcile_queue(db,TENANT,NOW)["newVideoCommands"]==1
+    assert j.attempts==2
+
+
+def test_operator_park_routes_reject_missing_operator_credentials(db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.core.database import get_db
+    from app.modules.muse_bridge import skip_reconciliation as s
+    app=FastAPI();app.include_router(m.router)
+    app.dependency_overrides[get_db]=lambda: db
+    j=job(db,1);db.commit()
+    lid=j.listing_key
+    p=s.OperatorPark(artworkSha256=SHA,parkId=uuid4(),note="Operator approved dense print park")
+    monkeypatch.setenv("CAM_MUSE_BRIDGE_TOKEN", "a"*48)
+    monkeypatch.setenv("CAM_MUSE_COMMAND_TOKEN", "b"*48)
+    monkeypatch.setenv("CAM_MUSE_TENANT_ID", TENANT)
+    client=TestClient(app)
+    path="/api/v1/muse-bridge/jobs/"+lid+"/operator-park"
+    response=client.post(path,json=p.model_dump(mode="json"))
+    assert response.status_code==401
+    response=client.post(path,json=p.model_dump(mode="json"),headers={"Authorization":"Bearer "+"a"*48})
+    assert response.status_code==401
+    assert not s.park_active(j)

@@ -3365,3 +3365,7 @@ Stage 1 keyword-only no-input Skill, Stage 2 Codex preflight, Stage 4 job-ID sco
 - **Bridge:** new authenticated `POST /jobs/{listing}/hero/{vertical|horizontal}` accepts actual original JPEG/PNG bytes, validates native orientation, decoded-pixel hash, dHash, independent request ID/seed and private Google Drive receipt, and stores `hero_sources` in existing job JSON. V3.3 video upload requires matching source contract, recorded original hero hash and per-ratio request ID. Older workers cannot claim new V3.3 without source contract. V3.1 untouched, old saved assets immutable, no DB migration.
 - **QA boundary:** image difference checks cannot independently prove face visibility or truly independent AI generations. Keep `faceVisibilityQa` and `videoContentQa` pending independent review, reject unverified imagery and camera-only motion; do not overclaim automation.
 - **Deployment:** source changes only pending CI and reviewed privileged production release. Existing external `cam-auto-video` is NOT directly writable from this CodeLocal connection; provide exact task-update prompt, preserve 2-minute cadence and 2-listing canary.
+
+## CAM_VIDEO_QUEUE_ANTI_STARVATION_V1 (2026-11-29)
+
+Isolated production-baseline implementation. No migrations, dependencies, media writes or runner changes. Release must pass the targeted regression and live preflight; see docs/operations/CAM_VIDEO_QUEUE_ANTI_STARVATION_V1.md.

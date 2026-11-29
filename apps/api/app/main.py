@@ -143,9 +143,10 @@ async def _periodic_muse_queue_recovery():
             if report is not None:
                 await asyncio.to_thread(muse_observability.observe_recovery,
                                         os.getenv("CAM_MUSE_TENANT_ID", ""), report)
-                logger.info("Muse queue recovery sweep eligible=%s new_video=%s new_review=%s skipped=%s",
+                logger.info("Muse queue recovery sweep eligible=%s new_video=%s new_review=%s skipped=%s excluded=%s",
                             report.get("eligibleInflightAfter"), report.get("newVideoCommands"),
-                            report.get("newReviewCommands"), report.get("skipped"))
+                            report.get("newReviewCommands"), report.get("skipped"),
+                            report.get("refillExcludedByReason", {}))
         except Exception:
             logger.error("Muse queue recovery sweep failed")
             await asyncio.to_thread(muse_observability.observe_recovery,
