@@ -66,6 +66,7 @@ from app.modules.muse_bridge import model as muse_bridge_model
 from app.modules.image_orchestrator.central_read_api import router as image_orchestrator_read_router
 from app.modules.image_orchestrator.adaptive_v61 import router as image_orchestrator_batch_router
 from app.modules.image_orchestrator.write_api import router as image_orchestrator_write_router
+from app.modules.image_orchestrator.v7_stage_api import router as image_orchestrator_v7_stage_router
 from app.modules.image_orchestrator.lite_api import router as muse_image_lite_router
 from app.modules.image_orchestrator.operator_admission import router as image_operator_router
 from app.modules.muse_bridge import observability as muse_observability
@@ -415,6 +416,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # get_adapters is fail-closed; schema and live execution remain disabled.
     api.include_router(image_orchestrator_batch_router)
     api.include_router(image_orchestrator_write_router)
+    api.include_router(image_orchestrator_v7_stage_router)
     api.include_router(muse_image_lite_router)
     api.include_router(image_operator_router)
     api.include_router(metadata_router, prefix="/api")
