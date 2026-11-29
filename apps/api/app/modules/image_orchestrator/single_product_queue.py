@@ -1,0 +1,59 @@
+"""Single-product admission guard; terminal jobs must not stop the queue.
+
+No reset, deletion, new attempt or state mutation. Only a quiescent pack with
+an irrecoverably held role may be skipped. An outstanding lease, claim,
+uncertain dispatch or storage intent always blocks automatic admission.
+"""
+from sqlalchemy import select
+from . import policy as p
+from .model import ImagePack, ImageRole, ImageCommand, ImageUploadIntent
+
+UNCERTAIN = frozenset(("dispatch_uncertain","upload_pending","reconcile_required"))
+
+def terminal_blocked(db, pack):
+    if pack.lease_state is not None:
+        return False
+    rows=list(db.scalars(select(ImageRole).where(
+        ImageRole.tenant_id==pack.tenant_id,ImageRole.pack_id==pack.pack_id)
+        .order_by(ImageRole.role)))
+    if [r.role for r in rows]!=list(range(1,14)):
+        return False
+    if any(r.status in UNCERTAIN for r in rows):
+        return False
+    if db.scalar(select(ImageCommand.command_id).where(
+        ImageCommand.tenant_id==pack.tenant_id,ImageCommand.pack_id==pack.pack_id,
+        ImageCommand.status=="claimed").limit(1)) is not None:
+        return False
+    if db.scalar(select(ImageUploadIntent.attempt_id).where(
+        ImageUploadIntent.tenant_id==pack.tenant_id,ImageUploadIntent.pack_id==pack.pack_id,
+        ImageUploadIntent.status.in_(("pending","reconcile_required"))).limit(1)) is not None:
+        return False
+    repair=(pack.ack_state or {}).get(p.REPAIR_METADATA_KEY)
+    # A HOLD at any mandatory role prevents 13/13. Explicitly granted repair
+    # changes it back to pending; an unconsumed repair slot is never ignored.
+    for r in rows:
+        if r.status!="hold":
+            continue
+        slot=p.repair_slot(repair,r.role)
+        if slot is not None and slot.get("repairAttemptId") is None:
+            continue
+        stats=p.attempt_stats(r.status,r.attempts,repair,r.role)
+        if stats["attemptCount"]>=stats["attemptLimit"]:
+            return True
+    return False
+
+def another_working_pack(db, tenant):
+    """Call under the existing tenant admission lock.
+
+    All incomplete packs except conclusively quiescent exhausted holds block
+    new single-product admission. Stream the rows to avoid a fixed history cap.
+    """
+    incomplete=select(ImageRole.pack_id).where(
+        ImageRole.tenant_id==tenant,ImageRole.status!="verified").distinct()
+    packs=db.scalars(select(ImagePack).where(
+        ImagePack.tenant_id==tenant,ImagePack.pack_id.in_(incomplete))
+        .execution_options(yield_per=100))
+    try:
+        return any(not terminal_blocked(db,row) for row in packs)
+    finally:
+        packs.close()

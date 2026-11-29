@@ -144,10 +144,8 @@ async def admit(body:Admit,tenant:Operator,db:Database):
         p.require(fresh["reason"]=="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE" and
             fresh["artworkSha256"]==plan["artworkSha256"] and
             fresh["sourceSha256"]==plan["sourceSha256"],"candidate_changed")
-        p.require(db.scalar(select(ImagePack.pack_id).join(ImageRole,
-            (ImagePack.tenant_id==ImageRole.tenant_id)&(ImagePack.pack_id==ImageRole.pack_id))
-            .where(ImagePack.tenant_id==tenant,ImageRole.status!="verified").limit(1)) is None,
-            "another_image_pack_incomplete")
+        from .single_product_queue import another_working_pack
+        p.require(not another_working_pack(db,tenant),"another_image_pack_incomplete")
         p.require(db.scalar(job_query(tenant).where(Job.entity_id==body.listingId,
             Job.status.in_(("pending","processing"))).limit(1)) is None,"legacy_image_attempt_unresolved")
         legacy_sha=legacy_proof(db,tenant,body)

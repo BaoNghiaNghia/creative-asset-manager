@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from sqlalchemy import select
 from . import policy as p,admission,approvals
+from .single_product_queue import terminal_blocked
 from .model import ImageFlowControl,ImageCapabilityState,ImagePack,ImageCommand,ImageRole,ImageBatch,ImagePlanApproval
 from app.modules.render_resources.model import RenderResource
 from app.modules.etsy_spy.model import EtsySpyListing,EtsySpyListingImage,EtsySpyListingImageDeletion
@@ -42,7 +43,7 @@ def active_approval(db,identity):
     for approval,pack in rows:
         if not isinstance(pack.approved_plan,dict) or "v7Output" in pack.approved_plan:
             continue  # never grant a V7 plan through the V6.1 live adapter
-        if (approval.plan_sha256==pack.plan_sha256
+        if (not terminal_blocked(db,pack) and approval.plan_sha256==pack.plan_sha256
             and approvals._plan_evidence(pack,approval.evidence)
             and approvals.execution_evidence_valid(approval.evidence.get("executionEvidence"))
             and pack.owner in (None,identity.worker)):
@@ -69,7 +70,8 @@ def pending_repair_bundle_matches(pack):
 def runtime_plan_authorized(db,identity,pack):
     if isinstance(pack.approved_plan,dict) and "v7Output" in pack.approved_plan:
         return False
-    if (identity.worker!=WORKER or identity.kind!="muse" or not pending_repair_bundle_matches(pack)
+    if (identity.worker!=WORKER or identity.kind!="muse" or terminal_blocked(db,pack)
+            or not pending_repair_bundle_matches(pack)
             or not approvals.authorize_plan(db,identity,pack)):
         return False
     approval=db.get(ImagePlanApproval,(identity.tenant,pack.pack_id))
@@ -109,7 +111,8 @@ def admission_ready(db,identity,pack):
         admission.inspect_current(db,identity.tenant,pack)
     except (p.Conflict,TypeError,ValueError):
         return False
-    return pack.owner in (None,identity.worker) and pending_repair_bundle_matches(pack)
+    return (pack.owner in (None,identity.worker) and not terminal_blocked(db,pack)
+            and pending_repair_bundle_matches(pack))
 
 
 def readiness(db,identity):
