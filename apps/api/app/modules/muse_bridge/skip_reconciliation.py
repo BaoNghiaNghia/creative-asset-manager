@@ -11,11 +11,13 @@ from typing import Literal
 from uuid import UUID
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from .model import CamMuseCommand, CamMuseJob
 
 POLICY = "CAM_MUSE_SKIP_RECONCILIATION_V1"
 KEY = "museSkipReconciliation"
+PARK_KEY = "museOperatorPark"
+PARK_POLICY = "CAM_MUSE_OPERATOR_PARK_V1"
 REASONS = ("terminal_hold", "operator_paused", "source_blocked", "temporary_blocked", "provider_refused")
 RELEASABLE = {"operator_paused", "source_blocked", "temporary_blocked"}
 
@@ -83,7 +85,7 @@ def marker(job):
     return record
 
 
-def active(job, now=None):
+def worker_hold_active(job, now=None):
     record = marker(job)
     if not record or record.get("releasedAtUtc"):
         return False
@@ -97,6 +99,108 @@ def active(job, now=None):
     except (ValueError, KeyError, TypeError):
         # Malformed durable hold needs operator review, not a silent release.
         return True
+
+
+
+class OperatorPark(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artworkSha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    parkId: UUID
+    previousParkId: UUID | None = None
+    note: str = Field(min_length=12, max_length=240)
+
+
+class OperatorUnpark(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artworkSha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    parkId: UUID
+
+
+def park_marker(job):
+    receipts = job.output_receipts if isinstance(job.output_receipts, dict) else {}
+    row = receipts.get(PARK_KEY)
+    return row if isinstance(row, dict) and row.get("policy") == PARK_POLICY else None
+
+
+def park_active(job):
+    row = park_marker(job)
+    # Listing-level park persists until an explicit, matching operator release.
+    return bool(row and not row.get("releasedAtUtc"))
+
+
+def active(job, now=None):
+    return park_active(job) or worker_hold_active(job, now)
+
+
+def _lock_park_listing(db, tenant, listing_id, expected_sha):
+    # Command-first, consistent with the lease claim path. No new commands
+    # are created and neither historical attempts nor leases are changed.
+    statement = select(CamMuseCommand).where(
+        CamMuseCommand.tenant_id == tenant,
+        CamMuseCommand.listing_key == listing_id,
+        CamMuseCommand.status.in_(("pending", "claimed")),
+    ).order_by(CamMuseCommand.command_id)
+    commands = db.scalars(statement.with_for_update()).all()
+    job = db.scalar(select(CamMuseJob).where(
+        CamMuseJob.tenant_id == tenant, CamMuseJob.listing_key == listing_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if job is None:
+        raise HTTPException(404, "Listing not found")
+    if job.artwork_sha256 != expected_sha:
+        raise HTTPException(409, "Native Master changed")
+    current = db.scalars(statement.execution_options(populate_existing=True)).all()
+    if {c.command_id for c in current} != {c.command_id for c in commands}:
+        raise HTTPException(409, "Listing commands changed; retry with fresh state")
+    if (job.status == "claimed" or job.lease_hash or job.lease_expires_at
+            or any(c.status == "claimed" or c.lease_hash or c.lease_expires_at for c in current)):
+        raise HTTPException(409, "Cannot change park while a lease exists")
+    return job
+
+
+def _park_result(job, record, reused):
+    return {"ok": True, "policy": PARK_POLICY, "listingId": job.listing_key,
+            "parkId": record["parkId"], "parkActive": park_active(job),
+            "otherHoldActive": worker_hold_active(job), "reused": reused,
+            "attemptsPreserved": True, "priorMediaPreserved": True}
+
+
+def park(db, tenant, listing_id, payload, now=None):
+    job = _lock_park_listing(db, tenant, listing_id, payload.artworkSha256)
+    now = utc(now or datetime.now(timezone.utc))
+    prior = park_marker(job)
+    pid = str(payload.parkId)
+    if prior and prior.get("parkId") == pid:
+        if prior.get("note") != payload.note or prior.get("artworkSha256") != payload.artworkSha256:
+            raise HTTPException(409, "Park ID conflict")
+        return _park_result(job, prior, True)
+    if park_active(job):
+        raise HTTPException(409, "Listing already parked")
+    if (str(payload.previousParkId) if payload.previousParkId else None) != (prior or {}).get("parkId"):
+        raise HTTPException(409, "Park generation changed")
+    if job.status in ("submitted", "completed"):
+        raise HTTPException(409, "Completed listing is not parkable")
+    record = {"policy": PARK_POLICY, "parkId": pid, "reason": "operator_paused",
+              "artworkSha256": payload.artworkSha256, "note": payload.note,
+              "recordedAtUtc": now.isoformat(), "recordedBy": "operator"}
+    job.output_receipts = {**(job.output_receipts or {}), PARK_KEY: record}
+    job.updated_at = now
+    db.commit()
+    return _park_result(job, record, False)
+
+
+def unpark(db, tenant, listing_id, payload, now=None):
+    job = _lock_park_listing(db, tenant, listing_id, payload.artworkSha256)
+    now = utc(now or datetime.now(timezone.utc))
+    prior = park_marker(job)
+    if not prior or prior.get("parkId") != str(payload.parkId):
+        raise HTTPException(409, "Park identity changed")
+    if not park_active(job):
+        return _park_result(job, prior, True)
+    record = {**prior, "releasedAtUtc": now.isoformat(), "releasedBy": "operator"}
+    job.output_receipts = {**(job.output_receipts or {}), PARK_KEY: record}
+    job.updated_at = now
+    db.commit()
+    return _park_result(job, record, False)
 
 
 def locked_pair(db, tenant, command_id, payload):
@@ -134,7 +238,7 @@ def require_unclaimed(db, tenant, cmd, job):
 def response(cmd, job, record, now, reused):
     return {"ok": True, "policy": POLICY, "commandId": cmd.command_id,
             "listingId": job.listing_key, "reportId": record["reportId"],
-            "reason": record["reason"], "holdActive": active(job, now),
+            "reason": record["reason"], "holdActive": worker_hold_active(job, now),
             "untilUtc": record.get("untilUtc"), "reused": reused,
             "commandStatus": cmd.status, "attemptsPreserved": True,
             "priorMediaPreserved": True, "liveLeaseTransferred": False}
@@ -156,7 +260,7 @@ def report(db, tenant, command_id, payload, worker, eligible, now=None):
         if previous and previous.get("reportId") == rid:
             return response(cmd, job, previous, now, True)
         return {**response(cmd, job, old, now, True), "holdActive": False, "superseded": True}
-    if previous and active(job, now):
+    if previous and worker_hold_active(job, now):
         raise HTTPException(409, "Listing already on reconciled hold; do not renew or override")
     if utc(payload.observedAtUtc) < now - timedelta(minutes=15) or utc(payload.observedAtUtc) > now + timedelta(minutes=2):
         raise HTTPException(422, "Skip observation timestamp stale or in future")
@@ -202,18 +306,22 @@ def summary(db, tenant, now=None):
     now = now or datetime.now(timezone.utc)
     rows = db.scalars(select(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant,
-        CamMuseJob.output_receipts[KEY].as_string().is_not(None),
+        or_(CamMuseJob.output_receipts[KEY].as_string().is_not(None),
+            CamMuseJob.output_receipts[PARK_KEY].as_string().is_not(None)),
     )).all()
     counts = {}
     items = []
+    parked = 0
     for job in rows:
         if not active(job, now):
             continue
-        r = marker(job)
+        parked += int(park_active(job))
+        r = marker(job) if worker_hold_active(job, now) else park_marker(job)
         counts[r["reason"]] = counts.get(r["reason"], 0) + 1
         if len(items) < 50:
             items.append({"listingId": job.listing_key, **{
                 k: r.get(k) for k in ("commandId", "reason", "workerId", "reportId", "untilUtc", "recordedAtUtc")
-            }})
+            }, "parkId": (park_marker(job) or {}).get("parkId") if park_active(job) else None})
     return {"policy": POLICY, "activeListings": sum(counts.values()), "byReason": counts,
+            "operatorParkedListings": parked,
             "items": items, "itemsTruncated": sum(counts.values()) > len(items)}

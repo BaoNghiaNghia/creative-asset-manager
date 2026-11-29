@@ -341,6 +341,21 @@ def observe_recovery(tenant, report=None, failed=False):
                "artworkVersionsHeld", "artworkVersionsAwaitingOriginal", "skipped")
     payload = {k: report[k] for k in allowed if isinstance(report,dict) and k in report
                and isinstance(report[k], (int,bool))}
+    excluded = (report or {}).get("refillExcludedByReason", {})
+    allowed_reasons = {
+        "active_lease", "listing_claim_cap", "operator_park", "reconciled_hold",
+        "capability_hold", "soft_hold", "retry_backoff", "source_scope_recheck_required",
+        "artwork_qa_hold", "review_claim_cap", "phase_recovery_cap", "explicit_hold_history",
+        "recent_failure", "repeat_design_lock_failure", "renderer_circuit", "video_capacity", "park_or_hold_pending_command",
+        "existing_ineligible_command", "missing_artwork_sha", "artwork_not_current",
+        "missing_product_image", "listing_lock_or_status_changed",
+        "source_scope_recheck_not_ready", "workflow_eligibility_gate",
+    }
+    if isinstance(excluded, dict):
+        payload["refillExcludedByReason"] = {
+            k: v for k, v in excluded.items()
+            if k in allowed_reasons and type(v) is int and 0 <= v <= 3000
+        }
     payload.update({"origin":"cam_observed", "failed":failed})
     try:
         with SessionLocal() as db:

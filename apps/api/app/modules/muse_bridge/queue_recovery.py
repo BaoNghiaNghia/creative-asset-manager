@@ -110,56 +110,96 @@ def reconcile_command(command, job, now, verified_ratios):
     return None
 
 
-def can_refill(job, history, now, muse):
-    """Respect source/QA holds; allow recovery from obsolete geometry and transport errors."""
-    if active_lease(job, now) or job.attempts >= MAX_JOB_CLAIMS:
-        return False
+ANTI_STARVATION_POLICY = "CAM_VIDEO_QUEUE_ANTI_STARVATION_V1"
+
+
+def refill_block_reason(job, history, now, muse):
+    """Bound retries by the actual unfinished phase; never reset claim counters."""
+    if active_lease(job, now):
+        return "active_lease"
+    if job.attempts >= MAX_JOB_CLAIMS:
+        return "listing_claim_cap"
     r = job.output_receipts or {}
-    if (skips.active(job, now) or r.get("videoCapabilityHold") or muse._automation_soft_hold_active(r)
-            or muse._render_retry_wait_seconds(r, now=now)):
-        return False
+    if skips.park_active(job):
+        return "operator_park"
+    if skips.active(job, now):
+        return "reconciled_hold"
+    if r.get("videoCapabilityHold"):
+        return "capability_hold"
+    if muse._automation_soft_hold_active(r):
+        return "soft_hold"
+    if muse._render_retry_wait_seconds(r, now=now):
+        return "retry_backoff"
     history = [c for c in history if c.artwork_sha256 == job.artwork_sha256]
     if job.status == "qa_hold":
-        # Approved one-time source-scope rechecks have their own bounded lane.
-        # Never manufacture a second review command after that lane is used.
         if recheck.marker(job):
-            return False
-        # An actual negative review is not permission to review repeatedly.
+            return "source_scope_recheck_required"
         if muse._qa_record(job) is not None:
-            return False
-        # Bound failed review attempts across command identities too.
+            return "artwork_qa_hold"
         if sum(c.attempts for c in history if c.phase == "review_artwork") >= 5:
-            return False
-    # Bound recovery even when failures occur before video-job claim.
-    # A verified vertical completion creates genuinely new horizontal work.
-    # Successful earlier review/vertical phases are not failed recoveries
-    # of that unfinished horizontal aspect. Unknown/failed history remains
-    # charged conservatively; the listing-wide claim cap remains unchanged.
-    recovery_history = [c for c in history if (c.details or {}).get("origin") == POLICY]
-    if (job.status == "pending" and muse._verified_video_ratios(job) == {"9:16"}
-            and muse._job_required_aspects(job) == ["16:9"]):
-        recovery_history = [
-            c for c in recovery_history
-            if not (
-                (c.status == "reviewed" and c.phase == "review_artwork")
-                or (c.status == "receipt_submitted" and c.phase == "create_video"
-                    and (c.details or {}).get("requiredVideoAspectRatios") == ["9:16"])
-            )
-        ]
+            return "review_claim_cap"
+        recovery_history = [c for c in history if c.phase == "review_artwork"
+                            and (c.details or {}).get("origin") == POLICY]
+    else:
+        missing = set(muse._job_required_aspects(job)) - muse._verified_video_ratios(job)
+        recovery_history = []
+        for c in history:
+            if c.phase != "create_video" or (c.details or {}).get("origin") != POLICY:
+                continue
+            scope = (c.details or {}).get("requiredVideoAspectRatios")
+            # Unknown or mixed legacy scope stays conservatively charged.
+            if scope in (["9:16"], ["16:9"]) and not (set(scope) & missing):
+                continue
+            recovery_history.append(c)
     if len(recovery_history) >= 3:
-        return False
-    if history:
-        last = history[0]
-        notes = str((last.details or {}).get("notes") or "").lower()
-        if any(mark in notes for mark in ("rights denied", "permission denied", "manual hold",
-                                          "operator hold", "do not retry",
-                                          "renderer_capability_blocked",
-                                          "fabric_surface_tracking_blocked",
-                                          "print_surface_qa_hold", "garment_mismatch_hold")):
-            return False
-        if last.status == "failed" and aware(last.updated_at) > now - timedelta(minutes=5):
-            return False
-    return True
+        return "phase_recovery_cap"
+    if job.status == "pending":
+        # Repeated, explicit print-fidelity failures are not transient provider
+        # errors. Pause automatic refill until an operator deliberately parks
+        # and releases the listing after reviewing the rendering capability.
+        parked = skips.park_marker(job) or {}
+        released = parked.get("releasedAtUtc")
+        try:
+            reviewed_after = aware(datetime.fromisoformat(released)) if released else None
+        except (ValueError, TypeError):
+            reviewed_after = None
+        design_failures = 0
+        for c in recovery_history:
+            if c.status != "failed" or (reviewed_after and aware(c.updated_at) <= reviewed_after):
+                continue
+            notes = str((c.details or {}).get("notes") or "").lower()
+            if "design-lock fail" in notes or "design lock" in notes:
+                design_failures += 1
+        if design_failures >= 2:
+            return "repeat_design_lock_failure"
+    # Safety/rights/refusal holds must not be bypassed by a new command.
+    blocked = ("rights denied", "permission denied", "manual hold", "operator hold",
+               "do not retry", "not retried per policy", "renderer_capability_blocked",
+               "fabric_surface_tracking_blocked", "print_surface_qa_hold",
+               "garment_mismatch_hold", "provider_refused", "provider refusal",
+               "provider refused", "safety refusal", "content policy",
+               "content_policy", "integrity_check_failed")
+    for c in history:
+        if c.status != "failed":
+            continue
+        scope = (c.details or {}).get("requiredVideoAspectRatios")
+        if job.status == "pending" and c.phase == "create_video" and scope in (["9:16"], ["16:9"]) and not (set(scope) & missing):
+            continue
+        notes = str((c.details or {}).get("notes") or "").lower()
+        historical_safety = ("rights denied", "permission denied", "provider_refused",
+                             "provider refusal", "provider refused", "safety refusal",
+                             "content policy", "content_policy", "integrity_check_failed")
+        if any(mark in notes for mark in (blocked if c is history[0] else historical_safety)):
+            return "explicit_hold_history"
+        # Older failed artwork reviews must not override a newer genuine QA pass,
+        # except explicit safety/rights/provider restrictions handled above.
+        if c is history[0] and aware(c.updated_at) > now - timedelta(minutes=5):
+            return "recent_failure"
+    return None
+
+
+def can_refill(job, history, now, muse):
+    return refill_block_reason(job, history, now, muse) is None
 
 
 def _lock_job(db, tenant, key):
@@ -182,6 +222,7 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
              "expiredJobsReleased": 0, "newVideoCommands": 0,
              "newReviewCommands": 0, "eligibleInflight": 0, "cap": cap,
              "newCommands": [], "partialQaMetadataRepaired": 0,
+             "antiStarvationPolicy": ANTI_STARVATION_POLICY,
              "sourceScopeRechecksQueued": 0, "skipped": False}
     if db.get_bind().dialect.name == "postgresql":
         lock_key = int.from_bytes(hashlib.sha256(
@@ -336,29 +377,47 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
     schedule = ([("reserve", j) for j in review_jobs]
                 + [("video", j) for j in video_jobs]
                 + [("extra_review", j) for j in review_jobs])
+    excluded = {}
     for lane, candidate in schedule:
+        key = candidate.listing_key
         if lane == "reserve" and len(review_occupied) >= review_reserve:
             continue
         if lane != "reserve" and len(occupied) >= cap:
             continue
         if lane == "video" and (circuit["open"] or
                 len(occupied - review_occupied) >= video_target):
+            excluded[key] = "renderer_circuit" if circuit["open"] else "video_capacity"
             continue
         if candidate.listing_key in by_active or candidate.status not in ("pending", "qa_hold"):
+            if key not in occupied:
+                excluded[key] = "park_or_hold_pending_command" if skips.active(candidate, now) else "existing_ineligible_command"
+            continue
+        if skips.park_active(candidate):
+            excluded[key] = "operator_park"
             continue
         if not candidate.artwork_sha256 or not muse.HEX64.fullmatch(candidate.artwork_sha256):
+            excluded[key] = "missing_artwork_sha"
             continue
         if not latest_artwork.current(db, tenant, candidate):
+            excluded[key] = "artwork_not_current"
             continue
         # Cheap predicates before acquiring the listing lock.
         scope_candidate = candidate.status == "qa_hold" and recheck.pending(candidate)
         if candidate.status == "qa_hold" and (not candidate.product_image_url
                 or (muse._qa_record(candidate) and not scope_candidate)):
+            excluded[key] = "missing_product_image" if not candidate.product_image_url else "artwork_qa_hold"
             continue
-        if not scope_candidate and not can_refill(candidate, [], now, muse):
-            continue
+        if not scope_candidate:
+            block = refill_block_reason(candidate, [], now, muse)
+            if block:
+                excluded[key] = block
+                continue
         job = _lock_job(db, tenant, candidate.listing_key)
         if job is None or job.status not in ("pending", "qa_hold"):
+            excluded[key] = "listing_lock_or_status_changed"
+            continue
+        if skips.park_active(job):
+            excluded[key] = "operator_park"
             continue
         history = _history(db, tenant, job.listing_key)
         if db.scalar(select(CamMuseCommand.command_id).where(
@@ -375,16 +434,21 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
             prepared = recheck.prepared_receipts(
                 job, history, muse._review_native_asset(db, tenant, job), now, command_id)
             if prepared is None:
+                excluded[key] = "source_scope_recheck_not_ready"
                 continue
             phase = "review_artwork"
         else:
-            if not can_refill(job, history, now, muse):
+            block = refill_block_reason(job, history, now, muse)
+            if block:
+                excluded[key] = block
                 continue
             phase = muse._eligible_phase(db, tenant, job, SimpleNamespace(
                 action="create_video", artwork_sha256=job.artwork_sha256))
         if not phase or (lane == "video" and phase != "create_video") or (
                 lane != "video" and phase != "review_artwork"):
+            excluded[key] = "workflow_eligibility_gate"
             continue
+        excluded.pop(key, None)
         identity = hashlib.sha256((
             job.listing_key + ":" + job.artwork_sha256 + ":" +
             (history[0].command_id if history else "first")
@@ -421,6 +485,8 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
         stats["newReviewCommands" if phase == "review_artwork" else "newVideoCommands"] += 1
         stats["newCommands"].append({"listingId": job.listing_key,
                                      "commandId": command.command_id, "phase": phase})
+    from collections import Counter
+    stats["refillExcludedByReason"] = dict(Counter(reason for key, reason in excluded.items() if key not in occupied))
     stats["eligibleInflightAfter"] = len(occupied)
     stats["reviewInflightAfter"] = len(review_occupied)
     stats["videoInflightAfter"] = len(occupied - review_occupied)

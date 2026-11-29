@@ -2252,6 +2252,9 @@ def sync_agent(agent_id: str, payload: SyncRequest, authorization: str | None = 
             db.add(row)
             changed += 1
             continue
+        if skips.park_active(row):
+            # A stale agent sync must not reopen an operator-parked listing.
+            continue
         if latest_artwork.enabled() and (current_original is not None or row.artwork_sha256):
             # Only CAM's authoritative version reconciler may replace a
             # persisted artwork identity. A delayed Windows sync cannot.
@@ -5045,7 +5048,7 @@ def _eligible_phase(db: Session, tenant: str,
                     job: CamMuseJob, cmd: CamMuseCommand):
     if job.artwork_sha256 != cmd.artwork_sha256 or getattr(cmd, "attempts", 0) >= recheck.claim_limit(cmd):
         return None
-    if not latest_artwork.current(db, tenant, job):
+    if not latest_artwork.current(db, tenant, job) or skips.park_active(job):
         return None
     receipts = job.output_receipts if isinstance(job.output_receipts, dict) else {}
     scope = recheck.marker(job)
@@ -5832,6 +5835,26 @@ def operator_soft_hold_command(
         "queueSlotFreed": True, "priorMediaPreserved": True,
         "eligibleForFutureRequeue": True,
     }
+
+
+@router.post("/jobs/{listing_id}/operator-park", include_in_schema=False)
+def operator_park_listing(
+    listing_id: str, payload: skips.OperatorPark,
+    tenant: str = Depends(_operator), db: Session = Depends(get_db),
+):
+    if not LISTING_ID.fullmatch(listing_id):
+        raise HTTPException(404, "Listing not found")
+    return skips.park(db, tenant, listing_id, payload)
+
+
+@router.post("/jobs/{listing_id}/operator-unpark", include_in_schema=False)
+def operator_unpark_listing(
+    listing_id: str, payload: skips.OperatorUnpark,
+    tenant: str = Depends(_operator), db: Session = Depends(get_db),
+):
+    if not LISTING_ID.fullmatch(listing_id):
+        raise HTTPException(404, "Listing not found")
+    return skips.unpark(db, tenant, listing_id, payload)
 
 
 @router.post("/commands/{command_id}/skip-report")
