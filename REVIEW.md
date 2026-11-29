@@ -1,3 +1,8 @@
+## 2026-11-29 — Muse V6.1 continuous queue maintenance
+
+- Routine maintenance uses existing exact resource and command fences. Expired unresolved dispatch/upload states are preserved, not re-rendered or released on timeout. Fully resolved adaptive attempts can resume missing roles; idle isolated single packs with verified Wave 1 can re-enter Wave 2 using the existing immutable barrier recovery.
+- Exhausted wave-claim holds no longer block admission, and newest batches take priority over historical pending commands. Scheduler logs changes and periodic status. No migration, new renderer, worker authentication change, or receipt reset. Full regression: 325 passed, 2 skipped. Live unresolved attempts still need actual recovery evidence; fixture tests are not proof of live 13/13 completion.
+
 ## 2026-11-29 — Muse V6.1 continuous admission and gallery policy
 
 - Server-only opt-in admission, existing tenant/worker/bundle capability, STOP and resource locks. One preflight per sweep, cursor wraps, no automatic lease reset or privilege from a worker assertion.

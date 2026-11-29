@@ -17,7 +17,7 @@ from .model import ImageBatch, ImageCommand, ImagePack, ImageUploadIntent
 
 
 def recover_expired(db: Session, tenant: str, cid: str, now: int, *,
-                    test_sqlite: bool = False) -> dict:
+                    test_sqlite: bool = False, routine: bool = False) -> dict:
     repo._transaction(db,test_sqlite=test_sqlite)
     flags={"test_sqlite":test_sqlite}
     initial=db.get(ImageCommand,(tenant,cid))
@@ -45,9 +45,37 @@ def recover_expired(db: Session, tenant: str, cid: str, now: int, *,
                 or resource.expires_at>now):
             return {"action":"active"}
         owner=pack.owner
+        lease=pack.lease
+        # The routine sweep must keep the original fence and manifest for
+        # outstanding evidence. It must not infer a lost render from expiry.
+        if routine:
+            unresolved=db.scalar(select(ImageUploadIntent.attempt_id).where(
+                ImageUploadIntent.tenant_id==tenant,
+                ImageUploadIntent.pack_id==pack.identity.pack_id,
+                ImageUploadIntent.status.in_(("pending","reconcile_required"))).limit(1))
+            if pack.uncertain or unresolved is not None or (
+                    cmd.started and not lease.adaptive_batches):
+                return {"action":"awaiting_reconciliation","resourceReleased":False,
+                        "listingId":pack.identity.listing}
         # Persist expiry before any future claim can be considered.
         p.expire(pack,now)
         cmd.image_granted=False
+        if routine and cmd.started:
+            # Adaptive role-start always journals dispatch_uncertain. Only
+            # committed receipt/failure transitions can resolve that state.
+            # No unresolved roles or upload intents remain here.
+            verified=sum(pack.roles[n].status=="verified" for n in p.WAVES[cmd.wave])
+            baseline=lease.verified_at_claim
+            if type(baseline) is int and 0<=baseline<verified:
+                p.require(pack.wave_claims[cmd.wave]>0,"wave_claim_state_invalid")
+                pack.wave_claims[cmd.wave]-=1
+            res.release(db,tenant,resource.resource_id,"image",owner,cid,resource.epoch,
+                        verified_idle=True,**flags)
+            cmd.status=("completed" if pack.wave_complete(cmd.wave) else
+                        "pending" if pack.wave_claims[cmd.wave]<p.MAX_WAVE_CLAIMS
+                        and any(p.role_can_start(pack,n) for n in p.WAVES[cmd.wave]) else "hold")
+            return {"action":"resumed_resolved","resourceReleased":True,
+                    "wave":cmd.wave,"commandStatus":cmd.status,"listingId":pack.identity.listing}
         if cmd.started or pack.uncertain:
             cmd.status="hold"
             for intent in db.scalars(select(ImageUploadIntent).where(
@@ -68,7 +96,10 @@ def recover_expired(db: Session, tenant: str, cid: str, now: int, *,
             pack.owner=None
         return {"action":"requeued_unsent" if cmd.status=="pending" else "claim_limit_hold",
                 "resourceReleased":True,"ownerRetained":pack.owner is not None}
-    return repo.transition(db,tenant,row.batch_id,row.pack_id,row.garment_sku,apply,**flags)
+    result=repo.transition(db,tenant,row.batch_id,row.pack_id,row.garment_sku,apply,**flags)
+    if routine and result.get("resourceReleased") and initial.wave==1:
+        repo.release_barrier(db,tenant,row.batch_id,now,**flags)
+    return result
 
 
 def requeue_isolated(db: Session, tenant: str, pack_id: str, new_batch_id: str,

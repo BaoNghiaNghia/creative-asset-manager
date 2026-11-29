@@ -20,14 +20,14 @@ from .identity import ImageIdentity
 from .single_product_queue import another_working_pack
 
 INTERVAL=120
-LOG=logging.getLogger("cam.image_auto_admission")
+LOG=logging.getLogger("uvicorn.error")
 
 def enabled(tenant=None):
     configured=os.getenv("CAM_MUSE_TENANT_ID","")
     return bool(configured and tenant in (None,configured)
         and os.getenv("CAM_MUSE_V61_AUTO_ADMISSION_ENABLED","false").lower() in ("1","true"))
 
-def automation_context(db,tenant):
+def automation_context(db,tenant,*,allow_busy=False):
     """Check explicit deployment opt-in and live state. Previous approval is
     evidence of native capability only, not a grant for another product.
     """
@@ -43,7 +43,9 @@ def automation_context(db,tenant):
     flow=db.get(ImageFlowControl,tenant)
     if (cap is None or resource is None or flow is None or not flow.running
         or not cap.claim_allowed or cap.cooldown_until>int(time.time())
-        or resource.owner_flow is not None or resource.shared_with_video):
+        or resource.shared_with_video
+        or (resource.owner_flow is not None and (not allow_busy
+            or resource.owner_flow!="image" or resource.owner_worker!=identity.worker))):
         return None
     anchor=os.getenv("CAM_MUSE_V61_AUTO_CAPABILITY_PACK","")
     if not p.valid_sha(anchor):
@@ -75,8 +77,18 @@ class Sweep:
         if not enabled(tenant) or time.time()<self.retry_after:
             return {"status":"disabled_or_cooldown"}
         with SessionLocal() as db:
-            authority=automation_context(db,tenant)
-            if authority is None or another_working_pack(db,tenant):
+            authority=automation_context(db,tenant,allow_busy=True)
+            if authority is None:
+                return {"status":"stopped_or_unverified"}
+            from .maintenance import resume_one
+            identity=ImageIdentity(tenant,live_runtime.WORKER,"muse")
+            maintenance=resume_one(db,tenant,int(time.time()),identity=identity,
+                                   resource_id=live_runtime.RESOURCE)
+            action=maintenance["action"]
+            if action!="idle":
+                db.commit()
+                return {"status":action,"listingId":maintenance.get("listingId")}
+            if another_working_pack(db,tenant):
                 return {"status":"busy_or_stopped"}
             try:
                 backup_receipt()
@@ -120,13 +132,18 @@ class Sweep:
 async def run():
     sweep=Sweep()
     tenant=os.getenv("CAM_MUSE_TENANT_ID","")
+    LOG.info("Muse V6.1 admission scheduler started interval_seconds=%s",INTERVAL)
+    last=None
+    ticks=0
     await asyncio.sleep(INTERVAL)
     while enabled(tenant):
         try:
             result=await sweep.once(tenant)
-            if result["status"] not in ("busy_or_stopped","disabled_or_cooldown"):
-                LOG.info("Muse V6.1 admission status=%s listing=%s",
-                         result["status"],result.get("listingId"))
+            state=(result["status"],result.get("listingId"))
+            ticks+=1
+            if state!=last or ticks%5==0:
+                LOG.info("Muse V6.1 admission status=%s listing=%s",*state)
+                last=state
         except asyncio.CancelledError:
             raise
         except Exception:

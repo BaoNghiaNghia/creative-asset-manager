@@ -1,5 +1,12 @@
 # Implementation Roadmap
 
+## 2026-11-29 — Muse V6.1 continuous queue maintenance
+
+- [x] Run bounded recovery and Wave 2 maintenance before automatic admission. Preserve an unresolved expired dispatch's original fence and manifest; resume expired adaptive commands only when all outcomes are already resolved and no upload intent is outstanding.
+- [x] Skip conclusively exhausted idle wave-claim holds; prioritize recently admitted batches and log scheduler status changes.
+- [x] Full image-orchestrator and verified backup regression: 325 passed, 2 skipped.
+- [ ] Reconcile the existing unresolved Muse attempt using actual runner evidence, then verify a live 13/13 pack and the next automatic admission.
+
 ## 2026-11-29 — Muse V6.1 continuous admission and native 1600px CAM gallery
 
 - [x] Add default-off server-only admission sweep with existing source, single-product, capability, resource, backup and legacy fences; fresh C1717 plan uses existing 150% SMS sizing and nine eligible colors.

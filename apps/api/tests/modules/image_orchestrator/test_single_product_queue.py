@@ -27,6 +27,20 @@ def test_exhausted_hold_does_not_block_next_pack(env):
         assert pack.lease_state is None
 
 
+def test_exhausted_wave_claims_do_not_block_next_pack(env):
+    with Session(env.eng) as db,db.begin():
+        pack=db.get(ImagePack,(env.identity.tenant,env.ids[0].pack_id))
+        command=db.get(ImageCommand,(pack.tenant_id,command_id(pack.pack_id,1)))
+        command.status="hold"
+        pack.wave_claims={"1":p.MAX_WAVE_CLAIMS,"2":0}
+        db.flush()
+        assert terminal_blocked(db,pack)
+        role=db.get(ImageRole,(pack.tenant_id,pack.pack_id,1))
+        assert role.status=="pending" and role.attempts==0
+        role.status="dispatch_uncertain";db.flush()
+        assert not terminal_blocked(db,pack)
+
+
 def test_runnable_and_nonexhausted_hold_still_block(env):
     with Session(env.eng) as db,db.begin():
         pack,row=mark_hold(db,env)

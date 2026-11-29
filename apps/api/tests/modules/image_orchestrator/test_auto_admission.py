@@ -78,7 +78,9 @@ def test_sweep_stops_while_busy_then_admits_one_and_advances_cursor(monkeypatch)
     session.__enter__.return_value=db
     monkeypatch.setattr(database,"SessionLocal",lambda:session)
     monkeypatch.setattr(a,"enabled",lambda tenant:True)
-    monkeypatch.setattr(a,"automation_context",lambda db,tenant:evidence())
+    monkeypatch.setattr(a,"automation_context",lambda db,tenant,**kw:evidence())
+    from app.modules.image_orchestrator import maintenance
+    monkeypatch.setattr(maintenance,"resume_one",lambda *args,**kw:{"action":"idle"})
     busy=[True]
     monkeypatch.setattr(a,"another_working_pack",lambda db,tenant:busy[0])
     monkeypatch.setattr(op,"backup_receipt",lambda:"d"*64)

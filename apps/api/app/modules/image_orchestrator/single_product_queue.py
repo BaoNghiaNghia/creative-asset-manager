@@ -28,6 +28,14 @@ def terminal_blocked(db, pack):
         ImageUploadIntent.tenant_id==pack.tenant_id,ImageUploadIntent.pack_id==pack.pack_id,
         ImageUploadIntent.status.in_(("pending","reconcile_required"))).limit(1)) is not None:
         return False
+    # Exhausted wave claims can strand a pack without an exhausted role.
+    commands=list(db.scalars(select(ImageCommand).where(
+        ImageCommand.tenant_id==pack.tenant_id,ImageCommand.pack_id==pack.pack_id)))
+    for cmd in commands:
+        if (cmd.status=="hold" and cmd.wave in p.WAVES
+            and (pack.wave_claims or {}).get(str(cmd.wave),0)>=p.MAX_WAVE_CLAIMS
+            and any(rows[n-1].status!="verified" for n in p.WAVES[cmd.wave])):
+            return True
     repair=(pack.ack_state or {}).get(p.REPAIR_METADATA_KEY)
     # A HOLD at any mandatory role prevents 13/13. Explicitly granted repair
     # changes it back to pending; an unconsumed repair slot is never ignored.

@@ -215,6 +215,25 @@ class RuntimeV61Tests(unittest.TestCase):
               "batchManifest":m,"manifestSha256":wire.manifest_sha256(m)}
         self.assertEqual(f.job("batch-claim",body).status_code,200)
 
+    def test_expired_resolved_adaptive_attempt_resumes_missing_roles(self):
+        from app.modules.image_orchestrator import recovery
+        from app.modules.image_orchestrator.model import ImageCommand
+        from app.modules.render_resources.model import RenderResource
+        f=self.f
+        self.assertEqual(self.local_reject().status_code,200)
+        with Session(f.engine) as db,db.begin():
+            result=recovery.recover_expired(db,fixture.TENANT,f.cid,fixture.NOW+3601,
+                routine=True,test_sqlite=True)
+            self.assertEqual(result["action"],"resumed_resolved")
+        with Session(f.engine) as db:
+            role=db.get(ImageRole,(fixture.TENANT,f.pack.pack_id,1))
+            self.assertEqual(role.status,"pending")
+            self.assertEqual(role.attempts,1)
+            self.assertEqual(db.get(ImageCommand,(fixture.TENANT,f.cid)).status,"pending")
+            self.assertIsNone(db.get(RenderResource,(fixture.TENANT,"shared")).owner_flow)
+            self.assertIsNone(db.get(ImagePack,(fixture.TENANT,f.pack.pack_id)).lease_state)
+        self.assertEqual(f.writes,0)
+
     def test_local_reject_cannot_replace_submitted_review(self):
         self.assertEqual(self.submit().status_code,200)
         r=self.local_reject()

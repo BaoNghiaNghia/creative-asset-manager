@@ -145,9 +145,14 @@ def descriptors(db,identity,limit=20):
     if res.owner_flow is not None: return []
     rows=db.execute(select(ImageCommand,ImagePack).join(ImagePack,
         (ImageCommand.tenant_id==ImagePack.tenant_id)&(ImageCommand.pack_id==ImagePack.pack_id))
+        .join(ImageBatch,(ImageBatch.tenant_id==ImagePack.tenant_id)&
+              (ImageBatch.batch_id==ImagePack.batch_id))
         .where(ImageCommand.tenant_id==identity.tenant,ImageCommand.status=="pending",
             ImagePack.garment_sku=="C1717")
-        .order_by(ImageCommand.wave,ImagePack.listing_key,ImageCommand.command_id)
+        # Newly admitted single-product batches must not be starved by
+        # historical pending commands belonging to exhausted packs.
+        .order_by(ImageBatch.created_at.desc(),ImageCommand.wave,
+                  ImagePack.listing_key,ImageCommand.command_id)
         .limit(100)).all()
     result=[]
     for cmd,pack in rows:
