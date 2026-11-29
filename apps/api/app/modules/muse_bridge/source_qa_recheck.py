@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pydantic import BaseModel, ConfigDict, Field
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -54,6 +55,31 @@ def claim_limit(command):
     return 5
 
 
+def historical_source_garment_scope(review_notes, command_notes):
+    """Recognize the explicit historical reason, even if the QA prose varies.
+
+    The failed command must independently record the canonical scope error.
+    A narrative QA record must actually discuss the source garment and old
+    C1717 requirement. This only permits a fresh review, never a video pass.
+    """
+    if not isinstance(review_notes, str) or not isinstance(command_notes, str):
+        return False
+    if "GARMENT_MISMATCH_HOLD" not in command_notes:
+        return False
+    old_sku = r"\b(?:c\s*1717|comfort\s+colors(?:\s*\u00ae)?\s+1717)\b"
+    if not re.search(old_sku, review_notes + " " + command_notes, re.I):
+        return False
+    review = review_notes.lower()
+    return (
+        review_notes.startswith("GARMENT_MISMATCH_HOLD:")
+        or ("comfort colors" in review or re.search(r"\bc\s*1717\b", review))
+        and any(word in review for word in (
+            "garment", "source photo", "source image", "neck tag", "listing",
+            "sweatshirt", "hoodie", "short-sleeve", "long-sleeve",
+        ))
+    )
+
+
 def check_candidate(job, history, native):
     """Conservative historical scope error, not a new approval or pass."""
     if (job is None or job.status != "qa_hold" or job.source_state != "qa_hold"
@@ -76,8 +102,7 @@ def check_candidate(job, history, native):
             or type(confidence) not in (int, float) or not 0.95 <= confidence <= 1
             or not isinstance(checks, dict)
             or not all(checks.get(k) is True for k in workflow.CHECKS)
-            or not isinstance(notes, str)
-            or not notes.startswith("GARMENT_MISMATCH_HOLD:") or "C1717" not in notes):
+            or not isinstance(notes, str)):
         return False
     # Only a single failed comparative review, never a prior video attempt,
     # provider refusal, operator hold, or other execution history.
@@ -90,14 +115,16 @@ def check_candidate(job, history, native):
             or prior.artwork_sha256 != job.artwork_sha256
             or prior.attempts != 1 or prior.lease_hash is not None
             or prior.lease_expires_at is not None
-            or "GARMENT_MISMATCH_HOLD" not in str(d.get("notes", ""))
+            or not historical_source_garment_scope(notes, d.get("notes"))
             or any(d.get(k) for k in ("softHold", "videoCapabilityHold",
                                     "renderRetry", "lastRendererTransientFailure", "lastCooldown"))):
         return False
     deny = ("provider_refused", "provider refusal", "provider refused",
             "rights denied", "permission denied", "manual hold", "operator hold",
             "do not retry", "renderer_capability_blocked", "print_surface_qa_hold",
-            "fabric_surface_tracking_blocked", "safety refusal")
+            "fabric_surface_tracking_blocked", "safety refusal",
+            "content policy", "content_policy", "integrity_check_failed",
+            "not retried per policy")
     if any(x in (notes + " " + str(d.get("notes", ""))).lower() for x in deny):
         return False
     pr = qa.get("placement_review")

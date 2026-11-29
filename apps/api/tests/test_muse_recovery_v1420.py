@@ -118,6 +118,43 @@ class RecoveryTests(TestCase):
         self.db.commit()
         with self.assertRaises(HTTPException):self.approve()
 
+    def test_scope_prose_variants_need_explicit_prior_command_and_fresh_review(self):
+        old = self.job().output_receipts["visual_qa"]
+        variants = (
+            "Design matches Etsy source exactly. HOLD: source photo shows a sweatshirt, not Comfort Colors 1717.",
+            "FAIL GARMENT_MISMATCH_HOLD. Source photo is a Gildan tee, not the required C1717.",
+            "Placement front_center. Artwork matches. Garment has a Bella+Canvas neck tag, not Comfort Colors.",
+        )
+        for notes in variants:
+            qa = {**old, "notes": notes}
+            self.job().output_receipts = {"visual_qa": qa}
+            self.db.commit()
+            self.assertTrue(s.check_candidate(self.job(), [self.prior()], NATIVE))
+        original = dict(self.job().output_receipts["visual_qa"])
+        self.approve()
+        self.sweep()
+        self.assertEqual(self.job().status, "qa_hold")
+        self.assertIsNone(m._qa_record(self.job()))
+        self.assertEqual(self.job().output_receipts[s.KEY]["priorReview"], original)
+
+    def test_scope_prose_variants_never_admit_ambiguous_or_restricted_review(self):
+        old = self.job().output_receipts["visual_qa"]
+        for change in (
+            {"notes": "Artwork matches. Unclear source."},
+            {"notes": "Source garment not C1717. Provider refused."},
+            {"notes": "Source garment not C1717. integrity_check_failed."},
+            {"notes": "Source garment not C1717.", "confidence": .90},
+            {"notes": "Source garment not C1717.", "checks": {**old["checks"], "designMatchesSource": False}},
+            {"notes": "Source garment not C1717.", "review_scope_policy": w.QA_SCOPE},
+        ):
+            self.job().output_receipts = {"visual_qa": {**old, **change}}
+            self.db.commit()
+            self.assertFalse(s.check_candidate(self.job(), [self.prior()], NATIVE))
+        self.job().output_receipts = {"visual_qa": old}
+        self.prior().details = {"notes": "Source photo is not a C1717."}
+        self.db.commit()
+        self.assertFalse(s.check_candidate(self.job(), [self.prior()], NATIVE))
+
     def test_changed_source_after_approval_not_queued(self):
         self.approve()
         self.job().product_image_url=SOURCE+"?changed=1"
