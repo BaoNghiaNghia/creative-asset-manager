@@ -253,22 +253,40 @@ def source(db,job):
         Gallery.listing_key==job.entity_id,Gallery.pack_id!=d["packId"]).limit(1)) is None,
         "image_gallery_conflict")
     check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
-        Deleted.listing_key==job.entity_id).limit(1)) is None,"image_deleted_slot_requires_review")
+        Deleted.listing_key==job.entity_id,Deleted.pack_id!=d["packId"]).limit(1)) is None,
+        "image_foreign_pack_deletion_requires_review")
     return item
 
 
-def receipts(db,job):
+def slot_deletions(db,job):
+    d=job.payload_json
+    rows=list(db.scalars(select(Deleted).where(Deleted.tenant_id==job.tenant_id,
+        Deleted.listing_key==job.entity_id,Deleted.pack_id==d["packId"])
+        .order_by(Deleted.deleted_at,Deleted.slot,Deleted.output_sha256)))
+    return {(str(row.slot),row.output_sha256):row for row in rows}
+
+
+def receipt_state(db,job):
+    # A recorded receipt with a matching tombstone is historical, not a
+    # missing storage acknowledgment. Never recreate the deleted bytes.
     d=job.payload_json
     rows=list(db.scalars(select(Gallery).where(Gallery.tenant_id==job.tenant_id,
         Gallery.listing_key==job.entity_id,Gallery.pack_id==d["packId"]).order_by(Gallery.slot)))
     recorded=d.get("receipts",{})
     pinned=job_policy(job) if d.get("sharedImagePolicy") is not None else None
-    result={}
+    tombstones=slot_deletions(db,job)
+    result={};retired={}
+    known_deleted=dict(d.get("deletedReceipts",{}))
+    for sha,entry in known_deleted.items():
+        check(isinstance(entry,dict) and (str(entry.get("role")),sha) in tombstones
+              and entry.get("receipt",{}).get("imageSha256")==sha,
+              "image_deletion_history_conflict")
     for row in rows:
         rec=recorded.get(str(row.slot))
         check(row.slot in ROLE_IDS and row.source_job_id=="cam-image-wd-"+job.id
               and row.design_sha256==d["artworkSha256"] and row.source_sha256==d["sourceSha256"]
               and row.garment_code=="C1717" and row.placement=="front"
+              and (str(row.slot),row.output_sha256) not in tombstones
               and rec and rec.get("imageSha256")==row.output_sha256
               and rec.get("width")==row.native_width and rec.get("height")==row.native_height
               and rec.get("storageVerified") is True
@@ -277,8 +295,81 @@ def receipts(db,job):
                   and rec.get("policyApplicationAuthority")=="worker_reported")),
               "image_receipt_conflict")
         result[str(row.slot)]=rec
-    check(set(result)==set(recorded),"image_saved_receipt_requires_reconciliation")
-    return result
+    for key in set(recorded)-set(result):
+        rec=recorded[key]
+        sha=rec.get("imageSha256")
+        tombstone=tombstones.get((key,sha))
+        intent=d.get("intents",{}).get(key)
+        check(tombstone is not None and key in {str(x) for x in ROLE_IDS}
+              and rec.get("role")==int(key) and rec.get("storageVerified") is True
+              and intent and intent.get("imageSha256")==sha and intent.get("busyUntil")==0
+              and (pinned is None or (rec.get("policyRevision")==pinned["revision"]
+                  and rec.get("policySha256")==pinned["sha256"]
+                  and rec.get("policyApplicationAuthority")=="worker_reported")),
+              "image_saved_receipt_requires_reconciliation")
+        retired[key]={"role":int(key),"receipt":rec,"intent":intent,
+                      "deletedAt":aware(tombstone.deleted_at).isoformat()}
+    # A tombstone from an unknown writer or a mismatched receipt is still
+    # a real conflict. Only exact known deleted receipts can be retired.
+    known={(str(v["role"]),sha) for sha,v in known_deleted.items()}
+    known.update((k,v["receipt"]["imageSha256"]) for k,v in retired.items())
+    check(set(tombstones)<=known,"image_deletion_history_conflict")
+    return result,retired,tombstones
+
+
+def receipts(db,job):
+    return receipt_state(db,job)[0]
+
+
+def reconcile_deleted_receipts(db,job):
+    saved,retired,_=receipt_state(db,job)
+    if retired:
+        d=job.payload_json
+        history={**d.get("deletedReceipts",{}),
+                 **{v["receipt"]["imageSha256"]:v for v in retired.values()}}
+        intents={k:v for k,v in d.get("intents",{}).items() if k not in retired}
+        set_data(job,receipts=saved,intents=intents,deletedReceipts=history)
+    return saved
+
+
+def requeue_deleted_pack(db,job,*,expected_epoch,expected_saved,expected_deleted):
+    """Explicit operator repair only. Caller holds tenant lock and job row lock.
+    No lease grant, no new job, no resurrection of user-deleted bytes.
+    A busy original owner finishes its current job before this retry.
+    """
+    d=job.payload_json
+    check(job.status=="failed" and job.last_error_code=="image_source_or_slot_changed"
+          and not job.cancellation_requested and job.lease_expires_at is None
+          and d.get("leaseHash") is None and d.get("epoch")==expected_epoch
+          and 0<job.attempt_count<MAX_CLAIMS and job.claimed_by==d.get("lastOwner")
+          and isinstance(job.claimed_by,str) and WORKER.fullmatch(job.claimed_by),
+          "image_deletion_requeue_not_eligible")
+    source(db,job)
+    saved,retired,tombstones=receipt_state(db,job)
+    check(set(map(int,saved))==set(expected_saved)
+          and {(int(k),sha) for k,sha in tombstones}==set(expected_deleted)
+          and bool(retired) and not (set(d.get("intents",{}))-set(saved)-set(retired)),
+          "image_deletion_requeue_evidence_changed")
+    check(all(v.get("busyUntil")==0 for v in d.get("intents",{}).values()),
+          "image_upload_in_progress")
+    reconcile_deleted_receipts(db,job)
+    now=utc()
+    set_data(job,deletionRepair={"at":now.isoformat(),"priorError":job.last_error_code,
+             "priorCompletedAt":aware(job.completed_at).isoformat() if job.completed_at else None,
+             "epoch":expected_epoch,"savedRoles":sorted(expected_saved),
+             "deletedRoles":sorted(int(k) for k in retired)},
+             progress="deletion_repair_queued",leaseHash=None,providerCooldown=False)
+    job.status="retry";job.next_attempt_at=now;job.completed_at=None
+    job.last_error_code=None
+    db.flush()
+    return view(db,job)
+
+
+def reject_deleted_sha(db,job,role,sha):
+    # Also protects old completion/PUT replays from resurrecting an image.
+    check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
+        Deleted.listing_key==job.entity_id,Deleted.pack_id==job.payload_json["packId"],
+        Deleted.output_sha256==sha).limit(1)) is None,"image_deleted_sha_requires_new_render")
 
 
 def view(db,job):
@@ -287,11 +378,12 @@ def view(db,job):
     settings=pinned["settings"]
     reconciliation=False
     try:
-        saved=receipts(db,job)
+        saved,retired,tombstones=receipt_state(db,job)
     except HTTPException as exc:
         if exc.status_code!=409:raise
         reconciliation=True
-        saved={}
+        saved={};retired={};tombstones={}
+    deleted_roles={int(k) for k,_ in tombstones if k not in saved}
     return {"jobId":job.id,"jobType":"create_listing_images","listingId":job.entity_id,
         "title":d["title"],"garment":"C1717","placement":"front","packId":d["packId"],
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
@@ -308,7 +400,11 @@ def view(db,job):
         "missingRoles":[] if reconciliation else sorted(ROLE_IDS-set(map(int,saved))),
         "reconciliationRequired":reconciliation,
         "receipts":saved,"pendingUploads":{r:{"imageSha256":v["imageSha256"],
-            "color":v["color"]} for r,v in d.get("intents",{}).items() if r not in saved},
+            "color":v["color"]} for r,v in d.get("intents",{}).items()
+            if r not in saved and r not in retired},
+        "deletedRoles":sorted(deleted_roles),
+        "deletedImageShas":{str(role):sorted(sha for k,sha in tombstones if int(k)==role)
+                           for role in sorted(deleted_roles)},
         "lastProgressAt":d.get("lastProgressAt"),"progress":d.get("progress"),
         "leaseUseObserved":d.get("leaseUseObserved"),
         "unstartedRecoveryEligible":not reconciliation and not saved and unstarted_eligible(job),
@@ -491,8 +587,10 @@ def bind(db,job,who,request=None):
              leaseUseObserved=False,lastHeartbeatAt=None,
              lastOwner=who.worker,progressSeq=0,lastProgressAt=now.isoformat(),
              progress="claimed",providerCooldown=False)
+    reconcile_deleted_receipts(db,job)
     db.flush()
     result=view(db,job)
+    check(not result["reconciliationRequired"],"image_saved_receipt_requires_reconciliation")
     db.commit()
     return {"status":"claimed","job":result,"lease":token}
 
@@ -520,9 +618,10 @@ def config(response:Response,who:Identity,db:Db):
 
 @router.get("")
 def work(response:Response,who:Identity,db:Db):
-    private(response)
+    private(response);lock_tenant(db,who.tenant)
     rows=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
-        Job.status.in_(("processing","retry"))).order_by(Job.created_at).limit(20)))
+        Job.status.in_(("processing","retry"))).order_by(
+            (Job.status=="processing").desc(),Job.created_at).limit(20)))
     state,_=policy_state(who)
     transport=claim_enabled(db,who)
     return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker),
@@ -619,7 +718,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
 
 @router.get("/{jid}/status")
 def status(jid:str,response:Response,who:Identity,db:Db):
-    private(response)
+    private(response);lock_tenant(db,who.tenant)
     return view(db,get_job(db,who,jid,status=True))
 
 
@@ -720,7 +819,8 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     check(job_policy(job)==pinned,"image_job_policy_mismatch")
     source(db,job)
     meta=color_metadata(job,role,sha,color);normalized=meta["color_name"]
-    saved=receipts(db,job);key=str(role)
+    reject_deleted_sha(db,job,role,sha)
+    saved=reconcile_deleted_receipts(db,job);key=str(role)
     if key in saved:
         rec=saved[key];check(rec["imageSha256"]==sha and rec["color"]==normalized,"image_slot_immutable")
         return rec
@@ -757,7 +857,8 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     d=job.payload_json
     intent=d.get("intents",{}).get(key,{})
     check(intent.get("operationId")==op and intent.get("imageSha256")==sha,"image_upload_fence_changed")
-    saved=receipts(db,job)
+    reject_deleted_sha(db,job,role,sha)
+    saved=reconcile_deleted_receipts(db,job)
     check(key not in saved,"image_slot_immutable")
     db.add(Gallery(tenant_id=who.tenant,listing_key=job.entity_id,pack_id=d["packId"],slot=role,
         garment_code="C1717",placement="front",design_sha256=art_sha,source_sha256=d["sourceSha256"],
@@ -785,10 +886,13 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
     own(job,who,body.epoch,body.token(),completed=True)
     if job.status=="completed":
         check(body.outcome=="success","image_job_already_completed")
-        return view(db,job)
+        result=view(db,job)
+        check(not result["reconciliationRequired"] and len(result["completedRoles"])==13,
+              "image_pack_incomplete_after_deletion")
+        return result
     check(body.rendererIdle,"image_renderer_not_idle")
     try:
-        saved=receipts(db,job)
+        saved=reconcile_deleted_receipts(db,job)
     except HTTPException as exc:
         if exc.status_code!=409 or body.outcome!="failed":raise
         saved=job.payload_json.get("receipts",{})

@@ -429,7 +429,19 @@ def test_read_only_agent_coverage_includes_only_picked_listing_with_saved_png():
             assert result.json() == {
                 "protocol": "cam-picked-listing-image-coverage-v1",
                 "complete": True, "total": 1,
-                "coveredListingIds": ["1234567890"]}
+                "coveredListingIds": ["1234567890"],
+                "museReservedListingIds": []}
+            from app.modules.image_orchestrator import worker_driven as wd
+            db.add(ProcessingJobModel(tenant_id="boostgame",job_type=wd.TYPE,
+                entity_type=wd.ENTITY,entity_id="2345678901",
+                idempotency_key="fixture-reservation",status="pending",
+                payload_json={"protocol":wd.PROTOCOL}))
+            db.commit()
+            result=client.get(route,headers={"Authorization":"Bearer "+secret})
+            assert result.status_code==200
+            assert result.json()["museReservedListingIds"]==["2345678901"]
+            assert result.json()["coveredListingIds"]==["1234567890"]
+            assert result.json()["total"]==1
             assert db.query(EtsySpyListingImage).count() == 2
     finally:
         db.close()

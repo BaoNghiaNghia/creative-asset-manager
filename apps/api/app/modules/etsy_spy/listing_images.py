@@ -537,6 +537,9 @@ async def delete_listing_image(
     if not _SHA.fullmatch(sha256):
         raise HTTPException(422, "Selected Listing Image SHA required")
     tenant = principal.active_tenant_id
+    if db.get_bind().dialect.name == "postgresql":
+        from app.modules.image_orchestrator.lite_api import lock_tenant
+        lock_tenant(db, tenant)
     if db.get(Picked, (tenant, listing_key)) is None:
         raise HTTPException(404, "Picked listing not found")
     row = db.scalar(select(ListingImage).where(

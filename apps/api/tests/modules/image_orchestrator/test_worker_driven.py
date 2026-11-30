@@ -503,3 +503,88 @@ def test_replay_after_shared_policy_update_does_not_change_pack(env):
     assert b["lease"]==a["lease"]
     assert b["job"]["sharedImagePolicy"]==a["job"]["sharedImagePolicy"]
     assert b["job"]["attempts"]==1
+
+
+def delete_saved_role(eng,job,role,*,exact=True):
+    # Simulate the committed user-facing delete operation, not a missing file.
+    from app.modules.etsy_spy.model import EtsySpyListingImageDeletion as Deleted
+    with Session(eng) as db,db.begin():
+        row=db.get(Gallery,(TENANT,job["listingId"],job["packId"],role))
+        sha=row.output_sha256
+        if exact:
+            db.add(Deleted(tenant_id=TENANT,listing_key=job["listingId"],
+                           pack_id=job["packId"],slot=role,output_sha256=sha))
+        db.delete(row)
+    return sha
+
+
+def test_deleted_slot_does_not_block_other_roles_or_restore_deleted_bytes(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    colors=c.get(wd.PREFIX+"/config",headers=auth()).json()["availableColors"]
+    base,others=colors[0],colors[1:9]
+    def color(role):
+        return base if role<=4 else others[role-5] if role<=12 else None
+    for role in range(2,9):
+        assert upload(c,a,lease,role,color=color(role)).status_code==200
+    sha=delete_saved_role(eng,a,7)
+    v=read(c,a).json()
+    assert v["completedRoles"]==[2,3,4,5,6,8]
+    assert v["deletedRoles"]==[7] and v["deletedImageShas"]["7"]==[sha]
+    assert v["missingRoles"]==[1,7,9,10,11,12,13]
+    assert not v["reconciliationRequired"] and not v["pendingUploads"]
+    assert upload(c,a,lease,7,color=color(7)).status_code==409
+    assert upload(c,a,lease,9,png(7),color=color(9)).status_code==409
+    assert upload(c,a,lease,9,color=color(9)).status_code==200
+    expire(eng,a["jobId"])
+    resumed=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True).json()
+    b,new=resumed["job"],resumed["lease"]
+    assert b["epoch"]==2 and b["completedRoles"]==[2,3,4,5,6,8,9]
+    assert b["sharedImagePolicy"]==a["sharedImagePolicy"]
+    for role in (1,7,10,11,12,13):
+        assert upload(c,b,new,role,png(107) if role==7 else None,color=color(role)).status_code==200
+    assert finish(c,b,new).json()["status"]=="completed"
+    with Session(eng) as db:
+        j=db.get(Job,b["jobId"])
+        assert j.payload_json["deletedReceipts"][sha]["receipt"]["role"]==7
+        assert j.payload_json["receipts"]["7"]["imageSha256"]==wd.digest(png(107))
+    assert remote.await_count==14
+    delete_saved_role(eng,b,7)
+    assert finish(c,b,new).status_code==409
+    assert grant(c)[0]["listingId"]==L2
+
+
+def test_missing_receipt_without_exact_deletion_fails_closed(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,2).status_code==200
+    delete_saved_role(eng,a,2,exact=False)
+    v=read(c,a).json()
+    assert v["reconciliationRequired"] and not v["missingRoles"]
+    assert upload(c,a,lease,3).status_code==409
+
+
+def test_explicit_requeue_keeps_current_owner_busy_and_receipts(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,2).status_code==200
+    assert upload(c,a,lease,3).status_code==200
+    sha=delete_saved_role(eng,a,3)
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        j.status="failed";j.lease_expires_at=None;j.completed_at=wd.utc()
+        j.last_error_code="image_source_or_slot_changed"
+        wd.set_data(j,leaseHash=None,progress="quarantined")
+    b,second=grant(c)
+    assert b["listingId"]==L2
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        result=wd.requeue_deleted_pack(db,j,expected_epoch=1,expected_saved=[2],expected_deleted=[(3,sha)])
+        assert result["status"]=="retry" and result["completedRoles"]==[2]
+        assert result["deletedRoles"]==[3] and result["leaseExpiresAt"] is None
+    assert claim(c).json()["job"]["jobId"]==b["jobId"]
+    assert finish(c,b,second,outcome="failed").status_code==200
+    pending=claim(c).json()
+    assert pending["status"]=="resume_required" and pending["job"]["jobId"]==a["jobId"]
+    resumed=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True).json()
+    assert resumed["job"]["completedRoles"]==[2] and resumed["job"]["epoch"]==2
