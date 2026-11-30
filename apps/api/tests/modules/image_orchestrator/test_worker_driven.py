@@ -377,3 +377,129 @@ def test_shared_policy_persistence_is_tenant_scoped(env,tmp_path):
     path.write_text("{}")
     assert c.get(wd.sp.BASE,headers=auth()).status_code==503
     assert claim(c,T2).status_code==503
+
+
+def replay_fields():
+    import secrets
+    from uuid import uuid4
+    return {"claimRequestId":str(uuid4()),"claimSecret":secrets.token_hex(32)}
+
+
+def test_lost_claim_response_replay_preserves_grant(env):
+    c,eng,remote,_,_=env
+    body=replay_fields()
+    a=claim(c,**body).json()
+    assert a["status"]=="claimed"
+    b=claim(c,**body).json()
+    assert b["replayed"] is True
+    assert a["job"]==b["job"] and a["lease"]==b["lease"]
+    assert a["job"]["attempts"]==1 and a["job"]["epoch"]==1
+    assert a["job"]["unstartedRecoveryEligible"] is True
+    assert "lease" not in claim(c).json()
+    assert claim(c,**{**body,"claimSecret":"a"*64}).status_code==409
+    assert claim(c,**{**body,"after":L1}).status_code==409
+    with Session(eng) as db:
+        j=db.get(Job,a["job"]["jobId"])
+        encoded=json.dumps(j.payload_json)
+        assert body["claimSecret"] not in encoded and a["lease"] not in encoded
+        assert j.attempt_count==1
+    assert grant(c,T2)[0]["listingId"]==L2
+    remote.assert_not_called()
+
+
+def test_consumed_request_cannot_claim_next_listing(env):
+    c,eng,remote,_,_=env
+    body=replay_fields()
+    a=claim(c,**body).json()
+    job,lease=a["job"],a["lease"]
+    expire(eng,job["jobId"])
+    assert claim(c,**body).status_code==409
+    nextbody={**replay_fields(),"resumeJobId":job["jobId"],"priorWorkReconciled":True}
+    b=claim(c,**nextbody).json()
+    assert b["job"]["jobId"]==job["jobId"] and b["job"]["epoch"]==2
+    assert b["lease"]!=lease
+    assert claim(c,**nextbody).json()["lease"]==b["lease"]
+    assert claim(c,**body).status_code==409
+    assert upload(c,job,lease,1).status_code==409
+    assert upload(c,b["job"],b["lease"],1).status_code==200
+    assert finish(c,b["job"],b["lease"],outcome="retry").status_code==200
+    assert claim(c,**nextbody).status_code==409
+
+
+def recovery_fields(job):
+    return {**replay_fields(),"resumeJobId":job["jobId"],"expectedEpoch":job["epoch"],
+            "recoverUnstarted":True,"priorWorkReconciled":True,
+            "rendererIdle":True,"outboxResolved":True}
+
+
+def test_explicit_unstarted_recovery_fences_original_grant(env):
+    c,eng,_,_,_=env
+    a,old=grant(c)
+    body=recovery_fields(a)
+    assert claim(c,**{**body,"rendererIdle":False}).status_code==422
+    assert claim(c,**{**body,"expectedEpoch":2}).status_code==409
+    assert claim(c,T2,**body).status_code==409
+    r=claim(c,**body)
+    assert r.status_code==200,r.text
+    b,new=r.json()["job"],r.json()["lease"]
+    assert b["jobId"]==a["jobId"] and b["epoch"]==2 and b["attempts"]==2
+    assert new!=old
+    assert claim(c,**body).json()["lease"]==new
+    assert claim(c,**recovery_fields(b)).status_code==409
+    assert upload(c,a,old,1).status_code==409
+    assert upload(c,b,new,1).status_code==200
+
+
+@pytest.mark.parametrize("usage",["artwork","heartbeat","upload","legacy","provider_failure"])
+def test_unstarted_recovery_rejects_observed_or_unknown_work(env,usage,monkeypatch):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    if usage in ("artwork","provider_failure"):
+        if usage=="provider_failure":
+            monkeypatch.setattr(candidate_discovery,"load_original",
+                                AsyncMock(side_effect=wd.HTTPException(503,"fixture")))
+        r=c.get(a["artworkUrl"],headers={**auth(),"X-CAM-Epoch":str(a["epoch"]),
+                                        "X-CAM-Image-Lease":lease})
+        assert r.status_code==(503 if usage=="provider_failure" else 200)
+    elif usage=="heartbeat":
+        r=c.post(wd.PREFIX+"/"+a["jobId"]+"/heartbeat",headers=auth(),json={
+            "epoch":a["epoch"],"lease":lease,"state":"waiting","progressSeq":0})
+        assert r.status_code==200
+    elif usage=="upload":
+        assert upload(c,a,lease,1).status_code==200
+    else:
+        with Session(eng) as db,db.begin():
+            j=db.get(Job,a["jobId"])
+            d=dict(j.payload_json);d.pop("leaseUseObserved")
+            j.payload_json=d
+    r=claim(c,**recovery_fields(a))
+    assert r.status_code==409,r.text
+    assert read(c,a).json()["epoch"]==1
+    assert read(c,a).json()["unstartedRecoveryEligible"] is False
+
+
+def test_replay_request_fields_and_stop(env):
+    c,_,_,_,write=env
+    body=replay_fields()
+    assert claim(c,claimRequestId=body["claimRequestId"]).status_code==422
+    assert claim(c,claimSecret=body["claimSecret"]).status_code==422
+    assert claim(c,**{**body,"claimSecret":"short"}).status_code==422
+    assert claim(c,**{**body,"claimRequestId":"not-uuid"}).status_code==422
+    assert claim(c,expectedEpoch=1).status_code==422
+    a=claim(c,**body).json()
+    write(False)
+    assert claim(c,**body).status_code==409
+    assert upload(c,a["job"],a["lease"],1).status_code==200
+
+
+def test_replay_after_shared_policy_update_does_not_change_pack(env):
+    c,_,_,_,_=env
+    body=replay_fields()
+    a=claim(c,**body).json()
+    assert publish(c,1,{"designSizeMultiplier":1.7},T2).status_code==200
+    assert not c.get(wd.PREFIX+"/config",headers=auth()).json()["claimAllowed"]
+    b=claim(c,**body).json()
+    assert b["replayed"] is True
+    assert b["lease"]==a["lease"]
+    assert b["job"]["sharedImagePolicy"]==a["job"]["sharedImagePolicy"]
+    assert b["job"]["attempts"]==1

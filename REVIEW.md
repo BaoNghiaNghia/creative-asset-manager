@@ -1,3 +1,11 @@
+## 2026-11-30 — Worker-Driven Image lease replay/recovery
+
+- Implemented CAM_IMAGE_LEASE_RECOVERY_V1: optional persisted claim UUID and 32-byte random request secret, scoped HMAC lease derivation, bounded fingerprint journal, exact same-grant replay, consumed-ID rejection. No raw lease/claim secret persisted at CAM; no epoch/attempt increment or lease extension on replay. Existing request bodies remain compatible.
+- Explicit early rotation is limited to a first unexpired, unused grant with a durable no-use marker, exact owner/epoch and worker reconciliation attestations. Authorized artwork attempt, heartbeat, or upload intent blocks early recovery; unknown historical grants require existing expiry/resume. Existing receipt and policy pins unchanged. No migration or Muse Video change.
+- Regression: 408 passed, 2 skipped, one pre-existing library warning. Tests cover lost reply, altered/reused request, expired resume, stale lease rejection, early rotation, artwork/provider failure, heartbeat, upload, old marker, STOP and policy pin. Isolated API/storage fixtures; real worker replay and PostgreSQL contention not yet verified.
+- Production 2026-11-30 13:12:55 ICT: existing release 92a4b0e52, Muse Image 02 listing 1375618755 recovered using existing expiry-resume protocol, epoch 2, 8/13 verified storage receipts, role 09 intent in flight, heartbeat current. Preserve running pack and video lease; recovery code is not deployed.
+- Worker runbook: docs/operations/CAM_MUSE_IMAGE_LEASE_RECOVERY_V1.md.
+
 ## 2026-11-30 — Muse Image shared creative policy
 
 - Implemented CAM_MUSE_IMAGE_SHARED_POLICY_V1 for Worker-Driven Image workers. Tenant-scoped private persistent JSON registry, atomic compare-and-swap publish, 24 retained history revisions, operator rollback and independent exact revision/SHA ACK per registered worker. No migration, bundle pin or change to Muse Video. Direct worker updates are delegated authority for explicitly requested bounded creative changes, not independent human approval proof. Arbitrary code, prompt, credentials, quotas and fixed slot/storage changes are rejected.

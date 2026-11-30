@@ -1,5 +1,11 @@
 # Implementation Roadmap
 
+## 2026-11-30 — Image lease replay and safe recovery
+
+- [x] Add durable claim replay and first-unused-grant recovery with original lease fencing; backward compatibility; full Image and Video shared-policy regression 408 passed.
+- [ ] Deploy at a safe boundary, implement pending-claim journal in both Muse runners, verify real worker replay and PostgreSQL concurrency.
+
+
 ## 2026-11-30 — Shared creative policy for Muse Image
 
 - [x] Add bounded shared settings with direct user-directed worker updates, atomic revision CAS, history, operator rollback and per-worker ACK.

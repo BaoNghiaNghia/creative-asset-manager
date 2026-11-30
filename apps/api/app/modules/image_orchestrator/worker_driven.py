@@ -40,6 +40,7 @@ from .model import ImagePack, ImageFlowControl
 TYPE = "cam_muse_image_worker_driven"
 ENTITY = "cam_muse_image"
 PROTOCOL = "CAM_MUSE_IMAGE_WORKER_DRIVEN_V1"
+LEASE_RECOVERY = "CAM_IMAGE_LEASE_RECOVERY_V1"
 PREFIX = "/api/v1/muse-bridge/image-jobs"
 ROSTER = "muse-image-worker-driven-v1.json"
 ROLE_IDS = set(range(1,13+1))
@@ -309,6 +310,8 @@ def view(db,job):
         "receipts":saved,"pendingUploads":{r:{"imageSha256":v["imageSha256"],
             "color":v["color"]} for r,v in d.get("intents",{}).items() if r not in saved},
         "lastProgressAt":d.get("lastProgressAt"),"progress":d.get("progress"),
+        "leaseUseObserved":d.get("leaseUseObserved"),
+        "unstartedRecoveryEligible":not reconciliation and not saved and unstarted_eligible(job),
         "lastErrorCode":job.last_error_code,"retryAt":aware(job.next_attempt_at)}
 
 
@@ -342,6 +345,93 @@ class Claim(BaseModel):
     after:str=Field(default="",pattern=r"^([0-9]{5,20})?$")
     resumeJobId:str|None=Field(default=None,max_length=36)
     priorWorkReconciled:bool=False
+    claimRequestId:str|None=Field(default=None,pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    claimSecret:SecretStr|None=None
+    recoverUnstarted:bool=Field(default=False,strict=True)
+    expectedEpoch:int|None=Field(default=None,ge=1,strict=True)
+    rendererIdle:bool=Field(default=False,strict=True)
+    outboxResolved:bool=Field(default=False,strict=True)
+
+
+def claim_request(who,body):
+    """Client persists a unique request ID and a fresh random 32-byte secret
+    BEFORE sending. CAM stores only fingerprints, never either raw secret or
+    the resulting lease. Identical replay returns the same grant, not a new
+    attempt. The secret is scoped to the job/epoch by HMAC derivation.
+    """
+    check((body.claimRequestId is None)==(body.claimSecret is None),
+          "image_claim_replay_fields_required",422)
+    if body.recoverUnstarted:
+        check(body.claimRequestId and body.resumeJobId and body.expectedEpoch
+              and body.priorWorkReconciled is True and body.rendererIdle is True
+              and body.outboxResolved is True,
+              "image_unstarted_recovery_evidence_required",422)
+    else:
+        check(body.expectedEpoch is None and not body.rendererIdle and not body.outboxResolved,
+              "image_unstarted_recovery_fields_invalid",422)
+    if body.claimRequestId is None:return None
+    secret=body.claimSecret.get_secret_value()
+    check(re.fullmatch(r"[a-f0-9]{64}",secret) is not None,"image_claim_secret_invalid",422)
+    key=digest(who.worker+":"+body.claimRequestId)
+    fingerprint=digest(json.dumps({
+        "worker":who.worker,"id":body.claimRequestId,"secretSha256":digest(secret),
+        "after":body.after,"resumeJobId":body.resumeJobId,
+        "priorWorkReconciled":body.priorWorkReconciled,"recoverUnstarted":body.recoverUnstarted,
+        "expectedEpoch":body.expectedEpoch,"rendererIdle":body.rendererIdle,
+        "outboxResolved":body.outboxResolved},sort_keys=True,separators=(",",":")))
+    return key,fingerprint,secret
+
+
+def request_lease(who,job,epoch,request):
+    context=json.dumps([LEASE_RECOVERY,who.tenant,who.worker,job.id,epoch,request[0]],
+                       separators=(",",":")).encode()
+    return hmac.new(bytes.fromhex(request[2]),context,hashlib.sha256).hexdigest()
+
+
+def replay_claim(db,who,request):
+    if request is None:return None
+    key,fingerprint,_=request
+    # Retain all request fingerprints for the bounded lifetime of this job.
+    # A consumed request cannot claim another listing after expiry or finish.
+    rows=list(db.scalars(jobs(who.tenant).where(
+        Job.payload_json["claimRequests"][key].as_string().is_not(None))
+        .limit(2).with_for_update().execution_options(populate_existing=True)))
+    if not rows:return None
+    check(len(rows)==1,"image_claim_request_conflict")
+    job=rows[0];d=job.payload_json
+    check(hmac.compare_digest(d["claimRequests"][key],fingerprint),
+          "image_claim_request_changed")
+    check(d.get("activeClaimRequest")==key and job.claimed_by==who.worker
+          and job.status=="processing" and not job.cancellation_requested
+          and aware(job.lease_expires_at) is not None and aware(job.lease_expires_at)>utc(),
+          "image_claim_request_consumed")
+    lease=request_lease(who,job,d["epoch"],request)
+    own(job,who,d["epoch"],lease)
+    return {"status":"claimed","job":view(db,job),"lease":lease,"replayed":True}
+
+
+def unstarted_eligible(job):
+    d=job.payload_json
+    return bool(job.status=="processing" and not job.cancellation_requested
+          and aware(job.lease_expires_at) is not None
+          and aware(job.lease_expires_at)>utc()
+          and job.attempt_count==1 and d.get("leaseUseObserved") is False
+          and d.get("lastHeartbeatAt") is None and d.get("progressSeq")==0
+          and d.get("progress")=="claimed" and not d.get("intents")
+          and not d.get("receipts"))
+
+
+def unstarted_recovery(db,job,who,body,request):
+    # Do not infer safety from absent history in older jobs. Only first
+    # grants issued by this protocol with a durable no-use marker qualify.
+    # Worker attests real renderer/outbox reconciliation; CAM independently
+    # requires no authorized artwork delivery, heartbeat, intent or receipt.
+    check(job.id==body.resumeJobId and job.claimed_by==who.worker
+          and job.payload_json.get("epoch")==body.expectedEpoch
+          and unstarted_eligible(job),"image_unstarted_recovery_not_safe")
+    source(db,job)
+    check(not receipts(db,job),"image_unstarted_recovery_not_safe")
+    return bind(db,job,who,request)
 
 
 class Lease(BaseModel):
@@ -382,15 +472,23 @@ def candidate_keys(db,tenant,after):
         .order_by(Picked.listing_key).limit(101)))
 
 
-def bind(db,job,who):
+def bind(db,job,who,request=None):
     check(job.attempt_count<MAX_CLAIMS,"image_job_attempt_limit")
-    token=secrets.token_urlsafe(48)
+    epoch=job.payload_json.get("epoch",0)+1
+    token=request_lease(who,job,epoch,request) if request else secrets.token_urlsafe(48)
+    previous=dict(job.payload_json.get("claimRequests",{}))
+    if request:
+        check(request[0] not in previous and len(previous)<MAX_CLAIMS,
+              "image_claim_request_consumed")
+        previous[request[0]]=request[1]
     now=utc()
     job.claimed_by=who.worker
     job.status="processing";job.claimed_at=now
     job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     job.attempt_count+=1;job.last_error_code=None
-    set_data(job,epoch=job.payload_json.get("epoch",0)+1,leaseHash=digest(token),
+    set_data(job,epoch=epoch,leaseHash=digest(token),claimRequests=previous,
+             activeClaimRequest=request[0] if request else None,
+             leaseUseObserved=False,lastHeartbeatAt=None,
              lastOwner=who.worker,progressSeq=0,lastProgressAt=now.isoformat(),
              progress="claimed",providerCooldown=False)
     db.flush()
@@ -413,6 +511,9 @@ def config(response:Response,who:Identity,db:Db):
         "claimAllowed":transport and sync,"rendererManagedBy":"muse",
         "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
         "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":120,
+        "leaseRecovery":{"protocol":LEASE_RECOVERY,"claimRequestIdRequiredForReplay":True,
+            "claimSecretFormat":"32_random_bytes_lowercase_hex",
+            "replayExtendsLease":False,"unstartedRecoverySupported":True},
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
 
@@ -433,15 +534,23 @@ def work(response:Response,who:Identity,db:Db):
 def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     private(response);lock_tenant(db,who.tenant)
     check(claim_enabled(db,who,lock=True),"image_claims_stopped")
+    request=claim_request(who,body)
+    replay=replay_claim(db,who,request)
+    if replay is not None:return replay
     now=utc()
     owned=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(Job.created_at)
         .with_for_update().execution_options(populate_existing=True)))
     for j in owned:
         if j.status=="processing" and (j.lease_expires_at is None or aware(j.lease_expires_at)>now):
+            if body.recoverUnstarted:
+                return unstarted_recovery(db,j,who,body,request)
             return {"status":"active_job","job":view(db,j)}
         if j.status=="retry" and j.payload_json.get("providerCooldown") is True and aware(j.next_attempt_at)>now:
             return {"status":"cooldown","retryAt":aware(j.next_attempt_at)}
+    if body.recoverUnstarted:
+        # A stale explicit early-recovery request is not ordinary resume.
+        raise HTTPException(409,"image_unstarted_recovery_not_active")
     if body.resumeJobId:
         j=next((x for x in owned if x.id==body.resumeJobId),None)
         check(j is not None and body.priorWorkReconciled,"image_resume_evidence_required")
@@ -462,7 +571,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             set_data(j,leaseHash=None,progress="quarantined")
             db.commit()
             return {"status":"quarantined","jobId":j.id}
-        return bind(db,j,who)
+        return bind(db,j,who,request)
     # Expired reservations never automatically transfer to another renderer.
     for j in owned:
         if j.status=="processing" or aware(j.next_attempt_at)<=now:
@@ -483,7 +592,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             if e.status_code not in (404,409):raise
             j.status="failed";j.completed_at=now;j.last_error_code="image_source_or_slot_changed"
             continue
-        return bind(db,j,who)
+        return bind(db,j,who,request)
     keys=candidate_keys(db,who.tenant,body.after)
     for listing in keys[:100]:
         if not p._LISTING.fullmatch(listing):continue
@@ -503,7 +612,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             payload_json=payload,status="pending",provider_key="muse_image_worker_driven",
             provider_scope="external",concurrency_accounted=False,max_attempts=MAX_CLAIMS)
         db.add(job);db.flush()
-        return bind(db,job,who)
+        return bind(db,job,who,request)
     db.commit()
     return {"status":"empty","nextAfter":keys[99] if len(keys)>100 else None}
 
@@ -518,9 +627,13 @@ def status(jid:str,response:Response,who:Identity,db:Db):
 async def artwork(jid:str,who:Identity,db:Db,
                   epoch:Annotated[int,Header(alias="X-CAM-Epoch",ge=1)],
                   lease:Annotated[str,Header(alias="X-CAM-Image-Lease")]):
-    job=get_job(db,who,jid);own(job,who,epoch,lease)
+    # Fence unstarted recovery before any source bytes can leave CAM.
+    # Commit the marker even if provider fetch later fails.
+    job=get_job(db,who,jid,lock=True);own(job,who,epoch,lease)
     source(db,job);listing=job.entity_id;sha=job.payload_json["artworkSha256"]
-    db.rollback()
+    if job.payload_json.get("leaseUseObserved") is not True:
+        set_data(job,leaseUseObserved=True)
+    db.commit()
     result,_=await candidate_discovery.load_original(db,who.tenant,listing,sha)
     db.rollback()
     job=get_job(db,who,jid);own(job,who,epoch,lease);source(db,job)
@@ -536,7 +649,7 @@ def heartbeat(jid:str,body:Heartbeat,response:Response,who:Identity,db:Db):
     job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     if body.progressSeq>job.payload_json.get("progressSeq",0):
         set_data(job,progressSeq=body.progressSeq,lastProgressAt=now.isoformat(),progress=body.state)
-    set_data(job,lastHeartbeatAt=now.isoformat())
+    set_data(job,lastHeartbeatAt=now.isoformat(),leaseUseObserved=True)
     db.commit()
     return {"status":"active","leaseExpiresAt":aware(job.lease_expires_at)}
 
@@ -623,7 +736,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     op=uuid4().hex
     intents[key]={"imageSha256":sha,"color":normalized,"operationId":op,
         "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS}
-    set_data(job,intents=intents)
+    set_data(job,intents=intents,leaseUseObserved=True)
     job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     job_data={**d,"tenant":who.tenant,"listingId":job.entity_id}
     db.commit()
