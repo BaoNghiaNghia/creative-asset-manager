@@ -1,6 +1,7 @@
 """V4.1 append-only mockup planner and operator readback. No SMS writes."""
 import re
 from .sms_mockup_sync import SHA, UUID, digest, template_name, pack_sha
+from .garment_color_observation import sms_allowed
 
 POLICY="CAM_SMS_MOCKUP_SYNC_V41"
 KEY="_sms_mockups_v41_progress"
@@ -52,7 +53,9 @@ def advisory(pack):
             "available_slots":[p["slot"] for p in pack["photos"]],
             "below_2000_slots":[p["slot"] for p in pack["photos"] if p["preview_only"]],
             "color_unverified_slots":[p["slot"] for p in pack["photos"]
-                if p["slot"] in (1,*range(5,13)) and not p["metadata"]],
+                if p["slot"] in (1,*range(5,13)) and not sms_allowed(p)],
+            "observed_color_candidates":[{"slot":p["slot"],"observation":p["color_observation"],
+                "advisory":p["color_advisory"]} for p in pack["photos"] if p.get("color_observation")],
             "requires_original_sha_verification":True}
 
 def check(pack,progress,live,idea_id,target_id,shop):
@@ -121,6 +124,9 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
             continue
         if not p["metadata"] or not can_tag:
             warnings.append({"slot":n,"reason":"color_metadata_missing" if not p["metadata"] else "target_color_choices_unavailable"})
+            continue
+        if not sms_allowed(p):
+            warnings.append({"slot":n,"reason":"observed_garment_color_requires_review"})
             continue
         try:
             color=template_name(pack["garment_code"],p["metadata"]["color_name"],live["color_choices"])

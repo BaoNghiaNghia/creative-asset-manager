@@ -96,6 +96,7 @@ def pack_sha(pack):
 
 def project(rows,master_sha):
     """Expose only role/colour/identity metadata. No Drive IDs or public URLs."""
+    from .garment_color_observation import row_observation,sms_color_advisory,sms_allowed
     groups=defaultdict(list)
     for row in rows:
         groups[(row.garment_code,row.pack_id)].append(row)
@@ -108,11 +109,13 @@ def project(rows,master_sha):
         photos=[]
         for r in sorted(items,key=lambda r:r.slot):
             m=row_metadata(r)
+            observation=row_observation(r)
             photos.append({"slot":r.slot,"output_sha256":r.output_sha256,
               "design_sha256":r.design_sha256,"width":r.native_width,"height":r.native_height,
               "preview_only":not isinstance(r.native_width,int) or not isinstance(r.native_height,int)
                              or min(r.native_width,r.native_height)<2000,
-              "metadata":m})
+              "metadata":m,"color_observation":observation,
+              "color_advisory":sms_color_advisory(observation,m)})
         count=sum(p["metadata"] is not None for p in photos)
         full=matched and slots==list(range(1,14)) and count==13
         colors=[p["metadata"]["color_name"] for p in photos if p["metadata"] and p["slot"] in (1,*range(5,13))]
@@ -122,7 +125,10 @@ def project(rows,master_sha):
             "saved_count":len(items),"color_metadata_count":count,
             "full_v13":full,"palette_coherent":coherent,
             "unique_color_count":len(set(colors)),
-            "ready_for_mockup_review":coherent and not any(p["preview_only"] for p in photos),
+            "ready_for_mockup_review":coherent and not any(p["preview_only"] for p in photos)
+                and all(sms_allowed(p) for p in photos if p["slot"] in (1,*range(5,13))),
+            "color_observation_count":sum(p["color_observation"] is not None for p in photos),
+            "observed_color_review_slots":[p["slot"] for p in photos if p["slot"] in (1,*range(5,13)) and not sms_allowed(p)],
             "preview_only_count":sum(p["preview_only"] for p in photos),
             "missing_metadata_slots":[p["slot"] for p in photos if p["metadata"] is None],
             "photos":photos})
@@ -144,6 +150,7 @@ def plan_chunks(pack, verified_urls, choices, *, target_id, shop):
         raise ValueError("live_target_color_choices_required")
     if not isinstance(target_id,str) or not UUID.fullmatch(target_id) or shop!="Tiktok_McGowanshopdesigns":
         raise ValueError("target_identity_required")
+    from .garment_color_observation import sms_allowed
     photos={p["slot"]:p for p in pack["photos"]}
     if set(photos)!=set(range(1,14)):
         raise ValueError("incomplete_v13")
@@ -159,6 +166,8 @@ def plan_chunks(pack, verified_urls, choices, *, target_id, shop):
             raise ValueError("invalid_or_duplicate_original_link")
         urls.append(url)
         if slot==1 or 5<=slot<=12:
+            if not sms_allowed(p):
+                raise ValueError("observed_garment_color_requires_review")
             colors[str(pos)]=template_name(pack["garment_code"],p["metadata"]["color_name"],choices)
     chunks=[]
     for start in range(0,len(urls),6):

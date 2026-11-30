@@ -7,6 +7,7 @@ and a separately verified image-only renderer. Unknown sends are not replayed.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -637,6 +638,8 @@ async def upload(cid:str,request:Request,identity:Identity,db:Db,
             asset_id=f"{gallery_id}:listing-01:{label}",remote_id=remote[id_key],
             sha256=hash_value,max_bytes=limit)
         check(hashlib.sha256(saved).hexdigest()==hash_value,"drive_checksum_mismatch")
+    from app.modules.etsy_spy.garment_color_observation import safe_observe
+    observation=await asyncio.to_thread(safe_observe,bytes(data),sku="C1717",slot=1,image_sha=sha)
     # Reconcile final receipt and gallery atomically in the existing database.
     lock_tenant(db,identity.tenant);job=get_job(db,identity.tenant,cid,lock=True)
     own(job,identity,body,phases=("upload_pending",))
@@ -655,7 +658,8 @@ async def upload(cid:str,request:Request,identity:Identity,db:Db,
         placement="front",output_sha256=sha,thumbnail_sha256=remote["thumbnail_sha256"],
         drive_file_id=remote["drive_file_id"],drive_thumbnail_id=remote["drive_thumbnail_id"],
         drive_folder_id=remote["drive_folder_id"],drive_thumbnail_folder_id=remote["drive_thumbnail_folder_id"],
-        native_width=width,native_height=height,source_job_id=job.id,sms_color_metadata=color_meta))
+        native_width=width,native_height=height,source_job_id=job.id,sms_color_metadata=color_meta,
+        garment_color_observation=observation))
     receipt={"imageSha256":sha,"width":width,"height":height,"storageVerified":True,
              "qaReceiptId":qa_receipt,"publicationReady":True,"previewOnly":False,
              "galleryPackId":gallery_id,"role":1}

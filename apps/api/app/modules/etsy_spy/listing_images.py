@@ -7,6 +7,7 @@ image URLs, never a Windows path, Google Drive ID or device credential.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -257,6 +258,8 @@ async def save_listing_output(
         design_sha256=design_sha, placement=placement,
         garment_code=garment, expected_slots=expected_slots,
         **({"main_revision_number": revision_number} if replace_sha else {}))
+    from .garment_color_observation import safe_observe
+    observation = await asyncio.to_thread(safe_observe, png, sku=garment, slot=slot, image_sha=sha)
     # Recheck Picked after I/O to prevent a late unpick from authorizing
     # a new visible gallery entry. Re-pick can restore its previous history.
     if db.get(Picked, (agent.tenant_id, listing)) is None:
@@ -289,6 +292,7 @@ async def save_listing_output(
             native_width=width, native_height=height,
             source_job_id=source_job or None,
             sms_color_metadata=color_meta,
+            garment_color_observation=observation,
         ))
         if changed.rowcount != 1:
             db.rollback()
@@ -311,7 +315,8 @@ async def save_listing_output(
             drive_file_id=remote["drive_file_id"],
             drive_thumbnail_id=remote["drive_thumbnail_id"],
             native_width=width, native_height=height,
-            source_job_id=source_job or None, sms_color_metadata=color_meta)
+            source_job_id=source_job or None, sms_color_metadata=color_meta,
+            garment_color_observation=observation)
         db.add(row)
     db.commit()
     manifest = await _ensure_pack_manifest(
@@ -653,13 +658,16 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         ListingImage.listing_key, ListingImage.garment_code,
         ListingImage.pack_id, ListingImage.slot, ListingImage.thumbnail_sha256,
         ListingImage.source_job_id, ListingImage.sms_color_metadata,
+        ListingImage.output_sha256, ListingImage.garment_color_observation,
     ).where(ListingImage.tenant_id == tenant_id,
             ListingImage.listing_key.in_(listing_keys))
       .order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
                 ListingImage.slot.asc())).all()
     legacy_muse = _legacy_muse_jobs(db, tenant_id,
         ((row[0], row[5], row[6]) for row in saved))
-    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata in saved:
+    from types import SimpleNamespace
+    from .garment_color_observation import row_observation
+    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata, output_sha, raw_observation in saved:
         badge = counts.get(listing_key, {}).get(garment)
         if not badge:
             continue
@@ -670,14 +678,21 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
                f"?v={thumbnail_sha[:12]}")
         generation_source = _image_generation_source(job_id, metadata,
             legacy_muse=(listing_key, job_id) in legacy_muse)
+        observation = row_observation(SimpleNamespace(garment_code=garment, slot=slot,
+            output_sha256=output_sha, thumbnail_sha256=thumbnail_sha,
+            garment_color_observation=raw_observation))
         if "previewThumbnailUrl" not in badge:
             badge["previewThumbnailUrl"] = url
             badge["previewGenerationSource"] = generation_source
+            if observation is not None:
+                badge["previewColorObservation"] = observation
             badge["previewPackId"] = pack_id
             badge["previewSlot"] = slot
         if slot == 1 and "mainThumbnailUrl" not in badge:
             badge["mainThumbnailUrl"] = url
             badge["mainGenerationSource"] = generation_source
+            if observation is not None:
+                badge["mainColorObservation"] = observation
             badge["mainPackId"] = pack_id
     return {key: [group[garment] for garment in sorted(
                 group, key=lambda code: (code != "C1717", code))]
@@ -700,6 +715,7 @@ def read_listing_gallery(
                ListingImage.pack_id, ListingImage.slot)).all()
     legacy_muse = _legacy_muse_jobs(db, tenant,
         ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in rows))
+    from .garment_color_observation import row_observation
     groups: dict[str, list] = defaultdict(list)
     for row in rows:
         image = {
@@ -716,6 +732,7 @@ def read_listing_gallery(
             "width": row.native_width, "height": row.native_height,
             "savedAt": row.created_at,
             "colorMetadata": row.sms_color_metadata,
+            "colorObservation": row_observation(row),
             "thumbnailUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/thumbnail?v={row.thumbnail_sha256[:12]}",
             "previewUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/preview?v={row.output_sha256[:12]}-w720v1",
             "originalUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/original?v={row.output_sha256[:12]}",

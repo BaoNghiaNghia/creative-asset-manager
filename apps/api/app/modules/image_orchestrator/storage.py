@@ -6,6 +6,7 @@ Gallery projection must commit atomically with the role receipt.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+import asyncio
 import hashlib
 import re
 from typing import Callable
@@ -41,7 +42,7 @@ class DriveEvidence:
 
 
 def project_gallery(db: Session,ticket: UploadTicket,receipt: p.StoredReceipt,
-                    evidence: DriveEvidence):
+                    evidence: DriveEvidence, observation=None):
     # No provider requests in this function.
     from app.modules.etsy_spy.model import (
         EtsySpyPicked as Picked,EtsySpyListingImage as ListingImage,
@@ -111,7 +112,7 @@ def project_gallery(db: Session,ticket: UploadTicket,receipt: p.StoredReceipt,
         drive_file_id=evidence.drive_file_id,drive_thumbnail_id=evidence.drive_thumbnail_id,
         output_sha256=ticket.image_sha,thumbnail_sha256=evidence.thumbnail_sha256,
         native_width=ticket.width,native_height=ticket.height,source_job_id=source_job,
-        sms_color_metadata=color_meta))
+        sms_color_metadata=color_meta,garment_color_observation=observation))
     db.flush()
 
 
@@ -141,10 +142,12 @@ async def store_central_output(ticket: UploadTicket,png: bytes) -> SavedOutput:
             tenant_id=ticket.tenant,asset_id=f"{ticket.gallery_id}:listing-{ticket.role:02d}:{label}",
             remote_id=remote_id,sha256=sha,max_bytes=limit)
         p.require(hashlib.sha256(saved).hexdigest()==sha,"drive_checksum_mismatch")
+    from app.modules.etsy_spy.garment_color_observation import safe_observe
+    observation=await asyncio.to_thread(safe_observe,png,sku=ticket.sku,slot=ticket.role,image_sha=ticket.image_sha)
     receipt=p.StoredReceipt(ticket.image_sha,ticket.width,ticket.height,
         evidence.drive_file_id,ticket.image_sha,"pass",True,ticket.placement_sha,
         *ticket.publication_scope,preview_only_canary=ticket.preview_only_canary)
     def project(db,t,r):
         p.require(t==ticket and r==receipt,"gallery_projection_identity_mismatch")
-        project_gallery(db,t,r,evidence)
+        project_gallery(db,t,r,evidence,observation=observation)
     return SavedOutput(receipt,project)

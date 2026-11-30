@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageGenerationSource, type TikTokListingView } from "./api";
+import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageGenerationSource, type GarmentColorObservation, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import "./ListingImageCell.css";
@@ -27,6 +27,28 @@ function ImageSourceBadge({ source, full = false }: {
     title={"Nguồn tạo ảnh: " + info.label}
     aria-label={"Nguồn tạo ảnh: " + info.label}>
     {full ? info.label : info.short}
+  </span>;
+}
+
+function GarmentColorBadge({ observation, planned }: {
+  observation?: GarmentColorObservation | null; planned?: string | null;
+}) {
+  const validHex = (hex?: string | null) => hex && /^#[0-9a-f]{6}$/i.test(hex) ? hex : undefined;
+  const candidate = observation?.status === "candidate" && observation.candidate_name;
+  const status = candidate ? "candidate" : observation?.status || "missing";
+  const label = candidate ? "≈ " + candidate :
+    observation?.status === "not_applicable" ? "Infographic" :
+    observation?.status === "review" ? "Kiểm tra màu" : "Chưa đo màu";
+  const swatch = validHex(observation?.observed_hex);
+  const title = [label, observation ? "Màu đo: " + (swatch || "chưa rõ") : null,
+    observation ? "Nguồn: " + (observation.input_source === "original" ? "PNG gốc" : "thumbnail") : null,
+    observation && observation.status !== "not_applicable" ? "Điểm bằng chứng: " + Math.round(observation.confidence * 100) + "/100" : null,
+    planned ? "Màu dự kiến: " + planned : null,
+    observation?.status !== "not_applicable" ? "Chưa phải màu SKU xác minh trên SMS" : null
+  ].filter(Boolean).join(" · ");
+  return <span className={"etsy-garment-color is-" + status} title={title} aria-label={title}>
+    {swatch && <span className="etsy-garment-color-dot" style={{ backgroundColor: swatch }} aria-hidden="true" />}
+    <span className="etsy-garment-color-label">{label}</span>
   </span>;
 }
 
@@ -328,6 +350,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
   const primaryUrl = primaryBadge?.mainThumbnailUrl || primaryBadge?.previewThumbnailUrl;
   const isMain = Boolean(primaryBadge?.mainThumbnailUrl);
   const primarySource = isMain ? primaryBadge?.mainGenerationSource : primaryBadge?.previewGenerationSource;
+  const primaryColor = isMain ? primaryBadge?.mainColorObservation : primaryBadge?.previewColorObservation;
   // Only the representative garment is shown in the dense table. Remaining
   // garments and their exact counts are available in the existing gallery.
   const leadingBadge = primaryBadge || badges[0];
@@ -485,7 +508,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
     <td className="etsy-listing-image-cell">
       <div className={"etsy-listing-image-layout" + (!leadingBadge ? " is-empty" : "")}>
         <div className="etsy-listing-image-primary">
-          {primaryUrl ? <button type="button"
+          {primaryUrl ? <><button type="button"
             className="etsy-listing-image-main"
             onClick={openGallery}
             aria-label={"Xem " + (isMain ? "ảnh Main " : "ảnh ImageGen đã lưu ") +
@@ -496,7 +519,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
               alt={isMain ? "Ảnh Main " + primaryBadge?.garmentCode
                 : "Ảnh ImageGen " + primaryBadge?.garmentCode} />
             <ImageSourceBadge source={primarySource} />
-          </button> : <span className="etsy-listing-image-pending"
+          </button><GarmentColorBadge observation={primaryColor} /></> : <span className="etsy-listing-image-pending"
             title={badges.length
               ? "Đã có ảnh được lưu nhưng chưa có thumbnail để xem trong bảng. " + allGarmentsTooltip
               : "Chưa nhận được ảnh đã lưu từ ImageGen Extension"}>
@@ -679,7 +702,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
                                 current.filter(value => value !== key) : [...current, key];
                             });
                           }}>
-                          <EtsyDeferredImage src={image.thumbnailUrl} alt="" />
+                          <span className="etsy-listing-image-thumbnail-frame"><EtsyDeferredImage src={image.thumbnailUrl} alt="" />
                           {deleteMode && <span
                             className={"etsy-listing-image-select-mark" +
                               (markedSet.has(imageSelectionKey(image)) ? " is-checked" : "")}
@@ -689,7 +712,8 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
                           <span className="etsy-listing-image-slot" aria-hidden="true">
                             {String(image.slot).padStart(2, "0")}
                           </span>
-                          <ImageSourceBadge source={image.generationSource} />
+                          <ImageSourceBadge source={image.generationSource} /></span>
+                          <GarmentColorBadge observation={image.colorObservation} planned={image.colorMetadata?.color_name} />
                         </button>)}
                       </div>
                     </div>;

@@ -519,3 +519,17 @@
   .etsy-listing-image-selected-count{font-size:10px}
   .etsy-listing-image-confirm{padding:17px}
 }
+/* V2 color evidence is separate from the image and never burns text into it. */
+.etsy-listing-image-tile{aspect-ratio:auto}
+.etsy-listing-image-thumbnail-frame{position:relative;display:block;width:100%;aspect-ratio:1}
+.etsy-garment-color{
+  display:flex;align-items:center;justify-content:center;gap:3px;min-width:0;
+  max-width:100%;padding:2px 3px;border:1px solid #dfe5e9;border-radius:6px;
+  color:#435467;background:#f7f9fa;font-size:9px;font-weight:600;line-height:1.15;
+  white-space:nowrap;overflow:hidden;
+}
+.etsy-listing-image-tile .etsy-garment-color{margin-top:3px}
+.etsy-garment-color-dot{display:block;width:7px;height:7px;flex:none;border-radius:50%;border:1px solid rgba(0,0,0,.15)}
+.etsy-garment-color-label{overflow:hidden;text-overflow:ellipsis}
+.etsy-garment-color.is-review{color:#8b5a16;background:#fff8e9;border-color:#f1dfb5}
+.etsy-garment-color.is-missing,.etsy-garment-color.is-not_applicable{color:#778291}

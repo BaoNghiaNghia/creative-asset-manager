@@ -112,15 +112,29 @@ export type TikTokListingView = {
   result?: TikTokListingDraft;
 };
 export type ListingImageGenerationSource = "extension" | "muse" | "unknown";
+export type GarmentColorObservation = {
+  status: "candidate" | "review" | "not_applicable";
+  candidate_name: string | null;
+  candidate_hex: string | null;
+  observed_hex: string | null;
+  confidence: number;
+  input_source: "original" | "thumbnail";
+  reason: string;
+  sms_verified: false;
+};
 export type ListingImageBadge = {
   garmentCode: string; count: number; reviewCount?: number;
   mainThumbnailUrl?: string; mainPackId?: string;
   mainGenerationSource?: ListingImageGenerationSource;
+  mainColorObservation?: GarmentColorObservation | null;
   previewThumbnailUrl?: string; previewPackId?: string; previewSlot?: number;
   previewGenerationSource?: ListingImageGenerationSource;
+  previewColorObservation?: GarmentColorObservation | null;
 };
 export type ListingImageOutput = {
   generationSource?: ListingImageGenerationSource;
+  colorObservation?: GarmentColorObservation | null;
+  colorMetadata?: { color_name: string | null; color_source: string } | null;
   packId: string; slot: number; sha256: string;
   designSha256: string; placement: string; manifestReady: boolean;
   previewOnly?: boolean;
