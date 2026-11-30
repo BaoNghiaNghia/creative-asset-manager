@@ -229,6 +229,70 @@ def test_expiry_resume_preserves_receipts_and_other_worker_continues(env):
     assert upload(c,b,newlease,2).status_code==200
 
 
+@pytest.mark.parametrize("expired", [False, True])
+def test_cancelled_owned_job_is_terminal_not_active_or_resumable(env, expired):
+    c,eng,remote,_,_=env
+    body=replay_fields()
+    grant_result=claim(c,**body).json()
+    a,lease=grant_result["job"],grant_result["lease"]
+    assert upload(c,a,lease,1).status_code==200
+    remote.side_effect=wd.HTTPException(503,"fixture")
+    assert upload(c,a,lease,2).status_code==503
+    before=read(c,a).json()
+    if expired:
+        expire(eng,a["jobId"])
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        j.cancellation_requested=True
+        j.cancel_requested_at=wd.utc()
+    # Existing bearer/epoch/lease cannot continue or recover the cancelled job.
+    assert claim(c,**body).status_code==409
+    assert upload(c,a,lease,3).status_code==409
+    assert c.post(wd.PREFIX+"/"+a["jobId"]+"/heartbeat",headers=auth(),json={
+        "epoch":a["epoch"],"lease":lease,"state":"rendering","progressSeq":1}).status_code==409
+    assert finish(c,a,lease,outcome="retry").status_code==409
+    resume=({"resumeJobId":a["jobId"],"priorWorkReconciled":True} if expired else {})
+    r=claim(c,**resume)
+    assert r.status_code==200,r.text
+    assert r.json()=={"status":"quarantined","jobId":a["jobId"],"reason":"operation_cancelled"}
+    terminal=read(c,a).json()
+    assert terminal["status"]=="failed" and terminal["leaseExpiresAt"] is None
+    assert terminal["lastErrorCode"]=="operation_cancelled"
+    assert terminal["completedRoles"]==[1]
+    assert terminal["receipts"]==before["receipts"]
+    assert terminal["pendingUploads"]==before["pendingUploads"]
+    assert terminal["attempts"]==a["attempts"] and terminal["epoch"]==a["epoch"]
+    assert claim(c,**body).status_code==409
+    assert claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True).status_code==409
+    # Fresh claim advances to a distinct listing without waiting for expiry.
+    b,second=grant(c)
+    assert b["listingId"]==L2 and second!=lease
+    assert grant(c,T2)[0]["listingId"]==L3
+    assert remote.await_count==2
+    with Session(eng) as db:
+        j=db.get(Job,a["jobId"])
+        assert j.cancellation_requested and j.payload_json["leaseHash"] is None
+        assert j.payload_json["activeClaimRequest"] is None
+        assert j.payload_json["claimRequests"]
+        assert len(db.scalars(select(Gallery)).all())==1
+        v=db.get(CamMuseJob,(TENANT,L1))
+        assert v.status=="claimed" and v.output_receipts=={"sentinel":True}
+
+
+def test_cancelled_provider_cooldown_is_not_bypassed(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert finish(c,a,lease,outcome="deferred",providerCooldown=True,
+                  retryAfterSeconds=600,outboxResolved=False).status_code==200
+    with Session(eng) as db,db.begin():
+        db.get(Job,a["jobId"]).cancellation_requested=True
+    assert claim(c).json()["status"]=="cooldown"
+    with Session(eng) as db,db.begin():
+        db.get(Job,a["jobId"]).next_attempt_at=wd.utc()-timedelta(seconds=1)
+    assert claim(c).json()["reason"]=="operation_cancelled"
+    assert grant(c)[0]["listingId"]==L2
+
+
 def test_safe_release_and_cooldown_dont_block_other_worker(env):
     c,eng,_,_,_=env
     a,la=grant(c)

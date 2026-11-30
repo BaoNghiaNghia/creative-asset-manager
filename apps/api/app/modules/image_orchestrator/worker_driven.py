@@ -640,6 +640,22 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     owned=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(Job.created_at)
         .with_for_update().execution_options(populate_existing=True)))
+    # Cancelled grants are already fenced by own() and replay_claim(). Close
+    # them under the same row/tenant lock instead of making the worker wait
+    # for lease expiry or allowing a cancelled explicit resume to bind again.
+    # Preserve the owner, epoch, receipts, pending intents and replay history.
+    # Return a terminal result (not another lease) so the worker reconciles
+    # its actual local renderer and durable outbox before its next claim.
+    for j in owned:
+        if not j.cancellation_requested:
+            continue
+        if j.status=="retry" and j.payload_json.get("providerCooldown") is True and aware(j.next_attempt_at)>now:
+            return {"status":"cooldown","retryAt":aware(j.next_attempt_at)}
+        j.status="failed";j.lease_expires_at=None;j.completed_at=now
+        j.last_error_code="operation_cancelled"
+        set_data(j,leaseHash=None,activeClaimRequest=None,progress="quarantined")
+        db.commit()
+        return {"status":"quarantined","jobId":j.id,"reason":"operation_cancelled"}
     for j in owned:
         if j.status=="processing" and (j.lease_expires_at is None or aware(j.lease_expires_at)>now):
             if body.recoverUnstarted:
