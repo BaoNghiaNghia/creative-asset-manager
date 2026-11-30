@@ -181,7 +181,12 @@
 }
 .etsy-listing-image-source.is-extension{background:#1d4ed8}
 .etsy-listing-image-source.is-muse{background:#047857}
-.etsy-listing-image-tile .etsy-listing-image-source{right:5px;bottom:5px}
+.etsy-listing-image-tile .etsy-listing-image-slot{
+  left:2px;bottom:2px;padding:2px 3px;font-size:9px;
+}
+.etsy-listing-image-tile .etsy-listing-image-source{
+  right:2px;bottom:2px;padding:2px;font-size:8px;letter-spacing:0;border:0;
+}
 .etsy-listing-image-source.is-full{
   right:12px;bottom:12px;padding:7px 10px;border-radius:6px;
   font-size:12px;font-weight:750;
