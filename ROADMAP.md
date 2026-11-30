@@ -1,5 +1,12 @@
 # Implementation Roadmap
 
+## 2026-11-30 — Shared creative policy for Muse Image
+
+- [x] Add bounded shared settings with direct user-directed worker updates, atomic revision CAS, history, operator rollback and per-worker ACK.
+- [x] Pin policy to new packs; preserve pin and receipts on retry/resume; reject stale policy headers; full Image and Video shared-policy regression 398 passed, 2 skipped.
+- [ ] Safe live release of Worker-Driven + Shared Policy, update both Muse runners to actually apply/ACK active policy and use pinned headers, verify real worker acknowledgments and storage receipts before enabling new claims.
+
+
 ## 2026-11-30 — Muse Image Worker-Driven V1
 
 - [x] Worker-driven fresh Picked job assignment, individual roster fingerprints, source/lease/receipt validation, worker QA attribution, same-SHA upload recovery, cooldown and retry; compatible image schema readiness.

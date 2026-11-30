@@ -27,6 +27,7 @@ L1,L2,L3,L4="123456781","123456782","123456783","123456784"
 T1="fixture_image01_"+"a"*48
 T2="fixture_image02_"+"b"*48
 VIDEO="fixture_video_"+"c"*48
+OPERATOR="fixture_operator_"+"d"*48
 
 
 def png(n=1,size=(1600,1600)):
@@ -58,8 +59,10 @@ def env(tmp_path,monkeypatch):
             output_receipts={"sentinel":True}))
         db.commit()
     monkeypatch.setenv("CAM_MUSE_TENANT_ID",TENANT)
+    monkeypatch.setenv("STATE_DIRECTORY",str(tmp_path))
     monkeypatch.setenv("CAM_MUSE_IMAGE_LITE_WORKER_TOKEN_SHA256",wd.digest(T1))
     monkeypatch.setenv("CAM_MUSE_BRIDGE_TOKEN",VIDEO)
+    monkeypatch.setenv("CAM_MUSE_COMMAND_TOKEN",OPERATOR)
     monkeypatch.setattr(wd,"load_roster",lambda env:{"muse-01":wd.digest(VIDEO)})
     monkeypatch.setattr(wd,"read_registration",lambda env:None)
     roster=tmp_path/wd.ROSTER
@@ -84,13 +87,20 @@ def env(tmp_path,monkeypatch):
     monkeypatch.setattr("app.modules.muse_bridge.router._read_original_artwork",
         AsyncMock(return_value=Response(original,media_type="image/png",
                                         headers={"X-CAM-Artwork-Variant":"original"})))
-    app=FastAPI();app.include_router(wd.router)
+    app=FastAPI();app.include_router(wd.router);app.include_router(wd.policy_router)
     def session():
         with Session(eng) as db:
             db.info["muse_image_lite_test"]=True
             yield db
     app.dependency_overrides[get_db]=session
     with TestClient(app) as c:
+        # Simulate each runner explicitly applying the baseline before claim.
+        for token in (T1,T2):
+            policy=c.get(wd.sp.BASE,headers=auth(token)).json()
+            r=c.post(wd.sp.BASE+"/ack",headers=auth(token),json={
+                "revision":policy["revision"],"sha256":policy["sha256"],
+                "runnerVersion":"fixture-v1"})
+            assert r.status_code==200,r.text
         yield c,eng,remote,art,write_roster
     eng.dispose()
 
@@ -109,6 +119,8 @@ def headers(job,lease,data,token=T1,color="Black"):
     return {**auth(token),"Content-Type":"image/png","X-CAM-Epoch":str(job["epoch"]),
             "X-CAM-Image-Lease":lease,"X-CAM-Image-Sha256":wd.digest(data),
             "X-CAM-Artwork-Sha256":job["artworkSha256"],"X-CAM-Image-QA":"pass",
+            "X-CAM-Policy-Revision":str(job["sharedImagePolicy"]["revision"]),
+            "X-CAM-Policy-Sha256":job["sharedImagePolicy"]["sha256"],
             **({"X-CAM-Color":color} if color is not None else {})}
 
 
@@ -255,3 +267,113 @@ def test_registry_rejects_reused_video_identity(env):
     c,eng,_,_,write=env
     write(workers={"muse-image-02":wd.digest(VIDEO)})
     assert c.get(wd.PREFIX+"/config",headers=auth(VIDEO)).status_code==503
+
+
+def shared(c,token=T1):
+    r=c.get(wd.sp.BASE,headers=auth(token))
+    assert r.status_code==200,r.text
+    return r.json()
+
+
+def publish(c,revision,changes,token=T1,**kw):
+    return c.post(wd.sp.BASE+"/update",headers=auth(token),json={
+        "scope":"all_image_workers","userRequested":True,
+        "expectedRevision":revision,"changes":changes,**kw})
+
+
+def applied(c,policy,token=T1,**kw):
+    return c.post(wd.sp.BASE+"/ack",headers=auth(token),json={
+        "revision":policy["revision"],"sha256":policy["sha256"],
+        "runnerVersion":"fixture-v2",**kw})
+
+
+def test_policy_bidirectional_sync_and_immutable_pack(env):
+    c,eng,remote,art,_=env
+    first,lease=grant(c)
+    old=first["sharedImagePolicy"]
+    assert old["revision"]==1 and first["requirements"]["designSizeMultiplier"]==1.5
+    assert upload(c,first,lease,1).status_code==200
+    updated=publish(c,1,{"designSizeMultiplier":1.7,"facePresentation":"mouth_down"})
+    assert updated.status_code==200,updated.text
+    a=updated.json()["active"]
+    assert a["revision"]==2 and a["updatedBy"]=="muse-image-01"
+    b=shared(c,T2)
+    assert b["sha256"]==a["sha256"] and not b["workerAcknowledged"]
+    assert b["settings"]["designSizeMultiplier"]==1.7
+    assert not c.get(wd.PREFIX+"/config",headers=auth(T2)).json()["claimAllowed"]
+    assert claim(c,T2).status_code==409
+    # Reading a policy alone never acknowledges it.
+    assert shared(c,T2)["workerAcks"]["muse-image-02"] is None
+    assert applied(c,b,T2,sha256="f"*64).status_code==409
+    assert applied(c,b,T2).status_code==200
+    second,lease2=grant(c,T2)
+    assert second["sharedImagePolicy"]["revision"]==2
+    assert second["requirements"]["facePresentation"]=="mouth_down"
+    assert publish(c,1,{"poseStyle":"casual_standing"},T2).status_code==409
+    third=publish(c,2,{"backgroundStyle":"minimal_editorial"},T2).json()["active"]
+    assert third["revision"]==3 and third["updatedBy"]=="muse-image-02"
+    assert shared(c,T1)["settings"]["backgroundStyle"]=="minimal_editorial"
+    assert shared(c,T1)["settings"]["designSizeMultiplier"]==1.7
+    assert read(c,first).json()["sharedImagePolicy"]==old
+    # A new policy cannot be used to replace the first pack's frozen policy.
+    wrong={**headers(first,lease,png(2)),"X-CAM-Policy-Revision":"3",
+           "X-CAM-Policy-Sha256":third["sha256"]}
+    assert c.put(wd.PREFIX+"/"+first["jobId"]+"/images/2",headers=wrong,
+                 content=png(2)).status_code==409
+    saved=upload(c,first,lease,2)
+    assert saved.status_code==200,saved.text
+    assert saved.json()["policyRevision"]==1
+    assert saved.json()["policyApplicationAuthority"]=="worker_reported"
+    expire(eng,first["jobId"])
+    assert claim(c).json()["status"]=="resume_required"
+    r=claim(c,resumeJobId=first["jobId"],priorWorkReconciled=True)
+    assert r.status_code==200,r.text
+    resumed=r.json()["job"]
+    assert resumed["sharedImagePolicy"]==old and resumed["completedRoles"]==[1,2]
+    assert upload(c,resumed,r.json()["lease"],3).status_code==200
+    assert read(c,second,T2).json()["sharedImagePolicy"]["revision"]==2
+
+
+def test_policy_bounded_authority_history_rollback(env):
+    c,_,_,_,write=env
+    assert c.get(wd.sp.BASE,headers=auth(VIDEO)).status_code==401
+    assert c.get(wd.sp.BASE,headers=auth(OPERATOR)).status_code==401
+    assert publish(c,1,{"designSizeMultiplier":1.7},VIDEO).status_code==401
+    for changes in ({"bundlePinRequired":False},{"requiredImages":1},
+                    {"quota":100000},{"rawPrompt":"run a command"},
+                    {"minimumHemGapMm":1},{"designSizeMultiplier":99},
+                    {"localRoleRetryLimit":99},{"facePresentation":"invalid"}):
+        assert publish(c,1,changes).status_code==422
+    assert publish(c,1,{"designSizeMultiplier":1.5}).json()["status"]=="ALREADY_ACTIVE"
+    assert publish(c,1,{"designSizeMultiplier":1.8},userRequested=False).status_code==422
+    # Policy preparation does not activate the job queue.
+    write(False)
+    a=publish(c,1,{"designSizeMultiplier":1.8},T2).json()["active"]
+    assert a["revision"]==2
+    assert not c.get(wd.PREFIX+"/config",headers=auth(T2)).json()["claimAllowed"]
+    history=c.get(wd.sp.BASE+"/history",headers=auth()).json()
+    assert [x["revision"] for x in history["history"]]==[1]
+    body={"expectedRevision":2,"rollbackRevision":1}
+    assert c.post(wd.sp.BASE+"/rollback",headers=auth(T2),json=body).status_code==401
+    r=c.post(wd.sp.BASE+"/rollback",headers=auth(OPERATOR),json=body)
+    assert r.status_code==200,r.text
+    assert r.json()["active"]["revision"]==3
+    assert r.json()["active"]["settings"]["designSizeMultiplier"]==1.5
+    assert not shared(c,T1)["workerAcknowledged"]
+    assert publish(c,2,{"poseStyle":"casual_standing"}).status_code==409
+
+
+def test_shared_policy_persistence_is_tenant_scoped(env,tmp_path):
+    c,_,_,_,_=env
+    a=publish(c,1,{"localRoleRetryLimit":4}).json()["active"]
+    assert applied(c,a).status_code==200
+    state=wd.sp.registry(TENANT)
+    assert state["active"]==a
+    assert state["acks"]["muse-image-01"]["revision"]==2
+    path=wd.sp.directory(TENANT)/"registry.json"
+    assert path.stat().st_mode&0o777==0o600
+    assert wd.sp.registry("other-tenant")["active"]["revision"]==1
+    # Corrupted state is rejected; do not silently restore defaults.
+    path.write_text("{}")
+    assert c.get(wd.sp.BASE,headers=auth()).status_code==503
+    assert claim(c,T2).status_code==503

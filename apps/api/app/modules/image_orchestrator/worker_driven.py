@@ -30,7 +30,8 @@ from app.modules.processing.model import ProcessingJobModel as Job
 from app.modules.muse_bridge.worker_accounts import (
     WorkerAccountConfigError, load_roster, read_registration,
 )
-from . import candidate_discovery, policy as p
+from . import candidate_discovery, policy as p, shared_image_policy as sp
+from app.modules.muse_bridge.router import _operator
 from .identity import ImageIdentity
 from .lite_api import (RedactedRoute, check, inspect_png, lock_tenant,
                        TYPE as LITE_TYPE, MAX_BYTES, private)
@@ -51,6 +52,7 @@ WORKER = re.compile(r"muse-image-[0-9]{2,3}\Z")
 BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{48,128})\Z")
 assert TYPE not in JOB_TYPES
 router = APIRouter(prefix=PREFIX,tags=["muse-image-worker-driven"],route_class=RedactedRoute)
+policy_router = APIRouter(prefix=sp.BASE,tags=["muse-image-shared-policy"],route_class=RedactedRoute)
 Db = Annotated[Session,Depends(get_db)]
 
 
@@ -137,6 +139,70 @@ def identity(authorization:str|None=Header(default=None),
 
 
 Identity=Annotated[ImageIdentity,Depends(identity)]
+Operator=Annotated[str,Depends(_operator)]
+
+
+def policy_state(who):
+    roster=read_roster()
+    check(roster is not None and roster["tenantId"]==who.tenant
+          and who.worker in roster["workers"],"image_worker_authentication_required",401)
+    return sp.registry(who.tenant),roster["workers"]
+
+
+@policy_router.get("")
+def get_shared_policy(response:Response,who:Identity):
+    private(response)
+    state,workers=policy_state(who)
+    return sp.describe(state,who.worker,workers)
+
+
+@policy_router.post("/update")
+def update_shared_policy(body:sp.Update,response:Response,who:Identity,db:Db):
+    private(response)
+    lock_tenant(db,who.tenant)
+    policy_state(who)
+    result=sp.update(who.tenant,who.worker,body)
+    db.commit()
+    return result
+
+
+@policy_router.post("/ack")
+def ack_shared_policy(body:sp.Ack,response:Response,who:Identity,db:Db):
+    private(response)
+    lock_tenant(db,who.tenant)
+    policy_state(who)
+    result=sp.ack(who.tenant,who.worker,body)
+    db.commit()
+    return result
+
+
+@policy_router.get("/history")
+def shared_policy_history(response:Response,who:Identity):
+    private(response)
+    state,_=policy_state(who)
+    return {"active":state["active"],"history":state["history"]}
+
+
+@policy_router.post("/rollback")
+def rollback_shared_policy(body:sp.Rollback,response:Response,tenant:Operator,db:Db):
+    private(response)
+    roster=read_roster()
+    check(roster is not None and roster["tenantId"]==tenant,"image_worker_registry_unavailable",503)
+    lock_tenant(db,tenant)
+    result=sp.rollback(tenant,body)
+    db.commit()
+    return result
+
+
+def job_policy(job):
+    # Historical worker-driven jobs (if any) keep baseline, never adopt a
+    # later policy on resume. New jobs always have the full immutable pin.
+    value=job.payload_json.get("sharedImagePolicy")
+    try:
+        return sp.baseline(job.tenant_id) if value is None else sp.validate_snapshot(job.tenant_id,value)
+    except (ValueError,TypeError,KeyError):
+        raise HTTPException(503,"image_job_policy_invalid") from None
+
 
 
 def jobs(tenant):
@@ -195,6 +261,7 @@ def receipts(db,job):
     rows=list(db.scalars(select(Gallery).where(Gallery.tenant_id==job.tenant_id,
         Gallery.listing_key==job.entity_id,Gallery.pack_id==d["packId"]).order_by(Gallery.slot)))
     recorded=d.get("receipts",{})
+    pinned=job_policy(job) if d.get("sharedImagePolicy") is not None else None
     result={}
     for row in rows:
         rec=recorded.get(str(row.slot))
@@ -203,7 +270,11 @@ def receipts(db,job):
               and row.garment_code=="C1717" and row.placement=="front"
               and rec and rec.get("imageSha256")==row.output_sha256
               and rec.get("width")==row.native_width and rec.get("height")==row.native_height
-              and rec.get("storageVerified") is True,"image_receipt_conflict")
+              and rec.get("storageVerified") is True
+              and (pinned is None or (rec.get("policyRevision")==pinned["revision"]
+                  and rec.get("policySha256")==pinned["sha256"]
+                  and rec.get("policyApplicationAuthority")=="worker_reported")),
+              "image_receipt_conflict")
         result[str(row.slot)]=rec
     check(set(result)==set(recorded),"image_saved_receipt_requires_reconciliation")
     return result
@@ -211,6 +282,8 @@ def receipts(db,job):
 
 def view(db,job):
     d=job.payload_json
+    pinned=job_policy(job)
+    settings=pinned["settings"]
     reconciliation=False
     try:
         saved=receipts(db,job)
@@ -222,9 +295,9 @@ def view(db,job):
         "title":d["title"],"garment":"C1717","placement":"front","packId":d["packId"],
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
         "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
+        "sharedImagePolicy":pinned,
         "requirements":{"aspectRatio":"1:1","minimumPixels":1600,"maximumPixels":4000,
-            "collarGapMm":150,"minimumHemGapMm":50,"roleContract":p.ROLE_CONTRACT,
-            "designSizeMultiplier":1.5,"visualQaAuthority":"muse_worker",
+            **settings,"roleContract":p.ROLE_CONTRACT,"visualQaAuthority":"muse_worker",
             "roleNames":{"1":"hero","2":"macro","3":"worn_closeup","4":"folded_editorial",
                          **{str(i):"colorway" for i in range(5,13)},"13":"infographic"}},
         "status":job.status,"workerId":job.claimed_by,"epoch":d.get("epoch",0),
@@ -330,9 +403,14 @@ def bind(db,job,who):
 def config(response:Response,who:Identity,db:Db):
     private(response)
     from app.modules.etsy_spy.sms_mockup_sync import catalog
+    state,workers=policy_state(who)
+    transport=claim_enabled(db,who)
+    sync=sp.synchronized(state,who.worker)
     return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
+        "sharedImagePolicy":sp.describe(state,who.worker,workers),
+        "policySyncRequired":not sync,"resumeAllowed":transport,
         "availableColors":[c["name"] for c in catalog()["garments"]["C1717"]["colors"]],
-        "claimAllowed":claim_enabled(db,who),"rendererManagedBy":"muse",
+        "claimAllowed":transport and sync,"rendererManagedBy":"muse",
         "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
         "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":120,
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
@@ -344,7 +422,10 @@ def work(response:Response,who:Identity,db:Db):
     private(response)
     rows=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(Job.created_at).limit(20)))
-    return {"protocol":PROTOCOL,"claimAllowed":claim_enabled(db,who),
+    state,_=policy_state(who)
+    transport=claim_enabled(db,who)
+    return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker),
+        "resumeAllowed":transport,"policySyncRequired":not sp.synchronized(state,who.worker),
         "items":[view(db,j) for j in rows],"claimNextPath":PREFIX+"/claim-next"}
 
 
@@ -386,6 +467,10 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     for j in owned:
         if j.status=="processing" or aware(j.next_attempt_at)<=now:
             return {"status":"resume_required","job":view(db,j)}
+    # All policy writers and claims share the same tenant transaction lock.
+    # The exact active snapshot is selected once; no config/read-only ACK.
+    state,_=policy_state(who)
+    check(sp.synchronized(state,who.worker),"image_policy_sync_required")
     retry=list(db.scalars(jobs(who.tenant).where(Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
@@ -410,6 +495,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         jid=str(uuid4())
         pack="sp-"+digest("cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"])[:40]
         payload={"protocol":PROTOCOL,"packId":pack,"title":title,"epoch":0,
+            "sharedImagePolicy":state["active"],
             **{key:item[key] for key in ("artworkSha256","sourceSha256","sourceJobId","sourceAssetId")},
             "intents":{},"receipts":{}}
         job=Job(id=jid,tenant_id=who.tenant,job_type=TYPE,entity_type=ENTITY,
@@ -499,10 +585,16 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     art_sha:Annotated[str,Header(alias="X-CAM-Artwork-Sha256",pattern=SHA)],
     qa:Annotated[Literal["pass"],Header(alias="X-CAM-Image-QA")],
     color:Annotated[str|None,Header(alias="X-CAM-Color",max_length=80)]=None,
-    runner:Annotated[str|None,Header(alias="X-CAM-Runner-Version",pattern=r"^[A-Za-z0-9_.-]{1,100}$")]=None):
+    runner:Annotated[str|None,Header(alias="X-CAM-Runner-Version",pattern=r"^[A-Za-z0-9_.-]{1,100}$")]=None,
+    policy_revision:Annotated[int|None,Header(alias="X-CAM-Policy-Revision",ge=1)]=None,
+    policy_sha:Annotated[str|None,Header(alias="X-CAM-Policy-Sha256",pattern=SHA)]=None):
     private(response);check(role in ROLE_IDS,"image_role_invalid",422)
     job=get_job(db,who,jid);own(job,who,epoch,lease,completed=True)
     check(job.payload_json["artworkSha256"]==art_sha,"image_source_changed")
+    pinned=job_policy(job)
+    if job.payload_json.get("sharedImagePolicy") is not None:
+        check(policy_revision==pinned["revision"] and policy_sha==pinned["sha256"],
+              "image_job_policy_mismatch")
     check(request.headers.get("content-type","").split(";")[0].strip()=="image/png","image_png_required",415)
     db.rollback()
     data=bytearray()
@@ -512,6 +604,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     png=bytes(data);width,height=inspect_png(png,sha)
     lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
     own(job,who,epoch,lease,completed=True)
+    check(job_policy(job)==pinned,"image_job_policy_mismatch")
     source(db,job)
     meta=color_metadata(job,role,sha,color);normalized=meta["color_name"]
     saved=receipts(db,job);key=str(role)
@@ -547,6 +640,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     observation=await asyncio.to_thread(safe_observe,png,sku="C1717",slot=role,image_sha=sha)
     lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
     own(job,who,epoch,lease);source(db,job)
+    check(job_policy(job)==pinned,"image_job_policy_mismatch")
     d=job.payload_json
     intent=d.get("intents",{}).get(key,{})
     check(intent.get("operationId")==op and intent.get("imageSha256")==sha,"image_upload_fence_changed")
@@ -561,7 +655,10 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
         sms_color_metadata=meta,garment_color_observation=observation))
     rec={"role":role,"imageSha256":sha,"width":width,"height":height,"color":normalized,
         "workerId":who.worker,"workerQa":"pass","independentCamVisualQa":False,
-        "storageVerified":True,"runnerVersion":runner,"savedAt":utc().isoformat()}
+        "storageVerified":True,"runnerVersion":runner,"savedAt":utc().isoformat(),
+        **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"],
+            "policyApplicationAuthority":"worker_reported"}
+           if d.get("sharedImagePolicy") is not None else {})}
     intents=dict(d["intents"]);intents[key]={**intent,"busyUntil":0}
     set_data(job,receipts={**saved,key:rec},intents=intents,lastProgressAt=utc().isoformat(),
              progress="uploading")

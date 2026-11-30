@@ -144,3 +144,14 @@ remain unchanged. Source, worker-reported color metadata and independent
 color observation are distinct. A deleted or source-changed image job is
 not silently re-created. To stop new claims, disable the roster or use
 the existing Image STOP; keep owned receipts and reconcile in-flight work.
+
+## Shared creative policy extension
+
+Worker-Driven now includes CAM_MUSE_IMAGE_SHARED_POLICY_V1. See
+CAM_MUSE_IMAGE_SHARED_POLICY_V1.md for the authoritative config, update,
+ACK and per-job upload pin extension. Both workers must apply and ACK the
+current revision before new claims. The policy snapshot returned with each
+job stays immutable even if a later policy is published. Resume eligibility
+is separate from fresh claim eligibility. The upload contract now requires
+X-CAM-Policy-Revision and X-CAM-Policy-Sha256 for new pinned jobs. These
+are creative requirements, not CAM skill or renderer bundle pins.

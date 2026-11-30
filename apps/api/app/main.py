@@ -69,6 +69,7 @@ from app.modules.image_orchestrator.write_api import router as image_orchestrato
 from app.modules.image_orchestrator.v7_stage_api import router as image_orchestrator_v7_stage_router
 from app.modules.image_orchestrator.lite_api import router as muse_image_lite_router
 from app.modules.image_orchestrator.worker_driven import router as muse_image_worker_driven_router
+from app.modules.image_orchestrator.worker_driven import policy_router as muse_image_shared_policy_router
 from app.modules.image_orchestrator.operator_admission import router as image_operator_router
 from app.modules.muse_bridge import observability as muse_observability
 from app.modules.etsy_spy.service import prune_system_logs
@@ -431,6 +432,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(image_orchestrator_v7_stage_router)
     api.include_router(muse_image_lite_router)
     api.include_router(muse_image_worker_driven_router)
+    api.include_router(muse_image_shared_policy_router)
     api.include_router(image_operator_router)
     api.include_router(metadata_router, prefix="/api")
     api.include_router(processing_policy_router)

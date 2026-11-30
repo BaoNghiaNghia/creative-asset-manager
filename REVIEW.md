@@ -1,3 +1,11 @@
+## 2026-11-30 — Muse Image shared creative policy
+
+- Implemented CAM_MUSE_IMAGE_SHARED_POLICY_V1 for Worker-Driven Image workers. Tenant-scoped private persistent JSON registry, atomic compare-and-swap publish, 24 retained history revisions, operator rollback and independent exact revision/SHA ACK per registered worker. No migration, bundle pin or change to Muse Video. Direct worker updates are delegated authority for explicitly requested bounded creative changes, not independent human approval proof. Arbitrary code, prompt, credentials, quotas and fixed slot/storage changes are rejected.
+- Active policy ACK is required for new claims; config exposes policySyncRequired and resumeAllowed. First claim pins the full shared snapshot in the job, retry/resume retains it, and role uploads and receipts carry that pin. ACK and receipt policy application are worker-reported. Existing old pipeline and already verified images are unchanged.
+- Verified 398 passed, 2 skipped, one existing library warning across full Image Orchestrator and Shared Video Policy suites. Tests include both directions of update, stale CAS conflict, two concurrent writers, bounded history, rollback, private state, stale ACK, pack/receipt pin and resume across a policy update, operator/worker separation, and video isolation. Tests use synthetic workers/storage and do not demonstrate live Muse runner integration.
+- Live read-only at 12:04 ICT: Worker-Driven code not deployed, roster disabled, valid persistent StateDirectory owned by API service, one active video command and one active video job lease. Do not interrupt them with the standard all-service restart. No live policy or ACK was published.
+- Runbook: docs/operations/CAM_MUSE_IMAGE_SHARED_POLICY_V1.md.
+
 ## 2026-11-30 — Muse Image Worker-Driven V1
 
 - Fresh Picked C1717 front-print packs only, existing processing job journal and gallery; no new migration, no bundle pin or per-role renderer grant. Dedicated fingerprint roster, 30-minute renewable lease, atomic listing reservation, original SHA, worker-owned visual QA, exact PNG and private Drive readback, immutable role receipts, bounded same-SHA retry and owner-scoped resume. No marketplace publishing.
