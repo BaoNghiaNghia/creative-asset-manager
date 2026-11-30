@@ -120,6 +120,7 @@ export type GarmentColorObservation = {
   confidence: number;
   input_source: "original" | "thumbnail";
   reason: string;
+  alternatives?: Array<{ name: string; hex: string; distance: number }>;
   sms_verified: false;
 };
 export type ListingImageBadge = {

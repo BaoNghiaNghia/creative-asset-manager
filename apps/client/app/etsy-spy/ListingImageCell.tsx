@@ -30,25 +30,32 @@ function ImageSourceBadge({ source, full = false }: {
   </span>;
 }
 
-function GarmentColorBadge({ observation, planned }: {
-  observation?: GarmentColorObservation | null; planned?: string | null;
+function GarmentColorBadge({ observation, metadata, full = false }: {
+  observation?: GarmentColorObservation | null;
+  metadata?: ListingImageOutput["colorMetadata"];
+  full?: boolean;
 }) {
-  const validHex = (hex?: string | null) => hex && /^#[0-9a-f]{6}$/i.test(hex) ? hex : undefined;
-  const candidate = observation?.status === "candidate" && observation.candidate_name;
-  const status = candidate ? "candidate" : observation?.status || "missing";
-  const label = candidate ? "≈ " + candidate :
-    observation?.status === "not_applicable" ? "Infographic" :
-    observation?.status === "review" ? "Kiểm tra màu" : "Chưa đo màu";
+  const validHex = (hex?: string | null) => hex && /^#[0-9a-f]{6}$/i.test(hex) ? hex.toUpperCase() : undefined;
+  const verified = metadata?.color_source === "operator_verified" ? metadata.color_name : null;
+  const status = verified ? "verified" : observation?.status || "missing";
+  if (status === "missing" || status === "not_applicable") return null;
   const swatch = validHex(observation?.observed_hex);
-  const title = [label, observation ? "Màu đo: " + (swatch || "chưa rõ") : null,
-    observation ? "Nguồn: " + (observation.input_source === "original" ? "PNG gốc" : "thumbnail") : null,
-    observation && observation.status !== "not_applicable" ? "Điểm bằng chứng: " + Math.round(observation.confidence * 100) + "/100" : null,
-    planned ? "Màu dự kiến: " + planned : null,
-    observation?.status !== "not_applicable" ? "Chưa phải màu SKU xác minh trên SMS" : null
+  const nearest = (Array.isArray(observation?.alternatives) ? observation.alternatives : [])
+    .filter(c => typeof c.name === "string" && c.name.trim() && validHex(c.hex)).slice(0, 3);
+  const candidate = status === "candidate" ? observation?.candidate_name : null;
+  const label = verified || (candidate ? "≈ " + candidate : nearest.length ? "? " + nearest[0].name : "? " + (swatch || "Chưa rõ màu"));
+  const tooltip = [verified ? "Màu đã xác minh: " + verified : label,
+    swatch ? "HEX: " + swatch : null,
+    nearest.length ? "Gần nhất: " + nearest.map(c => c.name).join(" / ") : null,
+    observation ? "Nguồn: " + (observation.input_source === "original" ? "PNG gốc" : "Backfill thumbnail") : null,
+    observation ? "Điểm bằng chứng: " + Math.round(observation.confidence * 100) + "/100" : null,
+    metadata?.color_name && !verified ? "Màu dự kiến: " + metadata.color_name : null,
+    !verified ? "Chưa xác minh màu SKU SMS" : null
   ].filter(Boolean).join(" · ");
-  return <span className={"etsy-garment-color is-" + status} title={title} aria-label={title}>
-    {swatch && <span className="etsy-garment-color-dot" style={{ backgroundColor: swatch }} aria-hidden="true" />}
-    <span className="etsy-garment-color-label">{label}</span>
+  return <span className={"etsy-garment-color is-" + status + (full ? " is-full" : "")}
+    data-color-status={status} data-observed-hex={swatch} title={tooltip} aria-label={tooltip}>
+    <span className="etsy-garment-color-dot" style={{ backgroundColor: swatch || "#9ca3af" }} aria-hidden="true" />
+    <span className="etsy-garment-color-label">{full ? label : verified ? "✓" : candidate ? "≈" : "?"}</span>
   </span>;
 }
 
@@ -199,6 +206,7 @@ function ListingZoomPreview({ image, garmentCode }: {
       <span className="etsy-listing-image-open-icon" aria-hidden="true">↗</span>
       <ImageSourceBadge source={image.generationSource} full />
     </a>
+    <GarmentColorBadge observation={image.colorObservation} metadata={image.colorMetadata} full />
   </div>;
 }
 
@@ -518,7 +526,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
     <td className="etsy-listing-image-cell">
       <div className={"etsy-listing-image-layout" + (!leadingBadge ? " is-empty" : "")}>
         <div className="etsy-listing-image-primary">
-          {primaryUrl ? <><button type="button"
+          {primaryUrl ? <button type="button"
             className="etsy-listing-image-main"
             onClick={openGallery}
             aria-label={"Xem " + (isMain ? "ảnh Main " : "ảnh ImageGen đã lưu ") +
@@ -529,7 +537,8 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
               alt={isMain ? "Ảnh Main " + primaryBadge?.garmentCode
                 : "Ảnh ImageGen " + primaryBadge?.garmentCode} />
             <ImageSourceBadge source={primarySource} />
-          </button><GarmentColorBadge observation={primaryColor} /></> : <span className="etsy-listing-image-pending"
+            <GarmentColorBadge observation={primaryColor} />
+          </button> : <span className="etsy-listing-image-pending"
             title={badges.length
               ? "Đã có ảnh được lưu nhưng chưa có thumbnail để xem trong bảng. " + allGarmentsTooltip
               : "Chưa nhận được ảnh đã lưu từ ImageGen Extension"}>
@@ -726,8 +735,8 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
                           <span className="etsy-listing-image-slot" aria-hidden="true">
                             {String(image.slot).padStart(2, "0")}
                           </span>
-                          <ImageSourceBadge source={image.generationSource} /></span>
-                          <GarmentColorBadge observation={image.colorObservation} planned={image.colorMetadata?.color_name} />
+                          <ImageSourceBadge source={image.generationSource} />
+                          <GarmentColorBadge observation={image.colorObservation} metadata={image.colorMetadata} /></span>
                         </button>)}
                       </div>
                     </div>;

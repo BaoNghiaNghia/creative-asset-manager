@@ -45,6 +45,32 @@ function mount(record:Listing=item, options:{
 afterEach(()=>{act(()=>root?.unmount());container?.remove();
   document.querySelectorAll(".etsy-listing-image-overlay").forEach(node=>node.remove());spy.mockReset();});
 describe("Listing Image saved output badges",()=>{
+  it("shows a compact corner color badge that follows the selected preview",async()=>{
+    const ivory={status:"candidate" as const,candidate_name:"Ivory",candidate_hex:"#E7D7BA",
+      observed_hex:"#E4DCCB",confidence:.82,input_source:"thumbnail" as const,
+      reason:"bilateral_fabric_consensus",sms_verified:false as const};
+    const purple={...ivory,status:"review" as const,candidate_name:null,candidate_hex:null,
+      observed_hex:"#60425E",confidence:.58,reason:"ambiguous_catalogue_shade",
+      alternatives:[{name:"Berry",hex:"#8A486A",distance:10.63},{name:"Dusk",hex:"#6B5771",distance:10.82}]};
+    spy.mockResolvedValue({...gallery,groups:gallery.groups.map(group=>({...group,
+      images:group.images.map((image,index)=>({...image,colorObservation:index===0?ivory:purple}))}))});
+    mount({...item,listingImages:[{garmentCode:"C1717",count:2,
+      mainThumbnailUrl:"/main.png",mainColorObservation:ivory}]});
+    expect(container.querySelector(".etsy-listing-image-main .etsy-garment-color")?.textContent).toBe("≈");
+    await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
+    const dialog=document.querySelector('[role="dialog"]')!;
+    const preview=()=>dialog.querySelector(".etsy-listing-image-review-frame > .etsy-garment-color");
+    expect(preview()?.textContent).toBe("≈ Ivory");
+    expect(preview()?.getAttribute("data-observed-hex")).toBe("#E4DCCB");
+    const tiles=Array.from(dialog.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-tile"));
+    expect(tiles.map(tile=>tile.querySelector(".etsy-listing-image-thumbnail-frame .etsy-garment-color")?.textContent)).toEqual(["≈","?"]);
+    await act(async()=>{tiles[1].click();});
+    expect(preview()?.textContent).toBe("? Berry");
+    expect(preview()?.getAttribute("title")).toContain("Dusk");
+    expect(preview()?.getAttribute("title")).toContain("Chưa xác minh màu SKU SMS");
+    expect(dialog.querySelector(".etsy-listing-color-detail")).toBeNull();
+    expect(dialog.querySelector(".etsy-listing-image-open-icon")).not.toBeNull();
+  });
   it("keeps Main in the left track and badges in the right track",()=>{
     const mainRecord = {...item, listingImages: [
       {garmentCode:"G180",count:6},
