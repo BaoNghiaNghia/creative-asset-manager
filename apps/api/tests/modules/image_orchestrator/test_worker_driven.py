@@ -652,3 +652,64 @@ def test_explicit_requeue_keeps_current_owner_busy_and_receipts(env):
     assert pending["status"]=="resume_required" and pending["job"]["jobId"]==a["jobId"]
     resumed=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True).json()
     assert resumed["job"]["completedRoles"]==[2] and resumed["job"]["epoch"]==2
+
+
+def _prepare_operator_cancel_fixture(env, monkeypatch, *, expire_lease=True):
+    from app.operations import muse_image_doc_hudson_cancel as repair
+    c, eng, remote, _, _ = env
+    a, lease = grant(c, T2)
+    assert upload(c, a, lease, 2, token=T2).status_code == 200
+    if expire_lease:
+        expire(eng, a["jobId"])
+    with Session(eng) as db:
+        j = db.get(Job, a["jobId"])
+        monkeypatch.setattr(repair, "JOB", j.id)
+        monkeypatch.setattr(repair, "LISTING", j.entity_id)
+        monkeypatch.setattr(repair, "OWNER", j.claimed_by)
+        monkeypatch.setattr(repair, "EPOCH", j.payload_json["epoch"])
+        monkeypatch.setattr(repair, "EXPIRY", wd.aware(j.lease_expires_at))
+        monkeypatch.setattr(repair, "ROLES", [2])
+    return repair, a, lease
+
+
+def test_operator_exact_expired_cancel_preserves_receipts_and_unblocks(env, monkeypatch):
+    c, eng, remote, _, _ = env
+    repair, a, lease = _prepare_operator_cancel_fixture(env, monkeypatch)
+    with Session(eng) as db:
+        before = repair.repair(db, TENANT)
+        assert before["eligible"] and not before["before"]["cancellationRequested"]
+        assert db.get(Job, a["jobId"]).status == "processing"
+    with Session(eng) as db, db.begin():
+        db.info["muse_image_lite_test"] = True
+        result = repair.repair(db, TENANT, apply=True)
+        assert result["outcome"] == "cancelled"
+        assert result["after"]["historyPreserved"]
+        assert result["after"]["completedRoles"] == [2]
+    with Session(eng) as db:
+        assert repair.repair(db, TENANT)["outcome"] == "already_terminal"
+        assert len(db.scalars(select(Gallery)).all()) == 1
+        assert db.get(Job, a["jobId"]).lease_expires_at is None
+        v = db.get(CamMuseJob, (TENANT, L1))
+        assert v.status == "claimed" and v.output_receipts == {"sentinel": True}
+    assert upload(c, a, lease, 3, token=T2).status_code == 409
+    assert grant(c, T2)[0]["listingId"] == L2
+    assert remote.await_count == 1
+
+
+@pytest.mark.parametrize("changed", ["live_lease", "epoch", "roles", "expiry"])
+def test_operator_exact_cancel_refuses_changed_evidence(env, monkeypatch, changed):
+    c, eng, _, _, _ = env
+    repair, a, _ = _prepare_operator_cancel_fixture(
+        env, monkeypatch, expire_lease=changed != "live_lease")
+    if changed == "epoch":
+        monkeypatch.setattr(repair, "EPOCH", 99)
+    elif changed == "roles":
+        monkeypatch.setattr(repair, "ROLES", [1, 2])
+    elif changed == "expiry":
+        monkeypatch.setattr(repair, "EXPIRY", repair.EXPIRY - timedelta(seconds=1))
+    with pytest.raises(wd.HTTPException), Session(eng) as db, db.begin():
+        db.info["muse_image_lite_test"] = True
+        repair.repair(db, TENANT, apply=True)
+    with Session(eng) as db:
+        assert db.get(Job, a["jobId"]).status == "processing"
+        assert not db.get(Job, a["jobId"]).cancellation_requested
