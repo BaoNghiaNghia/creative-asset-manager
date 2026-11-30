@@ -88,6 +88,11 @@ class Sweep:
             if action!="idle":
                 db.commit()
                 return {"status":action,"listingId":maintenance.get("listingId")}
+            # New Picked products use the worker-driven lane when enabled.
+            # Keep maintenance above for already admitted historical packs.
+            from .worker_driven import enabled as worker_driven_enabled
+            if worker_driven_enabled(tenant):
+                return {"status":"legacy_drain_only"}
             if another_working_pack(db,tenant):
                 return {"status":"busy_or_stopped"}
             try:

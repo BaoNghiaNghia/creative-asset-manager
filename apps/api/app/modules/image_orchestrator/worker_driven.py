@@ -1,0 +1,613 @@
+"""Worker-driven 13-image transport. CAM owns leases and storage; Muse owns
+rendering, skill revisions, visual QA and local retries. No new DB table."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sqlalchemy import exists, select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.domain.processing.types import JOB_TYPES
+from app.modules.etsy_spy.model import (
+    EtsySpyPicked as Picked, EtsySpyListing as Listing,
+    EtsySpyListingImage as Gallery, EtsySpyListingImageDeletion as Deleted,
+)
+from app.modules.processing.model import ProcessingJobModel as Job
+from app.modules.muse_bridge.worker_accounts import (
+    WorkerAccountConfigError, load_roster, read_registration,
+)
+from . import candidate_discovery, policy as p
+from .identity import ImageIdentity
+from .lite_api import (RedactedRoute, check, inspect_png, lock_tenant,
+                       TYPE as LITE_TYPE, MAX_BYTES, private)
+from .model import ImagePack, ImageFlowControl
+
+TYPE = "cam_muse_image_worker_driven"
+ENTITY = "cam_muse_image"
+PROTOCOL = "CAM_MUSE_IMAGE_WORKER_DRIVEN_V1"
+PREFIX = "/api/v1/muse-bridge/image-jobs"
+ROSTER = "muse-image-worker-driven-v1.json"
+ROLE_IDS = set(range(1,13+1))
+LEASE_SECONDS = 1800
+UPLOAD_SECONDS = 240
+UPLOAD_FENCE_SECONDS = 600
+MAX_CLAIMS = 5
+SHA = r"^[a-f0-9]{64}$"
+WORKER = re.compile(r"muse-image-[0-9]{2,3}\Z")
+BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{48,128})\Z")
+assert TYPE not in JOB_TYPES
+router = APIRouter(prefix=PREFIX,tags=["muse-image-worker-driven"],route_class=RedactedRoute)
+Db = Annotated[Session,Depends(get_db)]
+
+
+def utc():
+    return datetime.now(timezone.utc)
+
+
+def aware(d):
+    return d.replace(tzinfo=timezone.utc) if d and d.tzinfo is None else d
+
+
+def digest(raw):
+    return hashlib.sha256(raw if isinstance(raw,bytes) else raw.encode()).hexdigest()
+
+
+def roster_path():
+    value=os.getenv("CAM_MUSE_IMAGE_WORKER_ROSTER_FILE")
+    if value:
+        return Path(value)
+    for parent in Path(__file__).resolve().parents:
+        path=parent/"ops"/ROSTER
+        if path.is_file():
+            return path
+    return Path.cwd()/"ops"/ROSTER
+
+
+def read_roster():
+    """Private operator-owned fingerprints, read on each request."""
+    try:
+        fd=os.open(roster_path(),os.O_RDONLY|os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise HTTPException(503,"image_worker_registry_unavailable") from None
+    try:
+        with os.fdopen(fd,"rb") as f:
+            s=os.fstat(f.fileno())
+            check(stat.S_ISREG(s.st_mode) and s.st_uid in (0,os.geteuid())
+                  and not (s.st_mode & 0o037) and 0<s.st_size<=32768,
+                  "image_worker_registry_invalid",503)
+            raw=json.loads(f.read(32769))
+        check(isinstance(raw,dict) and set(raw)=={"protocol","tenantId","enabled","workers"}
+              and raw["protocol"]==PROTOCOL and raw["tenantId"]==os.getenv("CAM_MUSE_TENANT_ID")
+              and bool(raw["tenantId"]) and type(raw["enabled"]) is bool
+              and isinstance(raw["workers"],dict) and 0<len(raw["workers"])<=64,
+              "image_worker_registry_invalid",503)
+        hashes=[]
+        legacy_image=os.getenv("CAM_MUSE_IMAGE_LITE_WORKER_TOKEN_SHA256","")
+        existing=list((load_roster(os.environ) or {}).values())
+        existing.extend(v.get("token_sha256","") for v in
+                        (read_registration(os.environ) or {}).get("workers",{}).values()
+                        if isinstance(v,dict))
+        existing.extend(digest(os.environ[key]) for key in
+                        ("CAM_MUSE_BRIDGE_TOKEN","CAM_MUSE_COMMAND_TOKEN") if os.getenv(key))
+        for worker,fp in raw["workers"].items():
+            check(isinstance(worker,str) and WORKER.fullmatch(worker) and p.valid_sha(fp)
+                  and fp not in existing and (fp!=legacy_image or worker=="muse-image-01"),
+                  "image_worker_registry_invalid",503)
+            hashes.append(fp)
+        check(len(set(hashes))==len(hashes),"image_worker_registry_invalid",503)
+        return raw
+    except (OSError,ValueError,TypeError,KeyError,WorkerAccountConfigError):
+        raise HTTPException(503,"image_worker_registry_invalid") from None
+
+
+def enabled(tenant=None):
+    raw=read_roster()
+    return bool(raw and raw["enabled"] and tenant in (None,raw["tenantId"]))
+
+
+def identity(authorization:str|None=Header(default=None),
+             x_cam_image_agent_id:str|None=Header(default=None)):
+    check(x_cam_image_agent_id is None,"image_worker_authentication_required",401)
+    raw=read_roster()
+    match=BEARER.fullmatch(authorization or "")
+    check(raw is not None and match is not None,"image_worker_authentication_required",401)
+    fp=digest(match.group(1))
+    found=None
+    for worker,expected in raw["workers"].items():
+        if hmac.compare_digest(fp,expected):
+            found=worker
+    check(found is not None,"image_worker_authentication_required",401)
+    return ImageIdentity(raw["tenantId"],found,"muse")
+
+
+Identity=Annotated[ImageIdentity,Depends(identity)]
+
+
+def jobs(tenant):
+    return select(Job).where(Job.tenant_id==tenant,Job.job_type==TYPE,Job.entity_type==ENTITY)
+
+
+def reserved(db,tenant,listing):
+    # Failed or partial jobs retain immutable slot history.
+    return db.scalar(jobs(tenant).with_only_columns(Job.id).where(
+        Job.entity_id==listing).limit(1)) is not None
+
+
+def reserved_ids(db,tenant):
+    return list(db.scalars(jobs(tenant).with_only_columns(Job.entity_id).distinct().limit(10001)))
+
+
+def get_job(db,who,jid,*,lock=False,status=False):
+    try:
+        check(str(UUID(jid))==jid,"image_job_not_found",404)
+    except (ValueError,TypeError):
+        raise HTTPException(404,"image_job_not_found") from None
+    query=jobs(who.tenant).where(Job.id==jid).execution_options(populate_existing=True)
+    if lock: query=query.with_for_update()
+    job=db.scalar(query)
+    check(job is not None and job.payload_json.get("protocol")==PROTOCOL,
+          "image_job_not_found",404)
+    check(job.claimed_by==who.worker or (status and job.payload_json.get("lastOwner")==who.worker),
+          "image_job_not_found",404)
+    return job
+
+
+def set_data(job,**updates):
+    job.payload_json={**job.payload_json,**updates}
+
+
+def source(db,job):
+    item=candidate_discovery.inspect_listing(db,job.tenant_id,job.entity_id)
+    d=job.payload_json
+    check(item.get("sourceMetadataVerified") is True
+          and all(item.get(k)==d[k] for k in
+                  ("artworkSha256","sourceSha256","sourceJobId","sourceAssetId")),
+          "image_source_changed")
+    check(db.scalar(select(ImagePack.pack_id).where(
+        ImagePack.tenant_id==job.tenant_id,ImagePack.listing_key==job.entity_id).limit(1)) is None,
+        "image_legacy_pack_conflict")
+    check(db.scalar(select(Gallery.slot).where(Gallery.tenant_id==job.tenant_id,
+        Gallery.listing_key==job.entity_id,Gallery.pack_id!=d["packId"]).limit(1)) is None,
+        "image_gallery_conflict")
+    check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
+        Deleted.listing_key==job.entity_id).limit(1)) is None,"image_deleted_slot_requires_review")
+    return item
+
+
+def receipts(db,job):
+    d=job.payload_json
+    rows=list(db.scalars(select(Gallery).where(Gallery.tenant_id==job.tenant_id,
+        Gallery.listing_key==job.entity_id,Gallery.pack_id==d["packId"]).order_by(Gallery.slot)))
+    recorded=d.get("receipts",{})
+    result={}
+    for row in rows:
+        rec=recorded.get(str(row.slot))
+        check(row.slot in ROLE_IDS and row.source_job_id=="cam-image-wd-"+job.id
+              and row.design_sha256==d["artworkSha256"] and row.source_sha256==d["sourceSha256"]
+              and row.garment_code=="C1717" and row.placement=="front"
+              and rec and rec.get("imageSha256")==row.output_sha256
+              and rec.get("width")==row.native_width and rec.get("height")==row.native_height
+              and rec.get("storageVerified") is True,"image_receipt_conflict")
+        result[str(row.slot)]=rec
+    check(set(result)==set(recorded),"image_saved_receipt_requires_reconciliation")
+    return result
+
+
+def view(db,job):
+    d=job.payload_json
+    reconciliation=False
+    try:
+        saved=receipts(db,job)
+    except HTTPException as exc:
+        if exc.status_code!=409:raise
+        reconciliation=True
+        saved={}
+    return {"jobId":job.id,"jobType":"create_listing_images","listingId":job.entity_id,
+        "title":d["title"],"garment":"C1717","placement":"front","packId":d["packId"],
+        "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
+        "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
+        "requirements":{"aspectRatio":"1:1","minimumPixels":1600,"maximumPixels":4000,
+            "collarGapMm":150,"minimumHemGapMm":50,"roleContract":p.ROLE_CONTRACT,
+            "designSizeMultiplier":1.5,"visualQaAuthority":"muse_worker",
+            "roleNames":{"1":"hero","2":"macro","3":"worn_closeup","4":"folded_editorial",
+                         **{str(i):"colorway" for i in range(5,13)},"13":"infographic"}},
+        "status":job.status,"workerId":job.claimed_by,"epoch":d.get("epoch",0),
+        "attempts":job.attempt_count,"maxAttempts":MAX_CLAIMS,
+        "leaseExpiresAt":aware(job.lease_expires_at),
+        "completedRoles":sorted(map(int,saved)),
+        "missingRoles":[] if reconciliation else sorted(ROLE_IDS-set(map(int,saved))),
+        "reconciliationRequired":reconciliation,
+        "receipts":saved,"pendingUploads":{r:{"imageSha256":v["imageSha256"],
+            "color":v["color"]} for r,v in d.get("intents",{}).items() if r not in saved},
+        "lastProgressAt":d.get("lastProgressAt"),"progress":d.get("progress"),
+        "lastErrorCode":job.last_error_code,"retryAt":aware(job.next_attempt_at)}
+
+
+def claim_enabled(db,who,*,lock=False):
+    if not enabled(who.tenant):
+        return False
+    q=select(ImageFlowControl).where(ImageFlowControl.tenant_id==who.tenant)
+    if lock:q=q.with_for_update().execution_options(populate_existing=True)
+    flow=db.scalar(q)
+    return bool(flow and flow.running)
+
+
+def same_lease(job,who,epoch,lease):
+    d=job.payload_json
+    return (job.claimed_by==who.worker and d.get("epoch")==epoch
+            and isinstance(d.get("leaseHash"),str)
+            and hmac.compare_digest(d["leaseHash"],digest(lease)))
+
+
+def own(job,who,epoch,lease,*,completed=False):
+    check(same_lease(job,who,epoch,lease),"image_job_lease_invalid")
+    if completed and job.status=="completed":
+        return
+    check(job.status=="processing" and not job.cancellation_requested
+          and aware(job.lease_expires_at) is not None
+          and aware(job.lease_expires_at)>utc(),"image_job_lease_expired")
+
+
+class Claim(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    after:str=Field(default="",pattern=r"^([0-9]{5,20})?$")
+    resumeJobId:str|None=Field(default=None,max_length=36)
+    priorWorkReconciled:bool=False
+
+
+class Lease(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    epoch:int=Field(ge=1,strict=True)
+    lease:SecretStr
+    def token(self):
+        value=self.lease.get_secret_value()
+        check(BEARER.fullmatch("Bearer "+value) is not None,"image_job_lease_invalid",422)
+        return value
+
+
+class Heartbeat(Lease):
+    state:Literal["rendering","qa","uploading","recovering","waiting"]
+    progressSeq:int=Field(ge=0,le=1_000_000,strict=True)
+
+
+class Finish(Lease):
+    outcome:Literal["success","retry","deferred","failed"]
+    rendererIdle:bool
+    outboxResolved:bool=False
+    retryAfterSeconds:int=Field(default=300,ge=60,le=86400)
+    providerCooldown:bool=False
+    errorCode:str=Field(default="worker_retry",pattern=r"^[a-z0-9_]{1,80}$")
+
+
+def candidate_keys(db,tenant,after):
+    old=exists(select(Job.id).where(Job.tenant_id==tenant,
+        Job.entity_id==Picked.listing_key,Job.job_type.in_((TYPE,LITE_TYPE))))
+    central=exists(select(ImagePack.pack_id).where(ImagePack.tenant_id==tenant,
+        ImagePack.listing_key==Picked.listing_key))
+    saved=exists(select(Gallery.slot).where(Gallery.tenant_id==tenant,
+        Gallery.listing_key==Picked.listing_key))
+    deleted=exists(select(Deleted.slot).where(Deleted.tenant_id==tenant,
+        Deleted.listing_key==Picked.listing_key))
+    return list(db.scalars(select(Picked.listing_key).where(Picked.tenant_id==tenant,
+        Picked.listing_key>after,~old,~central,~saved,~deleted)
+        .order_by(Picked.listing_key).limit(101)))
+
+
+def bind(db,job,who):
+    check(job.attempt_count<MAX_CLAIMS,"image_job_attempt_limit")
+    token=secrets.token_urlsafe(48)
+    now=utc()
+    job.claimed_by=who.worker
+    job.status="processing";job.claimed_at=now
+    job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
+    job.attempt_count+=1;job.last_error_code=None
+    set_data(job,epoch=job.payload_json.get("epoch",0)+1,leaseHash=digest(token),
+             lastOwner=who.worker,progressSeq=0,lastProgressAt=now.isoformat(),
+             progress="claimed",providerCooldown=False)
+    db.flush()
+    result=view(db,job)
+    db.commit()
+    return {"status":"claimed","job":result,"lease":token}
+
+
+@router.get("/config")
+def config(response:Response,who:Identity,db:Db):
+    private(response)
+    from app.modules.etsy_spy.sms_mockup_sync import catalog
+    return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
+        "availableColors":[c["name"] for c in catalog()["garments"]["C1717"]["colors"]],
+        "claimAllowed":claim_enabled(db,who),"rendererManagedBy":"muse",
+        "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
+        "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":120,
+        "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
+        "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
+
+
+@router.get("")
+def work(response:Response,who:Identity,db:Db):
+    private(response)
+    rows=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
+        Job.status.in_(("processing","retry"))).order_by(Job.created_at).limit(20)))
+    return {"protocol":PROTOCOL,"claimAllowed":claim_enabled(db,who),
+        "items":[view(db,j) for j in rows],"claimNextPath":PREFIX+"/claim-next"}
+
+
+@router.post("/claim-next")
+def claim_next(body:Claim,response:Response,who:Identity,db:Db):
+    private(response);lock_tenant(db,who.tenant)
+    check(claim_enabled(db,who,lock=True),"image_claims_stopped")
+    now=utc()
+    owned=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
+        Job.status.in_(("processing","retry"))).order_by(Job.created_at)
+        .with_for_update().execution_options(populate_existing=True)))
+    for j in owned:
+        if j.status=="processing" and (j.lease_expires_at is None or aware(j.lease_expires_at)>now):
+            return {"status":"active_job","job":view(db,j)}
+        if j.status=="retry" and j.payload_json.get("providerCooldown") is True and aware(j.next_attempt_at)>now:
+            return {"status":"cooldown","retryAt":aware(j.next_attempt_at)}
+    if body.resumeJobId:
+        j=next((x for x in owned if x.id==body.resumeJobId),None)
+        check(j is not None and body.priorWorkReconciled,"image_resume_evidence_required")
+        check(j.status=="processing" or aware(j.next_attempt_at)<=now,"image_retry_not_due")
+        if j.attempt_count>=MAX_CLAIMS:
+            j.status="failed";j.lease_expires_at=None;j.completed_at=now
+            j.last_error_code="image_job_attempt_limit"
+            set_data(j,leaseHash=None,progress="quarantined")
+            db.commit()
+            return {"status":"quarantined","jobId":j.id}
+        try:
+            source(db,j)
+            receipts(db,j)
+        except HTTPException as exc:
+            if exc.status_code not in (404,409):raise
+            j.status="failed";j.lease_expires_at=None;j.completed_at=now
+            j.last_error_code="image_source_or_slot_changed"
+            set_data(j,leaseHash=None,progress="quarantined")
+            db.commit()
+            return {"status":"quarantined","jobId":j.id}
+        return bind(db,j,who)
+    # Expired reservations never automatically transfer to another renderer.
+    for j in owned:
+        if j.status=="processing" or aware(j.next_attempt_at)<=now:
+            return {"status":"resume_required","job":view(db,j)}
+    retry=list(db.scalars(jobs(who.tenant).where(Job.status=="retry",
+        Job.claimed_by.is_(None),Job.next_attempt_at<=now,
+        Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
+        .order_by(Job.next_attempt_at,Job.id).limit(20).with_for_update()))
+    for j in retry:
+        try:
+            source(db,j)
+            receipts(db,j)
+        except HTTPException as e:
+            if e.status_code not in (404,409):raise
+            j.status="failed";j.completed_at=now;j.last_error_code="image_source_or_slot_changed"
+            continue
+        return bind(db,j,who)
+    keys=candidate_keys(db,who.tenant,body.after)
+    for listing in keys[:100]:
+        if not p._LISTING.fullmatch(listing):continue
+        item=candidate_discovery.inspect_listing(db,who.tenant,listing)
+        if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":continue
+        title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
+            Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
+        if not title:continue
+        jid=str(uuid4())
+        pack="sp-"+digest("cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"])[:40]
+        payload={"protocol":PROTOCOL,"packId":pack,"title":title,"epoch":0,
+            **{key:item[key] for key in ("artworkSha256","sourceSha256","sourceJobId","sourceAssetId")},
+            "intents":{},"receipts":{}}
+        job=Job(id=jid,tenant_id=who.tenant,job_type=TYPE,entity_type=ENTITY,
+            entity_id=listing,idempotency_key="cam-image-wd:"+listing+":"+item["artworkSha256"],
+            payload_json=payload,status="pending",provider_key="muse_image_worker_driven",
+            provider_scope="external",concurrency_accounted=False,max_attempts=MAX_CLAIMS)
+        db.add(job);db.flush()
+        return bind(db,job,who)
+    db.commit()
+    return {"status":"empty","nextAfter":keys[99] if len(keys)>100 else None}
+
+
+@router.get("/{jid}/status")
+def status(jid:str,response:Response,who:Identity,db:Db):
+    private(response)
+    return view(db,get_job(db,who,jid,status=True))
+
+
+@router.get("/{jid}/artwork")
+async def artwork(jid:str,who:Identity,db:Db,
+                  epoch:Annotated[int,Header(alias="X-CAM-Epoch",ge=1)],
+                  lease:Annotated[str,Header(alias="X-CAM-Image-Lease")]):
+    job=get_job(db,who,jid);own(job,who,epoch,lease)
+    source(db,job);listing=job.entity_id;sha=job.payload_json["artworkSha256"]
+    db.rollback()
+    result,_=await candidate_discovery.load_original(db,who.tenant,listing,sha)
+    db.rollback()
+    job=get_job(db,who,jid);own(job,who,epoch,lease);source(db,job)
+    result.headers["Cache-Control"]="private, no-store"
+    return result
+
+
+@router.post("/{jid}/heartbeat")
+def heartbeat(jid:str,body:Heartbeat,response:Response,who:Identity,db:Db):
+    private(response);job=get_job(db,who,jid,lock=True)
+    own(job,who,body.epoch,body.token())
+    now=utc()
+    job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
+    if body.progressSeq>job.payload_json.get("progressSeq",0):
+        set_data(job,progressSeq=body.progressSeq,lastProgressAt=now.isoformat(),progress=body.state)
+    set_data(job,lastHeartbeatAt=now.isoformat())
+    db.commit()
+    return {"status":"active","leaseExpiresAt":aware(job.lease_expires_at)}
+
+
+def color_metadata(job,role,sha,color):
+    from app.modules.etsy_spy.sms_mockup_sync import metadata
+    d=job.payload_json
+    try:
+        return metadata(sku="C1717",slot=role,design_sha=d["artworkSha256"],
+            image_sha=sha,color_name=color,source="muse_worker_reported")
+    except (ValueError,TypeError):
+        raise HTTPException(422,"image_color_invalid") from None
+
+
+def check_palette(job,role,color):
+    if role==13:return
+    for key,rec in job.payload_json.get("intents",{}).items():
+        other=int(key)
+        if other==role or other==13:continue
+        if role<=4 and other<=4:
+            check(rec["color"]==color,"image_base_color_mismatch",422)
+        else:
+            check(rec["color"]!=color,"image_colorway_duplicate",422)
+
+
+async def store(job_data,role,sha,png):
+    from app.modules.etsy_spy.imagegen_drive import store_listing_output_to_drive,read_design_from_drive
+    remote=await store_listing_output_to_drive(tenant_id=job_data["tenant"],pack_id=job_data["packId"],
+        slot=role,digest=sha,png=png,listing_id=job_data["listingId"],
+        design_sha256=job_data["artworkSha256"],placement="front",garment_code="C1717",
+        expected_slots=13,role_contract=p.ROLE_CONTRACT)
+    for label,key,expected,limit in (("original","drive_file_id",sha,MAX_BYTES),
+           ("thumbnail","drive_thumbnail_id",remote["thumbnail_sha256"],2*1024*1024+1)):
+        raw=await read_design_from_drive(tenant_id=job_data["tenant"],
+            asset_id=f"{job_data['packId']}:listing-{role:02d}:{label}",
+            remote_id=remote[key],sha256=expected,max_bytes=limit)
+        check(digest(raw)==expected,"image_storage_readback_failed",503)
+    return remote
+
+
+@router.put("/{jid}/images/{role}")
+async def upload(jid:str,role:int,request:Request,response:Response,who:Identity,db:Db,
+    epoch:Annotated[int,Header(alias="X-CAM-Epoch",ge=1)],
+    lease:Annotated[str,Header(alias="X-CAM-Image-Lease")],
+    sha:Annotated[str,Header(alias="X-CAM-Image-Sha256",pattern=SHA)],
+    art_sha:Annotated[str,Header(alias="X-CAM-Artwork-Sha256",pattern=SHA)],
+    qa:Annotated[Literal["pass"],Header(alias="X-CAM-Image-QA")],
+    color:Annotated[str|None,Header(alias="X-CAM-Color",max_length=80)]=None,
+    runner:Annotated[str|None,Header(alias="X-CAM-Runner-Version",pattern=r"^[A-Za-z0-9_.-]{1,100}$")]=None):
+    private(response);check(role in ROLE_IDS,"image_role_invalid",422)
+    job=get_job(db,who,jid);own(job,who,epoch,lease,completed=True)
+    check(job.payload_json["artworkSha256"]==art_sha,"image_source_changed")
+    check(request.headers.get("content-type","").split(";")[0].strip()=="image/png","image_png_required",415)
+    db.rollback()
+    data=bytearray()
+    async for chunk in request.stream():
+        check(len(data)+len(chunk)<=MAX_BYTES,"image_png_too_large",413)
+        data.extend(chunk)
+    png=bytes(data);width,height=inspect_png(png,sha)
+    lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
+    own(job,who,epoch,lease,completed=True)
+    source(db,job)
+    meta=color_metadata(job,role,sha,color);normalized=meta["color_name"]
+    saved=receipts(db,job);key=str(role)
+    if key in saved:
+        rec=saved[key];check(rec["imageSha256"]==sha and rec["color"]==normalized,"image_slot_immutable")
+        return rec
+    check(job.status=="processing","image_job_already_completed")
+    check_palette(job,role,normalized)
+    check(not any(k!=key and v.get("imageSha256")==sha
+                  for k,v in job.payload_json.get("intents",{}).items()),"image_duplicate_role_bytes",422)
+    now=utc();d=job.payload_json
+    intents=dict(d.get("intents",{}));prior=intents.get(key)
+    if prior:
+        check(prior["imageSha256"]==sha and prior["color"]==normalized,"image_upload_intent_immutable")
+        check(prior.get("busyUntil",0)<=int(now.timestamp()),"image_upload_in_progress")
+    op=uuid4().hex
+    intents[key]={"imageSha256":sha,"color":normalized,"operationId":op,
+        "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS}
+    set_data(job,intents=intents)
+    job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
+    job_data={**d,"tenant":who.tenant,"listingId":job.entity_id}
+    db.commit()
+    try:
+        remote=await asyncio.wait_for(store(job_data,role,sha,png),UPLOAD_SECONDS)
+        check((remote["native_width"],remote["native_height"])==(width,height),
+              "image_storage_dimensions_mismatch",503)
+        from .storage import DriveEvidence
+        DriveEvidence(**{k:remote[k] for k in DriveEvidence.__dataclass_fields__})
+    except (HTTPException,asyncio.TimeoutError,p.Conflict):
+        # Keep the durable fence and SHA. Retry only identical bytes.
+        raise HTTPException(503,"image_upload_retry_same_sha") from None
+    from app.modules.etsy_spy.garment_color_observation import safe_observe
+    observation=await asyncio.to_thread(safe_observe,png,sku="C1717",slot=role,image_sha=sha)
+    lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
+    own(job,who,epoch,lease);source(db,job)
+    d=job.payload_json
+    intent=d.get("intents",{}).get(key,{})
+    check(intent.get("operationId")==op and intent.get("imageSha256")==sha,"image_upload_fence_changed")
+    saved=receipts(db,job)
+    check(key not in saved,"image_slot_immutable")
+    db.add(Gallery(tenant_id=who.tenant,listing_key=job.entity_id,pack_id=d["packId"],slot=role,
+        garment_code="C1717",placement="front",design_sha256=art_sha,source_sha256=d["sourceSha256"],
+        output_sha256=sha,thumbnail_sha256=remote["thumbnail_sha256"],
+        drive_file_id=remote["drive_file_id"],drive_thumbnail_id=remote["drive_thumbnail_id"],
+        drive_folder_id=remote["drive_folder_id"],drive_thumbnail_folder_id=remote["drive_thumbnail_folder_id"],
+        native_width=width,native_height=height,source_job_id="cam-image-wd-"+job.id,
+        sms_color_metadata=meta,garment_color_observation=observation))
+    rec={"role":role,"imageSha256":sha,"width":width,"height":height,"color":normalized,
+        "workerId":who.worker,"workerQa":"pass","independentCamVisualQa":False,
+        "storageVerified":True,"runnerVersion":runner,"savedAt":utc().isoformat()}
+    intents=dict(d["intents"]);intents[key]={**intent,"busyUntil":0}
+    set_data(job,receipts={**saved,key:rec},intents=intents,lastProgressAt=utc().isoformat(),
+             progress="uploading")
+    db.commit()
+    return rec
+
+
+@router.post("/{jid}/complete")
+def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
+    private(response);lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
+    own(job,who,body.epoch,body.token(),completed=True)
+    if job.status=="completed":
+        check(body.outcome=="success","image_job_already_completed")
+        return view(db,job)
+    check(body.rendererIdle,"image_renderer_not_idle")
+    try:
+        saved=receipts(db,job)
+    except HTTPException as exc:
+        if exc.status_code!=409 or body.outcome!="failed":raise
+        saved=job.payload_json.get("receipts",{})
+    d=job.payload_json
+    pending=set(d.get("intents",{}))-set(saved)
+    now=utc()
+    check(not any(v.get("busyUntil",0)>int(now.timestamp()) for k,v in d.get("intents",{}).items()
+                  if k in pending),"image_upload_in_progress")
+    if body.outcome=="success":
+        source(db,job)
+        check(len(saved)==13 and not pending and body.outboxResolved,"image_pack_incomplete")
+        job.status="completed";job.completed_at=now
+        set_data(job,progress="complete")
+    elif body.outcome=="retry":
+        check(body.outboxResolved and not pending and not body.providerCooldown,
+              "image_outbox_reconciliation_required")
+        job.status="retry" if job.attempt_count<MAX_CLAIMS else "failed"
+        job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
+        job.last_error_code=body.errorCode
+        if job.status=="retry":job.claimed_by=None
+        else:job.completed_at=now
+        set_data(job,leaseHash=None,progress=job.status)
+    elif body.outcome=="deferred":
+        job.status="retry";job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
+        job.last_error_code=body.errorCode
+        set_data(job,leaseHash=None,progress="deferred",providerCooldown=body.providerCooldown)
+    else:
+        job.status="failed";job.completed_at=now;job.last_error_code=body.errorCode
+        set_data(job,leaseHash=None,progress="quarantined")
+    job.lease_expires_at=None
+    result=view(db,job);db.commit()
+    return result

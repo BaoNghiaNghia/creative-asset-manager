@@ -62,6 +62,9 @@ def inspect_listing(db,tenant,listing):
     item.update(sourceMetadataVerified=True,artworkSha256=source["artworkSha256"],
         sourceSha256=source["sourceSha256"],sourceJobId=source["jobId"],
         sourceAssetId=source["assetId"])
+    from .worker_driven import reserved
+    if reserved(db,tenant,listing):
+        return {**item,"reason":"WORKER_DRIVEN_PACK_EXISTS"}
     existing=db.scalar(select(ImagePack.pack_id).where(
         ImagePack.tenant_id==tenant,ImagePack.listing_key==listing,
         ImagePack.garment_sku=="C1717",ImagePack.artwork_sha256==selected.digest).limit(1))

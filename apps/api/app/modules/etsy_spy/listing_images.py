@@ -350,7 +350,12 @@ def read_agent_listing_image_coverage(
     ).where(ListingImage.tenant_id == agent.tenant_id).distinct().limit(10001)).all()
     if len(keys) > 10000:
         raise HTTPException(409, "Listing Image coverage exceeds safe bound")
+    from app.modules.image_orchestrator.worker_driven import reserved_ids
+    reserved = reserved_ids(db, agent.tenant_id)
+    if len(reserved) > 10000:
+        raise HTTPException(409, "Muse reservation coverage exceeds safe bound")
     return {"protocol": "cam-picked-listing-image-coverage-v1",
+            "museReservedListingIds": sorted(reserved),
             "complete": True, "coveredListingIds": sorted(set(keys)),
             "total": len(set(keys))}
 
@@ -467,7 +472,12 @@ def read_agent_listing_image_slot_coverage(
         any(key[0] not in picked_set for key in seen_images | seen_deletions)):
         raise HTTPException(409, "Listing Image slot coverage exceeds safe bounds or is inconsistent")
     sort_key = lambda row: (row["listing_id"], row["pack_id"], row["slot"])
+    from app.modules.image_orchestrator.worker_driven import reserved_ids
+    reserved = reserved_ids(db, tenant)
+    if len(reserved) > 10000:
+        raise HTTPException(409, "Muse reservation coverage exceeds safe bound")
     return {
+        "muse_reserved_listing_ids": sorted(set(reserved) & picked_set),
         "protocol": "cam-picked-listing-slot-coverage-v1", "complete": True,
         "storage_evidence": "cam_upload_receipts", "source_sha256_included": True,
         "picked_listing_ids": sorted(picked_ids), "picked_total": len(picked_ids),

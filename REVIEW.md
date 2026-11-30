@@ -1,3 +1,11 @@
+## 2026-11-30 — Muse Image Worker-Driven V1
+
+- Fresh Picked C1717 front-print packs only, existing processing job journal and gallery; no new migration, no bundle pin or per-role renderer grant. Dedicated fingerprint roster, 30-minute renewable lease, atomic listing reservation, original SHA, worker-owned visual QA, exact PNG and private Drive readback, immutable role receipts, bounded same-SHA retry and owner-scoped resume. No marketplace publishing.
+- Preserve old V6.1/Lite packs and video data; new roster defaults absent/disabled. The old V6.1 scheduler keeps maintenance but stops new admissions when the new lane is enabled. Extension coverage exposes reserved listing IDs; final server upload fence prevents competing storage. Older clients need to consume reservations to avoid wasted renders.
+- Tested: 45 targeted passes and full image-orchestrator suite 383 passed, 2 skipped (one library warning). All 13 roles and next product tested with synthetic PNG and mocked storage; sequential two-worker isolation, no production renderer/Drive or concurrent PostgreSQL claim evidence. Includes reviewed 0223 compatibility fix for existing Image 01.
+- Rollout requires approved immutable release, live config with the registered worker credential, existing Image STOP running, and a real delivery check. Initial C1717 packs keep downstream publication criteria unchanged. At 11:50 ICT production still had one active video command and paired job lease. Source worktree diff is clean; CodeLocal repository-level diagnostics still report unrelated root checkout CRLF warnings. No production config/credential/queue mutations in this source change.
+- Runbook: docs/operations/CAM_MUSE_IMAGE_WORKER_DRIVEN_V1.md.
+
 ## 2026-11-29 — Muse V6.1 role-aware repair
 
 - Actual original bundle SHA da10307e9e6b3e04a9e19daa68d888033c9678ca30bdae8a8f40deed4a2038ea and evidence report SHA c818fe13ee7979d4ca575db87b387c47f7f3453e71569baf9712e6c9d0c754e3 verified. Role 02 machine color false rejects, missing folded print box, and worn geometry prompt deficiencies corrected in the external V6.1 bundle. Macro and infographic measurements that do not apply are null; vision and independent exact-PNG QA remain mandatory. No claimed physical calibration or provider success.

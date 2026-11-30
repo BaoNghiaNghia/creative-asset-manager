@@ -1,5 +1,13 @@
 # Implementation Roadmap
 
+## 2026-11-30 — Muse Image Worker-Driven V1
+
+- [x] Worker-driven fresh Picked job assignment, individual roster fingerprints, source/lease/receipt validation, worker QA attribution, same-SHA upload recovery, cooldown and retry; compatible image schema readiness.
+- [x] Preserve historical image/video state; expose listing reservation to Extension; full image regression 383 passed, 2 skipped.
+- [ ] Approved production deployment, authenticated worker onboarding, actual storage receipts and next-pack execution. Concurrent PostgreSQL and renderer/provider capacity verification still required.
+- [ ] Extension adoption of reservation fields; deliberate migration of any historical incomplete packs (no automatic re-render of existing receipts).
+
+
 ## 2026-11-29 — Muse V6.1 role-aware repair
 
 - [x] Verify original 57-file bundle and actual Muse evidence report. Correct macro QA applicability, worn and folded geometry prompts, merged vision/machine failures, and retry recovery; keep original artwork, placement lock, renderer, cron and historical receipts.

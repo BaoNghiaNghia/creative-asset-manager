@@ -13,7 +13,15 @@ from . import model
 from .qa_submission import ImageQARecordSubmission
 from app.modules.render_resources.model import RenderResource
 
+# 0223 only adds nullable garment-color observation metadata to the
+# listing gallery; it leaves the central image/resource schema unchanged.
+# Review each new migration rather than accepting arbitrary revision IDs.
 EXPECTED_REVISION = "0222_cam_image_v7_crop"
+COMPATIBLE_REVISIONS = frozenset({EXPECTED_REVISION, "0223_listing_color_observation"})
+
+def compatible_revision(revision):
+    return isinstance(revision, str) and revision in COMPATIBLE_REVISIONS
+
 TABLES = (
     model.ImageFlowControl, model.ImageBatch, model.ImagePack, model.ImageRole,
     model.ImageCommand, model.ImageCapabilityState, model.ImageUploadIntent,
@@ -65,7 +73,7 @@ def schema_evidence(db):
         count = sum(columns <= found.get(table, set())
                     for table, columns in REQUIRED_COLUMNS.items())
         result["imageSchemaTablesVerified"] = count
-        if versions[0] == EXPECTED_REVISION and count == len(REQUIRED_COLUMNS):
+        if compatible_revision(versions[0]) and count == len(REQUIRED_COLUMNS):
             result.update(centralSchemaReady=True,
                           releasePhase="CENTRAL_SCHEMA_READY_DISABLED")
     except SQLAlchemyError:

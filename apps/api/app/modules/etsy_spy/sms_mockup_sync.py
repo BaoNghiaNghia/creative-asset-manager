@@ -13,7 +13,7 @@ SHA = re.compile(r"[a-f0-9]{64}\Z")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 ROLES = {1:"hero",2:"macro",3:"worn_closeup",4:"folded_editorial",
          **{i:"colorway" for i in range(5,13)},13:"infographic"}
-SOURCES = {"generation_plan", "verified_muse_plan", "operator_verified"}
+SOURCES = {"generation_plan", "verified_muse_plan", "operator_verified", "muse_worker_reported"}
 CATALOG = Path(__file__).with_name("sms_mockup_palette.json")
 
 def digest(value):

@@ -6,6 +6,7 @@ evidence remains immutable and cannot be promoted to production by this GET.
 from sqlalchemy import select
 from . import policy as p, v7_output as v7
 from .model import ImagePack, ImageRole
+from .readiness import compatible_revision
 
 PROTOCOL="CAM_MUSE_IMAGE_V7_AUTOMATION_GATE_V1"
 CANARY_TENANT="creative-assets-prod"
@@ -20,7 +21,7 @@ def describe(db, identity, schema):
     p.require(identity.kind=="muse" and identity.worker=="muse-image-01",
               "dedicated_image_worker_required")
     compatible=(schema.get("centralSchemaReady") is True
-                and schema.get("migrationRevision")==CROP_REVISION)
+                and compatible_revision(schema.get("migrationRevision")))
     value={"protocol":PROTOCOL,"status":"PREPARED_DISABLED",
       "releaseCommit":schema.get("releaseCommit"),
       "migrationRevision":schema.get("migrationRevision"),

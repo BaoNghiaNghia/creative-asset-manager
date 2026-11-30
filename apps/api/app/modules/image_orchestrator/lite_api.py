@@ -158,6 +158,9 @@ def current_asset(db, job):
 
 
 def reservation_blocks_legacy(db, tenant, listing):
+    from .worker_driven import reserved
+    if reserved(db,tenant,listing):
+        return True
     rows=list(db.scalars(job_query(tenant).where(Job.entity_id==listing,
             Job.status.in_(("pending","processing"))).limit(2)))
     if any(isinstance(j.payload_json.get("legacyFence"),dict) for j in rows):
@@ -344,6 +347,8 @@ def prepare(body:Prepare,tenant:Operator,db:Db):
     check(len(str(body.plan))<32768,"plan_invalid",422)
     lock_tenant(db,tenant)
     check(not active(db,tenant),"another_image_pilot_active")
+    from .worker_driven import reserved
+    check(not reserved(db,tenant,body.listingId),"image_worker_driven_reserved")
     plan=body.plan
     try:
         fields={"skillSha256","garmentSku","artworkSha256","sourceSha256","storagePlacement",
