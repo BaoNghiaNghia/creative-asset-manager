@@ -16,7 +16,7 @@ from app.core.database import Base, get_db
 from app.modules.authorization.principal import require_authenticated_principal
 from app.modules.etsy_spy.listing_images import (
     listing_image_router, listing_badges, _ensure_pack_manifest,
-    listing_preview_requires_review, verified_identity,
+    listing_preview_requires_review, verified_identity, read_listing_gallery,
 )
 from app.modules.etsy_spy.model import (EtsySpyAgent, EtsySpyPicked,
     EtsySpyListingImage, EtsySpyListingImageDeletion)
@@ -105,14 +105,15 @@ def test_gallery_only_counts_saved_outputs_and_enforces_tenant(monkeypatch):
             assert listing_badges(db,"boostgame",{"1234567890"}) == {
                 "1234567890":[{"garmentCode":"C1717","count":1,
                     "reviewCount":1,
-                    "mainPackId":pack,
+                    "mainPackId":pack, "mainGenerationSource":"extension",
                     "mainThumbnailUrl":f"/api/v1/etsy-spy/listing-images/{pack}/1/thumbnail?v={digest[:12]}",
-                    "previewPackId":pack, "previewSlot":1,
+                    "previewPackId":pack, "previewSlot":1, "previewGenerationSource":"extension",
                     "previewThumbnailUrl":f"/api/v1/etsy-spy/listing-images/{pack}/1/thumbnail?v={digest[:12]}"}]}
             gallery = client.get(gallery_url).json()
             assert gallery["total"] == 1
             assert gallery["groups"][0]["garmentCode"] == "C1717"
             assert gallery["groups"][0]["images"][0]["designSha256"] == design_sha
+            assert gallery["groups"][0]["images"][0]["generationSource"] == "extension"
             assert gallery["groups"][0]["images"][0]["placement"] == "front_center"
             assert gallery["groups"][0]["images"][0]["manifestReady"] is False
             assert gallery["groups"][0]["images"][0]["previewOnly"] is True
@@ -252,7 +253,7 @@ def test_partial_imagegen_pack_is_visible_before_main_is_uploaded():
         assert saved[listing] == [{
             "garmentCode": "G500", "count": 1, "reviewCount": 1,
             "previewPackId": pack, "previewSlot": 2,
-            "previewThumbnailUrl": url,
+            "previewThumbnailUrl": url, "previewGenerationSource":"extension",
         }]
         assert listing_badges(db, "other-tenant", {listing}) == {}
         assert listing_badges(db, tenant, {"5555555555"}) == {}
@@ -642,3 +643,49 @@ def test_delete_listing_image_never_deletes_shared_remote_drive_asset(monkeypatc
     finally:
         db.close()
         engine.dispose()
+def test_generation_source_is_per_saved_image_and_legacy_lookup_is_tenant_bound():
+    from datetime import datetime, timezone, timedelta
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[
+        EtsySpyPicked.__table__, EtsySpyListingImage.__table__, ProcessingJobModel.__table__])
+    tenant, listing = "boostgame", "1234567890"
+    lite = "11111111-1111-4111-8111-111111111111"
+    foreign = "22222222-2222-4222-8222-222222222222"
+    unresolved = "33333333-3333-4333-8333-333333333333"
+    pack = "sp-" + "f" * 40
+    with Session(engine) as db:
+        db.add(EtsySpyPicked(tenant_id=tenant, listing_key=listing))
+        for job_id, owner in [(lite, tenant), (foreign, "other-tenant")]:
+            db.add(ProcessingJobModel(id=job_id, tenant_id=owner,
+                job_type="cam_muse_image_lite", entity_type="cam_muse_image",
+                entity_id=listing, idempotency_key=job_id, status="completed"))
+        now = datetime.now(timezone.utc)
+        for slot, job_id, metadata, offset in [
+            (1, None, None, 1),
+            (2, "cam-image-pack-test", None, 6),
+            (3, lite, None, 2),
+            (4, foreign, None, 3),
+            (5, unresolved, {"color_source": "generation_plan"}, 4),
+            (6, unresolved, {"color_source": "verified_muse_plan"}, 5),
+        ]:
+            db.add(EtsySpyListingImage(
+                tenant_id=tenant, listing_key=listing, pack_id=pack,
+                slot=slot, garment_code="C1717", design_sha256="a"*64,
+                source_sha256="b"*64, placement="front_center",
+                output_sha256=str(slot)*64, thumbnail_sha256=str(slot)*64,
+                drive_folder_id="folder", drive_thumbnail_folder_id="thumbfolder",
+                drive_file_id=f"image{slot}", drive_thumbnail_id=f"thumb{slot}",
+                native_width=1600, native_height=1600,
+                source_job_id=job_id, sms_color_metadata=metadata,
+                created_at=now+timedelta(seconds=offset)))
+        db.commit()
+        badge = listing_badges(db, tenant, {listing})[listing][0]
+        assert badge["mainGenerationSource"] == "extension"
+        assert badge["previewGenerationSource"] == "muse"
+        assert badge["previewSlot"] == 2
+        gallery = read_listing_gallery(listing, SimpleNamespace(active_tenant_id=tenant), db)
+        sources = {i["slot"]: i["generationSource"] for i in gallery["groups"][0]["images"]}
+        assert sources == {1:"extension", 2:"muse", 3:"muse", 4:"unknown",
+                           5:"extension", 6:"muse"}
+        assert "source_job_id" not in str(gallery)
+    engine.dispose()

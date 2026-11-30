@@ -61,8 +61,8 @@ describe("Listing Image saved output badges",()=>{
     expect(main?.querySelector("img")?.getAttribute("src")).toBe("/main-c1717.png");
     expect(main?.querySelectorAll("img")).toHaveLength(1);
     // Only a temporary image skeleton may be present, never a caption.
-    expect(main?.querySelectorAll("span:not(.etsy-image-skeleton)")).toHaveLength(0);
-    expect(main?.textContent?.trim()).toBe("");
+    expect(main?.querySelector(".etsy-listing-image-source")?.getAttribute("data-generation-source")).toBe("unknown");
+    expect(main?.textContent?.trim()).toBe("?");
     expect(main?.getAttribute("aria-label")).toContain("Main C1717");
     const badges = Array.from(layout?.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-badge") || []);
     expect(badges.map(button => button.querySelector(".etsy-listing-image-count")?.textContent)).toEqual(["10 ảnh"]);
@@ -108,7 +108,7 @@ describe("Listing Image saved output badges",()=>{
     const partial={...item,listingImages:[{
       garmentCode:"C1717",count:3,reviewCount:3,
       previewThumbnailUrl:"/saved-c1717-slot02.png",
-      previewPackId:pack,previewSlot:2,
+      previewPackId:pack,previewSlot:2,previewGenerationSource:"muse",
     }]} as Listing;
     mount(partial);
     const main=container.querySelector<HTMLButtonElement>(".etsy-listing-image-main");
@@ -131,6 +131,27 @@ describe("Listing Image saved output badges",()=>{
       .toBe("/saved-g500-main.png");
     expect(trigger?.getAttribute("aria-label")).toContain("Main G500");
     expect(spy).not.toHaveBeenCalled();
+  });
+  it("shows each actual image producer in Media, filmstrip and zoom preview",async()=>{
+    spy.mockResolvedValue({
+      ...gallery,groups:gallery.groups.map(group=>({...group,images:group.images.map((image,index)=>({
+        ...image,generationSource:index===0?"extension":"muse",
+      }))})),
+    } as ListingImageGallery);
+    mount({...item,listingImages:[{garmentCode:"C1717",count:2,
+      mainThumbnailUrl:"/main.png",mainGenerationSource:"extension",
+      previewThumbnailUrl:"/latest.png",previewGenerationSource:"muse",
+    }]});
+    const main=container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!;
+    expect(main.querySelector(".etsy-listing-image-source")?.textContent).toBe("EXT");
+    expect(spy).not.toHaveBeenCalled();
+    await act(async()=>{main.click();});
+    const dialog=document.querySelector('[role="dialog"]')!;
+    const tiles=Array.from(dialog.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-tile"));
+    expect(tiles.map(tile=>tile.querySelector(".etsy-listing-image-source")?.textContent)).toEqual(["EXT","MUSE"]);
+    expect(dialog.querySelector(".etsy-listing-image-review-frame .etsy-listing-image-source")?.textContent).toBe("Extension");
+    await act(async()=>{tiles[1].click();});
+    expect(dialog.querySelector(".etsy-listing-image-review-frame .etsy-listing-image-source")?.textContent).toBe("Muse");
   });
   it("displays counts by garment without polling all listings",()=>{
     mount();
@@ -293,7 +314,7 @@ describe("Listing Image saved output badges",()=>{
     expect(groups).toHaveLength(2);
     expect(groups.map(node=>node.querySelector("h3")?.textContent)).toEqual(["C1717","G180"]);
     const garmentTiles=Array.from(groups[1].querySelectorAll<HTMLButtonElement>(".etsy-listing-image-tile"));
-    expect(garmentTiles.map(tile=>tile.textContent?.trim())).toEqual(["03","10"]);
+    expect(garmentTiles.map(tile=>tile.querySelector(".etsy-listing-image-slot")?.textContent?.trim())).toEqual(["03","10"]);
     await act(async()=>{garmentTiles[1].click();});
     expect(dialog?.querySelector<HTMLImageElement>(".etsy-listing-image-review-frame img")?.getAttribute("src"))
       .toBe("/g180/10/preview");

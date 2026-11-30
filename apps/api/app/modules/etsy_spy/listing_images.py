@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.modules.authorization.principal import CurrentPrincipal, require_permission
+from app.modules.processing.model import ProcessingJobModel
 from .model import (
     EtsySpyListingImage as ListingImage,
     EtsySpyListingImageDeletion as DeletedListingImage,
@@ -587,6 +588,41 @@ async def delete_listing_image(
     }
 
 
+_LEGACY_LITE_JOB_ID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def _image_generation_source(source_job_id, color_metadata, *, legacy_muse=False):
+    """Classify the producer from saved receipts, not from slot or appearance."""
+    color_source = color_metadata.get("color_source") if isinstance(color_metadata, dict) else None
+    if (color_source == "verified_muse_plan" or legacy_muse or
+            (source_job_id or "").startswith("cam-image-")):
+        return "muse"
+    if color_source == "generation_plan":
+        return "extension"
+    # Historical Lite Muse rows stored only their processing-job UUID.
+    # An unresolvable UUID is ambiguous (the job may have been pruned).
+    if source_job_id and _LEGACY_LITE_JOB_ID.fullmatch(source_job_id):
+        return "unknown"
+    # Before Muse, the paired Extension upload was the only gallery writer.
+    # Both Muse writers always persist a source job ID.
+    return "extension"
+
+
+def _legacy_muse_jobs(db: Session, tenant_id: str, rows):
+    """Resolve ambiguous historical Lite receipts in one tenant-scoped batch."""
+    ids = {job_id for listing_key, job_id, metadata in rows
+           if job_id and _image_generation_source(job_id, metadata) == "unknown"}
+    if not ids:
+        return set()
+    jobs = db.execute(select(ProcessingJobModel.entity_id, ProcessingJobModel.id).where(
+        ProcessingJobModel.tenant_id == tenant_id,
+        ProcessingJobModel.job_type == "cam_muse_image_lite",
+        ProcessingJobModel.entity_type == "cam_muse_image",
+        ProcessingJobModel.id.in_(ids)))
+    return {tuple(row) for row in jobs}
+
+
 def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
     """One batched query: per-garment counts plus real C1717 Main thumbnail."""
     if not listing_keys:
@@ -616,11 +652,14 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
     saved = db.execute(select(
         ListingImage.listing_key, ListingImage.garment_code,
         ListingImage.pack_id, ListingImage.slot, ListingImage.thumbnail_sha256,
+        ListingImage.source_job_id, ListingImage.sms_color_metadata,
     ).where(ListingImage.tenant_id == tenant_id,
             ListingImage.listing_key.in_(listing_keys))
       .order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
-                ListingImage.slot.asc()))
-    for listing_key, garment, pack_id, slot, thumbnail_sha in saved:
+                ListingImage.slot.asc())).all()
+    legacy_muse = _legacy_muse_jobs(db, tenant_id,
+        ((row[0], row[5], row[6]) for row in saved))
+    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata in saved:
         badge = counts.get(listing_key, {}).get(garment)
         if not badge:
             continue
@@ -629,12 +668,16 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
             raise HTTPException(409, "Invalid saved Listing Image preview identity")
         url = (f"/api/v1/etsy-spy/listing-images/{pack_id}/{slot}/thumbnail"
                f"?v={thumbnail_sha[:12]}")
+        generation_source = _image_generation_source(job_id, metadata,
+            legacy_muse=(listing_key, job_id) in legacy_muse)
         if "previewThumbnailUrl" not in badge:
             badge["previewThumbnailUrl"] = url
+            badge["previewGenerationSource"] = generation_source
             badge["previewPackId"] = pack_id
             badge["previewSlot"] = slot
         if slot == 1 and "mainThumbnailUrl" not in badge:
             badge["mainThumbnailUrl"] = url
+            badge["mainGenerationSource"] = generation_source
             badge["mainPackId"] = pack_id
     return {key: [group[garment] for garment in sorted(
                 group, key=lambda code: (code != "C1717", code))]
@@ -655,9 +698,14 @@ def read_listing_gallery(
         ListingImage.tenant_id == tenant, ListingImage.listing_key == listing_key
     ).order_by(ListingImage.garment_code, ListingImage.created_at,
                ListingImage.pack_id, ListingImage.slot)).all()
+    legacy_muse = _legacy_muse_jobs(db, tenant,
+        ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in rows))
     groups: dict[str, list] = defaultdict(list)
     for row in rows:
         image = {
+            "generationSource": _image_generation_source(
+                row.source_job_id, row.sms_color_metadata,
+                legacy_muse=(row.listing_key, row.source_job_id) in legacy_muse),
             "packId": row.pack_id, "slot": row.slot,
             "sha256": row.output_sha256,
             "designSha256": row.design_sha256, "placement": row.placement,

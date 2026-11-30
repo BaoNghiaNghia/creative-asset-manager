@@ -169,6 +169,24 @@
   font-variant-numeric:tabular-nums;pointer-events:none;
 }
 .etsy-listing-image-slot{left:5px;background:rgba(37,37,42,.8);color:#fff}
+/* Per-image provenance is an overlay, never part of the original PNG.
+   Compact labels fit the filmstrip without covering the slot at bottom left. */
+.etsy-listing-image-source{
+  position:absolute;right:3px;bottom:3px;z-index:3;pointer-events:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  box-sizing:border-box;padding:3px 4px;border:1px solid rgba(255,255,255,.55);
+  border-radius:4px;color:#fff;background:#475569;
+  font-size:8px;font-weight:800;line-height:1;letter-spacing:.015em;
+  white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.2);
+}
+.etsy-listing-image-source.is-extension{background:#1d4ed8}
+.etsy-listing-image-source.is-muse{background:#047857}
+.etsy-listing-image-tile .etsy-listing-image-source{right:5px;bottom:5px}
+.etsy-listing-image-source.is-full{
+  right:12px;bottom:12px;padding:7px 10px;border-radius:6px;
+  font-size:12px;font-weight:750;
+}
+
 /* Middle: preview is centered like the Etsy primary product photograph. */
 .etsy-listing-image-preview{
   position:relative;grid-column:2;grid-row:1;display:flex;align-items:center;justify-content:center;

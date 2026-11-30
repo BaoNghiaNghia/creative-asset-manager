@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type TikTokListingView } from "./api";
+import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageGenerationSource, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import "./ListingImageCell.css";
@@ -11,6 +11,24 @@ const safeBadge = (code: string, count: number) =>
   MODEL.test(code) && Number.isSafeInteger(count) && count > 0 && count <= 1000;
 const imageSelectionKey = (image: ListingImageOutput) =>
   image.packId + ":" + image.slot + ":" + image.sha256;
+
+const generationSourceInfo = (source?: ListingImageGenerationSource) => {
+  if (source === "extension") return { key: "extension", short: "EXT", label: "Extension" };
+  if (source === "muse") return { key: "muse", short: "MUSE", label: "Muse" };
+  return { key: "unknown", short: "?", label: "Chưa rõ nguồn" };
+};
+
+function ImageSourceBadge({ source, full = false }: {
+  source?: ListingImageGenerationSource; full?: boolean;
+}) {
+  const info = generationSourceInfo(source);
+  return <span className={"etsy-listing-image-source is-" + info.key + (full ? " is-full" : "")}
+    data-generation-source={info.key}
+    title={"Nguồn tạo ảnh: " + info.label}
+    aria-label={"Nguồn tạo ảnh: " + info.label}>
+    {full ? info.label : info.short}
+  </span>;
+}
 
 type Props = {
   item: Listing;
@@ -141,7 +159,7 @@ function ListingZoomPreview({ image, garmentCode }: {
       (zoom.scale > 1 ? " is-zoomed" : "") + (dragging ? " is-dragging" : "")}
       href={image.originalUrl}
       target="_blank" rel="noopener noreferrer" title="Mở PNG gốc"
-      aria-label={"Mở PNG gốc " + garmentCode + " ảnh " + image.slot}
+      aria-label={"Mở PNG gốc " + garmentCode + " ảnh " + image.slot + " · " + generationSourceInfo(image.generationSource).label}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       onMouseDown={event => { if (event.button === 1) { event.preventDefault(); resetZoom(); } }}
@@ -156,6 +174,7 @@ function ListingZoomPreview({ image, garmentCode }: {
       <ListingReviewPreview image={image}
         transform={`translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`} />
       <span className="etsy-listing-image-open-icon" aria-hidden="true">↗</span>
+      <ImageSourceBadge source={image.generationSource} full />
     </a>
   </div>;
 }
@@ -308,6 +327,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
     badges.find(b => b.mainThumbnailUrl || b.previewThumbnailUrl);
   const primaryUrl = primaryBadge?.mainThumbnailUrl || primaryBadge?.previewThumbnailUrl;
   const isMain = Boolean(primaryBadge?.mainThumbnailUrl);
+  const primarySource = isMain ? primaryBadge?.mainGenerationSource : primaryBadge?.previewGenerationSource;
   // Only the representative garment is shown in the dense table. Remaining
   // garments and their exact counts are available in the existing gallery.
   const leadingBadge = primaryBadge || badges[0];
@@ -316,7 +336,8 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
   const galleryIdentity = item.listingKey + "|" + badges.map(b =>
     b.garmentCode + ":" + b.count + ":" + (b.reviewCount || 0) +
     ":" + (b.mainThumbnailUrl || "") + ":" +
-    (b.previewThumbnailUrl || "") + ":" + (b.previewSlot || "")).join("|");
+    (b.previewThumbnailUrl || "") + ":" + (b.previewSlot || "") + ":" +
+    (b.mainGenerationSource || "") + ":" + (b.previewGenerationSource || "")).join("|");
   const selectedGarment = gallery?.groups.find(group => group.images.some(image =>
     image.packId === selected?.packId && image.sha256 === selected?.sha256))?.garmentCode;
   const orderedImages = gallery?.groups.flatMap(group => group.images) || [];
@@ -468,12 +489,13 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
             className="etsy-listing-image-main"
             onClick={openGallery}
             aria-label={"Xem " + (isMain ? "ảnh Main " : "ảnh ImageGen đã lưu ") +
-              primaryBadge?.garmentCode + " cho " + item.pageTitle}
+              primaryBadge?.garmentCode + " cho " + item.pageTitle + " · " + generationSourceInfo(primarySource).label}
             title={primaryBadge?.garmentCode + (isMain
-              ? " · Ảnh Main đã lưu vào CAM" : " · Ảnh đã đồng bộ từ ImageGen Extension")}>
+              ? " · Ảnh Main đã lưu vào CAM" : " · Ảnh đã đồng bộ vào CAM") + " · " + generationSourceInfo(primarySource).label}>
             <EtsyDeferredImage src={primaryUrl}
               alt={isMain ? "Ảnh Main " + primaryBadge?.garmentCode
                 : "Ảnh ImageGen " + primaryBadge?.garmentCode} />
+            <ImageSourceBadge source={primarySource} />
           </button> : <span className="etsy-listing-image-pending"
             title={badges.length
               ? "Đã có ảnh được lưu nhưng chưa có thumbnail để xem trong bảng. " + allGarmentsTooltip
@@ -641,11 +663,11 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
                             (deleteMode && markedSet.has(imageSelectionKey(image)) ? " is-marked" : "")}
                           key={image.packId + "-" + image.slot}
                           disabled={deleting}
-                          title={group.garmentCode + " · Ảnh " + String(image.slot).padStart(2, "0")}
-                          aria-label={deleteMode
+                          title={group.garmentCode + " · Ảnh " + String(image.slot).padStart(2, "0") + " · " + generationSourceInfo(image.generationSource).label}
+                          aria-label={(deleteMode
                             ? (markedSet.has(imageSelectionKey(image)) ? "Bỏ chọn ảnh " : "Chọn ảnh ") +
                               image.slot + " / " + group.garmentCode + " để xóa"
-                            : "Xem ảnh " + image.slot + " / " + group.garmentCode}
+                            : "Xem ảnh " + image.slot + " / " + group.garmentCode) + " · " + generationSourceInfo(image.generationSource).label}
                           aria-pressed={deleteMode
                             ? markedSet.has(imageSelectionKey(image))
                             : selected?.packId === image.packId && selected?.sha256 === image.sha256}
@@ -667,6 +689,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
                           <span className="etsy-listing-image-slot" aria-hidden="true">
                             {String(image.slot).padStart(2, "0")}
                           </span>
+                          <ImageSourceBadge source={image.generationSource} />
                         </button>)}
                       </div>
                     </div>;
