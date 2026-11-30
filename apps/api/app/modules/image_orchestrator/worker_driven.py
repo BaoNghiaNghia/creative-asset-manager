@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
@@ -545,6 +545,21 @@ class Heartbeat(Lease):
     progressSeq:int=Field(ge=0,le=1_000_000,strict=True)
 
 
+class AbandonExpired(BaseModel):
+    # The worker already has authority to fail its own live job. This route
+    # allows the equivalent terminal decision after expiry, without issuing
+    # a new renderer grant. Require explicit user intent and reconciled work.
+    model_config=ConfigDict(extra="forbid")
+    expectedEpoch:int=Field(ge=1,strict=True)
+    expectedLeaseExpiresAt:AwareDatetime
+    expectedCompletedRoles:list[int]=Field(max_length=13)
+    expectedPendingUploads:dict[str,str]=Field(max_length=13)
+    userRequested:Literal[True]
+    priorWorkReconciled:Literal[True]
+    rendererIdle:Literal[True]
+    outboxReconciled:Literal[True]
+
+
 class Finish(Lease):
     outcome:Literal["success","retry","deferred","failed"]
     rendererIdle:bool
@@ -611,7 +626,8 @@ def config(response:Response,who:Identity,db:Db):
         "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":120,
         "leaseRecovery":{"protocol":LEASE_RECOVERY,"claimRequestIdRequiredForReplay":True,
             "claimSecretFormat":"32_random_bytes_lowercase_hex",
-            "replayExtendsLease":False,"unstartedRecoverySupported":True},
+            "replayExtendsLease":False,"unstartedRecoverySupported":True,
+            "expiredAbandonSupported":True,"expiredAbandonPath":PREFIX+"/{jobId}/abandon-expired"},
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
 
@@ -736,6 +752,50 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
 def status(jid:str,response:Response,who:Identity,db:Db):
     private(response);lock_tenant(db,who.tenant)
     return view(db,get_job(db,who,jid,status=True))
+
+
+@router.post("/{jid}/abandon-expired")
+def abandon_expired(jid:str,body:AbandonExpired,response:Response,who:Identity,db:Db):
+    private(response);lock_tenant(db,who.tenant)
+    job=get_job(db,who,jid,lock=True)
+    d=job.payload_json
+    check(job.claimed_by==who.worker and d.get("epoch")==body.expectedEpoch,
+          "image_abandon_identity_changed")
+    saved,retired,_=receipt_state(db,job)
+    pending={k:v["imageSha256"] for k,v in d.get("intents",{}).items()
+             if k not in saved and k not in retired}
+    evidence={"epoch":body.expectedEpoch,
+              "leaseExpiresAt":body.expectedLeaseExpiresAt.isoformat(),
+              "completedRoles":sorted(body.expectedCompletedRoles),
+              "pendingUploads":body.expectedPendingUploads}
+    check(evidence["completedRoles"]==sorted(map(int,saved)) and pending==body.expectedPendingUploads,
+          "image_abandon_receipts_changed")
+    if (job.status=="failed" and job.cancellation_requested
+            and job.last_error_code=="operation_cancelled" and job.lease_expires_at is None):
+        marker=d.get("expiredAbandon")
+        check(isinstance(marker,dict) and marker.get("evidence")==evidence,
+              "image_abandon_already_terminal")
+        return {"status":"quarantined","reason":"operation_cancelled","job":view(db,job)}
+    now=utc()
+    expiry=aware(job.lease_expires_at)
+    check(job.status=="processing" and expiry is not None and expiry<=now
+          and expiry==body.expectedLeaseExpiresAt,"image_abandon_lease_changed")
+    check(not any(d["intents"][k].get("busyUntil",0)>int(now.timestamp()) for k in pending),
+          "image_abandon_upload_busy")
+    # Do not retry, clear receipt bytes, change owner or increment the epoch.
+    # The worker must have archived its local unresolved outbox before calling.
+    job.cancellation_requested=True
+    job.cancel_requested_at=job.cancel_requested_at or now
+    job.cancel_requested_by=job.cancel_requested_by or who.worker
+    job.cancellation_reason=job.cancellation_reason or "Worker-reconciled user-requested abandonment after lease expiry."
+    job.status="failed";job.completed_at=now;job.lease_expires_at=None
+    job.last_error_code="operation_cancelled"
+    set_data(job,leaseHash=None,activeClaimRequest=None,progress="quarantined",
+             expiredAbandon={"at":now.isoformat(),"workerId":who.worker,"evidence":evidence})
+    db.flush()
+    result=view(db,job)
+    db.commit()
+    return {"status":"quarantined","reason":"operation_cancelled","job":result}
 
 
 @router.get("/{jid}/artwork")

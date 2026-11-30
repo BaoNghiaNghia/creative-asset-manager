@@ -66,3 +66,38 @@ Implement in both Muse runners using existing private journals, no new
 cron. Until config advertises the feature, use the existing contract.
 Deploy only via immutable release, verify authenticated real-worker replay
 and storage receipts. Existing jobs and workers remain backward compatible.
+
+## Explicit abandonment after expiry
+
+When a user has permanently cancelled an owned image pack and the original
+lease is expired, a worker may close that reservation without acquiring a new
+render lease. This is not a retry or automatic expiry sweeper.
+
+Require config.leaseRecovery.expiredAbandonSupported=true. Read the exact
+owned job status, reconcile the actual renderer to idle, and archive any
+pending local outbox bytes/evidence. Do not mark an active/unknown renderer
+or unresolved local journal as reconciled. POST to the exact owned job's
+abandon-expired endpoint, using the existing image worker bearer:
+
+    {
+      "expectedEpoch": 2,
+      "expectedLeaseExpiresAt": "<exact offset-aware timestamp from status>",
+      "expectedCompletedRoles": [2,3,4,5,6,8],
+      "expectedPendingUploads": {"7":"<exact SHA256 from status, if pending>"},
+      "userRequested": true,
+      "priorWorkReconciled": true,
+      "rendererIdle": true,
+      "outboxReconciled": true
+    }
+
+The examples are illustrative; construct the two evidence collections and
+timestamp from the actual status. The server requires matching tenant,
+worker, epoch, expired lease, verified receipt roles and pending SHA map,
+and rejects any active upload fence. It returns quarantined with
+reason=operation_cancelled and a terminal job with leaseExpiresAt=null.
+No new lease, attempt, deletion, or gallery mutation occurs. The original
+receipts, intents and replay fingerprints are preserved. Identical replay
+of a successfully committed request is safe. For HTTP 409, reread status;
+never overwrite evidence or fabricate the local attestations. A new
+claim is a separate request after safe local closure. A genuine empty
+queue remains empty. No effect on video or provider cooldown rules.

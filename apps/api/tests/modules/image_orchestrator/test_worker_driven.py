@@ -713,3 +713,79 @@ def test_operator_exact_cancel_refuses_changed_evidence(env, monkeypatch, change
     with Session(eng) as db:
         assert db.get(Job, a["jobId"]).status == "processing"
         assert not db.get(Job, a["jobId"]).cancellation_requested
+
+
+def abandon_body(job):
+    return {"expectedEpoch": job["epoch"],
+            "expectedLeaseExpiresAt": job["leaseExpiresAt"],
+            "expectedCompletedRoles": job["completedRoles"],
+            "expectedPendingUploads": {k: v["imageSha256"] for k, v in job["pendingUploads"].items()},
+            "userRequested": True, "priorWorkReconciled": True,
+            "rendererIdle": True, "outboxReconciled": True}
+
+
+def abandon(c, job, body, token=T1):
+    return c.post(wd.PREFIX+"/"+job["jobId"]+"/abandon-expired", json=body, headers=auth(token))
+
+
+def test_abandon_expired_no_new_lease_preserves_pending_and_receipts(env):
+    c, eng, remote, _, _ = env
+    replay = replay_fields()
+    g = claim(c, T2, **replay).json()
+    a, lease = g["job"], g["lease"]
+    assert c.get(wd.PREFIX+"/config", headers=auth(T2)).json()["leaseRecovery"]["expiredAbandonSupported"]
+    assert upload(c, a, lease, 2, token=T2).status_code == 200
+    remote.side_effect = wd.HTTPException(503, "fixture")
+    assert upload(c, a, lease, 3, token=T2).status_code == 503
+    expire(eng, a["jobId"])
+    old = read(c, a, T2).json()
+    body = abandon_body(old)
+    assert abandon(c, a, body, T1).status_code == 404
+    assert abandon(c, a, body, T2).json()["detail"] == "image_abandon_upload_busy"
+    with Session(eng) as db, db.begin():
+        j = db.get(Job, a["jobId"])
+        d = dict(j.payload_json)
+        d["intents"] = {k: {**v, "busyUntil": 0} for k, v in d["intents"].items()}
+        j.payload_json = d
+    assert abandon(c, a, {**body, "expectedPendingUploads": {}}, T2).status_code == 409
+    r = abandon(c, a, body, T2)
+    assert r.status_code == 200, r.text
+    result = r.json()
+    assert result["status"] == "quarantined" and result["reason"] == "operation_cancelled"
+    assert "lease" not in result
+    after = result["job"]
+    assert after["status"] == "failed" and after["leaseExpiresAt"] is None
+    assert after["completedRoles"] == old["completedRoles"] == [2]
+    assert after["receipts"] == old["receipts"] and after["pendingUploads"] == old["pendingUploads"]
+    assert after["epoch"] == old["epoch"] and after["attempts"] == old["attempts"]
+    assert abandon(c, a, body, T2).json() == result
+    assert claim(c, T2, **replay).status_code == 409
+    assert upload(c, a, lease, 4, token=T2).status_code == 409
+    assert grant(c, T2)[0]["listingId"] == L2
+    assert remote.await_count == 2
+
+
+@pytest.mark.parametrize("change", ["active", "epoch", "expiry", "roles", "not_idle", "no_user_intent", "outbox"])
+def test_abandon_expired_rejects_stale_or_unreconciled_evidence(env, change):
+    c, eng, _, _, _ = env
+    a, lease = grant(c)
+    if change != "active":
+        expire(eng, a["jobId"])
+    body = abandon_body(read(c, a).json())
+    if change == "epoch":
+        body["expectedEpoch"] += 1
+    elif change == "expiry":
+        body["expectedLeaseExpiresAt"] = "2020-01-01T00:00:00Z"
+    elif change == "roles":
+        body["expectedCompletedRoles"] = [1]
+    elif change == "not_idle":
+        body["rendererIdle"] = False
+    elif change == "no_user_intent":
+        body["userRequested"] = False
+    elif change == "outbox":
+        body["outboxReconciled"] = False
+    assert abandon(c, a, body).status_code in (409, 422)
+    with Session(eng) as db:
+        j = db.get(Job, a["jobId"])
+        assert j.status == "processing" and not j.cancellation_requested
+        assert j.payload_json["leaseHash"] == wd.digest(lease)
