@@ -54,6 +54,7 @@ function GarmentColorBadge({ observation, planned }: {
 
 type Props = {
   item: Listing;
+  sourceSort?: "muse" | "extension";
   onPreviewStart?: () => void;
   canDelete?: boolean;
   onImageDeleted?: () => void;
@@ -322,7 +323,7 @@ function TikTokSeoAside({ item }: { item: Listing }) {
 }
 
 /** One lazy detail request per modal, never one request for each Picked row. */
-export const ListingImageCell = memo(function ListingImageCell({item, onPreviewStart, canDelete, onImageDeleted}: Props) {
+export const ListingImageCell = memo(function ListingImageCell({item, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
   const [open, setOpen] = useState(false);
   const [gallery, setGallery] = useState<ListingImageGallery | null>(null);
   const [error, setError] = useState("");
@@ -355,7 +356,16 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
   // garments and their exact counts are available in the existing gallery.
   const leadingBadge = primaryBadge || badges[0];
   const otherGarmentCount = Math.max(0, badges.length - (leadingBadge ? 1 : 0));
-  const allGarmentsTooltip = badges.map(b => b.count + " ảnh " + b.garmentCode).join(" · ");
+  const generationCounts = badges.every(b => b.generationCounts !== undefined)
+    ? badges.reduce((sum, b) => ({
+        extension: sum.extension + (b.generationCounts?.extension || 0),
+        muse: sum.muse + (b.generationCounts?.muse || 0),
+        unknown: sum.unknown + (b.generationCounts?.unknown || 0),
+      }), { extension: 0, muse: 0, unknown: 0 }) : undefined;
+  const sourceTooltip = generationCounts
+    ? " · EXT: " + generationCounts.extension + " · MUSE: " + generationCounts.muse +
+      (generationCounts.unknown ? " · Chưa rõ: " + generationCounts.unknown : "") : "";
+  const allGarmentsTooltip = badges.map(b => b.count + " ảnh " + b.garmentCode).join(" · ") + sourceTooltip;
   const galleryIdentity = item.listingKey + "|" + badges.map(b =>
     b.garmentCode + ":" + b.count + ":" + (b.reviewCount || 0) +
     ":" + (b.mainThumbnailUrl || "") + ":" +
@@ -544,6 +554,10 @@ export const ListingImageCell = memo(function ListingImageCell({item, onPreviewS
             onClick={openGallery}>
             <span className="etsy-listing-image-count">{leadingBadge.count} ảnh</span>
             <span className="etsy-listing-image-garment">{leadingBadge.garmentCode}</span>
+            {sourceSort && generationCounts && <span className={"etsy-media-source-count is-" + sourceSort}
+              title="Số ảnh từ nguồn đã chọn, trên tất cả mẫu áo">
+              {generationCounts[sourceSort]} {generationSourceInfo(sourceSort).short}
+            </span>}
           </button>
           {otherGarmentCount > 0 && <button type="button"
             className="etsy-listing-image-more"

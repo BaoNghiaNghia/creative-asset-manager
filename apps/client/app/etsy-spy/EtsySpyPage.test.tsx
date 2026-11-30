@@ -1053,6 +1053,39 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(quickSort?.value).toBe("observedAt");
   }, 15_000);
 
+  it("sorts Media by producer across pages, keeps the direction toggle and syncs mobile", async () => {
+    await start({initialUrl: "/etsy-spy?tab=products&observed_day=all"});
+    pickedKeys.add(listing.listingKey);
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
+      await new Promise(resolve => setTimeout(resolve, 55));
+    });
+    const media = () => container?.querySelector<HTMLSelectElement>(".etsy-media-sort-source");
+    const direction = () => container?.querySelector<HTMLButtonElement>("button[aria-label='Sort by Media']");
+    expect(media()).toBeTruthy();
+    for (const id of ["listingImageMuse", "listingImageExtension", "listingImage"]) {
+      await act(async () => {
+        media()!.value = id;
+        media()!.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 80));
+      });
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get("sort")).toBe(id);
+      expect(params.get("dir")).toBe("desc");
+      expect(params.get("page")).toBe("1");
+      expect(observed.some(url => url.includes("/listings?") &&
+        url.includes("sort=" + id) && url.includes("dir=desc"))).toBe(true);
+      expect(container?.querySelector<HTMLSelectElement>("#etsy-quick-sort")?.value).toBe(id);
+      await act(async () => {
+        direction()?.click();
+        await new Promise(resolve => setTimeout(resolve, 80));
+      });
+      expect(new URLSearchParams(window.location.search).get("sort")).toBe(id);
+      expect(new URLSearchParams(window.location.search).get("dir")).toBe("asc");
+      expect(direction()?.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+    }
+  }, 15_000);
+
   it("sorts on the backend, retains URL query params and separates pages", async () => {
     await start();
     const sort = () => container?.querySelector<HTMLSelectElement>("select[aria-label='Sort demand metrics']");

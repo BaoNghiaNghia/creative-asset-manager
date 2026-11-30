@@ -35,12 +35,12 @@ const gallery:ListingImageGallery={
 };
 let root:Root,container:HTMLDivElement;
 function mount(record:Listing=item, options:{
-  canDelete?: boolean; onImageDeleted?: () => void;
+  canDelete?: boolean; onImageDeleted?: () => void; sourceSort?: "muse" | "extension";
 }={}) {
   container=document.createElement("div");document.body.append(container);
   root=createRoot(container);
   act(()=>root.render(<table><tbody><tr><ListingImageCell item={record}
-    canDelete={options.canDelete} onImageDeleted={options.onImageDeleted}/></tr></tbody></table>));
+    canDelete={options.canDelete} onImageDeleted={options.onImageDeleted} sourceSort={options.sourceSort}/></tr></tbody></table>));
 }
 afterEach(()=>{act(()=>root?.unmount());container?.remove();
   document.querySelectorAll(".etsy-listing-image-overlay").forEach(node=>node.remove());spy.mockReset();});
@@ -152,6 +152,17 @@ describe("Listing Image saved output badges",()=>{
     expect(dialog.querySelector(".etsy-listing-image-review-frame .etsy-listing-image-source")?.textContent).toBe("Extension");
     await act(async()=>{tiles[1].click();});
     expect(dialog.querySelector(".etsy-listing-image-review-frame .etsy-listing-image-source")?.textContent).toBe("Muse");
+  });
+  it("shows the count used for source sorting across garments, without changing thumbnail provenance",()=>{
+    mount({...item,listingImages:[
+      {garmentCode:"C1717",count:10,mainThumbnailUrl:"/main.png",mainGenerationSource:"extension",
+       generationCounts:{extension:7,muse:2,unknown:1}},
+      {garmentCode:"G500",count:4,generationCounts:{extension:1,muse:3,unknown:0}},
+    ]},{sourceSort:"muse"});
+    expect(container.querySelector(".etsy-media-source-count")?.textContent).toBe("5 MUSE");
+    expect(container.querySelector(".etsy-listing-image-main .etsy-listing-image-source")?.textContent).toBe("EXT");
+    expect(container.querySelector<HTMLButtonElement>(".etsy-listing-image-badge")?.title).toContain("EXT: 8");
+    expect(spy).not.toHaveBeenCalled();
   });
   it("displays counts by garment without polling all listings",()=>{
     mount();

@@ -124,6 +124,7 @@ export type GarmentColorObservation = {
 };
 export type ListingImageBadge = {
   garmentCode: string; count: number; reviewCount?: number;
+  generationCounts?: Record<ListingImageGenerationSource, number>;
   mainThumbnailUrl?: string; mainPackId?: string;
   mainGenerationSource?: ListingImageGenerationSource;
   mainColorObservation?: GarmentColorObservation | null;

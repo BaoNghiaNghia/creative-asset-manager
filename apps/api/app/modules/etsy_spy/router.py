@@ -64,7 +64,7 @@ from .ytrends_mcp import (research_etsy_keyword_set, merge_keyword_evidence,
                            verified_keyword_count, source_backed_keyword_count)
 from .review_intents import apply_review_intent, get_review_receipt
 from .request_metrics import ETSY_PERFORMANCE
-from .listing_images import listing_image_router, listing_badges
+from .listing_images import listing_image_router, listing_badges, image_generation_source_expression
 from .service import (
     MAX_BATCH_BYTES, MAX_INVENTORY_BYTES, authenticate_agent, create_agent,
     moment, reconcile_listing_inventory, sync_batch, text, system_log_cutoff,
@@ -675,11 +675,15 @@ def _listings_query(
                 ProcessingJobModel.status == "completed",
                 ProcessingJobModel.cancellation_requested.is_(False),
             ).correlate(root).scalar_subquery())
-        elif sort == "listingImage":
-            column = (select(func.count(ListingImage.slot)).where(
+        elif sort in {"listingImage", "listingImageMuse", "listingImageExtension"}:
+            image_count = select(func.count(ListingImage.slot)).where(
                 ListingImage.tenant_id == tenant,
                 ListingImage.listing_key == root.listing_key,
-            ).correlate(root).scalar_subquery())
+            )
+            if sort != "listingImage":
+                producer = "muse" if sort == "listingImageMuse" else "extension"
+                image_count = image_count.where(image_generation_source_expression() == producer)
+            column = image_count.correlate(root).scalar_subquery()
         elif sort == "videoUgc":
             # Match video_ugc_view exactly: count only the two verified
             # managed-Drive MP4 receipts, not submitted or unverified renders.

@@ -71,6 +71,13 @@ const DEMAND_METRICS = [
   { id: "inCarts", label: "Carts", period: "" },
 ] as const;
 
+const MEDIA_SORTS = [
+  { id: "listingImage", label: "Tất cả" },
+  { id: "listingImageMuse", label: "MUSE" },
+  { id: "listingImageExtension", label: "EXT" },
+] as const;
+const isMediaSort = (sort: string) => MEDIA_SORTS.some(item => item.id === sort);
+
 type TikTokListingOverview = {
   enabled: boolean; auto_on_pick: boolean; draft_only: true;
   ytrends_enabled?: boolean;
@@ -428,13 +435,14 @@ function ReviewAssessmentBadge({ audit, itemReviews, cartLowerBound, inCarts }: 
 }
 
 function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDisabled, selected,
-  onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign }: {
+  onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign, mediaSort }: {
   item: Listing; canPick: boolean; busy: boolean;
   onPick: (item: Listing) => void; onLater: (item: Listing) => void;
   selectable: boolean; selectDisabled: boolean; selected: boolean;
   onSelect: (listingKey: string, checked: boolean) => void;
   onListingQueued: () => void; optimizerEnabled: boolean;
   onInspect: (item: Listing) => void; isInspected: boolean; showDesign: boolean;
+  mediaSort?: "muse" | "extension";
 }) {
   const [imagePreview, setImagePreview] = useState<{
     left: number; bottom: number; width: number; maxHeight: number; imageMaxHeight: number;
@@ -550,7 +558,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
       onPreviewStart={() => setImagePreview(null)} /></td>}
     {item.picked && <TikTokListingCell item={item} canManage={canPick}
       optimizerEnabled={optimizerEnabled} onQueued={onListingQueued} />}
-    {item.picked && <ListingImageCell item={item} canDelete={canPick}
+    {item.picked && <ListingImageCell item={item} canDelete={canPick} sourceSort={mediaSort}
       onImageDeleted={onListingQueued} onPreviewStart={() => setImagePreview(null)} />}
     {item.picked && <VideoUGCCell item={item} canDelete={canPick} onRegenerated={onListingQueued} />}
     <td className="etsy-sms-cell" data-etsy-col="keywordSms">
@@ -1661,7 +1669,7 @@ export function EtsySpyPage() {
             <div className="etsy-adaptive-quick-actions">
               <label htmlFor="etsy-quick-sort">Sắp xếp</label>
               <select id="etsy-quick-sort" aria-label="Sắp xếp sản phẩm"
-                value={columns.some(column => column.id === options.sort) ? options.sort : "observedAt"}
+                value={columns.some(column => column.id === options.sort) || (options.pickState === "picked" && isMediaSort(options.sort)) ? options.sort : "observedAt"}
                 onChange={event => update({ sort: event.target.value, dir: "desc" })}>
                 <option value="observedAt">Mới quan sát</option>
                 <option value="views24h">Views / 24h</option>
@@ -1673,7 +1681,9 @@ export function EtsySpyPage() {
                 {options.pickState !== "later" && <option value="design">Design · job hoàn tất</option>}
                 {options.pickState === "picked" && <>
                   <option value="tiktokListing">TikTok SEO · trạng thái</option>
-                  <option value="listingImage">Media · số ảnh</option>
+                  <option value="listingImage">Media · tổng số ảnh</option>
+                  <option value="listingImageMuse">Media · số ảnh Muse</option>
+                  <option value="listingImageExtension">Media · số ảnh Extension</option>
                   <option value="videoUgc">Video UGC · số video đã lưu</option>
                 </>}
               </select>
@@ -1877,6 +1887,26 @@ export function EtsySpyPage() {
                   <option key={metric.id + ":" + dir} value={metric.id + ":" + dir}>{metric.label} {dir === "desc" ? "↓" : "↑"}</option>
                 ))}
               </select>
+            </th> : col.id === "listingImage" ? <th key={col.id} data-etsy-col={col.id}
+              className={isMediaSort(options.sort) ? "etsy-header-sorted" : undefined}
+              aria-sort={isMediaSort(options.sort) ? (options.dir === "asc" ? "ascending" : "descending") : undefined}>
+              <div className="etsy-media-sort">
+                <button type="button" className="etsy-column-sort" aria-label="Sort by Media"
+                  title="Media: đảo chiều sắp xếp theo số ảnh của nguồn đã chọn"
+                  onClick={() => sortColumn(isMediaSort(options.sort) ? options.sort : "listingImage")}>
+                  <span className="etsy-column-sort-label">Media</span>
+                  <span className={"etsy-column-sort-icon" + (isMediaSort(options.sort) ? " active" : "")}
+                    aria-hidden="true">{isMediaSort(options.sort) ? (options.dir === "asc" ? "↑" : "↓") : "↕"}</span>
+                </button>
+                <select className="etsy-media-sort-source" aria-label="Sắp xếp Media theo nguồn"
+                  title="Sắp xếp theo tổng ảnh, số ảnh Muse hoặc số ảnh Extension"
+                  value={isMediaSort(options.sort) ? options.sort : "listingImage"}
+                  onChange={event => {
+                    if (isMediaSort(event.target.value)) update({ sort: event.target.value, dir: "desc" });
+                  }}>
+                  {MEDIA_SORTS.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
+                </select>
+              </div>
             </th> : <th key={col.id}
               data-etsy-col={col.id}
               className={options.sort === col.id ? "etsy-header-sorted" : undefined}
@@ -1901,6 +1931,7 @@ export function EtsySpyPage() {
             {activeTab === "products" ? <ObservedClock>{(rows.items as Listing[]).map(item =>
               <ProductRow key={item.listingKey}
                 item={item} canPick={canManage} showDesign={options.pickState !== "later"}
+                mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : undefined}
                 busy={pickBusyKey !== null || laterBusyKey !== null || bulkBusy || tiktokSelectedBusy}
                 selectable={selectable}
                 selectDisabled={isPickedSelection && (!tiktokOverview?.enabled ||

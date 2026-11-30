@@ -895,6 +895,73 @@ def test_picked_special_columns_sort_across_pages_without_cross_tenant_leak(scen
                 assert tuple(page_keys) == tuple(reversed(descending)), (column, page_keys)
 
 
+def test_media_source_sort_counts_all_saved_images_across_pages(scenario):
+    client, db, _ = scenario
+    agent, headers = pair(client, db)
+    keys = ("1234500501", "1234500502", "1234500503")
+    payload = batch("sort-media-sources")
+    payload["records"]["listings"] = [
+        {**product(title="Shirt " + key), "listingKey": key,
+         "url": f"https://www.etsy.com/listing/{key}/test"}
+        for key in keys
+    ]
+    assert sync(client, agent, headers, payload).status_code == 200
+    for key in keys:
+        db.add(EtsySpyPicked(tenant_id="boostgame", listing_key=key))
+    lite = "11111111-1111-4111-8111-111111111111"
+    foreign = "22222222-2222-4222-8222-222222222222"
+    for job_id, tenant, key in [(lite, "boostgame", keys[0]),
+                                (foreign, "other-tenant", keys[1])]:
+        db.add(ProcessingJobModel(id=job_id, tenant_id=tenant,
+            job_type="cam_muse_image_lite", entity_type="cam_muse_image",
+            entity_id=key, idempotency_key=job_id, status="completed"))
+    entries = [
+        ("boostgame", keys[0], 1, "C1717", None, None),
+        ("boostgame", keys[0], 2, "C1717", lite, None),
+        ("boostgame", keys[0], 3, "G500", "cam-image-pack-test", None),
+        ("boostgame", keys[1], 1, "C1717", None, {"color_source": "generation_plan"}),
+        ("boostgame", keys[1], 2, "C1717", None, None),
+        ("boostgame", keys[1], 3, "G500", None, {"color_source": "verified_muse_plan"}),
+        ("boostgame", keys[1], 4, "G500", foreign, None),
+        ("other-tenant", keys[2], 1, "C1717", "cam-image-other", None),
+    ]
+    for tenant, key, slot, garment, job, meta in entries:
+        db.add(EtsySpyListingImage(
+            tenant_id=tenant, listing_key=key, pack_id="sp-" + "a"*40, slot=slot,
+            garment_code=garment, design_sha256="a"*64, source_sha256="b"*64,
+            placement="front", drive_folder_id="folder",
+            drive_thumbnail_folder_id="thumb", output_sha256="c"*64,
+            thumbnail_sha256="d"*64, drive_file_id="image-id", drive_thumbnail_id="thumb-id",
+            source_job_id=job, sms_color_metadata=meta,
+        ))
+    db.commit()
+    expected = {
+        "listingImage": (keys[1], keys[0], keys[2]),
+        "listingImageMuse": (keys[0], keys[1], keys[2]),
+        "listingImageExtension": (keys[1], keys[0], keys[2]),
+    }
+    counts = {keys[0]: {"extension": 1, "muse": 2, "unknown": 0},
+              keys[1]: {"extension": 2, "muse": 1, "unknown": 1},
+              keys[2]: {"extension": 0, "muse": 0, "unknown": 0}}
+    for column, descending in expected.items():
+        for direction in ("asc", "desc"):
+            seen = []
+            for page in (1, 2, 3):
+                response = client.get("/api/v1/etsy-spy/listings", params={
+                    "pick_state": "picked", "sort": column, "dir": direction,
+                    "page_size": 1, "page": page,
+                })
+                assert response.status_code == 200, response.text
+                body = response.json()
+                assert body["total"] == 3
+                item = body["items"][0]
+                seen.append(item["listingKey"])
+                actual = {source: sum(b["generationCounts"][source] for b in item["listingImages"])
+                          for source in ("extension", "muse", "unknown")}
+                assert actual == counts[item["listingKey"]]
+            assert tuple(seen) == (descending if direction == "desc" else tuple(reversed(descending)))
+
+
 def test_observed_day_buckets_start_at_6am_vietnam_and_follow_visible_eligibility(scenario):
     client, db, _ = scenario
     agent, headers = pair(client, db)

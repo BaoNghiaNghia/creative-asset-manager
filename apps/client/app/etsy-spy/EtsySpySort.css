@@ -52,3 +52,15 @@
     transition: none;
   }
 }
+
+/* Media keeps its direction toggle and adds a compact producer selector. */
+.etsy-spy-page .etsy-media-sort{display:flex;flex-wrap:wrap;align-items:center;gap:2px;min-width:0}
+.etsy-spy-page .etsy-table-wrap th[data-etsy-col="listingImage"] .etsy-media-sort .etsy-column-sort{width:auto;max-width:100%;min-width:0;flex:0 1 auto;padding-inline:2px;min-height:27px;gap:2px;font-size:11px}
+.etsy-spy-page .etsy-media-sort-source{
+  min-width:0;max-width:100%;padding:3px 2px;border:1px solid #d5deea;border-radius:4px;
+  background:transparent;color:inherit;font:inherit;font-size:10px;font-weight:650;cursor:pointer;
+}
+.etsy-spy-page .etsy-media-sort-source:focus-visible{outline:2px solid #327ec4;outline-offset:1px}
+.etsy-media-source-count{font-size:10px;line-height:1.25;font-weight:700;white-space:nowrap}
+.etsy-media-source-count.is-extension{color:#1d4ed8}
+.etsy-media-source-count.is-muse{color:#047857}

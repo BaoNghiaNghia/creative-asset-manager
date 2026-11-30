@@ -104,7 +104,7 @@ def test_gallery_only_counts_saved_outputs_and_enforces_tenant(monkeypatch):
                 headers={"Authorization":"Bearer "+secret}).status_code == 409
             assert listing_badges(db,"boostgame",{"1234567890"}) == {
                 "1234567890":[{"garmentCode":"C1717","count":1,
-                    "reviewCount":1,
+                    "reviewCount":1, "generationCounts": {"extension": 1, "muse": 0, "unknown": 0},
                     "mainPackId":pack, "mainGenerationSource":"extension",
                     "mainThumbnailUrl":f"/api/v1/etsy-spy/listing-images/{pack}/1/thumbnail?v={digest[:12]}",
                     "previewPackId":pack, "previewSlot":1, "previewGenerationSource":"extension",
@@ -252,6 +252,7 @@ def test_partial_imagegen_pack_is_visible_before_main_is_uploaded():
         saved = listing_badges(db, tenant, {listing})
         assert saved[listing] == [{
             "garmentCode": "G500", "count": 1, "reviewCount": 1,
+            "generationCounts": {"extension": 1, "muse": 0, "unknown": 0},
             "previewPackId": pack, "previewSlot": 2,
             "previewThumbnailUrl": url, "previewGenerationSource":"extension",
         }]
@@ -688,4 +689,11 @@ def test_generation_source_is_per_saved_image_and_legacy_lookup_is_tenant_bound(
         assert sources == {1:"extension", 2:"muse", 3:"muse", 4:"unknown",
                            5:"extension", 6:"muse"}
         assert "source_job_id" not in str(gallery)
+        assert badge["generationCounts"] == {"extension": 2, "muse": 3, "unknown": 1}
+        from sqlalchemy import select
+        from app.modules.etsy_spy.listing_images import image_generation_source_expression
+        sql_sources = dict(db.execute(select(
+            EtsySpyListingImage.slot, image_generation_source_expression()
+        ).where(EtsySpyListingImage.tenant_id == tenant)).all())
+        assert sql_sources == sources
     engine.dispose()

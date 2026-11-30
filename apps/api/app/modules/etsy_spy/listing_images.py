@@ -614,6 +614,28 @@ def _image_generation_source(source_job_id, color_metadata, *, legacy_muse=False
     return "extension"
 
 
+def image_generation_source_expression():
+    """SQL equivalent of the gallery's receipt classifier for paginated sorts."""
+    job_id = ListingImage.source_job_id
+    color_source = ListingImage.sms_color_metadata["color_source"].as_string()
+    uuid_like = func.lower(job_id).regexp_match(_LEGACY_LITE_JOB_ID.pattern)
+    legacy_muse = exists(select(literal(1)).where(
+        ProcessingJobModel.tenant_id == ListingImage.tenant_id,
+        ProcessingJobModel.entity_id == ListingImage.listing_key,
+        ProcessingJobModel.id == job_id,
+        ProcessingJobModel.job_type == "cam_muse_image_lite",
+        ProcessingJobModel.entity_type == "cam_muse_image",
+    ).correlate(ListingImage))
+    return case(
+        (or_(color_source == "verified_muse_plan",
+             func.substr(job_id, 1, 10) == "cam-image-"), "muse"),
+        (color_source == "generation_plan", "extension"),
+        (uuid_like & legacy_muse, "muse"),
+        (uuid_like, "unknown"),
+        else_="extension",
+    )
+
+
 def _legacy_muse_jobs(db: Session, tenant_id: str, rows):
     """Resolve ambiguous historical Lite receipts in one tenant-scoped batch."""
     ids = {job_id for listing_key, job_id, metadata in rows
@@ -649,7 +671,8 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
     for listing_key, garment, quantity, review_quantity in rows:
         counts[listing_key][garment] = {
             "garmentCode": garment, "count": int(quantity),
-            "reviewCount": int(review_quantity or 0)}
+            "reviewCount": int(review_quantity or 0),
+            "generationCounts": {"extension": 0, "muse": 0, "unknown": 0}}
     # The row thumbnail must represent any saved ImageGen output, even when
     # slot 01 (Main) has not been uploaded yet. Previously only slot 01 was
     # queried, leaving the Picked primary cell blank despite saved slots 02+.
@@ -678,6 +701,7 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
                f"?v={thumbnail_sha[:12]}")
         generation_source = _image_generation_source(job_id, metadata,
             legacy_muse=(listing_key, job_id) in legacy_muse)
+        badge["generationCounts"][generation_source] += 1
         observation = row_observation(SimpleNamespace(garment_code=garment, slot=slot,
             output_sha256=output_sha, thumbnail_sha256=thumbnail_sha,
             garment_color_observation=raw_observation))
