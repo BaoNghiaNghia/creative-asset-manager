@@ -534,3 +534,6 @@
 .etsy-garment-color.is-review{color:#8b5a16}
 .etsy-garment-color.is-full{top:12px;left:12px;max-width:calc(100% - 68px);padding:5px 7px;font-size:12px;gap:5px}
 .etsy-garment-color.is-full .etsy-garment-color-dot{width:12px;height:12px}
+/* The delete selection box owns the upper-right corner on narrow filmstrips. */
+.etsy-listing-image-thumbnail-frame:has(.etsy-listing-image-select-mark) .etsy-garment-color{padding:2px;gap:0}
+.etsy-listing-image-thumbnail-frame:has(.etsy-listing-image-select-mark) .etsy-garment-color-label{display:none}
