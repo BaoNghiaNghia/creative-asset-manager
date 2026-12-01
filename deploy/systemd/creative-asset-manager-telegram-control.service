@@ -14,6 +14,8 @@ EnvironmentFile=/etc/creative-asset-manager/production.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=MALLOC_ARENA_MAX=2
+# Read-only view of the API's actual per-worker cooldown store, not this bot's state.
+Environment=CAM_TELEGRAM_VIDEO_API_STATE_DIRECTORY=/var/lib/creative-asset-manager
 StateDirectory=cam-telegram-control
 StateDirectoryMode=0700
 ExecStart=/usr/bin/env DATABASE_POOL_SIZE=1 DATABASE_MAX_OVERFLOW=0 /opt/creative-asset-manager/current/apps/api/.venv/bin/python -m app.operations.telegram_control

@@ -46,7 +46,7 @@ def _legacy_directory(env: Mapping[str, str]) -> Path:
     return registration_file(env).parent / "muse-worker-state"
 
 
-def _directory(env: Mapping[str, str]) -> Path:
+def _directory(env: Mapping[str, str], *, create: bool = True) -> Path:
     # systemd already provisions a writable, persistent StateDirectory for
     # CAM. Keep the registration/configuration tree read-only. Standalone
     # tools may explicitly select the same state directory; tests and legacy
@@ -63,7 +63,8 @@ def _directory(env: Mapping[str, str]) -> Path:
         if (not stat.S_ISDIR(parent.st_mode) or selected.parent.is_symlink()
                 or (parent.st_uid != os.geteuid() and os.geteuid() != 0)):
             raise WorkerAccountConfigError("Muse persistent state root invalid")
-        selected.mkdir(mode=0o700, exist_ok=True)
+        if create:
+            selected.mkdir(mode=0o700, exist_ok=True)
     except OSError as exc:
         raise WorkerAccountConfigError("Muse persistent state directory unavailable") from exc
     return _validate_directory(selected)
@@ -133,14 +134,14 @@ def _current_record(env, directory, worker_id):
 
 
 def cooldown_status(env: Mapping[str, str], worker_id: str,
-                    *, now: datetime | None = None) -> dict:
+                    *, now: datetime | None = None, read_only: bool = False) -> dict:
     if worker_id == "legacy":
         return {"workerId": worker_id, "cooldownActive": False,
                 "cooldownUntilUtc": None, "secondsRemaining": 0}
     current = now or _now()
     if current.tzinfo is None:
         raise ValueError("UTC timestamp required")
-    directory = _directory(env)
+    directory = _directory(env, create=not read_only)
     record = _current_record(env, directory, worker_id)
     until = _until(record)
     seconds = max(0, math.ceil((until - current).total_seconds())) if until else 0

@@ -82,6 +82,13 @@ class CooldownPersistenceTests(TestCase):
         with self.assertRaises(w.WorkerAccountConfigError):
             self.report()
 
+    def test_reporting_read_only_never_creates_store(self):
+        with self.assertRaises(w.WorkerAccountConfigError):
+            w.cooldown_status(self.env,"muse-01",now=NOW,read_only=True)
+        self.assertFalse((self.state/"muse-worker-state").exists())
+        result=self.report()
+        self.assertEqual(w.cooldown_status(self.env,"muse-01",now=NOW,read_only=True),result)
+
     def test_read_only_write_is_controlled_failure(self):
         w._directory(self.env)
         with patch.object(w.os,"open",side_effect=OSError(errno.EROFS,"read-only")):

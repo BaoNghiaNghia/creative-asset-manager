@@ -14,6 +14,20 @@ coverage means at least one complete 13-slot pack per picked listing.
 Daily videos count storage-verified telemetry, which can undercount when
 events are missing. Daily images count existing gallery rows created today.
 
+V2 worker reporting: /workers and the worker sections of /status, /image,
+and /video distinguish a recent heartbeat from an active lease, expired
+lease, overdue deferred retry, known cooldown, recovery circuit, and lack
+of recent evidence. Image active progress uses exact stored SHA-bound
+receipts; stall warning after 600 seconds is advisory, never a renderer
+idle assertion. Worker-driven completed pack counts use completion
+records (not inferred from gallery count). Video idle reports use fresh
+poll diagnostics and the current queue sweep. Video cooldowns are read
+from the actual API state directory configured in the systemd unit,
+with read_only=True (no directory creation); inaccessible state is
+reported as unknown. Image idle polling is not independently recorded
+per worker, so absence of a lease is not proof of offline or ready.
+The bot remains strictly read-only; it never reclaims or mutates a job.
+
 Security: configured private chat only (sender must be that chat's user);
 for a configured group, explicit CAM_TELEGRAM_CONTROL_ALLOWED_USER_IDS or
 Telegram-verified administrators/creator only. Group reports are visible to

@@ -22,14 +22,16 @@ from zoneinfo import ZoneInfo
 
 LOG = logging.getLogger("cam.telegram.control")
 ICT = ZoneInfo("Asia/Ho_Chi_Minh")
-VERSION = "CAM_TELEGRAM_CONTROL_BOT_V1"
+VERSION = "CAM_TELEGRAM_CONTROL_BOT_V2"
+WORKER_FRESH_SECONDS = 180
+IMAGE_STALL_SECONDS = 600
 HELP = """🤖 CAM Control Bot — chỉ đọc
 
 /status — Tổng quan ảnh + video
 /today — Sản lượng hôm nay
 /video — Tiến độ video
 /image — Tiến độ bộ 13 ảnh
-/workers — Trạng thái 4 Muse + Extension
+/workers — 4 Muse: tiến độ, lease, retry, cooldown + Extension
 /errors — Cảnh báo và điểm nghẽn
 /queue — Job và nguồn design
 /extension — Image Extension
@@ -226,23 +228,76 @@ SELECT p->>'workerId' AS worker,
  count(*) FILTER(WHERE p->>'newVideoStorageVerified'='true' AND occurred_at>=:today) AS today,
  max(occurred_at) FILTER(WHERE event_type='WORKER_HEARTBEAT') AS heartbeat,
  max(received_at) FILTER(WHERE event_type='CAM_API_RESULT' AND p->>'httpStatus'='200' AND p->>'route'<>'worker_config') AS api,
- max(occurred_at) FILTER(WHERE p->>'newVideoStorageVerified'='true') AS last_saved
+ max(occurred_at) FILTER(WHERE p->>'newVideoStorageVerified'='true') AS last_saved,
+ max(received_at) FILTER(WHERE event_type='CAM_API_RESULT' AND p->>'httpStatus'='200'
+   AND p->>'route' IN ('video_poll','command_poll')) AS poll_at,
+ (array_agg(p->>'videoCandidatesOffered' ORDER BY received_at DESC) FILTER(
+   WHERE event_type='CAM_API_RESULT' AND p->>'httpStatus'='200'
+     AND p->>'route' IN ('video_poll','command_poll')))[1] AS offered,
+ (array_agg(p->>'videoDiscoveryAllowed' ORDER BY received_at DESC) FILTER(
+   WHERE event_type='CAM_API_RESULT' AND p->>'httpStatus'='200'
+     AND p->>'route' IN ('video_poll','command_poll')))[1] AS discovery
  FROM e WHERE p->>'workerId' IN ('muse-01','muse-02','legacy') GROUP BY 1
 """
 ACTIVE_VIDEO_SQL = """
-SELECT c.details->>'museWorkerOwner' AS worker,c.listing_key AS listing,c.phase,c.lease_expires_at AS expiry
+SELECT c.details->>'museWorkerOwner' AS worker,c.listing_key AS listing,c.phase,c.lease_expires_at AS expiry,
+ c.attempts AS attempts
  FROM cam_muse_commands c WHERE c.tenant_id=:tenant AND c.status='claimed'
- AND c.phase IN ('create_video','review_artwork') AND c.lease_expires_at>now() ORDER BY 1 LIMIT 20
+ AND c.phase IN ('create_video','review_artwork')
+ ORDER BY (c.lease_expires_at>now()) DESC NULLS LAST,c.lease_expires_at DESC NULLS LAST LIMIT 20
 """
 ACTIVE_IMAGE_SQL = """
 SELECT j.job_type,j.claimed_by AS worker,j.entity_id AS listing,j.attempt_count AS attempts,j.claimed_at,
+ j.status,j.next_attempt_at AS retry_at,j.last_error_code AS error_code,
  j.lease_expires_at AS expiry,j.payload_json->>'lastHeartbeatAt' AS heartbeat,
- (SELECT count(*) FROM etsy_spy_listing_images i WHERE i.tenant_id=j.tenant_id
- AND i.listing_key=j.entity_id AND i.pack_id=j.payload_json->>'packId') AS saved,
+ j.payload_json->>'lastProgressAt' AS progress_at,j.payload_json->>'progress' AS phase,
+ j.payload_json->'sharedImagePolicy'->>'revision' AS policy_revision,
+ j.payload_json->'smsColorPlan'->>'mode' AS color_mode,
+ (SELECT count(DISTINCT i.slot) FROM etsy_spy_listing_images i WHERE i.tenant_id=j.tenant_id
+ AND i.listing_key=j.entity_id AND i.pack_id=j.payload_json->>'packId'
+ AND (j.job_type<>'cam_muse_image_worker_driven' OR (
+   i.source_job_id='cam-image-wd-'||j.id AND i.slot BETWEEN 1 AND 13
+   AND i.design_sha256=j.payload_json->>'artworkSha256'
+   AND i.source_sha256=j.payload_json->>'sourceSha256'
+   AND i.output_sha256=j.payload_json->'receipts'->i.slot::text->>'imageSha256'
+   AND j.payload_json->'receipts'->i.slot::text->>'storageVerified'='true'))) AS saved,
  EXISTS(SELECT 1 FROM etsy_spy_picked p WHERE p.tenant_id=j.tenant_id AND p.listing_key=j.entity_id) AS picked
- FROM processing_jobs j WHERE j.tenant_id=:tenant AND j.status='processing' AND NOT j.cancellation_requested
+ FROM processing_jobs j WHERE j.tenant_id=:tenant AND NOT j.cancellation_requested
+ AND (j.status='processing' OR (j.job_type='cam_muse_image_worker_driven'
+     AND j.status='retry' AND j.claimed_by IN ('muse-image-01','muse-image-02')))
  AND j.job_type IN ('cam_muse_image_worker_driven','cam_muse_image_lite','etsy_design_extract')
- ORDER BY j.job_type,j.claimed_at LIMIT 50
+ ORDER BY j.job_type,(j.status='processing') DESC,j.claimed_at DESC NULLS LAST LIMIT 50
+"""
+# Account activity and completions, including jobs whose lease is now closed.
+# Worker identity is fixed, never supplied by chat text.
+IMAGE_WORKER_SQL = """
+WITH w(worker) AS (VALUES ('muse-image-01'),('muse-image-02')),
+ jobs AS (
+ SELECT j.* FROM processing_jobs j WHERE j.tenant_id=:tenant
+ AND j.job_type='cam_muse_image_worker_driven' AND j.entity_type='cam_muse_image'
+ )
+SELECT w.worker,
+ (SELECT count(*) FROM jobs j WHERE j.claimed_by=w.worker AND j.status='completed'
+   AND j.completed_at>=:today) AS today_packs,
+ (SELECT max(j.completed_at) FROM jobs j WHERE j.claimed_by=w.worker AND j.status='completed') AS last_done,
+ (SELECT max(j.payload_json->>'lastHeartbeatAt') FROM jobs j WHERE j.claimed_by=w.worker
+   OR j.payload_json->>'lastOwner'=w.worker) AS heartbeat,
+ (SELECT max(j.payload_json->>'lastProgressAt') FROM jobs j WHERE j.claimed_by=w.worker
+   OR j.payload_json->>'lastOwner'=w.worker) AS progress_at,
+ (SELECT max(j.payload_json->'poolCooldownUntil'->>w.worker) FROM jobs j) AS cooldown_until,
+ (SELECT count(*) FROM jobs j WHERE j.claimed_by=w.worker AND j.status='failed'
+   AND j.last_error_code IN ('provider_policy_refusal','integrity_check_failed','renderer_integrity_unclassified')) AS provider_holds,
+ (SELECT array_agg(h.kind ORDER BY h.at DESC,h.id) FROM
+   (SELECT j.id,j.payload_json->'poolHealth'->w.worker->>'kind' AS kind,
+     j.payload_json->'poolHealth'->w.worker->>'at' AS at FROM jobs j
+    WHERE j.payload_json->'poolHealth'->w.worker->>'at' IS NOT NULL
+    ORDER BY at DESC,j.id LIMIT 2) h) AS health_kinds,
+ (SELECT array_agg(h.at ORDER BY h.at DESC,h.id) FROM
+   (SELECT j.id,j.payload_json->'poolHealth'->w.worker->>'at' AS at FROM jobs j
+    WHERE j.payload_json->'poolHealth'->w.worker->>'at' IS NOT NULL
+    ORDER BY at DESC,j.id LIMIT 2) h) AS health_times,
+ (SELECT running FROM cam_image_flow_controls WHERE tenant_id=:tenant) AS flow_running
+ FROM w
 """
 QUEUE_SQL = """
 SELECT count(*) FILTER(WHERE j.status IN ('pending','retry') AND j.next_attempt_at<=now() AND j.attempt_count<j.max_attempts) AS due,
@@ -280,7 +335,8 @@ def snapshot(tenant):
         picked=conn.scalar(text("SELECT count(*) FROM etsy_spy_picked WHERE tenant_id=:tenant"),params)
         return {"now":now,"picked":picked,"video":rows(VIDEO_SQL)[0],"image":rows(IMAGE_SQL)[0],
                 "sources":rows(SOURCE_SQL),"events":rows(EVENT_SQL),"active_video":rows(ACTIVE_VIDEO_SQL),
-                "active_image":rows(ACTIVE_IMAGE_SQL),"queue":rows(QUEUE_SQL)[0],
+                "active_image":rows(ACTIVE_IMAGE_SQL),"image_workers":rows(IMAGE_WORKER_SQL),
+                "video_cooldowns":video_cooldowns(now),"queue":rows(QUEUE_SQL)[0],
                 "sweep":next(iter(rows(SWEEP_SQL)),{}),"alerts":next(iter(rows(ALERT_SQL)),{}).get("active") or {}}
 
 def n(x):
@@ -292,7 +348,9 @@ def stamp(x):
     return x if isinstance(x,datetime) else None
 def age(now,x):
     x=stamp(x)
-    return max(0,int((now-x).total_seconds())) if x and x.tzinfo else None
+    if not x or not x.tzinfo:return None
+    seconds=int((now-x).total_seconds())
+    return max(0,seconds) if seconds>=-30 else None
 def clock(x):
     x=stamp(x)
     return x.astimezone(ICT).strftime("%H:%M:%S") if x and x.tzinfo else "chưa có"
@@ -307,6 +365,165 @@ def listing(x):
 def bar(num,den):
     filled=min(10,max(0,int(10*num/den))) if den else 0
     return "█"*filled+"░"*(10-filled)
+
+def video_cooldowns(now):
+    """Read the actual API cooldown store; never create a second store."""
+    from app.modules.muse_bridge.worker_failover import cooldown_status
+    from app.modules.muse_bridge.worker_accounts import WorkerAccountConfigError
+    env=dict(os.environ)
+    api_root=env.get("CAM_TELEGRAM_VIDEO_API_STATE_DIRECTORY")
+    if api_root:
+        env["STATE_DIRECTORY"]=api_root
+    elif not env.get("CAM_MUSE_COOLDOWN_STATE_DIR"):
+        return {}
+    result={}
+    for worker in ("muse-01","muse-02"):
+        try:
+            result[worker]=cooldown_status(env,worker,now=now,read_only=True)
+        except (WorkerAccountConfigError,OSError,ValueError):
+            result[worker]={"unavailable":True}
+    return result
+
+
+def elapsed(seconds):
+    if seconds is None:return "chưa rõ"
+    if seconds<60:return f"{seconds}s"
+    if seconds<3600:return f"{seconds//60}p"
+    return f"{seconds//3600}h{seconds%3600//60:02d}p"
+
+
+def deadline(x):
+    x=stamp(x)
+    return x.astimezone(ICT).strftime("%d/%m %H:%M:%S") if x and x.tzinfo else "chưa rõ"
+
+
+def fresh(seconds):
+    return seconds is not None and seconds<=WORKER_FRESH_SECONDS
+
+
+def remaining(now,x):
+    x=stamp(x)
+    return int((x-now).total_seconds()) if x and x.tzinfo else None
+
+
+def image_breaker(now,stats):
+    kinds=stats.get("health_kinds") or []
+    times=stats.get("health_times") or []
+    if list(kinds)!=["zero_output_failure","zero_output_failure"] or len(times)!=2:
+        return None
+    recent=age(now,times[0]); older=age(now,times[1])
+    if recent is not None and older is not None and older<=7200 and recent<600:
+        return 600-recent
+    return None
+
+
+def video_worker_lines(s,w,events):
+    now=s["now"]; e=events.get(w,{})
+    hb=age(now,e.get("heartbeat")); api=age(now,e.get("api"))
+    poll=age(now,e.get("poll_at")); online=fresh(hb) or fresh(api)
+    jobs=[j for j in s["active_video"] if j.get("worker")==w]
+    job=next((j for j in jobs if (remaining(now,j.get("expiry")) or 0)>0),None)
+    expired=next((j for j in jobs if (remaining(now,j.get("expiry")) or 0)<=0),None)
+    cooldown=s.get("video_cooldowns",{}).get(w,{})
+    cd_known=bool(cooldown) and not cooldown.get("unavailable")
+    cd=cooldown.get("cooldownActive") is True
+    sweep=s.get("sweep") or {}
+    sweep_fresh=age(now,sweep.get("received_at"))
+    if job:
+        phase="REVIEW" if job.get("phase")=="review_artwork" else "ĐANG XỬ LÝ VIDEO"
+        state=("🟢 "+phase) if online else "🟠 CÓ LEASE, MẤT TÍN HIỆU"
+    elif expired:
+        state="🔴 LEASE HẾT HẠN — cần reconcile"
+    elif cd:
+        state="🟡 COOLDOWN"
+    elif not online:
+        state="⚪ CHƯA XÁC NHẬN ONLINE"
+    elif fresh(poll) and e.get("discovery")=="false":
+        state="🟡 ONLINE — CAM chưa cho discovery"
+    elif fresh(poll) and e.get("offered")=="0":
+        if sweep_fresh is not None and sweep_fresh<=300 and n(sweep.get("ready"))==0 and n(sweep.get("review"))==0:
+            state="🟡 ONLINE — chưa có job đủ điều kiện"
+        else:
+            state="🟡 ONLINE — lượt poll không có việc"
+    else:
+        state="🟢 ONLINE — chờ claim"
+    lines=[f"{label(w)}: {state}"]
+    shown=job or expired
+    if shown:
+        lines.append(f"  SP {listing(shown.get('listing'))} | lần {n(shown.get('attempts'))} | lease {deadline(shown.get('expiry'))}")
+    signal=f"  HB {elapsed(hb)} | poll {elapsed(poll)}"
+    offered=e.get("offered")
+    if fresh(poll) and isinstance(offered,str) and re.fullmatch(r"[0-9]{1,6}",offered):
+        signal+=f" | CAM cấp {offered}"
+    lines.append(signal)
+    if cd:
+        lines.append(f"  Cooldown đến {deadline(cooldown.get('cooldownUntilUtc'))}")
+    elif not cd_known:
+        lines.append("  Cooldown: chưa xác minh")
+    lines.append(f"  Hôm nay +{n(e.get('today'))} video (event) | lưu cuối {clock(e.get('last_saved'))}")
+    return lines
+
+
+def image_worker_lines(s,w,sources,stats_by_worker):
+    now=s["now"]; stats=stats_by_worker.get(w,{}); src=sources.get(w,{})
+    jobs=[j for j in s["active_image"] if j.get("worker")==w
+          and j.get("job_type")=="cam_muse_image_worker_driven"]
+    active=next((j for j in jobs if j.get("status","processing")=="processing"),None)
+    deferred=[j for j in jobs if j.get("status")=="retry"]
+    job=active or (deferred[0] if deferred else None)
+    hb=age(now,active.get("heartbeat") if active else stats.get("heartbeat"))
+    prog=age(now,active.get("progress_at") if active else stats.get("progress_at"))
+    cd_left=remaining(now,stats.get("cooldown_until"))
+    cd=cd_left is not None and cd_left>0
+    breaker=image_breaker(now,stats) if os.getenv("CAM_MUSE_IMAGE_AUTONOMOUS_POOL_ENABLED","true").strip().lower()=="true" else None
+    if active:
+        lease=remaining(now,active.get("expiry"))
+        if lease is None or lease<=0:
+            state="🔴 LEASE HẾT HẠN — cần reconcile"
+        elif prog is not None and prog>=IMAGE_STALL_SECONDS:
+            state="🔴 KHÔNG TIẾN TRIỂN — cần kiểm tra"
+        elif not fresh(hb):
+            state="🟠 CÓ LEASE, HB cũ/chưa rõ"
+        else:
+            state="🟢 ĐANG XỬ LÝ"
+    elif cd:
+        state="🟡 COOLDOWN"
+    elif breaker is not None:
+        state="🟡 RECOVERING — circuit"
+    elif stats.get("flow_running") is False:
+        state="🟡 CAM đã dừng cấp ảnh"
+    elif deferred:
+        retry_left=remaining(now,deferred[0].get("retry_at"))
+        if retry_left is None:
+            state="🟠 DEFERRED — chưa rõ hạn retry"
+        elif retry_left<=0:
+            state="🟠 RETRY ĐẾN HẠN — chờ reconcile/resume"
+        else:
+            state="🟡 DEFERRED — chờ retry"
+    else:
+        state="⚪ CHƯA CÓ LEASE — chưa rõ runner idle/online"
+    lines=[f"{label(w)}: {state}"]
+    if job:
+        line=f"  SP {listing(job.get('listing'))} | {n(job.get('saved'))}/13 | lần {n(job.get('attempts'))}/5"
+        if job.get("status")=="retry":line+=f" | retry {deadline(job.get('retry_at'))}"
+        else:line+=f" | lease {deadline(job.get('expiry'))}"
+        lines.append(line)
+        error=job.get("error_code")
+        if isinstance(error,str) and re.fullmatch(r"[a-z0-9_]{1,80}",error):
+            lines.append(f"  Lỗi: {error}")
+    lines.append(f"  HB {elapsed(hb)} | tiến triển {elapsed(prog)} trước")
+    if active and deferred:
+        retry=deferred[0]
+        lines.append(f"  Deferred: {listing(retry.get('listing'))} ({n(retry.get('saved'))}/13), {len(deferred)} pack")
+    if cd:
+        lines.append(f"  Cooldown đến {deadline(stats.get('cooldown_until'))}")
+    elif breaker is not None:
+        lines.append(f"  Circuit còn {elapsed(breaker)}")
+    if n(stats.get("provider_holds")):
+        lines.append(f"  Provider HOLD: {n(stats.get('provider_holds'))} pack")
+    lines.append(f"  Hôm nay {n(stats.get('today_packs'))} bộ hoàn thành | +{n(src.get('today'))} ảnh lưu | xong cuối {clock(stats.get('last_done'))}")
+    return lines
+
 
 def format_report(s,kind):
     now=s["now"]; picked=n(s["picked"]); v=s["video"]; i=s["image"]; q=s["queue"]; sweep=s["sweep"]
@@ -337,21 +554,11 @@ def format_report(s,kind):
         lines+=["","🤖 WORKERS"]
         if kind in ("status","workers","video"):
             for w in ("muse-01","muse-02"):
-                e=events.get(w,{}); hb=age(now,e.get("heartbeat")); api=age(now,e.get("api"))
-                job=next((x for x in s["active_video"] if x["worker"]==w),None)
-                signal="🟢" if hb is not None and hb<=180 else "🟡" if api is not None and api<=180 else "⚪"
-                lines.append(f"{signal} {label(w)}: "+(f"SP {listing(job['listing'])} ({'review' if job['phase']=='review_artwork' else 'claim'})" if job else "không có lease video")+
-                             f" | HB {str(hb)+'s' if hb is not None else 'chưa rõ'}")
+                lines.extend(video_worker_lines(s,w,events))
         if kind in ("status","workers","image"):
+            stats_by_worker={x["worker"]:x for x in s.get("image_workers",[])}
             for w in ("muse-image-01","muse-image-02"):
-                job=next((x for x in s["active_image"] if x["worker"]==w and x["job_type"]=="cam_muse_image_worker_driven"),None)
-                if job:
-                    a=age(now,job["heartbeat"]); lease=age(job["expiry"],now) if job.get("expiry") else None
-                    valid=job.get("expiry") and job["expiry"]>now
-                    signal="🟢" if valid and a is not None and a<=180 else "🟡"
-                    lines.append(f"{signal} {label(w)}: SP {listing(job['listing'])} | {n(job['saved'])}/13 | lần {n(job['attempts'])} | HB {str(a)+'s' if a is not None else 'chưa rõ'}")
-                else:
-                    lines.append(f"⚪ {label(w)}: không có lease Worker-Driven")
+                lines.extend(image_worker_lines(s,w,sources,stats_by_worker))
         if kind in ("status","workers","image","extension"):
             ext=[x for x in s["active_image"] if x["job_type"]=="etsy_design_extract"]
             for x in ext[:3]:

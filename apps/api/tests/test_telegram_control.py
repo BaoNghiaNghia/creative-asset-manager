@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
 import pytest
@@ -81,6 +81,64 @@ def test_status_counts_and_safe_formatting():
 @pytest.mark.parametrize("kind",sorted(bot.COMMANDS-{"help","errors"}))
 def test_reports(kind):
     assert bot.format_report(fixture(),kind).startswith("📊 CAM PRODUCTION")
+
+def test_worker_report_separates_expired_retry_and_idle():
+    f=fixture(); now=f["now"]
+    f["active_video"]=[]
+    f["events"]=[{"worker":w,"today":2,"heartbeat":now,"poll_at":now,
+                  "offered":"0","discovery":"true"} for w in ("muse-01","muse-02")]
+    f["sweep"]={**f["sweep"],"ready":0,"review":0,"active":0}
+    f["video_cooldowns"]={"muse-01":{"cooldownActive":False},
+                            "muse-02":{"cooldownActive":False}}
+    f["active_image"]=[
+        {"worker":"muse-image-01","job_type":"cam_muse_image_worker_driven",
+         "listing":"1205022044","status":"processing","attempts":4,"saved":0,
+         "expiry":now-timedelta(hours=3),"heartbeat":None,"progress_at":None},
+        {"worker":"muse-image-02","job_type":"cam_muse_image_worker_driven",
+         "listing":"1646409023","status":"retry","attempts":2,"saved":3,
+         "retry_at":now-timedelta(minutes=2),"error_code":"worker_retry"}]
+    f["image_workers"]=[{"worker":"muse-image-01","today_packs":0,"flow_running":True},
+                       {"worker":"muse-image-02","today_packs":22,"last_done":now,
+                        "flow_running":True,"heartbeat":now}]
+    report=bot.format_report(f,"workers")
+    assert report.count("ONLINE — chưa có job đủ điều kiện")==2
+    assert "Image 1: 🔴 LEASE HẾT HẠN" in report
+    assert "1205022044 | 0/13 | lần 4/5" in report
+    assert "Image 2: 🟠 RETRY ĐẾN HẠN" in report
+    assert "1646409023 | 3/13 | lần 2/5" in report
+    assert "Hôm nay 22 bộ hoàn thành" in report
+    assert "Lỗi: worker_retry" in report
+
+def test_worker_report_cooldown_and_stall():
+    f=fixture();now=f["now"]; f["active_video"]=[]
+    f["video_cooldowns"]={"muse-01":{"cooldownActive":True,
+                                   "cooldownUntilUtc":now+timedelta(days=1)},
+                          "muse-02":{"unavailable":True}}
+    f["active_image"]=[{"worker":"muse-image-01","job_type":"cam_muse_image_worker_driven",
+                        "listing":"1205022044","status":"processing","saved":2,"attempts":1,
+                        "expiry":now+timedelta(minutes=20),"heartbeat":now,
+                        "progress_at":now-timedelta(minutes=12)}]
+    f["image_workers"]=[{"worker":"muse-image-02","cooldown_until":(now+timedelta(hours=1)).isoformat()}]
+    s=bot.format_report(f,"workers")
+    assert "Video 1: 🟡 COOLDOWN" in s and "Cooldown đến 02/12" in s
+    assert "Cooldown: chưa xác minh" in s
+    assert "Image 1: 🔴 KHÔNG TIẾN TRIỂN" in s
+    assert "Image 2: 🟡 COOLDOWN" in s
+
+def test_fresh_old_job_does_not_make_new_lease_online():
+    f=fixture(); now=f["now"]
+    f["active_image"]=[{"worker":"muse-image-01","job_type":"cam_muse_image_worker_driven",
+                        "listing":"1205022044","status":"processing","saved":0,"attempts":1,
+                        "expiry":now+timedelta(minutes=20),"heartbeat":None,"progress_at":now}]
+    f["image_workers"]=[{"worker":"muse-image-01","heartbeat":now},
+                       {"worker":"muse-image-02","heartbeat":now}]
+    s=bot.format_report(f,"workers")
+    assert "Image 1: 🟠 CÓ LEASE, HB cũ/chưa rõ" in s
+    assert "Image 2: ⚪ CHƯA CÓ LEASE" in s
+
+def test_future_heartbeat_is_not_fresh():
+    now=fixture()["now"]
+    assert bot.age(now,now+timedelta(hours=1)) is None
 
 def test_empty_catalogue():
     f=fixture();f["picked"]=0
