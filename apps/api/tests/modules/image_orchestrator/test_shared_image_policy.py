@@ -73,3 +73,16 @@ def test_ack_is_exact_and_independent_for_each_worker(tenant):
         sp.ack(tenant,"muse-image-01",body)
     assert exc.value.status_code==409
     assert sp.registry(tenant)["acks"]=={}
+
+
+def test_retry_limit_supports_seven_total_attempts(tenant):
+    from pydantic import ValidationError
+    original=sp.registry(tenant)["active"]
+    result=sp.update(tenant,"muse-image-01",patch(original["revision"],localRoleRetryLimit=6))
+    active=result["active"]
+    assert active["settings"]["localRoleRetryLimit"]==6
+    assert sp.validate_snapshot(tenant,original)==original
+    assert sp.validate_snapshot(tenant,active)==active
+    assert sp.registry(tenant)["active"]==active
+    with pytest.raises(ValidationError):
+        patch(active["revision"],localRoleRetryLimit=7)

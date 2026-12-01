@@ -57,7 +57,7 @@ class Settings(BaseModel):
     poseStyle: Pose = "natural_varied"
     heroColorStrategy: HeroColor = "audience_and_contrast"
     visualQaProfile: QA = "balanced"
-    localRoleRetryLimit: int = Field(default=3, ge=1, le=5)
+    localRoleRetryLimit: int = Field(default=3, ge=1, le=6)
     heroStyle: Hero = "on_body_editorial"
     macroStyle: Macro = "ink_texture"
     foldedStyle: Folded = "folded_editorial"
@@ -77,7 +77,7 @@ class Patch(BaseModel):
     poseStyle: Pose | None = None
     heroColorStrategy: HeroColor | None = None
     visualQaProfile: QA | None = None
-    localRoleRetryLimit: int | None = Field(default=None, ge=1, le=5)
+    localRoleRetryLimit: int | None = Field(default=None, ge=1, le=6)
     heroStyle: Hero | None = None
     macroStyle: Macro | None = None
     foldedStyle: Folded | None = None
