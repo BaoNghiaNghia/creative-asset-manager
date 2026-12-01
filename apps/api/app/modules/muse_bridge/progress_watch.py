@@ -11,7 +11,8 @@ from app.modules.application_logs.model import ApplicationLogModel
 
 POLICY = "CAM_MUSE_PROGRESS_WATCHDOG_V1"
 WINDOW_SECONDS = 300
-LOOKBACK_SECONDS = 900
+LOOKBACK_SECONDS = 2400
+BLOCKED_BACKLOG_SECONDS = 1800
 MAX_SAMPLE_GAP_SECONDS = 300
 MAX_LATEST_SAMPLE_AGE = 240
 
@@ -74,6 +75,29 @@ def evaluate(report, samples, events, preferred, now):
         return result
     if counts["readyVideoListings"] == 0:
         result["state"] = "NO_READY_VIDEO"
+        # Require actual bounded, consecutive recovery snapshots. A ready
+        # artwork review is productive work, even before a video can render.
+        def blocked(row):
+            payload=row.payload_json or {}
+            return (_sample_valid(row) and payload["readyVideoListings"]==0
+                and payload["activeVideoListings"]==0
+                and type(payload.get("eligibleInflightAfter")) is int
+                and payload["eligibleInflightAfter"]==0
+                and type(payload.get("incompleteVideoListings")) is int
+                and payload["incompleteVideoListings"]>0)
+        if blocked(latest):
+            oldest=obs.aware(latest.received_at)
+            for row in samples[1:]:
+                stamp=obs.aware(row.received_at)
+                if (oldest-stamp).total_seconds()>MAX_SAMPLE_GAP_SECONDS or not blocked(row):
+                    break
+                oldest=stamp
+            seconds=int((obs.aware(latest.received_at)-oldest).total_seconds())
+            result.update(incompleteVideoListings=counts["incompleteVideoListings"],
+                missingVideoSourceListings=counts.get("missingVideoSourceListings",0),
+                continuousBlockedBacklogSeconds=seconds)
+            if seconds>=BLOCKED_BACKLOG_SECONDS:
+                result["state"]="ALL_VIDEO_WORK_BLOCKED"
         return result
     circuit = (report.get("rendererCircuit") or {}).get("state")
     if circuit == "open":
@@ -165,7 +189,7 @@ def diagnostics(db, tenant, report, preferred, now):
         ApplicationLogModel.event_type=="CAM_RECOVERY_SWEEP",
         ApplicationLogModel.received_at>=cutoff,
         ApplicationLogModel.received_at<=now).order_by(
-            ApplicationLogModel.received_at.desc()).limit(12)).all()
+            ApplicationLogModel.received_at.desc()).limit(24)).all()
     events = []
     if preferred and samples and _sample_valid(samples[0]):
         events = db.scalars(obs._rows(db,tenant,now,

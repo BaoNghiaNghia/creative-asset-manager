@@ -214,7 +214,7 @@ def _history(db, tenant, key):
     ).order_by(CamMuseCommand.created_at.desc()).limit(30)).all()
 
 
-def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
+def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     from . import router as muse
     now = now or datetime.now(timezone.utc)
     stats = {"policy": POLICY, "refillPolicy": REFILL_POLICY,
@@ -230,6 +230,9 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
         if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": lock_key}):
             stats["skipped"] = True
             return stats
+    if sync_picked:
+        from . import picked_queue
+        stats.update(picked_queue.enroll(db,tenant,now))
     jobs = db.scalars(select(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant,
     ).order_by(CamMuseJob.picked_at.asc()).limit(3000)).all()
@@ -493,6 +496,14 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP):
     stats["readyVideoListings"] = len(ready_video - active_listings)
     stats["activeVideoListings"] = len(active_video)
     stats["transitionalOverflow"] = max(0, len(occupied) - cap)
+    # Distinguish a genuinely finished queue from a blocked backlog.
+    incomplete=[j for j in jobs if muse._verified_video_ratios(j)!={"9:16","16:9"}]
+    unregistered=stats.get("unregisteredPickedListings",0)
+    stats["incompleteVideoListings"]=len(incomplete)+unregistered
+    stats["missingVideoSourceListings"]=unregistered+sum(
+        j.status=="missing_source" or not latest_artwork.current(db,tenant,j)
+        for j in incomplete)
+    stats["readyReviewListings"]=len(review_occupied-active_listings)
     db.commit()
     return stats
 
@@ -592,4 +603,4 @@ def run_configured_recovery():
     if not recovery_enabled():
         return None
     with SessionLocal() as db:
-        return reconcile_queue(db, os.environ["CAM_MUSE_TENANT_ID"])
+        return reconcile_queue(db, os.environ["CAM_MUSE_TENANT_ID"], sync_picked=True)

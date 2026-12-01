@@ -49,6 +49,13 @@ def derive_alerts(report, now=None):
     if progress.get("state") in messages:
         add("video-progress:" + progress["state"].lower().replace("_", "-"),
             "warning", messages[progress["state"]])
+    if progress.get("state")=="ALL_VIDEO_WORK_BLOCKED":
+        total=progress.get("incompleteVideoListings")
+        missing=progress.get("missingVideoSourceListings")
+        if type(total) is int and total>0 and type(missing) is int and 0<=missing<=total:
+            alerts.append({"id":"video-progress:blocked-backlog","severity":"warning",
+                "message":f"{total} incomplete video listings; all work blocked for 30 min ({missing} missing or stale sources).",
+                "telegram":f"Còn {total} SP thiếu video; {missing} chờ nguồn, {total-missing} HOLD/QA. Kiểm tra CAM."})
     held = report.get("skipReconciliation", {}).get("activeListings", 0)
     if held:
         add("skip-reconciliation", "info", str(held)+" listings held by reconciled Muse skip reports; excluded from eligible video capacity.")
