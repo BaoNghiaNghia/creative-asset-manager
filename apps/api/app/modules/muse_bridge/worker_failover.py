@@ -231,13 +231,28 @@ def report_provider_cooldown(
     return cooldown_status(env, worker_id, now=current)
 
 
+def worker_driven_enabled(env: Mapping[str, str]) -> bool:
+    # Rollback switch for the independently verified account pool.
+    return env.get("CAM_MUSE_VIDEO_WORKER_DRIVEN_ENABLED", "true").strip().lower() == "true"
+
+
+def routing_allows_worker(route: dict, worker_id: str) -> bool:
+    # Callers must still enforce their own authenticated readiness and cooldown.
+    return (route.get("dispatchMode") == "worker_driven"
+            or worker_id != "muse-02"
+            or route.get("preferredWorker") == "muse-02")
+
+
 def failover_status(env: Mapping[str, str],
                     *, now: datetime | None = None) -> dict:
     current = now or _now()
     a = cooldown_status(env, "muse-01", now=current)
     b = cooldown_status(env, "muse-02", now=current)
-    eligible_a = worker_execution_readiness(env, "muse-01")["ready"] and not a["cooldownActive"]
-    eligible_b = worker_execution_readiness(env, "muse-02")["ready"] and not b["cooldownActive"]
+    ready_a = bool(worker_execution_readiness(env, "muse-01")["ready"])
+    ready_b = bool(worker_execution_readiness(env, "muse-02")["ready"])
+    eligible_a = ready_a and not a["cooldownActive"]
+    eligible_b = ready_b and not b["cooldownActive"]
+    parallel = worker_driven_enabled(env)
     if eligible_a:
         route = "PRIMARY_READY"
         selected = "muse-01"
@@ -247,10 +262,19 @@ def failover_status(env: Mapping[str, str],
     else:
         route = "WAITING_FOR_AVAILABLE_RENDERER"
         selected = None
+    eligible = [worker for worker, available in
+                (("muse-01", eligible_a), ("muse-02", eligible_b)) if available]
+    if not parallel:
+        eligible = [selected] if selected else []
     return {
-        "mode": route, "preferredWorker": selected,
+        # Keep legacy mode/preference readable by existing runners.
+        "mode": route,
+        "parallelReady": parallel and len(eligible) == 2,
+        "dispatchMode": "worker_driven" if parallel else "primary_standby",
+        "preferredWorker": selected,
+        "eligibleWorkers": eligible,
         "muse01Cooldown": a["cooldownActive"],
         "muse02Cooldown": b["cooldownActive"],
-        "muse02Executable": bool(worker_execution_readiness(env, "muse-02")["ready"]),
+        "muse02Executable": ready_b,
         "noDuplicateTakeover": True,
     }

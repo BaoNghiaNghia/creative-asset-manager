@@ -48,8 +48,10 @@ def _sample_valid(row):
 
 def evaluate(report, samples, events, preferred, now):
     """Inputs: recent tenant-scoped CAM sweep/API rows, newest or oldest order."""
+    preferred_workers = (preferred,) if isinstance(preferred, str) else tuple(preferred or ())
     result = {"policy": POLICY, "state": "WAITING_FOR_EVIDENCE",
-              "preferredWorker": preferred, "readyVideoListings": None,
+              "preferredWorker": preferred_workers[0] if preferred_workers else None,
+              "eligibleWorkers": list(preferred_workers), "readyVideoListings": None,
               "activeVideoListings": None, "continuousReadyWithoutLeaseSeconds": 0,
               "withoutVideoProgressSeconds": 0, "discoveryPolls": 0,
               "claimRejections": 0, "lastVideoClaimAgeSeconds": None,
@@ -108,13 +110,18 @@ def evaluate(report, samples, events, preferred, now):
         return result
     if circuit != "closed":
         return result
-    worker = next((w for w in report.get("workers", []) if w.get("workerId")==preferred), None)
-    if worker is None or worker.get("executionReadiness", {}).get("ready") is False or worker.get("cooldownStateUnavailable"):
+    workers = [w for w in report.get("workers", [])
+               if w.get("workerId") in preferred_workers
+               and w.get("executionReadiness", {}).get("ready") is not False
+               and not w.get("cooldownStateUnavailable")]
+    if not workers:
         result["state"] = "NO_AVAILABLE_RENDER_WORKER"
         return result
-    if (worker.get("cooldown") or {}).get("cooldownActive"):
+    workers = [w for w in workers if not (w.get("cooldown") or {}).get("cooldownActive")]
+    if not workers:
         result["state"] = "PROVIDER_COOLDOWN"
         return result
+    worker_ids = {w["workerId"] for w in workers}
     oldest = obs.aware(latest.received_at)
     for row in samples[1:]:
         stamp = obs.aware(row.received_at)
@@ -130,7 +137,7 @@ def evaluate(report, samples, events, preferred, now):
     for row in events:
         event = row.payload_json or {}
         stamp = obs.aware(row.received_at)
-        if (stamp < oldest or stamp > now or event.get("workerId") != preferred
+        if (stamp < oldest or stamp > now or event.get("workerId") not in worker_ids
                 or event.get("origin") != "cam_observed"):
             continue
         status, route = event.get("httpStatus"), event.get("route")
@@ -174,7 +181,8 @@ def evaluate(report, samples, events, preferred, now):
             result["state"] = "READY_QUEUE_DISCOVERY_MISMATCH"
         else:
             result["state"] = "READY_QUEUE_PROGRESS_UNCONFIRMED"
-    elif worker.get("status") in ("HEARTBEAT_RECENT","API_ACTIVE_HEARTBEAT_UNCONFIRMED") and not polls:
+    elif any(w.get("status") in ("HEARTBEAT_RECENT","API_ACTIVE_HEARTBEAT_UNCONFIRMED")
+             for w in workers) and not polls:
         result["state"] = "READY_QUEUE_NO_OBSERVED_DISCOVERY"
     else:
         result["state"] = "READY_QUEUE_PROGRESS_UNCONFIRMED"
@@ -191,10 +199,11 @@ def diagnostics(db, tenant, report, preferred, now):
         ApplicationLogModel.received_at<=now).order_by(
             ApplicationLogModel.received_at.desc()).limit(24)).all()
     events = []
-    if preferred and samples and _sample_valid(samples[0]):
+    worker_ids = (preferred,) if isinstance(preferred, str) else tuple(preferred or ())
+    if worker_ids and samples and _sample_valid(samples[0]):
         events = db.scalars(obs._rows(db,tenant,now,
             ApplicationLogModel.event_type=="CAM_API_RESULT",
-            ApplicationLogModel.payload_json["workerId"].as_string()==preferred,
+            ApplicationLogModel.payload_json["workerId"].as_string().in_(worker_ids),
             ApplicationLogModel.payload_json["route"].as_string().in_(
                 ("command_poll","video_poll","command_claim","jobs_claim",
                  "jobs_videos_vertical","jobs_videos_horizontal")),

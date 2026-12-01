@@ -743,3 +743,8 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 - [ ] Update EXISTING Muse `cam-auto-video` 2-minute task to send `storySourceContract=CAM_STORY_DUAL_HERO_FACE_V1`, use ratio-specific `aspectPlans` and upload both original hero images to Bridge before final 12s MP4s, then verify 2-listing × 2-ratio pilot independently for face, garment, print, motion, distinct source imagery and 6s cut. Do not create a new task or rerender completed work.
 
 - CAM_VIDEO_QUEUE_ANTI_STARVATION_V1: phase-aware recovery budgets, explicit listing PARK, and sanitized exclusion reasons; gated backend rollout and operator readback.
+
+## CAM Muse Video Worker-Driven V1 (2026-12-01)
+
+- [x] Existing command feed and authenticated dual account routing, safe claims, independent heartbeat diagnostics; 121 targeted staging checks passed. See `docs/operations/CAM_MUSE_VIDEO_WORKER_DRIVEN_V1.md`.
+- [ ] Verify immutable production release and genuine adoption of both existing external runners.

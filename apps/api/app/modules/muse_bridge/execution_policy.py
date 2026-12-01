@@ -2,6 +2,45 @@
 from typing import Literal
 
 POLICY = "CAM_MUSE_EXECUTION_OPTIMIZATION_V1"
+WORKER_DRIVEN_POLICY = "CAM_MUSE_VIDEO_WORKER_DRIVEN_V1"
+
+
+def worker_driven_contract(enabled: bool):
+    return {
+        "version": WORKER_DRIVEN_POLICY,
+        "enabled": enabled,
+        "videoOnly": True,
+        "workerAdoptionVerified": False,
+        "discoveryPath": "/api/v1/muse-bridge/commands?limit=20",
+        "waitPath": "/api/v1/muse-bridge/commands/wait?waitSeconds=20&limit=1",
+        "configPath": "/api/v1/muse-bridge/workers/config",
+        "claimPathTemplate": "/api/v1/muse-bridge/commands/{commandId}/claim",
+        "heartbeatPathTemplate": "/api/v1/muse-bridge/commands/{commandId}/heartbeat",
+        "completePathTemplate": "/api/v1/muse-bridge/commands/{commandId}/complete",
+        "workerEventPath": "/api/v1/muse-bridge/automation/events",
+        "cooldownPath": "/api/v1/muse-bridge/workers/cooldown",
+        "heartbeatSeconds": 60,
+        "heartbeatStaleSeconds": 180,
+        "idlePollSeconds": 120,
+        "nextJobDelaySeconds": [2, 5],
+        "maxActiveRendererOperationsPerWorker": 1,
+        "preservePinnedStoryAndNativeUpload": True,
+        "preserveExistingLeasesAndVideos": True,
+        "useExactPerCommandClaimContract": True,
+        "additionalServerQaGate": False,
+        "instructions": (
+            "Use the existing authenticated worker identity, one scheduled runner and one renderer. "
+            "Discover from /commands only; /commands/wait is an optional bounded read-only wait. "
+            "CAM supplies the authorized listing, source SHA, required aspect and receipt contract. "
+            "Muse owns creative steps, visual checks, local repair and checkpoints. "
+            "Complete the exact claimed scope, reconcile the receipt, then immediately discover again "
+            "within the invocation budget. Follow the actual pinned story duration and upload contract "
+            "(including native Story Lite versus legacy 12-second work); never infer from a global default. "
+            "Honor readiness, cooldown, circuit, holds and attempt limits. "
+            "Send genuine worker events independently of lease heartbeat; HTTP success alone is not heartbeat proof. "
+            "No new queue, claim permission, lease or telemetry gate is introduced by this policy."
+        ),
+    }
 FailureCategory = Literal[
     "listing_visual_qa", "source_framing", "media_integrity_refused",
     "provider_transient", "cam_transport", "storage", "lease_or_contract",

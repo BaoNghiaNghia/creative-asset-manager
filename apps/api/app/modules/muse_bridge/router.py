@@ -26,7 +26,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from typing import Literal
-from sqlalchemy import delete, select, update, func, or_, case
+from sqlalchemy import delete, select, update, func, or_, case, text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -46,6 +46,7 @@ from .worker_accounts import (
 )
 from .worker_failover import (
     cooldown_status, failover_status, report_provider_cooldown,
+    worker_driven_enabled, routing_allows_worker,
 )
 from .story_prompts import (
     STORY_VERSION, STORY_DURATION_SECONDS, STORY_MAX_NATIVE_TAKE_SECONDS,
@@ -88,7 +89,7 @@ class MuseObservedRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/v1/muse-bridge", tags=["muse-bridge"], route_class=MuseObservedRoute)
-BRIDGE_VERSION = "1.4.27"
+BRIDGE_VERSION = "1.4.28"
 HEX64 = re.compile(r"^[a-f0-9]{64}$")
 LISTING_ID = re.compile(r"^[0-9]{5,20}$")
 ARTWORK_PATH = re.compile(
@@ -158,10 +159,8 @@ def _assert_muse_executor_ready(
     request: Request, *, existing_command_job: bool = False,
     review_only: bool = False,
 ) -> None:
-    """Only Muse-01 may take normal work; Muse-02 is a cooldown standby.
-
-    A job claim for a command that Muse-02 already owns can finish after the
-    Muse-01 cooldown expires; ownership is checked by the caller.
+    """Independent verified accounts may take work in worker-driven mode.
+    Existing owned work can finish even if the routing mode changes.
     """
     if not _muse_dual_enabled():
         return
@@ -180,8 +179,7 @@ def _assert_muse_executor_ready(
             429, "Muse account cooling down; no new job claim permitted",
             headers={"Retry-After": str(max(1, cooldown["secondsRemaining"]))},
         )
-    if (identity == "muse-02" and not existing_command_job
-            and route["preferredWorker"] != "muse-02"):
+    if not existing_command_job and not routing_allows_worker(route, identity):
         raise HTTPException(409, "Muse 02 is standby until Muse 01 cooldown")
 
 
@@ -203,7 +201,7 @@ def _muse_poll_gate(request: Request) -> dict | None:
                        and cooldown.get("reason") == "video_daily_budget_exhausted")
     request.state.muse_review_only = review_only
     if (capable and (not cooldown["cooldownActive"] or review_only)
-            and (identity != "muse-02" or route["preferredWorker"] == "muse-02")):
+            and routing_allows_worker(route, identity)):
         return None
     reason = (
         "account_cooldown" if cooldown["cooldownActive"] else
@@ -2155,8 +2153,7 @@ def muse_worker_shared_config(
             config["executionStatus"] = (
                 "VIDEO_COOLDOWN_REVIEW_ONLY" if config["reviewClaimAllowed"]
                 else "ACCOUNT_COOLDOWN")
-        if (identity.id == "muse-02"
-                and route["preferredWorker"] != "muse-02"):
+        if not routing_allows_worker(route, identity.id):
             config["claimAllowed"] = False
             config["videoClaimAllowed"] = False
             config["reviewClaimAllowed"] = False
@@ -2171,6 +2168,8 @@ def muse_worker_shared_config(
     if active_dual and identity.id == "muse-02":
         config["rendererCanaryUpload"] = renderer_canary.contract()
     config["sharedVideoPolicy"] = shared_video_policy.config()
+    config["videoWorkerDriven"] = execution_policy.worker_driven_contract(
+        active_dual and worker_driven_enabled(os.environ))
     return config
 
 
@@ -5566,8 +5565,14 @@ def muse_automation_diagnostics(
             except WorkerAccountConfigError:
                 worker["cooldownStateUnavailable"] = True
     try:
-        preferred = (failover_status(os.environ)["preferredWorker"] if _muse_dual_enabled()
-                     else None if legacy_claims_draining(os.environ) else "legacy")
+        if _muse_dual_enabled():
+            routing = failover_status(os.environ)
+            report["videoDispatch"] = routing
+            preferred = (tuple(routing["eligibleWorkers"])
+                         if routing.get("dispatchMode") == "worker_driven"
+                         else routing.get("preferredWorker"))
+        else:
+            preferred = None if legacy_claims_draining(os.environ) else "legacy"
     except WorkerAccountConfigError:
         preferred = None
     report["videoProgress"] = progress_watch.diagnostics(db, tenant, report, preferred, _utc())
@@ -5887,6 +5892,41 @@ def release_muse_skip(
     return skips.release(db, tenant, str(command_id), payload)
 
 
+def _serialize_video_command_claim(db, tenant):
+    """Short transaction lock only: prevent parallel half-open probe races.
+    Production PostgreSQL holds this until commit/rollback, never during rendering.
+    """
+    if db.get_bind().dialect.name == "postgresql":
+        key = int.from_bytes(hashlib.sha256(
+            ("cam-muse-video-command-claim:" + tenant).encode()).digest()[:8],
+            "big", signed=True)
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+
+def _active_video_command(db, tenant, now, owner=None, *, phases=("create_video",)):
+    q = select(CamMuseCommand.command_id).where(
+        CamMuseCommand.tenant_id == tenant,
+        CamMuseCommand.phase.in_(phases),
+        CamMuseCommand.status == "claimed",
+        or_(CamMuseCommand.lease_expires_at.is_(None),
+            CamMuseCommand.lease_expires_at > now),
+    )
+    if owner is not None:
+        q = q.where(CamMuseCommand.details["museWorkerOwner"].as_string() == owner)
+    return db.scalar(q.limit(1))
+
+
+def _active_video_job(db, tenant, now, owner=None):
+    q = select(CamMuseJob.listing_key).where(
+        CamMuseJob.tenant_id == tenant,
+        CamMuseJob.status == "claimed",
+        or_(CamMuseJob.lease_expires_at.is_(None), CamMuseJob.lease_expires_at > now),
+    )
+    if owner is not None:
+        q = q.where(CamMuseJob.output_receipts["museWorkerOwner"].as_string() == owner)
+    return db.scalar(q.limit(1))
+
+
 @router.post("/commands/{command_id}/claim")
 def claim_muse_command(command_id: str, request: Request,
                        x_cam_muse_policy_version: str | None = Header(default=None),
@@ -5900,6 +5940,10 @@ def claim_muse_command(command_id: str, request: Request,
         UUID(command_id)
     except ValueError:
         raise HTTPException(404, "Invalid command ID")
+    dual = _muse_dual_enabled()
+    worker_driven = dual and worker_driven_enabled(os.environ)
+    if worker_driven:
+        _serialize_video_command_claim(db, tenant)
     cmd = db.scalar(select(CamMuseCommand).where(
         CamMuseCommand.tenant_id == tenant,
         CamMuseCommand.command_id == command_id,
@@ -5930,6 +5974,17 @@ def claim_muse_command(command_id: str, request: Request,
                     "code": "RENDERER_CIRCUIT_OPEN",
                     **circuit,
                 })
+        if worker_driven:
+            owner = _muse_identity(request)
+            now = _utc()
+            if (_active_video_command(db, tenant, now, owner,
+                    phases=("create_video", "review_artwork")) is not None
+                    or _active_video_job(db, tenant, now, owner) is not None):
+                raise HTTPException(409, "WORKER_ACTIVE_LEASE: reconcile prior work first")
+            if phase == "create_video" and circuit.get("probeRequired") and (
+                    _active_video_command(db, tenant, now) is not None
+                    or _active_video_job(db, tenant, now) is not None):
+                raise HTTPException(409, "RENDERER_PROBE_ACTIVE: wait for current outcome")
         if phase == "create_video" and _fresh_action_story_v1(job):
             if (x_cam_story_action_contract != STORY_ACTION_VERSION
                     or x_cam_placement_proof_contract != PLACEMENT_PROOF_VERSION):

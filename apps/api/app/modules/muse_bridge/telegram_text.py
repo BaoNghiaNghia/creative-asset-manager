@@ -55,7 +55,12 @@ def short(incident_id,entry):
     if incident_id.endswith(":signal"):
         return worker_name(incident_id.split(":",1)[0])+": mất kết nối."
     if incident_id.endswith(":heartbeat"):
-        return worker_name(incident_id.split(":",1)[0])+": chưa xác nhận heartbeat."
+        name = worker_name(incident_id.split(":",1)[0])
+        if "only reads configuration" in message:
+            return name+": chỉ đọc config, chưa xác nhận heartbeat."
+        if "calls CAM but independent" in message:
+            return name+": có kết nối CAM, thiếu heartbeat riêng."
+        return name+": chưa xác nhận heartbeat."
     if incident_id.endswith(":expired") or incident_id.endswith(":missing-expiry"):
         count=re.match(r"\d+",message)
         return f"Video: {count[0] if count else 'có'} lease lỗi."

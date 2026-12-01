@@ -3393,3 +3393,7 @@ Stage 1 keyword-only no-input Skill, Stage 2 Codex preflight, Stage 4 job-ID sco
 ## CAM_VIDEO_QUEUE_ANTI_STARVATION_V1 (2026-11-29)
 
 Isolated production-baseline implementation. No migrations, dependencies, media writes or runner changes. Release must pass the targeted regression and live preflight; see docs/operations/CAM_VIDEO_QUEUE_ANTI_STARVATION_V1.md.
+
+## CAM Muse Video Worker-Driven V1 (2026-12-01)
+
+Bridge 1.4.28 candidate: independent verified account pool, tenant-scoped claim serialization, safe single recovery probe, real per-worker liveness diagnostics. No migration or credentials changed; 121 isolated regression tests passed. External runner adoption and production activation require readback. See `docs/operations/CAM_MUSE_VIDEO_WORKER_DRIVEN_V1.md`.

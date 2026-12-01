@@ -22,6 +22,7 @@ def job(verdict="pass", sha=SHA):
 class FakeDB:
     def __init__(self, row):
         self.row = row
+        self.info = {}
     def get(self, model, key):
         return self.row if key == (TENANT, LID) else None
     def scalars(self, statement):
@@ -79,7 +80,8 @@ class WorkflowTests(TestCase):
         app=FastAPI()
         app.include_router(m.router)
         app.dependency_overrides[get_db]=lambda: FakeDB(job())
-        with patch.object(m,"_configured",return_value=("t"*64,TENANT)):
+        with patch.object(m,"_configured",return_value=("t"*64,TENANT)), \
+             patch("app.modules.muse_bridge.worker_accounts.load_roster",return_value=None):
             client=TestClient(app)
             base="/api/v1/muse-bridge/jobs/"
             self.assertEqual(client.get(base+LID+"/artwork-qa").status_code,401)
