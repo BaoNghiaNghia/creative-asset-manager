@@ -748,3 +748,8 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 
 - [x] Existing command feed and authenticated dual account routing, safe claims, independent heartbeat diagnostics; 121 targeted staging checks passed. See `docs/operations/CAM_MUSE_VIDEO_WORKER_DRIVEN_V1.md`.
 - [ ] Verify immutable production release and genuine adoption of both existing external runners.
+
+## CAM Telegram Control Bot V1 (2026-12-01)
+
+- [x] Add isolated read-only reporting, Vietnamese intents, authorized chat/sender checks, persistent cursor and safe polling preflight. 34 unit tests and nine live read-only SQL smoke checks passed.
+- [ ] Verify service activation and real authorized Telegram round trip. See `docs/operations/CAM_TELEGRAM_CONTROL.md`.

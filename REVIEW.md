@@ -3397,3 +3397,7 @@ Isolated production-baseline implementation. No migrations, dependencies, media 
 ## CAM Muse Video Worker-Driven V1 (2026-12-01)
 
 Bridge 1.4.28 candidate: independent verified account pool, tenant-scoped claim serialization, safe single recovery probe, real per-worker liveness diagnostics. No migration or credentials changed; 121 isolated regression tests passed. External runner adoption and production activation require readback. See `docs/operations/CAM_MUSE_VIDEO_WORKER_DRIVEN_V1.md`.
+
+## CAM Telegram Control Bot V1 (2026-12-01)
+
+Independent read-only Telegram polling service with fixed tenant-scoped reports and private chat/group operator authorization. Existing alert sender preserved. No migrations, dependencies, token changes or job mutations. 34 isolated unit tests and nine read-only live SQL smoke checks passed. Startup must verify bot identity, no webhook conflict and report readback; actual authorized user reply remains a separate acceptance check. See `docs/operations/CAM_TELEGRAM_CONTROL.md`.

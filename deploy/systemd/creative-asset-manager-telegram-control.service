@@ -1,0 +1,43 @@
+[Unit]
+Description=CAM Telegram Control Bot (read-only)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=creative-assets
+Group=creative-assets
+WorkingDirectory=/opt/creative-asset-manager/current/apps/api
+EnvironmentFile=/etc/creative-asset-manager/production.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=MALLOC_ARENA_MAX=2
+StateDirectory=cam-telegram-control
+StateDirectoryMode=0700
+ExecStart=/usr/bin/env DATABASE_POOL_SIZE=1 DATABASE_MAX_OVERFLOW=0 /opt/creative-asset-manager/current/apps/api/.venv/bin/python -m app.operations.telegram_control
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=10s
+TimeoutStopSec=15s
+MemoryHigh=128M
+MemoryMax=256M
+TasksMax=32
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

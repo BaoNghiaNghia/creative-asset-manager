@@ -2119,6 +2119,7 @@ for unit in \
   creative-asset-manager-inventory-replay-queue.timer \
   creative-asset-manager-muse-image-daily-audit.service \
   creative-asset-manager-muse-image-daily-audit.timer \
+  creative-asset-manager-telegram-control.service \
   creative-asset-manager-inventory-manual-recovery.service
 do
 
