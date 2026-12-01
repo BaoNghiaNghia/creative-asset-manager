@@ -823,3 +823,62 @@ def test_worker_reuses_exact_accepted_unknown_placement_review(env):
         job.product_image_url="https://i.etsystatic.com/changed.jpg"
     assert upload(c,a,lease,2).status_code==409
     assert grant(c,T2)[0]["listingId"]==L2
+
+
+def test_claim_contains_target_palette_and_watchdog_is_advisory(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert a["garmentSku"]==a["garment"]=="C1717"
+    assert a["targetGarment"]=="short-sleeve garment-dyed T-shirt"
+    assert a["availableColors"]==c.get(wd.PREFIX+"/config",headers=auth()).json()["availableColors"]
+    assert a["garmentColor"] is None
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        wd.set_data(j,lastProgressAt=(wd.utc()-timedelta(seconds=601)).isoformat())
+    status=read(c,a).json()
+    assert status["progressWatchdog"]["stalled"] is True
+    assert status["progressWatchdog"]["automaticRelease"] is False
+    assert status["status"]=="processing"
+    assert upload(c,a,lease,1,color="Black").status_code==200
+    assert read(c,a).json()["garmentColor"]=="Black"
+    assert read(c,a).json()["progressWatchdog"]["stalled"] is False
+
+
+def test_daily_audit_requeues_closed_partial_once_preserving_receipt(env):
+    from app.operations.muse_image_daily_audit import audit
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    assert finish(c,a,lease,outcome="failed").status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        report=audit(db,TENANT,apply=True)
+        assert [x["listingId"] for x in report["requeued"]]==[L1]
+        assert report["requeued"][0]["completedRoles"]==[1]
+    b,newlease=grant(c,T2)
+    assert b["jobId"]==a["jobId"] and b["epoch"]==2
+    assert b["completedRoles"]==[1]
+    assert upload(c,b,newlease,1,token=T2).status_code==200
+    assert remote.await_count==1
+    assert upload(c,b,newlease,2,token=T2).status_code==200
+    assert finish(c,b,newlease,token=T2,outcome="failed").status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert audit(db,TENANT,apply=True)["requeued"]==[]
+
+
+def test_daily_audit_does_not_release_active_or_cancelled_job(env):
+    from app.operations.muse_image_daily_audit import audit
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert audit(db,TENANT,apply=True)["requeued"]==[]
+        assert db.get(Job,a["jobId"]).status=="processing"
+    assert finish(c,a,lease,outcome="failed").status_code==200
+    with Session(eng) as db,db.begin():
+        db.get(Job,a["jobId"]).cancellation_requested=True
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert audit(db,TENANT,apply=True)["requeued"]==[]

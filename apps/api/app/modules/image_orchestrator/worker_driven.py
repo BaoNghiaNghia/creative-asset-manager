@@ -45,6 +45,7 @@ PREFIX = "/api/v1/muse-bridge/image-jobs"
 ROSTER = "muse-image-worker-driven-v1.json"
 ROLE_IDS = set(range(1,13+1))
 LEASE_SECONDS = 1800
+PROGRESS_TIMEOUT_SECONDS = 600
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
 MAX_CLAIMS = 5
@@ -372,6 +373,27 @@ def reject_deleted_sha(db,job,role,sha):
         Deleted.output_sha256==sha).limit(1)) is None,"image_deleted_sha_requires_new_render")
 
 
+def available_colors():
+    from app.modules.etsy_spy.sms_mockup_sync import catalog
+    return [c["name"] for c in catalog()["garments"]["C1717"]["colors"]]
+
+
+def progress_watchdog(job):
+    """Advisory only: CAM cannot prove that the local renderer has stopped."""
+    raw=job.payload_json.get("lastProgressAt")
+    seconds=None
+    if isinstance(raw,str):
+        try:
+            last=aware(datetime.fromisoformat(raw.replace("Z","+00:00")))
+            seconds=max(0,int((utc()-last).total_seconds()))
+        except (ValueError,TypeError):
+            pass
+    return {"timeoutSeconds":PROGRESS_TIMEOUT_SECONDS,"secondsWithoutProgress":seconds,
+            "stalled":job.status=="processing" and seconds is not None and seconds>=PROGRESS_TIMEOUT_SECONDS,
+            "automaticRelease":False,"safeReleaseRequires":["rendererIdle","outboxResolved"],
+            "releaseOutcome":"retry"}
+
+
 def view(db,job):
     d=job.payload_json
     pinned=job_policy(job)
@@ -385,7 +407,12 @@ def view(db,job):
         saved={};retired={};tombstones={}
     deleted_roles={int(k) for k,_ in tombstones if k not in saved}
     return {"jobId":job.id,"jobType":"create_listing_images","listingId":job.entity_id,
-        "title":d["title"],"garment":"C1717","placement":"front","packId":d["packId"],
+        "title":d["title"],"garment":"C1717","garmentSku":"C1717",
+        "targetGarment":"short-sleeve garment-dyed T-shirt",
+        "availableColors":available_colors(),
+        "garmentColor":next((v["color"] for k,v in sorted(d.get("intents",{}).items())
+                             if int(k)<=4 and v.get("color")),None),
+        "progressWatchdog":progress_watchdog(job),"placement":"front","packId":d["packId"],
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
         "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
         "sharedImagePolicy":pinned,
@@ -613,14 +640,15 @@ def bind(db,job,who,request=None):
 @router.get("/config")
 def config(response:Response,who:Identity,db:Db):
     private(response)
-    from app.modules.etsy_spy.sms_mockup_sync import catalog
     state,workers=policy_state(who)
     transport=claim_enabled(db,who)
     sync=sp.synchronized(state,who.worker)
     return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
         "sharedImagePolicy":sp.describe(state,who.worker,workers),
         "policySyncRequired":not sync,"resumeAllowed":transport,
-        "availableColors":[c["name"] for c in catalog()["garments"]["C1717"]["colors"]],
+        "availableColors":available_colors(),
+        "progressTimeoutSeconds":PROGRESS_TIMEOUT_SECONDS,
+        "stallReleaseRequiresWorkerReconciliation":True,
         "claimAllowed":transport and sync,"rendererManagedBy":"muse",
         "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
         "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":120,

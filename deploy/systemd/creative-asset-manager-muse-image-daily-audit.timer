@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily CAM Muse Image incomplete Picked audit
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 Asia/Ho_Chi_Minh
+Persistent=true
+AccuracySec=1min
+Unit=creative-asset-manager-muse-image-daily-audit.service
+
+[Install]
+WantedBy=timers.target
