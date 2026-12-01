@@ -73,7 +73,7 @@ from . import latest_artwork
 from . import renderer_canary
 from . import shared_video_policy
 from . import banked_video_repair
-from . import execution_policy
+from . import execution_policy, production_recovery
 
 
 class MuseObservedRoute(APIRoute):
@@ -592,7 +592,7 @@ def _story_candidate_v33(job) -> dict | None:
             available = deadline is not None and deadline <= _utc()
         else:
             available = False
-        if (not available or job.attempts >= 5
+        if (not available or job.attempts >= production_recovery.job_limit(job)
                 or receipts.get("drive_uploads") or receipts.get("videos")
                 or receipts.get("hero_sources") or receipts.get("story_action_v1")):
             return None
@@ -921,7 +921,7 @@ def _fresh_action_story_v1(job) -> bool:
     """
     if (_pinned_story_v33(job) or _story_v33_allowed_for_job(job)
             or not job.artwork_sha256 or job.source_state != "ready_for_muse"
-            or job.attempts >= 5):
+            or job.attempts >= production_recovery.job_limit(job)):
         return False
     if job.status == "pending":
         available = True
@@ -2021,6 +2021,7 @@ def muse_worker_shared_config(
         "A historical workflow failure is not proof that a currently eligible command is impossible."
     )
     config["workflowController"] = workflow.config()
+    config["videoContinuity"] = production_recovery.contract()
     config["receiptAckReplay"] = {
         "policy": ack_replay.POLICY, "enabled": True, "replayWindowHours": 24,
         "instructions": "If the success completion response is lost, retry the exact same completion request using the original command lease. CAM acknowledges only the already committed matching receipt. Do not generate another video.",
@@ -2362,7 +2363,7 @@ def _pilot_dispatch_readiness(tenant: str, db: Session, by_listing: dict) -> lis
         claimable = (job.status == "pending"
                      or (job.status == "claimed" and lease is not None and lease <= _utc()))
         ready = bool(
-            _story_v33_enabled() and claimable and job.attempts < 5
+            _story_v33_enabled() and claimable and job.attempts < production_recovery.job_limit(job)
             and job.source_state == "ready_for_muse"
             and job.artwork_sha256 and job.artwork_asset_path
             and workflow.source_dispatch_allowed(job)
@@ -3027,7 +3028,8 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
                  ((CamMuseJob.status == "claimed") & (CamMuseJob.lease_expires_at < now)))
     statement = update(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant, CamMuseJob.listing_key == listing_id,
-        CamMuseJob.source_state == "ready_for_muse", CamMuseJob.attempts < 5,
+        CamMuseJob.source_state == "ready_for_muse",
+        CamMuseJob.attempts < (production_recovery.HARD_JOB_CLAIMS if production_recovery.enabled() else 5),
         claimable
     ).values(status="claimed", lease_hash=hashlib.sha256(lease.encode()).hexdigest(),
              lease_expires_at=now + timedelta(minutes=30),
@@ -3042,6 +3044,9 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
     # The atomic UPDATE intentionally disables ORM synchronization. Reload
     # even if this session already inspected the pending listing.
     row = db.get(CamMuseJob, (tenant, listing_id), populate_existing=True)
+    if row.attempts > production_recovery.job_limit(row):
+        db.rollback()
+        raise HTTPException(409, "Video claim budget exhausted")
     try:
         latest_artwork.require_current(db, tenant, row)
     except HTTPException:
@@ -3075,7 +3080,7 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
         receipts = dict(row.output_receipts) if isinstance(row.output_receipts, dict) else {}
         pinned = _pinned_story_v33(row)
         fresh = (
-            _story_v33_allowed_for_job(row) and 1 <= row.attempts <= 5
+            _story_v33_allowed_for_job(row) and 1 <= row.attempts <= production_recovery.job_limit(row)
             and not receipts.get("drive_uploads") and not receipts.get("videos")
             and not receipts.get("hero_sources") and not receipts.get("story_action_v1")
             and row.artwork_sha256 and row.source_state == "ready_for_muse"
@@ -3166,7 +3171,7 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
         # action-story policy. Never convert a V3.3 pin or even one saved
         # legacy video aspect, and never take over an active lease.
         fresh_action = (
-            1 <= row.attempts <= 5 and row.artwork_sha256
+            1 <= row.attempts <= production_recovery.job_limit(row) and row.artwork_sha256
             and row.source_state == "ready_for_muse"
             and not _pinned_story_v33(row)
             and not _story_v33_allowed_for_job(row)
@@ -5000,7 +5005,7 @@ def _schedule_transient_render_retry(receipts: dict, cmd, job, status: int, now)
     """A retry reuses the same command and never resets either attempt budget."""
     if (status not in _RENDERER_TRANSIENT_HTTP_STATUSES
             or not _continuous_gen_enabled() or cmd.attempts >= 5
-            or job.attempts >= 5 or receipts.get("videoCapabilityHold")):
+            or job.attempts >= production_recovery.job_limit(job) or receipts.get("videoCapabilityHold")):
         return None
     previous = receipts.get("automationRenderRetry") or {}
     count = previous.get("retryCount", 0) if isinstance(previous, dict) else 0
@@ -5095,7 +5100,7 @@ def _eligible_phase(db: Session, tenant: str,
                   and _aware(job.lease_expires_at) is not None
                   and _aware(job.lease_expires_at) <= _utc()))
     if (job.source_state == "ready_for_muse"
-            and claimable and job.attempts < 5
+            and claimable and job.attempts < production_recovery.job_limit(job)
             and job.artwork_asset_path
             and workflow.source_dispatch_allowed(job)):
         qa = _qa_record(job)
@@ -5964,6 +5969,14 @@ def claim_muse_command(command_id: str, request: Request,
         if phase is None:
             raise HTTPException(409, "Artwork QA / video workflow not eligible")
         if phase == "create_video":
+            if production_recovery.marker(job):
+                history=db.scalars(select(CamMuseCommand).where(
+                    CamMuseCommand.tenant_id==tenant, CamMuseCommand.listing_key==job.listing_key,
+                    CamMuseCommand.artwork_sha256==job.artwork_sha256,
+                    CamMuseCommand.status=="failed").order_by(CamMuseCommand.created_at.desc()).limit(100)).all()
+                if production_recovery.hard_history(history):
+                    db.rollback()
+                    raise HTTPException(409,"Video provider or integrity hold")
             circuit = renderer_circuit(db, tenant)
             if circuit["open"]:
                 db.rollback()
@@ -6348,6 +6361,11 @@ def complete_muse_command(command_id: str, payload: CommandAck,
         elif (payload.failureCategory == "provider_transient"
               and not any(code in payload.notes.upper() for code in _RENDERER_HARD_BLOCKERS)):
             transient_status = payload.rendererHttpStatus
+    if (transient_status is not None and production_recovery.hard_failure(
+            payload.notes,payload.failureCategory)):
+        # Refusal text or explicit refusal category is never an upstream
+        # retry, even if a legacy runner also includes an HTTP status.
+        transient_status = None
     if payload.outcome == "failed":
         cmd.status = "failed"
         cmd.finished_at = _utc()

@@ -282,3 +282,126 @@ def test_source_scope_advisory_preserves_failed_verdict_and_real_holds(db,case):
         assert row.status=="qa_hold"
         assert w.artwork_qa(row)["status"]!="advisory"
         assert result["newVideoCommands"]==0
+
+
+def continuity_source(db,j):
+    from app.modules.muse_bridge import latest_artwork as latest
+    uid=str(uuid4())
+    aid="c"*24
+    source="https://i.etsystatic.com/example.jpg"
+    db.add(ProcessingJobModel(id=uid,tenant_id=TENANT,entity_type="etsy_listing",
+        entity_id=j.listing_key,job_type=latest.EXTRACTION_JOB_TYPE,idempotency_key=uid,
+        status="completed",created_at=NOW-timedelta(days=1),
+        payload_json={"source":{"url":source},"design_assets":[{
+            "artwork_kind":"native_master_v2","method":"imagegen","position":"front",
+            "id":aid,"output_sha256":SHA,"source_sha256":"d"*64,"variant":1}]}))
+    j.product_image_url=source
+    j.artwork_asset_path=latest.design_media_path(uid,aid)
+    db.flush()
+
+
+def test_continuity_reopens_exhausted_transient_without_resetting_attempts(db):
+    from app.modules.muse_bridge import production_recovery as p
+    j=job(db,1,True,attempts=5)
+    continuity_source(db,j)
+    for n in range(3):
+        c=command(db,j,scope=["16:9"],age=60+n)
+        c.details={**c.details,"notes":"renderer upstream HTTP 503 service_overloaded; banked hero"}
+    old=deepcopy(j.output_receipts)
+    db.commit()
+    result=q.reconcile_queue(db,TENANT,NOW)
+    assert result["videoContinuityAdmitted"]==1
+    assert result["newVideoCommands"]==1
+    assert j.attempts==5
+    assert p.job_limit(j)==8 and p.phase_limit(j)==6
+    assert all(j.output_receipts[k]==v for k,v in old.items())
+    pending=db.get(C,(TENANT,result["newCommands"][0]["commandId"]))
+    assert pending.details["requiredVideoAspectRatios"]==["16:9"]
+    assert m._eligible_phase(db,TENANT,j,pending)=="create_video"
+    assert q.reconcile_queue(db,TENANT,NOW)["videoContinuityAdmitted"]==0
+
+
+def test_continuity_fresh_horizontal_gets_budget_after_vertical_success(db):
+    from app.modules.muse_bridge import production_recovery as p
+    j=job(db,1,True,attempts=5);continuity_source(db,j)
+    for n in range(3):
+        c=command(db,j,scope=["9:16"],age=60+n)
+        c.details={**c.details,"notes":"QA reject camera crop"}
+    command(db,j,"receipt_submitted",scope=["9:16"],age=40)
+    db.commit()
+    r=q.reconcile_queue(db,TENANT,NOW)
+    assert r["newVideoCommands"]==1 and r["videoContinuityAdmitted"]==1
+    assert p.marker(j)["reason"]=="verified_other_ratio_needs_budget"
+    assert m._verified_video_ratios(j)=={"9:16"}
+
+
+@pytest.mark.parametrize("reason,note,allowed",[
+    ("operator_paused","QA reject framing, print crop; no upload",True),
+    ("source_blocked","calibrated-hero gate HTTP 422; no video produced",True),
+    ("terminal_hold","renderer upstream HTTP 503 service_overloaded",True),
+    ("terminal_hold","unclassified terminal error",False),
+    ("provider_refused","renderer upstream HTTP 503 service_overloaded",False),
+    ("operator_paused","media tool integrity check refused; HTTP 503",False),
+])
+def test_continuity_releases_only_proven_recoverable_worker_hold(db,reason,note,allowed):
+    from app.modules.muse_bridge import production_recovery as p, skip_reconciliation as sk
+    j=job(db,1,attempts=4);continuity_source(db,j)
+    c=command(db,j,scope=["9:16"],age=90)
+    c.details={**c.details,"notes":note}
+    pending=command(db,j,"pending",scope=["9:16"],age=30)
+    pending.attempts=0
+    hold={"policy":sk.POLICY,"reportId":str(uuid4()),"reason":reason,
+          "artworkSha256":SHA,"commandId":pending.command_id,
+          "recordedAtUtc":(NOW-timedelta(days=1)).isoformat()}
+    j.output_receipts={**j.output_receipts,sk.KEY:hold}
+    pending.details={**pending.details,sk.KEY:hold}
+    db.commit()
+    result=q.reconcile_queue(db,TENANT,NOW)
+    assert bool(result["videoContinuityAdmitted"])==allowed
+    assert sk.worker_hold_active(j,NOW)!=allowed
+    assert (m._eligible_phase(db,TENANT,j,pending)=="create_video")==allowed
+    assert j.attempts==4 and pending.attempts==0
+    if allowed:
+        assert p.marker(j)["releaseWorkerHold"]
+        assert pending.details[sk.KEY]["releasedBy"]==p.POLICY
+
+
+@pytest.mark.parametrize("mode",["old_refusal","structured_refusal","park","lease","source_changed","unknown_failure","recent_failure"])
+def test_continuity_does_not_override_safety_or_missing_source(db,mode):
+    from app.modules.muse_bridge import production_recovery as p,skip_reconciliation as sk
+    j=job(db,1,True,attempts=5);continuity_source(db,j)
+    c=command(db,j,scope=["16:9"],age=60)
+    c.details={**c.details,"notes":"renderer HTTP 503 service_overloaded"}
+    if mode=="old_refusal":
+        old=command(db,j,scope=["9:16"],age=120)
+        old.details={**old.details,"notes":"media integrity check refused"}
+    elif mode=="structured_refusal":
+        c.details={**c.details,"failureCategory":"media_integrity_refused"}
+    elif mode=="park":
+        j.output_receipts={**j.output_receipts,sk.PARK_KEY:{"policy":sk.PARK_POLICY,"reason":"operator_paused"}}
+    elif mode=="lease":
+        j.status="claimed";j.lease_expires_at=NOW+timedelta(minutes=5)
+    elif mode=="source_changed":
+        j.artwork_asset_path="/wrong"
+    elif mode=="unknown_failure":
+        c.details={"notes":"unknown"}
+    elif mode=="recent_failure":
+        c.updated_at=NOW-timedelta(minutes=2)
+    db.commit()
+    assert q.reconcile_queue(db,TENANT,NOW)["videoContinuityAdmitted"]==0
+    assert p.job_limit(j)==5
+
+
+def test_continuity_retry_wave_is_rate_limited(db):
+    from app.modules.muse_bridge import production_recovery as p
+    j=job(db,1,True,attempts=5);continuity_source(db,j)
+    c=command(db,j,scope=["16:9"],age=60)
+    c.details={**c.details,"notes":"renderer HTTP 503 service_overloaded"}
+    db.commit()
+    assert q.reconcile_queue(db,TENANT,NOW)["videoContinuityAdmitted"]==1
+    fresh=db.scalar(select(C).where(C.status=="pending"))
+    fresh.status="failed";fresh.attempts=3;fresh.details={**fresh.details,"notes":"renderer HTTP 503 service_overloaded"}
+    fresh.updated_at=NOW-timedelta(minutes=20)
+    j.attempts=p.job_limit(j)
+    db.commit()
+    assert q.reconcile_queue(db,TENANT,NOW)["videoContinuityAdmitted"]==0

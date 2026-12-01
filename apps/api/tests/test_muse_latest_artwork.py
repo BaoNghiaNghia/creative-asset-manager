@@ -253,3 +253,26 @@ class SameSourcePlaceholderTests(LatestTests):
         r=self.placeholder()
         self.add_source(NEW,age=5)
         assert self.latest().state=="awaiting_original"
+
+
+def test_newest_exact_same_source_check_supersedes_older_mismatched_placeholder():
+    from types import SimpleNamespace
+    from app.modules.muse_bridge import latest_artwork as v
+    from uuid import uuid4
+    uid=str(uuid4())
+    old={"id":"c"*24,"output_sha256":OLD,"source_sha256":"e"*64,
+         "position":"front","variant":1,"method":"imagegen","artwork_kind":"native_master_v2"}
+    def row(payload):
+        return SimpleNamespace(id=str(uuid4()),status="completed",cancellation_requested=False,payload_json=payload)
+    base=row({"source":{"url":SOURCE},"design_assets":[old]});base.id=uid
+    retry={"source_job_id":uid,"asset_id":old["id"],"output_sha256":OLD,"position":"front","variant":1}
+    def placeholder(source_sha,**changes):
+        return row({"source":{"url":SOURCE},"retry":{**retry,**changes},
+            "result":{"status":"needs_ai","reason":"imagegen_extension_queued",
+                      "source_sha256":source_sha,"output_sha256":None}})
+    newest=placeholder("e"*64);older=placeholder("f"*64)
+    assert v.choose([newest,older,base]).digest==OLD
+    assert v.choose([older,newest,base]).state=="awaiting_original"
+    assert v.choose([newest,placeholder("f"*64,asset_id="d"*24),base]).state=="awaiting_original"
+    older.status="pending"
+    assert v.choose([newest,older,base]).state=="awaiting_original"

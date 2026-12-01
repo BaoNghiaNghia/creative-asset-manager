@@ -18,7 +18,7 @@ from sqlalchemy import select, text
 from .model import CamMuseCommand, CamMuseJob
 from . import skip_reconciliation as skips
 from . import source_qa_recheck as recheck
-from . import latest_artwork
+from . import latest_artwork, production_recovery
 
 POLICY = "CAM_SMART_QUEUE_RECOVERY_V1"
 REFILL_POLICY = "CAM_AUTO_QUEUE_REFILL_V1"
@@ -94,7 +94,7 @@ def reconcile_command(command, job, now, verified_ratios):
             terminal_command(command, "failed", "artwork_review_on_hold", now)
             return "artwork_review_on_hold"
     if command.attempts >= recheck.claim_limit(command) or (
-        command.phase == "create_video" and job.attempts >= MAX_JOB_CLAIMS
+        command.phase == "create_video" and job.attempts >= production_recovery.job_limit(job)
     ):
         terminal_command(command, "failed", "attempt_limit", now)
         return "attempt_limit"
@@ -117,7 +117,7 @@ def refill_block_reason(job, history, now, muse):
     """Bound retries by the actual unfinished phase; never reset claim counters."""
     if active_lease(job, now):
         return "active_lease"
-    if job.attempts >= MAX_JOB_CLAIMS:
+    if job.attempts >= production_recovery.job_limit(job):
         return "listing_claim_cap"
     r = job.output_receipts or {}
     if skips.park_active(job):
@@ -131,6 +131,8 @@ def refill_block_reason(job, history, now, muse):
     if muse._render_retry_wait_seconds(r, now=now):
         return "retry_backoff"
     history = [c for c in history if c.artwork_sha256 == job.artwork_sha256]
+    if production_recovery.enabled() and production_recovery.hard_history(history):
+        return "explicit_hold_history"
     if job.status == "qa_hold":
         if recheck.marker(job):
             return "source_scope_recheck_required"
@@ -151,7 +153,7 @@ def refill_block_reason(job, history, now, muse):
             if scope in (["9:16"], ["16:9"]) and not (set(scope) & missing):
                 continue
             recovery_history.append(c)
-    if len(recovery_history) >= 3:
+    if len(recovery_history) >= production_recovery.phase_limit(job):
         return "phase_recovery_cap"
     if job.status == "pending":
         # Repeated, explicit print-fidelity failures are not transient provider
@@ -194,6 +196,9 @@ def refill_block_reason(job, history, now, muse):
         if workflow_contract.advisory_admitted(job) and c.phase=="review_artwork" and (
                 (job.output_receipts or {}).get(workflow_contract.ADVISORY_KEY,{}).get("priorCommandId")==c.command_id):
             markers=tuple(mark for mark in markers if mark!="garment_mismatch_hold")
+        if (production_recovery.marker(job) and c.phase=="create_video"
+                and production_recovery.recoverable_failure(c)):
+            markers=tuple(mark for mark in markers if mark!="not retried per policy")
         if any(mark in notes for mark in markers):
             return "explicit_hold_history"
         # Older failed artwork reviews must not override a newer genuine QA pass,
@@ -241,6 +246,11 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     jobs = db.scalars(select(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant,
     ).order_by(CamMuseJob.picked_at.asc()).limit(3000)).all()
+    import sys
+    continuity=production_recovery.sweep(db,tenant,jobs,now,sys.modules[__name__],muse)
+    stats["videoContinuityAdmitted"]=len(continuity)
+    stats["videoContinuityListingIds"]=continuity
+    db.flush()
     active = db.scalars(select(CamMuseCommand).where(
         CamMuseCommand.tenant_id == tenant,
         CamMuseCommand.status.in_(("pending", "claimed")),
@@ -258,7 +268,7 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
                     or (candidate.phase == "review_artwork" and isinstance((job.output_receipts or {}).get("visual_qa"), dict))
                     or job.artwork_sha256 != candidate.artwork_sha256
                     or (candidate.phase == "create_video"
-                        and (job.attempts >= 5 or (
+                        and (job.attempts >= production_recovery.job_limit(job) or (
                             (candidate.details or {}).get("requiredVideoAspectRatios") in (["9:16"], ["16:9"])
                             and set((candidate.details or {})["requiredVideoAspectRatios"]) <= muse._verified_video_ratios(job))))))):
             continue
@@ -298,7 +308,6 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     db.flush()
     # Select the newest saved Native Master after ordinary expired-lease
     # recovery. Revision changes never touch an active claim or old media.
-    import sys
     stats.update(latest_artwork.reconcile(db, tenant, jobs, now, sys.modules[__name__], muse))
     db.flush()
     from . import source_qa_advisory

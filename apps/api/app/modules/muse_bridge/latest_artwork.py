@@ -80,7 +80,7 @@ def _same_source_placeholder(payload):
         and isinstance(src,dict) and verified_image_url(src.get("url")))
 
 
-def _placeholder_matches(payload, row, asset, source_url):
+def _placeholder_matches(payload, row, asset, source_url, *, require_current_bytes=True):
     retry=payload["retry"]
     result=payload["result"]
     return bool(source_url and source_url==verified_image_url(payload["source"]["url"])
@@ -90,7 +90,7 @@ def _placeholder_matches(payload, row, asset, source_url):
         and retry.get("position") in ("front","unknown")
         and (retry.get("position")==asset.get("position")
              or (retry.get("position")=="front" and asset.get("position")=="unknown"))
-        and result["source_sha256"]==asset.get("source_sha256"))
+        and (not require_current_bytes or result["source_sha256"]==asset.get("source_sha256")))
 
 
 def choose(rows):
@@ -136,8 +136,17 @@ def choose(rows):
         a = candidates[-1]
         src = payload.get("source")
         url = verified_image_url(src.get("url") if isinstance(src, dict) else None)
-        if placeholders and not all(_placeholder_matches(q,row,a,url) for _,q in placeholders):
-            return Latest("awaiting_original", placeholders[0][0])
+        if placeholders:
+            # An older completed queue placeholder may have fetched a
+            # different byte representation. The newest exact-byte check
+            # supersedes that observation only if every older placeholder
+            # points to this same immutable asset, variant and source URL.
+            # Actual newer saved art, pending retries and other source URLs
+            # remain authoritative.
+            if (not _placeholder_matches(placeholders[0][1],row,a,url)
+                    or not all(_placeholder_matches(q,row,a,url,require_current_bytes=False)
+                               for _,q in placeholders[1:])):
+                return Latest("awaiting_original", placeholders[0][0])
         return Latest("saved", row.id, a["output_sha256"], a["id"],
                       a["position"], url if url and len(url) <= 1024 else None)
     return Latest("awaiting_original",placeholders[0][0]) if placeholders else None

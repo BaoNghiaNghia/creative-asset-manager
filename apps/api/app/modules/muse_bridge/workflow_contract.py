@@ -120,13 +120,19 @@ def execution(job, phase, headers):
         "commandClaimHeaders": headers,
         "perListingClaimBodyAuthoritative": True,
         "neverRegenerateVerifiedRatios": True,
+        "visualQaMode": "advisory" if advisory_enabled() else "strict",
+        "creativeWarningIsNotSourceOrIntegrityApproval": True,
         "instruction": (
             "Follow the returned phase. For create_video, use the existing CAM "
             "QA record; advisory with dispatchAuthorized=true is an explicit CAM source-scope waiver, not a QA pass. Missing local QA cache is not a blocker. For review_artwork "
             "read the artwork review contract; source garment is not an output QA gate. "
             "Use the exact videoJobClaim body and current headers. Do not infer "
             "additional proof requirements from legacy configuration. Claim is "
-            "still checked by CAM. Respect real holds, cooldown and refusals."
+            "still checked by CAM. Use a valid banked take for the missing aspect before "
+            "rendering it again. Treat minor creative/framing/lighting/motion differences "
+            "as advisory, not a reason for repeated generation. Keep design identity, "
+            "legibility, garment, technical output and storage checks. "
+            "Respect real holds, cooldown and refusals."
         ),
     }
 

@@ -268,7 +268,8 @@ def report(db, tenant, command_id, payload, worker, eligible, now=None):
     if previous and observed <= previous.get("observedAtUtc", ""):
         raise HTTPException(409, "New skip report requires a fresh observation")
     require_unclaimed(db, tenant, cmd, job)
-    if cmd.attempts >= 5 or job.attempts >= 5 or not eligible(db, tenant, job, cmd) == "create_video":
+    from . import production_recovery
+    if cmd.attempts >= 5 or job.attempts >= production_recovery.job_limit(job) or not eligible(db, tenant, job, cmd) == "create_video":
         raise HTTPException(409, "Command no longer eligible; preserve existing CAM gate")
     record = {"policy": POLICY, "reportId": rid, "commandId": command_id,
               "artworkSha256": job.artwork_sha256, "workerId": worker,

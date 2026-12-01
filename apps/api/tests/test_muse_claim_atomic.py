@@ -374,3 +374,23 @@ class AtomicClaimTests(TestCase):
             result=m._row_view(db.get(J,(TENANT,LID)))
             self.assertEqual(result["artworkSource"]["expectedSha256"],SHA)
             self.assertNotEqual(result["videoSpec"].get("creativePolicy"),m.LITE_POLICY)
+
+def test_continuity_actual_claim_above_legacy_budget():
+    from app.modules.muse_bridge import production_recovery as p
+    t=AtomicClaimTests()
+    t.setUp()
+    try:
+        with Session(t.engine) as db:
+            j=db.get(J,(TENANT,LID));j.attempts=5
+            j.output_receipts={**j.output_receipts,p.KEY:{
+                "policy":p.POLICY,"artworkSha256":SHA,"baselineJobAttempts":5,
+                "jobClaimLimit":8,"phaseRecoveryLimit":6,"atUtc":NOW.isoformat()}}
+            db.commit()
+        body=t.claimed_command_body()
+        r=t.video_claim(body)
+        assert r.status_code==200,r.text
+        with Session(t.engine) as db:
+            j=db.get(J,(TENANT,LID))
+            assert j.attempts==6 and j.status=="claimed"
+    finally:
+        t.doCleanups()
