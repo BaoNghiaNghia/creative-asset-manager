@@ -22,7 +22,8 @@ from . import latest_artwork, production_recovery
 
 POLICY = "CAM_SMART_QUEUE_RECOVERY_V1"
 REFILL_POLICY = "CAM_AUTO_QUEUE_REFILL_V1"
-QUEUE_CAP = 12
+QUEUE_CAP = 12  # explicit bounded test/manual sweep default
+LIVE_BACKLOG_CAP = 3000  # all currently scanned Picked listings, not renderer concurrency
 SWEEP_INTERVAL = 120
 MAX_COMMAND_CLAIMS = 5
 MAX_JOB_CLAIMS = 5
@@ -616,9 +617,31 @@ def recovery_enabled():
             and len(os.getenv("CAM_MUSE_TENANT_ID", "")) >= 2)
 
 
+def configured_queue_cap():
+    try:
+        return max(QUEUE_CAP,min(LIVE_BACKLOG_CAP,int(os.getenv(
+            "CAM_MUSE_VIDEO_BACKLOG_CAP",str(LIVE_BACKLOG_CAP)))))
+    except (TypeError,ValueError):
+        return LIVE_BACKLOG_CAP
+
+
 def run_configured_recovery():
     from app.core.database import SessionLocal
+    from . import video_source_backlog, router as muse
     if not recovery_enabled():
         return None
+    tenant=os.environ["CAM_MUSE_TENANT_ID"]
     with SessionLocal() as db:
-        return reconcile_queue(db, os.environ["CAM_MUSE_TENANT_ID"], sync_picked=True)
+        report=reconcile_queue(db,tenant,cap=configured_queue_cap(),sync_picked=True)
+    if not report.get("skipped"):
+        # Separate transaction: never hold video/listing rows while taking
+        # the existing extraction queue lock. Source repair failure must not
+        # undo already committed video dispatch.
+        try:
+            report.update(video_source_backlog.run(tenant,datetime.now(timezone.utc),
+                                                   muse._verified_video_ratios))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Muse video source backlog refill failed")
+            report["videoSourceRefillFailed"]=True
+    return report

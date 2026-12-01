@@ -2022,6 +2022,11 @@ def muse_worker_shared_config(
     )
     config["workflowController"] = workflow.config()
     config["videoContinuity"] = production_recovery.contract()
+    from .queue_recovery import configured_queue_cap
+    config["videoBacklog"] = {"policy":"CAM_VIDEO_SOURCE_BACKLOG_V1",
+        "queueCapacity":configured_queue_cap(),"rendererConcurrencyUnchanged":True,
+        "priorityMissingSourceExtraction":True,
+        "instructions":"Continue all eligible Picked listings. Missing Native Masters enter the existing extraction lane. Reuse the exact verified artwork and saved ratios. A non-front placement still requires a matching supported render contract; actual provider refusals remain excluded."}
     config["receiptAckReplay"] = {
         "policy": ack_replay.POLICY, "enabled": True, "replayWindowHours": 24,
         "instructions": "If the success completion response is lost, retry the exact same completion request using the original command lease. CAM acknowledges only the already committed matching receipt. Do not generate another video.",

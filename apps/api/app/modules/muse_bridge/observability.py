@@ -341,7 +341,8 @@ def observe_recovery(tenant, report=None, failed=False):
                "artworkVersionsHeld", "artworkVersionsAwaitingOriginal", "skipped",
                "newPickedVideoJobs", "newPickedSourceReviewJobs", "newPickedMissingSourceJobs",
                "unregisteredPickedListings", "incompleteVideoListings", "missingVideoSourceListings",
-               "readyReviewListings")
+               "readyReviewListings", "videoSourcePrioritized", "videoSourceNeedsReconciliation",
+               "videoSourceExtractionPending", "videoSourcePlacementBlocked", "videoSourceRefillFailed")
     payload = {k: report[k] for k in allowed if isinstance(report,dict) and k in report
                and isinstance(report[k], (int,bool))}
     excluded = (report or {}).get("refillExcludedByReason", {})

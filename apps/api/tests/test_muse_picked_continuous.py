@@ -124,3 +124,59 @@ def test_blocked_backlog_alert_only_after_continuous_30min():
         [sample(0,incompleteVideoListings=0)]+samples[1:], samples[:5],
         [sample(0),sample(600)]+samples[6:]):
         assert p.evaluate(report,interrupted,[],None,NOW)["state"]=="NO_READY_VIDEO"
+
+def test_configured_backlog_no_eight_video_ceiling(db,monkeypatch):
+    from app.modules.muse_bridge import queue_recovery as q
+    monkeypatch.delenv("CAM_MUSE_VIDEO_BACKLOG_CAP",raising=False)
+    assert q.configured_queue_cap()==3000
+    for n in range(25):
+        key=pick(db,n)
+        original(db,key)
+        uid=db.scalar(select(P.id).where(P.entity_id==key,P.tenant_id==TENANT))
+        db.add(J(tenant_id=TENANT,listing_key=key,picked_at=NOW,title="Fixture shirt",
+            status="pending",source_state="ready_for_muse",artwork_sha256=SHA,
+            artwork_asset_path=la.design_media_path(uid,"b"*24),
+            product_image_url=URL,attempts=0,
+            output_receipts={"visual_qa":{"verdict":"pass","artwork_sha256":SHA}}))
+    db.commit()
+    result=q.reconcile_queue(db,TENANT,NOW,cap=q.configured_queue_cap(),sync_picked=True)
+    assert result["newVideoCommands"]==25
+    assert result["readyVideoListings"]==25
+    assert q.reconcile_queue(db,TENANT,NOW,cap=q.configured_queue_cap(),sync_picked=True)["newVideoCommands"]==0
+
+
+def test_video_source_backlog_prioritizes_pending_and_never_duplicates_detached(db,monkeypatch):
+    from app.modules.muse_bridge import video_source_backlog as b
+    monkeypatch.setattr(b.extraction,"extraction_enabled",lambda:True)
+    waiting=pick(db,101);stale=pick(db,102);refused=pick(db,103)
+    active=pick(db,104);back=pick(db,105);other=pick(db,106,"other")
+    for key in (waiting,stale,refused,active,back,other):
+        t="other" if key==other else TENANT
+        db.add(J(tenant_id=t,listing_key=key,picked_at=NOW,title="Fixture shirt",
+                 status="missing_source",source_state="missing_source",
+                 product_image_url=URL,attempts=0,output_receipts={}))
+        uid=str(uuid4())
+        status="pending" if key in (waiting,other) else "processing" if key==active else "completed"
+        payload={"source":{"url":URL},"listing_title":"Fixture shirt",
+                 "result":{"status":"needs_ai","reason":"imagegen_extension_queued"}}
+        if key==back:
+            payload["design_assets"]=[{"id":"b"*24,"position":"back","method":"imagegen",
+                "artwork_kind":"native_master_v2","output_sha256":SHA,"variant":1}]
+        db.add(P(id=uid,tenant_id=t,entity_type="etsy_listing",entity_id=key,
+            job_type=la.EXTRACTION_JOB_TYPE,status=status,idempotency_key=uid,
+            priority=30,payload_json=payload,provider_key=b.extraction.EXTRACTION_ENGINE,
+            provider_scope="external",created_at=NOW-timedelta(days=2),updated_at=NOW-timedelta(days=2),
+            last_error_code="provider_refused" if key==refused else None))
+    db.commit()
+    report=b.refill(db,TENANT,NOW,m._verified_video_ratios)
+    assert report=={"videoSourcePrioritized":1,"videoSourceNeedsReconciliation":1,
+                    "videoSourceExtractionPending":2,"videoSourcePlacementBlocked":1}
+    assert not db.scalar(select(P.id).where(P.entity_id==stale,P.status=="pending"))
+    assert db.get(J,(TENANT,stale)).status=="missing_source"
+    assert db.scalar(select(P.priority).where(P.entity_id==waiting))==80
+    assert db.scalar(select(P.priority).where(P.entity_id==active))==30
+    assert db.scalar(select(P.priority).where(P.entity_id==other))==30
+    assert not db.scalar(select(P.id).where(P.entity_id==refused,P.status=="pending"))
+    again=b.refill(db,TENANT,NOW+timedelta(hours=1),m._verified_video_ratios)
+    assert again["videoSourcePrioritized"]==0
+    assert again["videoSourceNeedsReconciliation"]==1
