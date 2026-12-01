@@ -21,7 +21,22 @@ MAX_HISTORY=64
 MAX_GALLERY=260
 
 
-def inspect_listing(db,tenant,listing):
+def reviewed_front(db,tenant,listing,selected,rows):
+    """Reuse exact accepted visual placement evidence; read only."""
+    from app.modules.muse_bridge.model import CamMuseJob
+    from app.modules.muse_bridge.native_placement_review import choose_matches, approved_unknown
+    _,unknown=choose_matches([r for r in rows if r.status=="completed"],selected.digest)
+    if unknown is None or unknown.locator!=(selected.job_id,selected.asset_id):
+        return False
+    job=db.get(CamMuseJob,(tenant,listing))
+    if (job is None or job.artwork_sha256!=selected.digest or not selected.source_url
+        or job.product_image_url!=selected.source_url):
+        return False
+    return approved_unknown(unknown,selected.digest,selected.source_url,
+                            (job.output_receipts or {}).get("visual_qa"))
+
+
+def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False):
     if not p._LISTING.fullmatch(listing) or db.get(Picked,(tenant,listing)) is None:
         raise HTTPException(404,"image_candidate_not_found")
     rows=list(db.execute(select(Job.id,Job.status,Job.cancellation_requested,Job.payload_json)
@@ -39,7 +54,9 @@ def inspect_listing(db,tenant,listing):
         return {**item,"reason":"ARTWORK_HISTORY_REQUIRES_RECONCILIATION"}
     selected=choose(rows)
     if selected is None: return item
-    if selected.state!="saved" or selected.position!="front":
+    reviewed=(allow_reviewed_unknown and selected.state=="saved"
+              and selected.position=="unknown" and reviewed_front(db,tenant,listing,selected,rows))
+    if selected.state!="saved" or (selected.position!="front" and not reviewed):
         return {**item,"reason":"LATEST_MASTER_NOT_VERIFIED_FRONT",
                 "latestState":selected.state}
     row=next((x for x in rows if x.id==selected.job_id),None)
@@ -56,12 +73,14 @@ def inspect_listing(db,tenant,listing):
     try:
         p.require(p.valid_sha(source_sha),"source_sha_unverified")
         source=validate_selected_asset(selected,rows,
-            SimpleNamespace(artwork_sha256=selected.digest,source_sha256=source_sha))
+            SimpleNamespace(artwork_sha256=selected.digest,source_sha256=source_sha),
+            reviewed_unknown=reviewed)
     except (p.Conflict,TypeError,ValueError):
         return {**item,"reason":"NATIVE_MASTER_DESCRIPTOR_UNVERIFIED"}
     item.update(sourceMetadataVerified=True,artworkSha256=source["artworkSha256"],
         sourceSha256=source["sourceSha256"],sourceJobId=source["jobId"],
-        sourceAssetId=source["assetId"])
+        sourceAssetId=source["assetId"],
+        **({"sourcePlacementEvidence":"existing_exact_visual_review"} if reviewed else {}))
     from .worker_driven import reserved
     if reserved(db,tenant,listing):
         return {**item,"reason":"WORKER_DRIVEN_PACK_EXISTS"}
@@ -114,8 +133,8 @@ def discover(db,tenant,after="",limit=50):
         "candidateOnly":True,"queueAuthoritative":False,"claimAllowed":False}
 
 
-async def load_original(db,tenant,listing,expected_sha):
-    item=inspect_listing(db,tenant,listing)
+async def load_original(db,tenant,listing,expected_sha,*,allow_reviewed_unknown=False):
+    item=inspect_listing(db,tenant,listing,allow_reviewed_unknown=allow_reviewed_unknown)
     if (item.get("sourceMetadataVerified") is not True
             or item.get("artworkSha256")!=expected_sha):
         raise HTTPException(409,"candidate_artwork_changed")
@@ -138,7 +157,7 @@ async def load_original(db,tenant,listing,expected_sha):
         raise HTTPException(409,"original_artwork_png_invalid") from None
     # Artwork may change while the provider fetch is in progress. Never
     # publish a proof for an obsolete original or return the raw PNG here.
-    fresh=inspect_listing(db,tenant,listing)
+    fresh=inspect_listing(db,tenant,listing,allow_reviewed_unknown=allow_reviewed_unknown)
     if fresh.get("artworkSha256")!=expected_sha or fresh.get("sourceJobId")!=item["sourceJobId"]:
         raise HTTPException(409,"candidate_artwork_changed")
     return response,{**fresh,"originalBytesVerified":True,"nativeWidth":w,"nativeHeight":h,

@@ -52,10 +52,11 @@ def validate_plan(plan,pack):
             "placementMetadataVerified":True, **placement}
 
 
-def validate_selected_asset(selected,rows,pack):
+def validate_selected_asset(selected,rows,pack,*,reviewed_unknown=False):
     """Check exact latest saved source descriptor; no image bytes in response."""
     p.require(selected is not None and selected.state=="saved"
-              and selected.digest==pack.artwork_sha256 and selected.position=="front",
+              and selected.digest==pack.artwork_sha256
+              and (selected.position=="front" or (reviewed_unknown and selected.position=="unknown")),
               "current_artwork_unverified")
     row=next((r for r in rows if r.id==selected.job_id),None)
     p.require(row is not None and row.status=="completed" and
@@ -67,7 +68,8 @@ def validate_selected_asset(selected,rows,pack):
     p.require(len(matches)==1,"current_artwork_unverified")
     asset=matches[0]
     p.require(asset.get("artwork_kind")=="native_master_v2" and asset.get("method")=="imagegen"
-              and asset.get("position")=="front" and asset.get("position_verified") is True
+              and ((asset.get("position")=="front" and asset.get("position_verified") is True)
+                   or (reviewed_unknown and asset.get("position")=="unknown"))
               and asset.get("source_sha256")==pack.source_sha256
               and asset.get("storage_provider")=="google_drive_managed"
               and isinstance(asset.get("drive_file_id"),str)

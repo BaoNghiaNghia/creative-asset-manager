@@ -789,3 +789,37 @@ def test_abandon_expired_rejects_stale_or_unreconciled_evidence(env, change):
         j = db.get(Job, a["jobId"])
         assert j.status == "processing" and not j.cancellation_requested
         assert j.payload_json["leaseHash"] == wd.digest(lease)
+
+
+def test_worker_reuses_exact_accepted_unknown_placement_review(env):
+    from app.modules.muse_bridge.native_placement_review import NativeMatch, review_id, POLICY
+    c,eng,remote,art,_=env
+    url="https://i.etsystatic.com/fixture.jpg"
+    with Session(eng) as db,db.begin():
+        row=db.scalar(select(Job).where(Job.entity_id==L1,Job.job_type=="etsy_design_extract"))
+        a=dict(row.payload_json["design_assets"][0],position="unknown",position_verified=False)
+        row.payload_json={**row.payload_json,"source":{"url":url},"design_assets":[a]}
+        match=NativeMatch(row.id,a["id"],"unknown")
+        job=db.get(CamMuseJob,(TENANT,L1))
+        job.artwork_sha256=art
+        job.product_image_url=url
+        job.output_receipts={"sentinel":True,"visual_qa":{"verdict":"pass","artwork_sha256":art,
+            "confidence":0.97,"checks":{k:True for k in ("sourceImageReviewed","designMatchesSource",
+            "originalTextPreserved","transparentBackgroundChecked","placementChecked")},
+            "placement_review":{"policy":POLICY,"observedPlacement":"front_center",
+            "placementReviewId":review_id(match,art,url),"jobId":row.id,"assetId":a["id"]}}}
+    with Session(eng) as db:
+        assert candidate_discovery.inspect_listing(db,TENANT,L1)["reason"]=="LATEST_MASTER_NOT_VERIFIED_FRONT"
+        assert candidate_discovery.inspect_listing(db,TENANT,L1,allow_reviewed_unknown=True)["sourcePlacementEvidence"]=="existing_exact_visual_review"
+    a,lease=grant(c)
+    assert a["listingId"]==L1
+    original=c.get(a["artworkUrl"],headers={**auth(),"X-CAM-Epoch":str(a["epoch"]),
+                                           "X-CAM-Image-Lease":lease})
+    assert original.status_code==200 and wd.digest(original.content)==art
+    assert upload(c,a,lease,1).status_code==200
+    with Session(eng) as db,db.begin():
+        job=db.get(CamMuseJob,(TENANT,L1))
+        assert job.status=="claimed" and job.output_receipts["sentinel"] is True
+        job.product_image_url="https://i.etsystatic.com/changed.jpg"
+    assert upload(c,a,lease,2).status_code==409
+    assert grant(c,T2)[0]["listingId"]==L2

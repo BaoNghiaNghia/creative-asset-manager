@@ -240,7 +240,7 @@ def set_data(job,**updates):
 
 
 def source(db,job):
-    item=candidate_discovery.inspect_listing(db,job.tenant_id,job.entity_id)
+    item=candidate_discovery.inspect_listing(db,job.tenant_id,job.entity_id,allow_reviewed_unknown=True)
     d=job.payload_json
     check(item.get("sourceMetadataVerified") is True
           and all(item.get(k)==d[k] for k in
@@ -727,7 +727,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     keys=candidate_keys(db,who.tenant,body.after)
     for listing in keys[:100]:
         if not p._LISTING.fullmatch(listing):continue
-        item=candidate_discovery.inspect_listing(db,who.tenant,listing)
+        item=candidate_discovery.inspect_listing(db,who.tenant,listing,allow_reviewed_unknown=True)
         if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":continue
         title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
             Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
@@ -809,7 +809,7 @@ async def artwork(jid:str,who:Identity,db:Db,
     if job.payload_json.get("leaseUseObserved") is not True:
         set_data(job,leaseUseObserved=True)
     db.commit()
-    result,_=await candidate_discovery.load_original(db,who.tenant,listing,sha)
+    result,_=await candidate_discovery.load_original(db,who.tenant,listing,sha,allow_reviewed_unknown=True)
     db.rollback()
     job=get_job(db,who,jid);own(job,who,epoch,lease);source(db,job)
     result.headers["Cache-Control"]="private, no-store"
