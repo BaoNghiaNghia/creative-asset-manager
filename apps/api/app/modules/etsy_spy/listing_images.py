@@ -210,7 +210,8 @@ async def save_listing_output(
         else:
             # Replays cannot alter an existing color claim. Legacy rows remain
             # unknown until the operator explicitly reconciles them.
-            if color_meta is not None and previous.sms_color_metadata != color_meta:
+            from .sms_color_v3 import base_metadata
+            if color_meta is not None and base_metadata(previous.sms_color_metadata) != color_meta:
                 raise HTTPException(409, "Listing image color metadata requires reconciliation")
             manifest = await _ensure_pack_manifest(
                 db, agent.tenant_id, listing, pack, garment,
@@ -695,6 +696,7 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         ListingImage.pack_id, ListingImage.slot, ListingImage.thumbnail_sha256,
         ListingImage.source_job_id, ListingImage.sms_color_metadata,
         ListingImage.output_sha256, ListingImage.garment_color_observation,
+        ListingImage.design_sha256,
     ).where(ListingImage.tenant_id == tenant_id,
             ListingImage.listing_key.in_(listing_keys))
       .order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
@@ -703,7 +705,8 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         ((row[0], row[5], row[6]) for row in saved))
     from types import SimpleNamespace
     from .garment_color_observation import row_observation
-    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata, output_sha, raw_observation in saved:
+    from .sms_color_v3 import display
+    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata, output_sha, raw_observation, design_sha in saved:
         badge = counts.get(listing_key, {}).get(garment)
         if not badge:
             continue
@@ -715,12 +718,15 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         generation_source = _image_generation_source(job_id, metadata,
             legacy_muse=(listing_key, job_id) in legacy_muse)
         badge["generationCounts"][generation_source] += 1
-        observation = row_observation(SimpleNamespace(garment_code=garment, slot=slot,
-            output_sha256=output_sha, thumbnail_sha256=thumbnail_sha,
-            garment_color_observation=raw_observation))
+        color_row=SimpleNamespace(garment_code=garment,slot=slot,design_sha256=design_sha,
+            output_sha256=output_sha,thumbnail_sha256=thumbnail_sha,
+            garment_color_observation=raw_observation,sms_color_metadata=metadata)
+        observation=row_observation(color_row)
+        color_display=display(color_row)
         if "previewThumbnailUrl" not in badge:
             badge["previewThumbnailUrl"] = url
             badge["previewGenerationSource"] = generation_source
+            badge["previewColorDisplay"] = color_display
             if observation is not None:
                 badge["previewColorObservation"] = observation
             badge["previewPackId"] = pack_id
@@ -728,12 +734,70 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         if slot == 1 and "mainThumbnailUrl" not in badge:
             badge["mainThumbnailUrl"] = url
             badge["mainGenerationSource"] = generation_source
+            badge["mainColorDisplay"] = color_display
             if observation is not None:
                 badge["mainColorObservation"] = observation
             badge["mainPackId"] = pack_id
     return {key: [group[garment] for garment in sorted(
                 group, key=lambda code: (code != "C1717", code))]
             for key, group in counts.items()}
+
+
+@listing_image_router.get("/listing-image-colors/{garment}")
+def listing_image_colors(garment:str,response:Response,principal:CurrentPrincipal=Depends(READ)):
+    from .sms_color_v3 import palette
+    if garment not in _GARMENTS:
+        raise HTTPException(422,"Unsupported garment")
+    response.headers["Cache-Control"]="private, no-store"
+    return {"garmentCode":garment,"colors":palette(garment),"source":"SMS"}
+
+
+@listing_image_router.post("/listings/{listing_key}/listing-images/{pack_id}/{slot}/color")
+async def assign_listing_color(listing_key:str,pack_id:str,slot:int,request:Request,response:Response,
+        principal:CurrentPrincipal=Depends(MANAGE),db:Session=Depends(get_db)):
+    """Operator-confirmed name only, compare-and-swap against image and color revision."""
+    from .sms_color_v3 import display,revision,set_assignment
+    from app.modules.auth_persistence.model import AuthAuditEventModel
+    import json
+    verified_identity(listing_key,pack_id,slot,expected_slots=13)
+    if slot==13:
+        raise HTTPException(422,"Infographic has no single color")
+    if request.headers.get("content-type","").split(";")[0].strip().lower()!="application/json" or request.headers.get("sec-fetch-site","").lower()=="cross-site":
+        raise HTTPException(415,"Same-site JSON required")
+    raw=bytearray()
+    async for chunk in request.stream():
+        if len(raw)+len(chunk)>4096:raise HTTPException(413,"Color request too large")
+        raw.extend(chunk)
+    try:body=json.loads(raw)
+    except (ValueError,TypeError,RecursionError):raise HTTPException(422,"Invalid color request") from None
+    if (not isinstance(body,dict) or set(body)!={"confirm","output_sha256","expected_color_revision","color_name"}
+            or body["confirm"] is not True
+            or not all(isinstance(body[k],str) and _SHA.fullmatch(body[k]) for k in ("output_sha256","expected_color_revision"))
+            or not isinstance(body["color_name"],str) or not 1<=len(body["color_name"])<=80):
+        raise HTTPException(422,"Exact image and color revision required")
+    tenant=principal.active_tenant_id
+    if db.get_bind().dialect.name=="postgresql":
+        from app.modules.image_orchestrator.lite_api import lock_tenant
+        lock_tenant(db,tenant)
+    picked=db.scalar(select(Picked).where(Picked.tenant_id==tenant,Picked.listing_key==listing_key).with_for_update())
+    if picked is None:raise HTTPException(404,"Picked listing not found")
+    row=db.scalar(select(ListingImage).where(ListingImage.tenant_id==tenant,
+        ListingImage.listing_key==listing_key,ListingImage.pack_id==pack_id,
+        ListingImage.slot==slot).with_for_update())
+    if row is None:raise HTTPException(404,"Listing image not found")
+    if row.output_sha256!=body["output_sha256"] or revision(row)!=body["expected_color_revision"]:
+        raise HTTPException(409,"Image or color changed; refresh gallery")
+    before=display(row)
+    try:set_assignment(row,body["color_name"])
+    except (ValueError,TypeError):raise HTTPException(422,"Color not configured for garment") from None
+    after=display(row)
+    db.add(AuthAuditEventModel(tenant_id=tenant,actor_id=principal.user_id,
+        action="listing_image_color_assigned",detail_json={"listing_key":listing_key,"pack_id":pack_id,
+            "slot":slot,"output_sha256":row.output_sha256,"previous":before["name"],
+            "color_name":after["name"],"source":"operator_verified"}))
+    db.commit()
+    response.headers["Cache-Control"]="private, no-store"
+    return {"colorDisplay":after,"sms_written":False}
 
 
 @listing_image_router.get("/listings/{listing_key}/listing-images")
@@ -753,6 +817,7 @@ def read_listing_gallery(
     legacy_muse = _legacy_muse_jobs(db, tenant,
         ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in rows))
     from .garment_color_observation import row_observation
+    from .sms_color_v3 import display
     groups: dict[str, list] = defaultdict(list)
     for row in rows:
         image = {
@@ -769,6 +834,7 @@ def read_listing_gallery(
             "width": row.native_width, "height": row.native_height,
             "savedAt": row.created_at,
             "colorMetadata": row.sms_color_metadata,
+            "colorDisplay": display(row),
             "colorObservation": row_observation(row),
             "thumbnailUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/thumbnail?v={row.thumbnail_sha256[:12]}",
             "previewUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/preview?v={row.output_sha256[:12]}-w720v1",

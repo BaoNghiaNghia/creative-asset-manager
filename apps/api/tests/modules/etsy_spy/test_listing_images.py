@@ -102,7 +102,13 @@ def test_gallery_only_counts_saved_outputs_and_enforces_tenant(monkeypatch):
             assert len(sends) == 1
             assert client.post(upload_url,json={**body,"sha256":"c"*64},
                 headers={"Authorization":"Bearer "+secret}).status_code == 409
-            assert listing_badges(db,"boostgame",{"1234567890"}) == {
+            badges = listing_badges(db,"boostgame",{"1234567890"})
+            badge = badges["1234567890"][0]
+            assert badge.pop("mainColorDisplay")["status"] == "review"
+            assert badge.pop("previewColorDisplay")["status"] == "review"
+            assert badge.pop("mainColorObservation")["output_sha256"] == digest
+            assert badge.pop("previewColorObservation")["output_sha256"] == digest
+            assert badges == {
                 "1234567890":[{"garmentCode":"C1717","count":1,
                     "reviewCount":1, "generationCounts": {"extension": 1, "muse": 0, "unknown": 0},
                     "mainPackId":pack, "mainGenerationSource":"extension",
@@ -250,6 +256,7 @@ def test_partial_imagegen_pack_is_visible_before_main_is_uploaded():
             native_width=1254, native_height=1254))
         db.commit()
         saved = listing_badges(db, tenant, {listing})
+        assert saved[listing][0].pop("previewColorDisplay")["status"] == "review"
         assert saved[listing] == [{
             "garmentCode": "G500", "count": 1, "reviewCount": 1,
             "generationCounts": {"extension": 1, "muse": 0, "unknown": 0},

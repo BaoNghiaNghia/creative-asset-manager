@@ -87,6 +87,11 @@ def row_metadata(row):
             contract=raw.get("role_contract"))
         if any(raw.get(k)!=normalized[k] for k in ("schema","role","slot","garment_code","design_sha256","output_sha256","color_name")):
             return None
+        from .sms_color_v3 import assignment
+        corrected=assignment(row)
+        if corrected:
+            return metadata(sku=row.garment_code,slot=row.slot,design_sha=row.design_sha256,
+                image_sha=row.output_sha256,color_name=corrected["color_name"],source="operator_verified")
         return normalized
     except (ValueError,TypeError):
         return None

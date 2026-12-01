@@ -1,6 +1,6 @@
 {
   "schema": "CAM_SMS_MOCKUP_PALETTE_V1",
-  "snapshot_date": "2026-11-28",
+  "snapshot_date": "2026-12-01",
   "garments": {
     "C1717": {
       "product_id": "09c03cd2-bc4d-419e-618e-08db4f76128a",
@@ -879,7 +879,7 @@
         },
         {
           "name": "Red",
-          "hex": "#BA0C2F"
+          "hex": "#D50032"
         },
         {
           "name": "Purple",
@@ -907,7 +907,7 @@
         },
         {
           "name": "Gold",
-          "hex": "#FFA300"
+          "hex": "#EEAD1A"
         },
         {
           "name": "Carolina Blue",
@@ -931,7 +931,7 @@
         },
         {
           "name": "Graphite Heather",
-          "hex": "#707372"
+          "hex": "#75787B"
         },
         {
           "name": "Cardinal Red",

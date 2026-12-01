@@ -753,3 +753,8 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 
 - [x] Add isolated read-only reporting, Vietnamese intents, authorized chat/sender checks, persistent cursor and safe polling preflight. 34 unit tests and nine live read-only SQL smoke checks passed.
 - [ ] Verify service activation and real authorized Telegram round trip. See `docs/operations/CAM_TELEGRAM_CONTROL.md`.
+
+## CAM SMS Color Match V3 (2026-12-01)
+
+- [x] Snapshot SMS catalog and reference photos, correct G185 shades, add opt-in locked image role plans and compact SHA-bound operator color selection. 93 targeted backend tests and frontend typecheck passed.
+- [ ] Verify production rollout and runner adoption; canary legacy re-observation before any mass assignment. See `docs/operations/CAM_SMS_COLOR_MATCH_V3.md`.

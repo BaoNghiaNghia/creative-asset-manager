@@ -36,6 +36,7 @@ from .identity import ImageIdentity
 from .lite_api import (RedactedRoute, check, inspect_png, lock_tenant,
                        TYPE as LITE_TYPE, MAX_BYTES, private)
 from .model import ImagePack, ImageFlowControl
+from app.modules.etsy_spy import sms_color_v3 as colors_v3
 
 TYPE = "cam_muse_image_worker_driven"
 ENTITY = "cam_muse_image"
@@ -473,9 +474,13 @@ def view(db,job):
     return {"jobId":job.id,"jobType":"create_listing_images","listingId":job.entity_id,
         "title":d["title"],"garment":"C1717","garmentSku":"C1717",
         "targetGarment":"short-sleeve garment-dyed T-shirt",
-        "availableColors":available_colors(),
-        "garmentColor":next((v["color"] for k,v in sorted(d.get("intents",{}).items())
-                             if int(k)<=4 and v.get("color")),None),
+        "availableColors":([c["name"] for c in d["smsColorPlan"]["allowedColors"]]
+                            if d.get("smsColorPlan") else available_colors()),
+        **({"smsColorPlan":d["smsColorPlan"]} if d.get("smsColorPlan") else {}),
+        "garmentColor":((d["smsColorPlan"].get("roleColors") or {}).get("1")
+                         if d.get("smsColorPlan") else
+                         next((v["color"] for k,v in sorted(d.get("intents",{}).items())
+                             if int(k)<=4 and v.get("color")),None)),
         "progressWatchdog":progress_watchdog(job),"placement":"front","packId":d["packId"],
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
         "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
@@ -530,6 +535,7 @@ def own(job,who,epoch,lease,*,completed=False):
 
 class Claim(BaseModel):
     model_config=ConfigDict(extra="forbid")
+    colorPlanProtocol:Literal["CAM_SMS_COLOR_PLAN_V1"]|None=None
     after:str=Field(default="",pattern=r"^([0-9]{5,20})?$")
     resumeJobId:str|None=Field(default=None,max_length=36)
     priorWorkReconciled:bool=False
@@ -566,7 +572,9 @@ def claim_request(who,body):
         "after":body.after,"resumeJobId":body.resumeJobId,
         "priorWorkReconciled":body.priorWorkReconciled,"recoverUnstarted":body.recoverUnstarted,
         "expectedEpoch":body.expectedEpoch,"rendererIdle":body.rendererIdle,
-        "outboxResolved":body.outboxResolved},sort_keys=True,separators=(",",":")))
+        "outboxResolved":body.outboxResolved,
+        **({"colorPlanProtocol":body.colorPlanProtocol} if body.colorPlanProtocol else {})
+        },sort_keys=True,separators=(",",":")))
     return key,fingerprint,secret
 
 
@@ -724,6 +732,11 @@ def config(response:Response,who:Identity,db:Db):
         "sharedImagePolicy":sp.describe(state,who.worker,workers),
         "policySyncRequired":not sync,"resumeAllowed":transport,
         "availableColors":available_colors(),
+        "smsColorPlan":{"protocol":colors_v3.PLAN,"claimOptIn":True,
+            "claimField":"colorPlanProtocol","newJobsOnly":True,
+            "defaultPrintColorCount":len(colors_v3.print_palette()),
+            "selectionPath":PREFIX+"/{jobId}/color-plan",
+            "instructions":"Follow locked roleColors; when selection is required, review exact Native Master and SMS reference images and submit nine distinct allowed colors before rendering. Do not select randomly. Existing jobs keep their original contract."},
         "progressTimeoutSeconds":PROGRESS_TIMEOUT_SECONDS,
         "stallReleaseRequiresWorkerReconciliation":True,
         "claimAllowed":transport and sync and health["claimAllowed"],"rendererManagedBy":"muse",
@@ -865,6 +878,15 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             "sharedImagePolicy":state["active"],
             **{key:item[key] for key in ("artworkSha256","sourceSha256","sourceJobId","sourceAssetId")},
             "intents":{},"receipts":{}}
+        if body.colorPlanProtocol==colors_v3.PLAN:
+            extraction=db.get(Job,item["sourceJobId"])
+            raw=extraction.payload_json if extraction is not None and extraction.tenant_id==who.tenant and extraction.entity_id==listing else {}
+            assets=raw.get("design_assets",[]) if isinstance(raw,dict) else []
+            matches=[a for a in assets if isinstance(a,dict)
+                     and a.get("id")==item["sourceAssetId"]
+                     and a.get("output_sha256")==item["artworkSha256"]] if isinstance(assets,list) else []
+            cm=matches[0].get("color_match") if len(matches)==1 else None
+            payload["smsColorPlan"]=colors_v3.new_plan(item["artworkSha256"],cm)
         job=Job(id=jid,tenant_id=who.tenant,job_type=TYPE,entity_type=ENTITY,
             entity_id=listing,idempotency_key="cam-image-wd:"+listing+":"+item["artworkSha256"],
             payload_json=payload,status="pending",provider_key="muse_image_worker_driven",
@@ -873,6 +895,32 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         return bind(db,job,who,request)
     db.commit()
     return {"status":"empty","nextAfter":keys[99] if len(keys)>100 else None}
+
+
+class SelectColorPlan(Lease):
+    colors:list[str]=Field(min_length=9,max_length=9)
+    contrastReviewed:Literal[True]
+
+
+@router.post("/{jid}/color-plan")
+def lock_color_plan(jid:str,body:SelectColorPlan,response:Response,who:Identity,db:Db):
+    private(response);lock_tenant(db,who.tenant)
+    job=get_job(db,who,jid,lock=True)
+    own(job,who,body.epoch,body.token())
+    source(db,job)
+    d=job.payload_json;plan=d.get("smsColorPlan")
+    check(plan is not None,"image_color_plan_not_enabled")
+    try:
+        proposed=colors_v3.role_colors(body.colors)
+        if plan.get("roleColors")==proposed:
+            return {"status":"locked","smsColorPlan":plan}
+        check(not d.get("intents") and not d.get("receipts"),"image_color_plan_already_used")
+        updated=colors_v3.select_worker_plan(plan,body.colors)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from None
+    set_data(job,smsColorPlan=updated)
+    db.commit()
+    return {"status":"locked","smsColorPlan":updated}
 
 
 @router.get("/{jid}/status")
@@ -1033,6 +1081,10 @@ def color_metadata(job,role,sha,color):
 
 
 def check_palette(job,role,color):
+    try:
+        colors_v3.check_role(job.payload_json.get("smsColorPlan"),role,color)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from None
     if role==13:return
     for key,rec in job.payload_json.get("intents",{}).items():
         other=int(key)

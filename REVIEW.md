@@ -3401,3 +3401,7 @@ Bridge 1.4.28 candidate: independent verified account pool, tenant-scoped claim 
 ## CAM Telegram Control Bot V1 (2026-12-01)
 
 Independent read-only Telegram polling service with fixed tenant-scoped reports and private chat/group operator authorization. Existing alert sender preserved. No migrations, dependencies, token changes or job mutations. 34 isolated unit tests and nine read-only live SQL smoke checks passed. Startup must verify bot identity, no webhook conflict and report readback; actual authorized user reply remains a separate acceptance check. See `docs/operations/CAM_TELEGRAM_CONTROL.md`.
+
+## CAM SMS Color Match V3 (2026-12-01)
+
+197 configured SMS colors, 195 reference photos, default 36-color C1717 print pool. Additive opt-in claim contract for new jobs; preserve old leases/receipts and existing generation provenance. Operator writes require tenant manage, exact SHA, expected revision, audit. No migration, new dependencies, credential changes or SMS writes. 93 backend tests and frontend typecheck passed. No independent new photographic classifier or bulk color certification. See `docs/operations/CAM_SMS_COLOR_MATCH_V3.md`.

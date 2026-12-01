@@ -1,0 +1,1057 @@
+{
+  "schema": "CAM_SMS_COLOR_REFERENCE_V1",
+  "source": "SMS Product Information",
+  "snapshotDate": "2026-12-01",
+  "garments": {
+    "C1717": {
+      "productId": "09c03cd2-bc4d-419e-618e-08db4f76128a",
+      "colors": [
+        {
+          "name": "True Navy",
+          "hex": "#041E42",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47235_f_fm_638983443441577266.jpg"
+        },
+        {
+          "name": "White",
+          "hex": "#ffffff",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/34670_f_fm_638983443510231446.jpg"
+        },
+        {
+          "name": "Light Green",
+          "hex": "#5C7F71",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31072_f_fm_638983442885232730.jpg"
+        },
+        {
+          "name": "Black",
+          "hex": "#25282A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/34669_f_fm_638983442149188215.jpg"
+        },
+        {
+          "name": "Orchid",
+          "hex": "#C7B2DE",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/73439_f_fm_638983443160160021.jpg"
+        },
+        {
+          "name": "Grey",
+          "hex": "#716E6A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31068_f_fm_638983442650173630.jpg"
+        },
+        {
+          "name": "Denim",
+          "hex": "#425563",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31066_f_fm_638983442481516805.jpg"
+        },
+        {
+          "name": "Sage",
+          "hex": "#3E4827",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31075_f_fm_638983443340346631.jpg"
+        },
+        {
+          "name": "Flo Blue",
+          "hex": "#5576D1",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31067_f_fm_638983442558063471.jpg"
+        },
+        {
+          "name": "Chalky Mint",
+          "hex": "#5CB8B2",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47190_f_fm_638983442331409452.jpg"
+        },
+        {
+          "name": "Navy",
+          "hex": "#0C2340",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47212_f_fm_638983442993846822.jpg"
+        },
+        {
+          "name": "Seafoam",
+          "hex": "#487A7B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32900_f_fm_638983443395275316.jpg"
+        },
+        {
+          "name": "Bay",
+          "hex": "#94A596",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47184_f_fm_638983442114546146.jpg"
+        },
+        {
+          "name": "Blue Spruce",
+          "hex": "#004C45",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32887_f_fm_638983442200372232.jpg"
+        },
+        {
+          "name": "Lagoon",
+          "hex": "#05C3DE",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_1717_lagoon_flat_front_639128828651589123.jpg"
+        },
+        {
+          "name": "Ivory",
+          "hex": "#E7CEB5",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47202_f_fm_638983442821829808.jpg"
+        },
+        {
+          "name": "Violet",
+          "hex": "#7474C1",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47236_f_fm_638983443458432288.jpg"
+        },
+        {
+          "name": "Blue Jean",
+          "hex": "#647692",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31060_f_fm_638983442183640177.jpg"
+        },
+        {
+          "name": "Watermelon",
+          "hex": "#F4364C",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32899_f_fm_638983443491898147.jpg"
+        },
+        {
+          "name": "Chambray",
+          "hex": "#BDD6E6",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47192_f_fm_638983442348590125.jpg"
+        },
+        {
+          "name": "Crimson",
+          "hex": "#A4123F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31065_f_fm_638983442448153430.jpg"
+        },
+        {
+          "name": "Pepper",
+          "hex": "#4E4B48",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31074_f_fm_638983443239885507.jpg"
+        },
+        {
+          "name": "Terracotta",
+          "hex": "#E3775E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/54317_f_fm_638983443424645817.jpg"
+        },
+        {
+          "name": "Espresso",
+          "hex": "#533625",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/104178_f_fm_638983442526738458.jpg"
+        },
+        {
+          "name": "Mustard",
+          "hex": "#F2CD00",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31073_f_fm_638983442959385491.jpg"
+        },
+        {
+          "name": "Butter",
+          "hex": "#F5E1A4",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_1717_butter_flat_front_639128828599355527.jpg"
+        },
+        {
+          "name": "Berry",
+          "hex": "#7E4966",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47185_f_fm_638983442131679496.jpg"
+        },
+        {
+          "name": "Blossom",
+          "hex": "#F8BED6",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47186_f_fm_638983442166892378.jpg"
+        },
+        {
+          "name": "Khaki",
+          "hex": "#A09074",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31070_f_fm_638983442839566575.jpg"
+        },
+        {
+          "name": "Sandstone",
+          "hex": "#A69F88",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31076_f_fm_638983443359688659.jpg"
+        },
+        {
+          "name": "Granite",
+          "hex": "#7C878E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47199_f_fm_638983442576691899.jpg"
+        },
+        {
+          "name": "Moss",
+          "hex": "#22372B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47210_f_fm_638983442941137583.jpg"
+        },
+        {
+          "name": "Ice Blue",
+          "hex": "#5B7F95",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32893_f_fm_638983442733849744.jpg"
+        },
+        {
+          "name": "Burnt Orange",
+          "hex": "#FF6900",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31062_f_fm_638983442292661599.jpg"
+        },
+        {
+          "name": "Washed Denim",
+          "hex": "#6787B7",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47237_f_fm_638983443474939636.jpg"
+        },
+        {
+          "name": "Red",
+          "hex": "#C8102E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47225_f_fm_638983443275352103.jpg"
+        },
+        {
+          "name": "Hemp",
+          "hex": "#1C4220",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31069_f_fm_638983442670409677.jpg"
+        },
+        {
+          "name": "Royal Caribe",
+          "hex": "#0082BA",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32895_f_fm_638983443309586641.jpg"
+        },
+        {
+          "name": "Bright Salmon",
+          "hex": "#FF6D6A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47187_f_fm_638983442273662630.jpg"
+        },
+        {
+          "name": "Chili",
+          "hex": "#893C47",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31063_f_fm_638983442366468780.jpg"
+        },
+        {
+          "name": "Graphite",
+          "hex": "#1D252D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32889_f_fm_638983442625767934.jpg"
+        },
+        {
+          "name": "Island Reef",
+          "hex": "#8FE2B0",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47201_f_fm_638983442801890122.jpg"
+        },
+        {
+          "name": "Yam",
+          "hex": "#BE531C",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/31077_f_fm_638983443559015013.jpg"
+        },
+        {
+          "name": "Banana",
+          "hex": "#F1E6B2",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_1717_banana_flat_front_639128828567718282.jpg"
+        },
+        {
+          "name": "Brick",
+          "hex": "#8A1538",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32886_f_fm_638983442220556231.jpg"
+        },
+        {
+          "name": "Crunchberry",
+          "hex": "#EF4A81",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_1717_crunchberry_flat_front_639169402125788705.jpg"
+        },
+        {
+          "name": "Dusk",
+          "hex": "#735B6A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/137731_f_fm.jpg"
+        },
+        {
+          "name": "Emerald",
+          "hex": "#00685E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47198_f_fm_638983442507392873.jpg"
+        },
+        {
+          "name": "Grape",
+          "hex": "#211551",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47200_f_fm_638983442608936746.jpg"
+        },
+        {
+          "name": "Grass",
+          "hex": null,
+          "referenceUrl": null
+        },
+        {
+          "name": "Hydrangea",
+          "hex": "#A7BCD6",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/104176_f_fm_638983442703271628.jpg"
+        },
+        {
+          "name": "Neon Pink",
+          "hex": "#F04E98",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/34075_f_fm_638983443073392106.jpg"
+        },
+        {
+          "name": "Neon Red Orange",
+          "hex": "#FF585D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/34073_f_fm_638983443090289663.jpg"
+        },
+        {
+          "name": "Peachy",
+          "hex": "#d46c36",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/104177_f_fm_638983443209843827.jpg"
+        },
+        {
+          "name": "Sapphire",
+          "hex": "#007DBA",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/47232_f_fm_638983443377422132.jpg"
+        },
+        {
+          "name": "Topaz Blue",
+          "hex": null,
+          "referenceUrl": null
+        }
+      ]
+    },
+    "G500": {
+      "productId": "19c47372-e64b-49ca-9922-08da5f0a1a0f",
+      "colors": [
+        {
+          "name": "White",
+          "hex": "#FFFFFF",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16813_f_fm_638983447810577528.jpg"
+        },
+        {
+          "name": "Black",
+          "hex": "#25282A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16787_f_fm_638983446324837862.jpg"
+        },
+        {
+          "name": "Dark Heather",
+          "hex": "#425563",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/40520_f_fm_638983446613608348.jpg"
+        },
+        {
+          "name": "Charcoal",
+          "hex": "#66676C",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16790_f_fm_638983446451414765.jpg"
+        },
+        {
+          "name": "Navy",
+          "hex": "#263147",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16803_f_fm_638983447223272455.jpg"
+        },
+        {
+          "name": "Sport Gray",
+          "hex": "#97999B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16810_f_fm_638983447606140577.jpg"
+        },
+        {
+          "name": "Maroon",
+          "hex": "#5B2B42",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/27238_f_fm_638983447103316132.jpg"
+        },
+        {
+          "name": "Light Pink",
+          "hex": "#E4C6D4",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30029_f_fm_638983447046786076.jpg"
+        },
+        {
+          "name": "Military Green",
+          "hex": "#5E7461",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30031_f_fm_638983447139320806.jpg"
+        },
+        {
+          "name": "Light Blue",
+          "hex": "#A4C8E1",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16798_f_fm_638983447027369453.jpg"
+        },
+        {
+          "name": "Sand",
+          "hex": "#CABFAD",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16807_f_fm_638983447540062182.jpg"
+        },
+        {
+          "name": "Ash",
+          "hex": "#C8C9C7",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16785_f_fm_638983446267495435.jpg"
+        },
+        {
+          "name": "Forest Green",
+          "hex": "#273B33",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16793_f_fm_638983446686978066.jpg"
+        },
+        {
+          "name": "Natural",
+          "hex": "#E7CEB5",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16802_f_fm_638983447200968412.jpg"
+        },
+        {
+          "name": "Heather red",
+          "hex": "#BF0D3E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33487_f_fm_638983446876491628.jpg"
+        },
+        {
+          "name": "Heather Military Green",
+          "hex": "#7E7F74",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33475_f_fm_638983446796354922.jpg"
+        },
+        {
+          "name": "Royal",
+          "hex": "#224D8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16806_f_fm_638983447451674253.jpg"
+        },
+        {
+          "name": "Red",
+          "hex": "#BA0C2F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/27239_f_fm_638983447417564967.jpg"
+        },
+        {
+          "name": "Indigo Blue",
+          "hex": "#486D87",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16795_f_fm_638983446957553072.jpg"
+        },
+        {
+          "name": "Dark Chocolate",
+          "hex": "#382F2D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30025_f_fm_638983446591924595.jpg"
+        },
+        {
+          "name": "Heather Navy",
+          "hex": "#333F48",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/68108_f_fm_638983446814548093.jpg"
+        },
+        {
+          "name": "Graphite Heather",
+          "hex": "#707372",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/46045_f_fm_638983446749100442.jpg"
+        },
+        {
+          "name": "Purple",
+          "hex": "#464E7E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30032_f_fm_638983447376137881.jpg"
+        },
+        {
+          "name": "Orange",
+          "hex": "#F4633A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16804_f_fm_638983447354578789.jpg"
+        },
+        {
+          "name": "Carolina Blue",
+          "hex": "#7ba4db",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16789_f_fm_638983446430302358.jpg"
+        },
+        {
+          "name": "Heliconia",
+          "hex": "#DB3E79",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32127_f_fm_638983446918827580.jpg"
+        },
+        {
+          "name": "Antique Cherry Red",
+          "hex": "#971B2F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33476_f_fm_638983446156449043.jpg"
+        },
+        {
+          "name": "Safety Pink",
+          "hex": "#E16F8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/42438_f_fm_638983447521320193.jpg"
+        },
+        {
+          "name": "Gold",
+          "hex": "#FFA300",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30026_f_fm_638983446726984295.jpg"
+        },
+        {
+          "name": "Violet",
+          "hex": "#8094DD",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16812_f_fm_638983447784478559.jpg"
+        },
+        {
+          "name": "Lilac",
+          "hex": "#563D82",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/37313_f_fm_638983447066193135.jpg"
+        },
+        {
+          "name": "Cobalt",
+          "hex": "#171C8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/40523_f_fm_638983446471342869.jpg"
+        },
+        {
+          "name": "Daisy",
+          "hex": "#fed141",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16791_f_fm_638983446572270972.jpg"
+        },
+        {
+          "name": "Gravel",
+          "hex": "#888B8D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33486_f_fm_638983446773202268.jpg"
+        },
+        {
+          "name": "Heather Sapphire",
+          "hex": "#0076A8",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33474_f_fm_638983446897000159.jpg"
+        },
+        {
+          "name": "Midnight",
+          "hex": "#005670",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/37314_f_fm_638983447124237252.jpg"
+        },
+        {
+          "name": "Sky",
+          "hex": "#71c5e8",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16809_f_fm_638983447583951234.jpg"
+        },
+        {
+          "name": "Turf Green",
+          "hex": "#007A3E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33495_f_fm_638983447747284927.jpg"
+        },
+        {
+          "name": "Antique Irish Green",
+          "hex": "#00843D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33477_f_fm_638983446173969580.jpg"
+        },
+        {
+          "name": "Antique Sapphire",
+          "hex": "#006A8E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33483_f_fm_638983446224233539.jpg"
+        },
+        {
+          "name": "Aquatic",
+          "hex": "#6DA29E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/114510_f_fm_638983446240218458.jpg"
+        },
+        {
+          "name": "Berry",
+          "hex": "#7F2952",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33485_f_fm_638983446308189387.jpg"
+        },
+        {
+          "name": "Blue Dusk",
+          "hex": "#253746",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/114522_f_fm_638983446363574610.jpg"
+        },
+        {
+          "name": "Brown Savana",
+          "hex": "#7A6855",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33488_f_fm_638983446391838376.jpg"
+        },
+        {
+          "name": "Cardinal",
+          "hex": "#8A1538",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16788_f_fm_638983446408051165.jpg"
+        },
+        {
+          "name": "Cornsilk",
+          "hex": "#f0ec74",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/42437_f_fm_638983446540549097.jpg"
+        },
+        {
+          "name": "Dusty Rose",
+          "hex": "#E1BBB4",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/114512_f_fm_638983446633832818.jpg"
+        },
+        {
+          "name": "Fan Dark Green",
+          "hex": "#205C40",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/137508_f_fm.jpg"
+        },
+        {
+          "name": "Fan Deep Royal",
+          "hex": "#21366E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/137510_f_fm.jpg"
+        },
+        {
+          "name": "Garnet",
+          "hex": "#7D2935",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/32126_f_fm_638983446706272549.jpg"
+        },
+        {
+          "name": "Heather Radiant Orchid",
+          "hex": "#A15A95",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/52325_f_fm_638983446835882964.jpg"
+        },
+        {
+          "name": "Irish Green",
+          "hex": "#00A74A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30027_f_fm_638983446981226824.jpg"
+        },
+        {
+          "name": "Kiwi",
+          "hex": "#89A84F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30028_f_fm_638983447009901802.jpg"
+        },
+        {
+          "name": "Mint Green",
+          "hex": "#A0CFA8",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/40519_f_fm_638983447159423547.jpg"
+        },
+        {
+          "name": "Neon Green",
+          "hex": "#93DA49",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/42441_f_fm_638983447276325690.jpg"
+        },
+        {
+          "name": "Prairie Dust",
+          "hex": "#7A7256",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/107673_f_fm.jpg"
+        },
+        {
+          "name": "Sapphire",
+          "hex": "#0077B5",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16808_f_fm_638983447562861693.jpg"
+        },
+        {
+          "name": "Sunset",
+          "hex": "#DC6B2F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/37315_f_fm_638983447631091101.jpg"
+        },
+        {
+          "name": "Tangerine",
+          "hex": "#FF8A3D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16811_f_fm_638983447648785530.jpg"
+        },
+        {
+          "name": "Tropical Blue",
+          "hex": "#00859B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/37316_f_fm_638983447724539655.jpg"
+        },
+        {
+          "name": "Yellow Haze",
+          "hex": "#F5E1A4",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/16814_f_fm_638983447833888524.jpg"
+        }
+      ]
+    },
+    "G180": {
+      "productId": "10a53e10-e13d-4ccc-1c9d-08da4ce39a11",
+      "colors": [
+        {
+          "name": "Black",
+          "hex": "#25282A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19515_f_fm_638986129876999340.jpg"
+        },
+        {
+          "name": "Sand",
+          "hex": "#CABFAD",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_sand_flat_front_639143681059251781.jpg"
+        },
+        {
+          "name": "Military Green",
+          "hex": "#5E7461",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_militarygreen_flat_front_639143681024051715.jpg"
+        },
+        {
+          "name": "Ash",
+          "hex": "#C8C9C7",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19514_f_fm_638986129852037708.jpg"
+        },
+        {
+          "name": "Sport Gray",
+          "hex": "#97999B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19536_f_fm_638986130550912211.jpg"
+        },
+        {
+          "name": "Heather Scarlet Red",
+          "hex": "#B83A4B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66726_f_fm_638986130193262444.jpg"
+        },
+        {
+          "name": "Forest Green",
+          "hex": "#273B33",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30037_f_fm_638986130021363638.jpg"
+        },
+        {
+          "name": "Navy",
+          "hex": "#263147",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19529_f_fm_638986130335084006.jpg"
+        },
+        {
+          "name": "Dark Chocolate",
+          "hex": "#382F2D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30035_f_fm_638986129977062493.jpg"
+        },
+        {
+          "name": "Light Pink",
+          "hex": "#E4C6D4",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_lightpink_flat_front_639143681015420563.jpg"
+        },
+        {
+          "name": "Heather Dark Green",
+          "hex": "#43695B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66731_f_fm_638986130098144075.jpg"
+        },
+        {
+          "name": "Light Blue",
+          "hex": "#A4C8E1",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_lightblue_flat_front_639143681012169300.jpg"
+        },
+        {
+          "name": "Graphite Heather",
+          "hex": "#707372",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/52332_f_fm_638986130078255797.jpg"
+        },
+        {
+          "name": "Charcoal",
+          "hex": "#66676C",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33298_f_fm_638986129939378999.jpg"
+        },
+        {
+          "name": "Irish Green",
+          "hex": "#00A74A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30040_f_fm_638986130254718112.jpg"
+        },
+        {
+          "name": "Indigo Blue",
+          "hex": "#486D87",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_indigoblue_flat_front_639143681005257931.jpg"
+        },
+        {
+          "name": "Purple",
+          "hex": "#464E7E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_purple_flat_front_639143681038968402.jpg"
+        },
+        {
+          "name": "Dark Heather",
+          "hex": "#425563",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30036_f_fm_638986129997607013.jpg"
+        },
+        {
+          "name": "Heather Dark Maroon",
+          "hex": "#651D32",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66736_f_fm_638986130114904635.jpg"
+        },
+        {
+          "name": "Red",
+          "hex": "#BA0C2F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/27637_f_fm_638986130405366385.jpg"
+        },
+        {
+          "name": "Maroon",
+          "hex": "#5B2B42",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_maroon_flat_front_639143681020267257.jpg"
+        },
+        {
+          "name": "White",
+          "hex": "#FFFFFF",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19539_f_fm_638986130575267958.jpg"
+        },
+        {
+          "name": "Heather Dark Navy",
+          "hex": "#595478",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_heatherdarknavy_flat_front_639143680990860872.jpg"
+        },
+        {
+          "name": "Royal",
+          "hex": "#224D8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30044_f_fm_638986130429354724.jpg"
+        },
+        {
+          "name": "Heliconia",
+          "hex": "#DB3E79",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/29180_f_fm_638986130219099346.jpg"
+        },
+        {
+          "name": "Antique Cherry Red",
+          "hex": "#AC2B37",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33297_f_fm_638986129847181391.jpg"
+        },
+        {
+          "name": "Orange",
+          "hex": "#F4633A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30043_f_fm_638986130365326275.jpg"
+        },
+        {
+          "name": "Heather Royal",
+          "hex": "#1D4F91",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66727_f_fm_638986130165464678.jpg"
+        },
+        {
+          "name": "Carolina Blue",
+          "hex": "#7ba4db",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_carolinablue_flat_front_639143680909880909.jpg"
+        },
+        {
+          "name": "Cardinal Red",
+          "hex": "#8A1538",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_cardinalred_flat_front_639143680906533283.jpg"
+        },
+        {
+          "name": "Safety Pink",
+          "hex": "#E16F8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_safetypink_flat_front_639143681055960195.jpg"
+        },
+        {
+          "name": "Gold",
+          "hex": "#FFA300",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18000_gold_flat_front_639143680977382947.jpg"
+        },
+        {
+          "name": "Sapphire",
+          "hex": "#0077B5",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/46134_f_fm_638986130535608550.jpg"
+        },
+        {
+          "name": "Garnet",
+          "hex": "#7D2935",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/38853_f_fm_638986130046276412.jpg"
+        },
+        {
+          "name": "Fan Dark Green",
+          "hex": "#205C40",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/107677_f_fm.jpg"
+        },
+        {
+          "name": "Fan Charcoal Heather",
+          "hex": "#646667",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/107682_f_fm.jpg"
+        },
+        {
+          "name": "Fan Deep Royal",
+          "hex": "#21366E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/107679_f_fm.jpg"
+        },
+        {
+          "name": "Neon Blue",
+          "hex": "#0C51A3",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/107681_f_fm.jpg"
+        }
+      ]
+    },
+    "G185": {
+      "productId": "3317bf9a-8044-4494-53b8-08da4ce4de7f",
+      "colors": [
+        {
+          "name": "Sand",
+          "hex": "#CABFAD",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19746_f_fm_638983444795673922.jpg"
+        },
+        {
+          "name": "Indigo Blue",
+          "hex": "#486D87",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30063_f_fm_638983444414495364.jpg"
+        },
+        {
+          "name": "White",
+          "hex": "#FFFFFF",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19750_f_fm_638983444902142279.jpg"
+        },
+        {
+          "name": "Ash",
+          "hex": "#C8C9C7",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19727_f_fm_638983444005284757.jpg"
+        },
+        {
+          "name": "Charcoal",
+          "hex": "#66676C",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33308_f_fm_638983444104092396.jpg"
+        },
+        {
+          "name": "Heather Scarlet Red",
+          "hex": "#B83A4B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66737_f_fm_638983444375639627.jpg"
+        },
+        {
+          "name": "Sport Gray",
+          "hex": "#97999B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19747_f_fm_638983444861653158.jpg"
+        },
+        {
+          "name": "Dark Heather",
+          "hex": "#425563",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30711_f_fm_638983444155918061.jpg"
+        },
+        {
+          "name": "Dark Chocolate",
+          "hex": "#382F2D",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30058_f_fm_638983444137200288.jpg"
+        },
+        {
+          "name": "Forest Green",
+          "hex": "#273B33",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30060_f_fm_638983444178148814.jpg"
+        },
+        {
+          "name": "Black",
+          "hex": "#25282A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19728_f_fm_638983444046071339.jpg"
+        },
+        {
+          "name": "Maroon",
+          "hex": "#5B2B42",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30067_f_fm_638983444500344940.jpg"
+        },
+        {
+          "name": "Light Pink",
+          "hex": "#E4C6D4",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30066_f_fm_638983444476745094.jpg"
+        },
+        {
+          "name": "Heather Royal",
+          "hex": "#1D4F91",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66742_f_fm_638983444334361701.jpg"
+        },
+        {
+          "name": "Navy",
+          "hex": "#263147",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19741_f_fm_638983444580405284.jpg"
+        },
+        {
+          "name": "Light Blue",
+          "hex": "#A4C8E1",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30065_f_fm_638983444455233285.jpg"
+        },
+        {
+          "name": "Heather Dark Navy",
+          "hex": "#595478",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66745_f_fm_638983444315998615.jpg"
+        },
+        {
+          "name": "Military Green",
+          "hex": "#5E7461",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33304_f_fm_638983444524479574.jpg"
+        },
+        {
+          "name": "Irish Green",
+          "hex": "#00A74A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30064_f_fm_638983444434910018.jpg"
+        },
+        {
+          "name": "Heather Dark Maroon",
+          "hex": "#651D32",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66740_f_fm_638983444281593921.jpg"
+        },
+        {
+          "name": "Red",
+          "hex": "#D50032",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/27674_f_fm_638983444688072210.jpg"
+        },
+        {
+          "name": "Purple",
+          "hex": "#464E7E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19744_f_fm_638983444666205653.jpg"
+        },
+        {
+          "name": "Antique Cherry Red",
+          "hex": "#971B2F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33306_f_fm_638983443965266490.jpg"
+        },
+        {
+          "name": "Orange",
+          "hex": "#F4633A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30068_f_fm_638983444627709169.jpg"
+        },
+        {
+          "name": "Royal",
+          "hex": "#224D8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30069_f_fm_638983444712584910.jpg"
+        },
+        {
+          "name": "Heather Dark Green",
+          "hex": "#43695B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/66747_f_fm_638983444263898000.jpg"
+        },
+        {
+          "name": "Gold",
+          "hex": "#EEAD1A",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30061_f_fm_638983444221004533.jpg"
+        },
+        {
+          "name": "Heliconia",
+          "hex": "#DB3E79",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30062_f_fm_638983444393895735.jpg"
+        },
+        {
+          "name": "Carolina Blue",
+          "hex": "#7ba4db",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/30057_f_fm_638983444085212949.jpg"
+        },
+        {
+          "name": "Garnet",
+          "hex": "#7D2935",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18500_garnet_flat_front.jpg"
+        },
+        {
+          "name": "Mint Green",
+          "hex": "#A0CFA8",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/78818_f_fm_638983444550342525.jpg"
+        },
+        {
+          "name": "Violet",
+          "hex": "#8094DD",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/19749_f_fm_638983444884602024.jpg"
+        },
+        {
+          "name": "Orchid",
+          "hex": "#c5b4e3",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/78821_f_fm_638983444648527879.jpg"
+        },
+        {
+          "name": "Graphite Heather",
+          "hex": "#75787B",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/52333_f_fm_638983444245139754.jpg"
+        },
+        {
+          "name": "Cardinal Red",
+          "hex": "#8A1538",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/37337_f_fm_638983444066179101.jpg"
+        },
+        {
+          "name": "Old Gold",
+          "hex": "#C39367",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/78820_f_fm_638983444610673208.jpg"
+        },
+        {
+          "name": "Azalea",
+          "hex": "#DD74A1",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/78809_f_fm_638983444031173125.jpg"
+        },
+        {
+          "name": "safety Pink",
+          "hex": "#E16F8F",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SM_18500_safetypink_flat_front.jpg"
+        },
+        {
+          "name": "Sapphire",
+          "hex": "#0077B5",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/46135_f_fm_638983444839440022.jpg"
+        },
+        {
+          "name": "Antique Sapphire",
+          "hex": "#006A8E",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/33305_f_fm_638983443984506962.jpg"
+        },
+        {
+          "name": "Fan Dark Green",
+          "hex": "#205C40",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/SS_Images/Color/107684_f_fm.jpg"
+        },
+        {
+          "name": "Safety Green",
+          "hex": "#C6D219",
+          "referenceUrl": "https://storagesmsprod.blob.core.windows.net/external-media/38856_f_fm_638983444735405673.jpg"
+        }
+      ]
+    }
+  },
+  "defaultPrintTemplate": {
+    "sku": "C1717",
+    "shop": "Tiktok_McGowanshopdesigns",
+    "id": "d0e07b0b-5dc6-44da-62a0-08df3cac561b",
+    "name": "C1717-Print-No Custom",
+    "version": 3,
+    "colors": [
+      "Blue Spruce",
+      "Pepper",
+      "Light Green",
+      "Moss",
+      "Espresso",
+      "Ivory",
+      "Ice Blue",
+      "Denim",
+      "Blue Jean",
+      "Berry",
+      "Red",
+      "Seafoam",
+      "White",
+      "Butter",
+      "Chambray",
+      "Bay",
+      "Khaki",
+      "Granite",
+      "Violet",
+      "Washed Denim",
+      "Navy",
+      "Blossom",
+      "Black",
+      "Sage",
+      "Grey",
+      "Chalky Mint",
+      "Crimson",
+      "Orchid",
+      "True Navy",
+      "Watermelon",
+      "Terracotta",
+      "Mustard",
+      "Sandstone",
+      "Flo Blue",
+      "Lagoon",
+      "Sapphire"
+    ]
+  }
+}

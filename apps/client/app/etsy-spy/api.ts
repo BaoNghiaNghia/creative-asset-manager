@@ -122,19 +122,28 @@ export type GarmentColorObservation = {
   reason: string;
   sms_verified: false;
 };
+export type SmsColorChoice = { name: string; hex: string | null; referenceUrl?: string | null };
+export type GarmentColorDisplay = {
+  name: string | null; hex: string | null;
+  status: "verified" | "planned" | "candidate" | "mismatch" | "review" | "not_applicable";
+  revision: string; suggestions: SmsColorChoice[];
+};
 export type ListingImageBadge = {
   garmentCode: string; count: number; reviewCount?: number;
   generationCounts?: Record<ListingImageGenerationSource, number>;
   mainThumbnailUrl?: string; mainPackId?: string;
   mainGenerationSource?: ListingImageGenerationSource;
   mainColorObservation?: GarmentColorObservation | null;
+  mainColorDisplay?: GarmentColorDisplay;
   previewThumbnailUrl?: string; previewPackId?: string; previewSlot?: number;
   previewGenerationSource?: ListingImageGenerationSource;
   previewColorObservation?: GarmentColorObservation | null;
+  previewColorDisplay?: GarmentColorDisplay;
 };
 export type ListingImageOutput = {
   generationSource?: ListingImageGenerationSource;
   colorObservation?: GarmentColorObservation | null;
+  colorDisplay?: GarmentColorDisplay;
   colorMetadata?: { color_name: string | null; color_source: string } | null;
   packId: string; slot: number; sha256: string;
   designSha256: string; placement: string; manifestReady: boolean;

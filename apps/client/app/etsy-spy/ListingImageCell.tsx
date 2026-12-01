@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageGenerationSource, type GarmentColorObservation, type TikTokListingView } from "./api";
+import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import "./ListingImageCell.css";
@@ -30,10 +30,22 @@ function ImageSourceBadge({ source, full = false }: {
   </span>;
 }
 
-function GarmentColorBadge({ observation, planned }: {
-  observation?: GarmentColorObservation | null; planned?: string | null;
+function GarmentColorBadge({ observation, planned, display }: {
+  observation?: GarmentColorObservation | null; planned?: string | null; display?: GarmentColorDisplay;
 }) {
   const validHex = (hex?: string | null) => hex && /^#[0-9a-f]{6}$/i.test(hex) ? hex : undefined;
+  if (display) {
+    if (display.status === "not_applicable") return null;
+    const swatch = validHex(display.hex);
+    const label = display.name ? (display.status === "candidate" ? "≈ " : "") + display.name : "Chọn màu";
+    const hint = ({verified:"Đã xác nhận",planned:"Màu theo plan, chưa xác minh độc lập",
+      candidate:"Màu đề xuất",mismatch:"CV khác màu plan, cần đối chiếu",review:"Chưa đủ bằng chứng",not_applicable:"Infographic"})[display.status];
+    return <span className={"etsy-garment-color is-" + display.status} title={label+" · "+hint} aria-label={label+" · "+hint}>
+      {swatch && <span className="etsy-garment-color-dot" style={{backgroundColor:swatch}} aria-hidden="true"/>}
+      <span className="etsy-garment-color-label">{label}</span>
+      {display.status==="verified" ? <span aria-hidden="true">✓</span> : display.status==="mismatch" ? <span aria-hidden="true">!</span> : null}
+    </span>;
+  }
   const candidate = observation?.status === "candidate" && observation.candidate_name;
   const status = candidate ? "candidate" : observation?.status || "missing";
   const label = candidate ? "≈ " + candidate :
@@ -50,6 +62,59 @@ function GarmentColorBadge({ observation, planned }: {
     {swatch && <span className="etsy-garment-color-dot" style={{ backgroundColor: swatch }} aria-hidden="true" />}
     <span className="etsy-garment-color-label">{label}</span>
   </span>;
+}
+
+function ImageColorSelector({image,garment,listingKey,onSaved}: {
+  image: ListingImageOutput; garment: string; listingKey: string;
+  onSaved: (display:GarmentColorDisplay)=>void;
+}) {
+  const [editing,setEditing]=useState(false);
+  const [choices,setChoices]=useState<SmsColorChoice[]>([]);
+  const [choice,setChoice]=useState(image.colorDisplay?.name||"");
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  useEffect(()=>{
+    if (!editing) return;
+    let active=true;
+    void spyFetch<{colors:SmsColorChoice[]}>("/listing-image-colors/"+garment)
+      .then(result=>{if(active)setChoices(result.colors);})
+      .catch(()=>{if(active)setError("Không tải được bảng màu SMS");});
+    return ()=>{active=false;};
+  },[editing,garment]);
+  const save=async()=>{
+    if(!choice||busy||!image.colorDisplay)return;
+    setBusy(true);setError("");
+    try {
+      const result=await spyFetch<{colorDisplay:GarmentColorDisplay}>(
+        "/listings/"+listingKey+"/listing-images/"+image.packId+"/"+image.slot+"/color",{
+          method:"POST",body:JSON.stringify({confirm:true,color_name:choice,
+            output_sha256:image.sha256,expected_color_revision:image.colorDisplay.revision})});
+      onSaved(result.colorDisplay);setEditing(false);
+    } catch(e) {setError(e instanceof Error?e.message:"Không lưu được màu");}
+    finally {setBusy(false);}
+  };
+  if(!image.colorDisplay||image.colorDisplay.status==="not_applicable")return null;
+  return <div className="etsy-image-color-editor">
+    {!editing ? <button type="button" className="etsy-image-color-edit-button" onClick={()=>setEditing(true)}>
+      <GarmentColorBadge display={image.colorDisplay}/> · Sửa màu
+    </button> : <>
+      <select aria-label="Màu áo SMS" value={choice} disabled={busy} onChange={e=>setChoice(e.target.value)}>
+        <option value="">Chọn màu áo SMS</option>
+        {choices.map(c=><option key={c.name} value={c.name}>{c.name}</option>)}
+      </select>
+      {choices.find(c=>c.name===choice)?.hex && <span className="etsy-garment-color-dot"
+        style={{backgroundColor:choices.find(c=>c.name===choice)?.hex||undefined}}/>}
+      {choices.find(c=>c.name===choice)?.referenceUrl && <a target="_blank" rel="noopener noreferrer"
+        href={choices.find(c=>c.name===choice)?.referenceUrl||undefined}>Ảnh mẫu SMS</a>}
+      <button type="button" disabled={busy||!choice||!choices.some(c=>c.name===choice)} onClick={()=>void save()}>Lưu</button>
+      <button type="button" disabled={busy} onClick={()=>{setEditing(false);setError("");}}>Hủy</button>
+      {image.colorDisplay.suggestions?.length>0 && <span className="etsy-image-color-suggestions">
+        Gợi ý: {image.colorDisplay.suggestions.map(c=><button type="button" key={c.name}
+          disabled={busy} onClick={()=>setChoice(c.name)}>{c.name}</button>)}
+      </span>}
+    </>}
+    {error&&<span role="alert">{error}</span>}
+  </div>;
 }
 
 type Props = {
@@ -352,6 +417,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
   const isMain = Boolean(primaryBadge?.mainThumbnailUrl);
   const primarySource = isMain ? primaryBadge?.mainGenerationSource : primaryBadge?.previewGenerationSource;
   const primaryColor = isMain ? primaryBadge?.mainColorObservation : primaryBadge?.previewColorObservation;
+  const primaryColorDisplay = isMain ? primaryBadge?.mainColorDisplay : primaryBadge?.previewColorDisplay;
   // Only the representative garment is shown in the dense table. Remaining
   // garments and their exact counts are available in the existing gallery.
   const leadingBadge = primaryBadge || badges[0];
@@ -529,7 +595,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
               alt={isMain ? "Ảnh Main " + primaryBadge?.garmentCode
                 : "Ảnh ImageGen " + primaryBadge?.garmentCode} />
             <ImageSourceBadge source={primarySource} />
-          </button><GarmentColorBadge observation={primaryColor} /></> : <span className="etsy-listing-image-pending"
+          </button><GarmentColorBadge observation={primaryColor} display={primaryColorDisplay} /></> : <span className="etsy-listing-image-pending"
             title={badges.length
               ? "Đã có ảnh được lưu nhưng chưa có thumbnail để xem trong bảng. " + allGarmentsTooltip
               : "Chưa nhận được ảnh đã lưu từ ImageGen Extension"}>
@@ -727,7 +793,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
                             {String(image.slot).padStart(2, "0")}
                           </span>
                           <ImageSourceBadge source={image.generationSource} /></span>
-                          <GarmentColorBadge observation={image.colorObservation} planned={image.colorMetadata?.color_name} />
+                          <GarmentColorBadge observation={image.colorObservation} planned={image.colorMetadata?.color_name} display={image.colorDisplay} />
                         </button>)}
                       </div>
                     </div>;
@@ -737,6 +803,14 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
               <section className="etsy-listing-image-preview" aria-label="Ảnh xem trước">
                 {selected && <ListingZoomPreview key={selected.packId + ":" + selected.sha256}
                   image={selected} garmentCode={selectedGarment || ""} />}
+                {selected && selectedGarment && canDelete && !deleteMode && <ImageColorSelector
+                  key={imageSelectionKey(selected)} image={selected} garment={selectedGarment} listingKey={item.listingKey}
+                  onSaved={display=>{
+                    const next={...selected,colorDisplay:display};
+                    setSelected(next);galleryCache.current=null;
+                    setGallery(current=>current?{...current,groups:current.groups.map(g=>({...g,images:g.images.map(i=>imageSelectionKey(i)===imageSelectionKey(next)?next:i)}))}:current);
+                    onImageDeleted?.();
+                  }}/>}
                 {orderedImages.length > 1 && <>
                   <button type="button" className="etsy-listing-image-nav is-prev"
                     onClick={() => moveImage(-1)} aria-label="Ảnh trước" title="Ảnh trước">‹</button>
