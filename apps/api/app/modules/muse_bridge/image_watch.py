@@ -121,7 +121,7 @@ def collect(db,tenant,now=None):
         elif not retries:
             keys=wd.candidate_keys(db,tenant,"")[:100]
             for key in keys:
-                item=cd.inspect_listing(db,tenant,key,allow_reviewed_unknown=True)
+                item=cd.inspect_worker_listing(db,tenant,key)
                 reasons[item["reason"]]+=1
             ready=reasons.get("NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE",0)
             if keys:

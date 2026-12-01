@@ -250,9 +250,14 @@ def source(db,job):
     check(db.scalar(select(ImagePack.pack_id).where(
         ImagePack.tenant_id==job.tenant_id,ImagePack.listing_key==job.entity_id).limit(1)) is None,
         "image_legacy_pack_conflict")
-    check(db.scalar(select(Gallery.slot).where(Gallery.tenant_id==job.tenant_id,
-        Gallery.listing_key==job.entity_id,Gallery.pack_id!=d["packId"]).limit(1)) is None,
-        "image_gallery_conflict")
+    foreign=list(db.scalars(select(Gallery).where(Gallery.tenant_id==job.tenant_id,
+        Gallery.listing_key==job.entity_id,Gallery.pack_id!=d["packId"])
+        .limit(candidate_discovery.MAX_GALLERY+1)))
+    pinned_preview=d.get("legacyPreviewSnapshot")
+    if foreign or pinned_preview is not None:
+        check(pinned_preview is not None
+              and candidate_discovery.preview_gallery_snapshot(foreign)==pinned_preview,
+              "image_gallery_conflict")
     check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
         Deleted.listing_key==job.entity_id,Deleted.pack_id!=d["packId"]).limit(1)) is None,
         "image_foreign_pack_deletion_requires_review")
@@ -416,6 +421,7 @@ def view(db,job):
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
         "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
         "sharedImagePolicy":pinned,
+        "legacyPreviewPreservedCount":(d.get("legacyPreviewSnapshot") or {}).get("count",0),
         "requirements":{"aspectRatio":"1:1","minimumPixels":1600,"maximumPixels":4000,
             **settings,"roleContract":p.ROLE_CONTRACT,"visualQaAuthority":"muse_worker",
             "roleNames":{"1":"hero","2":"macro","3":"worn_closeup","4":"folded_editorial",
@@ -601,12 +607,10 @@ def candidate_keys(db,tenant,after):
         Job.entity_id==Picked.listing_key,Job.job_type.in_((TYPE,LITE_TYPE))))
     central=exists(select(ImagePack.pack_id).where(ImagePack.tenant_id==tenant,
         ImagePack.listing_key==Picked.listing_key))
-    saved=exists(select(Gallery.slot).where(Gallery.tenant_id==tenant,
-        Gallery.listing_key==Picked.listing_key))
     deleted=exists(select(Deleted.slot).where(Deleted.tenant_id==tenant,
         Deleted.listing_key==Picked.listing_key))
     return list(db.scalars(select(Picked.listing_key).where(Picked.tenant_id==tenant,
-        Picked.listing_key>after,~old,~central,~saved,~deleted)
+        Picked.listing_key>after,~old,~central,~deleted)
         .order_by(Picked.listing_key).limit(101)))
 
 
@@ -755,14 +759,18 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     keys=candidate_keys(db,who.tenant,body.after)
     for listing in keys[:100]:
         if not p._LISTING.fullmatch(listing):continue
-        item=candidate_discovery.inspect_listing(db,who.tenant,listing,allow_reviewed_unknown=True)
+        item=candidate_discovery.inspect_worker_listing(db,who.tenant,listing)
         if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":continue
         title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
             Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
         if not title:continue
         jid=str(uuid4())
         pack="sp-"+digest("cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"])[:40]
+        preview=item.get("legacyPreviewSnapshot")
+        if preview is not None and pack in preview["packIds"]:
+            continue
         payload={"protocol":PROTOCOL,"packId":pack,"title":title,"epoch":0,
+            **({"legacyPreviewSnapshot":preview} if preview is not None else {}),
             "sharedImagePolicy":state["active"],
             **{key:item[key] for key in ("artworkSha256","sourceSha256","sourceJobId","sourceAssetId")},
             "intents":{},"receipts":{}}

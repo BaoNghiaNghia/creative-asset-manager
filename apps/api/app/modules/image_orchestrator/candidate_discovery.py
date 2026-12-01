@@ -5,6 +5,7 @@ old gallery receipts share a physical print box or are independently QA
 verified. This module has no writes and never issues a lease.
 """
 from collections import Counter, defaultdict
+import hashlib,json,re
 from sqlalchemy import select
 from fastapi import HTTPException
 
@@ -36,7 +37,35 @@ def reviewed_front(db,tenant,listing,selected,rows):
                             (job.output_receipts or {}).get("visual_qa"))
 
 
-def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False):
+def preview_gallery_snapshot(rows):
+    """Only legacy Extension previews; never adopt them as WD receipts."""
+    if not rows or len(rows)>MAX_GALLERY:
+        return None
+    entries=[]
+    for row in rows:
+        if (row.garment_code!="C1717"
+                or not re.fullmatch(r"sp-[a-f0-9]{40}",row.pack_id or "")
+                or not re.fullmatch(r"sg-[a-f0-9]{40}",row.source_job_id or "")
+                or type(row.slot) is not int or not 1<=row.slot<=13
+                or type(row.native_width) is not int or type(row.native_height) is not int
+                or not 256<=row.native_width==row.native_height<1600
+                or not all(p.valid_sha(x) for x in (row.design_sha256,row.source_sha256,
+                         row.output_sha256,row.thumbnail_sha256))):
+            return None
+        entries.append([row.pack_id,row.slot,row.garment_code,row.placement,
+                        row.design_sha256,row.source_sha256,row.output_sha256,
+                        row.thumbnail_sha256,row.native_width,row.native_height,row.source_job_id])
+    raw=json.dumps(sorted(entries),separators=(",",":"),ensure_ascii=True).encode()
+    return {"policy":"CAM_WD_PRESERVE_LEGACY_PREVIEWS_V1",
+            "sha256":hashlib.sha256(raw).hexdigest(),"count":len(entries),
+            "packIds":sorted({r.pack_id for r in rows})}
+
+
+def inspect_worker_listing(db,tenant,listing):
+    return inspect_listing(db,tenant,listing,allow_reviewed_unknown=True,allow_legacy_previews=True)
+
+
+def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False,allow_legacy_previews=False):
     if not p._LISTING.fullmatch(listing) or db.get(Picked,(tenant,listing)) is None:
         raise HTTPException(404,"image_candidate_not_found")
     rows=list(db.execute(select(Job.id,Job.status,Job.cancellation_requested,Job.payload_json)
@@ -81,16 +110,23 @@ def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False):
         sourceSha256=source["sourceSha256"],sourceJobId=source["jobId"],
         sourceAssetId=source["assetId"],
         **({"sourcePlacementEvidence":"existing_exact_visual_review"} if reviewed else {}))
-    from .worker_driven import reserved
+    from .worker_driven import reserved,LITE_TYPE
     if reserved(db,tenant,listing):
         return {**item,"reason":"WORKER_DRIVEN_PACK_EXISTS"}
-    existing=db.scalar(select(ImagePack.pack_id).where(
-        ImagePack.tenant_id==tenant,ImagePack.listing_key==listing,
-        ImagePack.garment_sku=="C1717",ImagePack.artwork_sha256==selected.digest).limit(1))
+    if allow_legacy_previews and db.scalar(select(Job.id).where(
+            Job.tenant_id==tenant,Job.entity_id==listing,Job.job_type==LITE_TYPE).limit(1)) is not None:
+        return {**item,"reason":"LEGACY_LITE_PACK_EXISTS"}
+    central=select(ImagePack.pack_id).where(
+        ImagePack.tenant_id==tenant,ImagePack.listing_key==listing)
+    if not allow_legacy_previews:
+        central=central.where(ImagePack.garment_sku=="C1717",ImagePack.artwork_sha256==selected.digest)
+    existing=db.scalar(central.limit(1))
     if existing is not None:
         return {**item,"reason":"CENTRAL_PACK_EXISTS","packId":existing}
     gallery=list(db.execute(select(Gallery.pack_id,Gallery.slot,Gallery.design_sha256,
-        Gallery.source_sha256,Gallery.placement,Gallery.garment_code)
+        Gallery.source_sha256,Gallery.placement,Gallery.garment_code,
+        Gallery.native_width,Gallery.native_height,Gallery.source_job_id,
+        Gallery.output_sha256,Gallery.thumbnail_sha256)
         .where(Gallery.tenant_id==tenant,Gallery.listing_key==listing)
         .limit(MAX_GALLERY+1)))
     if len(gallery)>MAX_GALLERY:
@@ -100,6 +136,11 @@ def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False):
     if deleted is not None:
         return {**item,"reason":"DELETION_REQUIRES_RECONCILIATION"}
     if gallery:
+        snapshot=preview_gallery_snapshot(gallery) if allow_legacy_previews else None
+        if snapshot is not None:
+            return {**item,"reason":"NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE",
+                    "legacyPreviewSnapshot":snapshot,"missingRoles":list(range(1,14)),
+                    "legacyReceiptsAreCentralVerified":False}
         groups=defaultdict(set)
         for g in gallery:
             if (g.garment_code=="C1717" and g.placement=="front"
@@ -115,7 +156,7 @@ def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False):
             "missingRoles":list(range(1,14))}
 
 
-def discover(db,tenant,after="",limit=50):
+def discover(db,tenant,after="",limit=50,*,worker_driven=False):
     p.require(type(limit) is int and 1<=limit<=MAX_SCAN,"invalid_candidate_limit")
     keys=list(db.scalars(select(Picked.listing_key).where(
         Picked.tenant_id==tenant,Picked.listing_key>after)
@@ -125,12 +166,13 @@ def discover(db,tenant,after="",limit=50):
         if not p._LISTING.fullmatch(listing):
             page.append({"reason":"INVALID_LISTING_ID","claimAllowed":False})
             continue
-        page.append(inspect_listing(db,tenant,listing))
+        page.append(inspect_worker_listing(db,tenant,listing) if worker_driven else inspect_listing(db,tenant,listing))
     counts=dict(Counter(x["reason"] for x in page))
     return {"protocol":"CAM_IMAGE_CANDIDATE_DISCOVERY_V1","scanned":len(page),
         "reasonCounts":counts,"candidateItems":page,
         "nextAfter":keys[limit-1] if len(keys)>limit else None,
-        "candidateOnly":True,"queueAuthoritative":False,"claimAllowed":False}
+        "candidateOnly":True,"queueAuthoritative":False,"claimAllowed":False,
+        "workerDrivenAdmissionView":worker_driven}
 
 
 async def load_original(db,tenant,listing,expected_sha,*,allow_reviewed_unknown=False):

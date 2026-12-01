@@ -882,3 +882,83 @@ def test_daily_audit_does_not_release_active_or_cancelled_job(env):
     with Session(eng) as db,db.begin():
         db.info["muse_image_lite_test"]=True
         assert audit(db,TENANT,apply=True)["requeued"]==[]
+
+
+def legacy_preview(listing,art,*,size=1254,slot=1,pack="sp-"+"a"*40,source_job="sg-"+"b"*40):
+    return Gallery(tenant_id=TENANT,listing_key=listing,pack_id=pack,slot=slot,
+        garment_code="C1717",placement="front",design_sha256=art,source_sha256="b"*64,
+        output_sha256="c"*64,thumbnail_sha256="d"*64,drive_folder_id="fixture_legacy_folder",
+        drive_thumbnail_folder_id="fixture_legacy_thumbs",drive_file_id="fixture_legacy_original",
+        drive_thumbnail_id="fixture_legacy_thumb",native_width=size,native_height=size,
+        source_job_id=source_job)
+
+
+def test_preview_only_gallery_is_preserved_in_separate_worker_pack(env):
+    c,eng,remote,art,_=env
+    old_pack="sp-"+"a"*40
+    with Session(eng) as db,db.begin():
+        db.add(legacy_preview(L1,art))
+    with Session(eng) as db:
+        assert candidate_discovery.inspect_listing(db,TENANT,L1)["reason"]=="EXISTING_GALLERY_REQUIRES_RECONCILIATION"
+        item=candidate_discovery.inspect_worker_listing(db,TENANT,L1)
+        assert item["reason"]=="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE"
+        assert item["legacyPreviewSnapshot"]["count"]==1
+        assert item["missingRoles"]==list(range(1,14))
+        page=candidate_discovery.discover(db,TENANT,worker_driven=True)
+        assert page["workerDrivenAdmissionView"] and not page["claimAllowed"]
+    a,lease=grant(c)
+    assert a["listingId"]==L1 and a["packId"]!=old_pack
+    assert a["legacyPreviewPreservedCount"]==1 and a["completedRoles"]==[]
+    assert a["missingRoles"]==list(range(1,14))
+    assert grant(c,T2)[0]["listingId"]==L2
+    original=c.get(a["artworkUrl"],headers={**auth(),"X-CAM-Epoch":str(a["epoch"]),
+                                           "X-CAM-Image-Lease":lease})
+    assert original.status_code==200 and wd.digest(original.content)==art
+    assert upload(c,a,lease,1).status_code==200
+    assert upload(c,a,lease,1).status_code==200 and remote.await_count==1
+    assert read(c,a).json()["completedRoles"]==[1]
+    with Session(eng) as db:
+        rows=db.scalars(select(Gallery).where(Gallery.listing_key==L1)).all()
+        assert len(rows)==2
+        old=db.get(Gallery,(TENANT,L1,old_pack,1))
+        assert old.output_sha256=="c"*64 and old.native_width==1254
+        assert old.source_job_id=="sg-"+"b"*40
+        assert lite_api.reservation_blocks_legacy(db,TENANT,L1)
+
+
+@pytest.mark.parametrize("size,source_job",[(1600,"sg-"+"b"*40),(None,"sg-"+"b"*40),
+        (1254,"cam-image-wd-legacy"),(1254,None)])
+def test_preview_admission_does_not_accept_unknown_or_current_gallery(env,size,source_job):
+    c,eng,remote,art,_=env
+    with Session(eng) as db,db.begin():
+        db.add(legacy_preview(L1,art,size=size,source_job=source_job))
+    assert grant(c)[0]["listingId"]==L2
+    with Session(eng) as db:
+        assert candidate_discovery.inspect_worker_listing(db,TENANT,L1)["reason"]=="EXISTING_GALLERY_REQUIRES_RECONCILIATION"
+    remote.assert_not_called()
+
+
+def test_preview_snapshot_changed_fails_closed(env):
+    c,eng,remote,art,_=env
+    with Session(eng) as db,db.begin():
+        db.add(legacy_preview(L1,art))
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    with Session(eng) as db,db.begin():
+        old=db.get(Gallery,(TENANT,L1,"sp-"+"a"*40,1))
+        old.output_sha256="e"*64
+    assert upload(c,a,lease,2).status_code==409
+    assert remote.await_count==1
+    assert read(c,a).json()["completedRoles"]==[1]
+
+
+def test_preview_admission_respects_deletion_history(env):
+    c,eng,remote,art,_=env
+    with Session(eng) as db,db.begin():
+        db.add(legacy_preview(L1,art))
+        db.add(Deleted(tenant_id=TENANT,listing_key=L1,pack_id="sp-"+"a"*40,
+            slot=2,output_sha256="e"*64,deleted_at=wd.utc()))
+    with Session(eng) as db:
+        assert candidate_discovery.inspect_worker_listing(db,TENANT,L1)["reason"]=="DELETION_REQUIRES_RECONCILIATION"
+    assert grant(c)[0]["listingId"]==L2
+    remote.assert_not_called()

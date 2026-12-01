@@ -34,7 +34,7 @@ def audit(db,tenant,*,apply=False):
         len(gallery.get(k,set())) for k in keys)),"candidateReasons":{},"workerDrivenStatus":{},
         "partialRetryCandidates":[],"requeued":[],"stalled":[],"running":running}
     for key in keys:
-        item=cd.inspect_listing(db,tenant,key,allow_reviewed_unknown=True)
+        item=cd.inspect_worker_listing(db,tenant,key)
         reason=item["reason"]
         out["candidateReasons"][reason]=out["candidateReasons"].get(reason,0)+1
     jobs=list(db.scalars(wd.jobs(tenant).order_by(wd.Job.created_at)))

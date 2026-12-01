@@ -170,11 +170,11 @@ def v7_automation_gate(response: Response,identity: Identity,db: Database):
 @router.get("/image-candidates")
 def image_candidates(response: Response, identity: Identity, db: Database,
                      after: Annotated[str,Query(pattern=r"^([0-9]{5,20})?$")]="",
-                     limit: Annotated[int,Query(ge=1,le=100)]=50):
+                     limit: Annotated[int,Query(ge=1,le=100)]=50,workerDriven:bool=False):
     _no_cache(response)
     _require_candidate_reader(db,identity)
     from .candidate_discovery import discover
-    return discover(db,identity.tenant,after,limit)
+    return discover(db,identity.tenant,after,limit,worker_driven=workerDriven)
 
 
 @router.get("/jobs/{listing_id}/image-source-proof")
