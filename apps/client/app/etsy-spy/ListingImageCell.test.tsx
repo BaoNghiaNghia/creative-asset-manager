@@ -71,6 +71,27 @@ describe("Listing Image saved output badges",()=>{
     expect(dialog.querySelector(".etsy-listing-color-detail")).toBeNull();
     expect(dialog.querySelector(".etsy-listing-image-open-icon")).not.toBeNull();
   });
+  it("shows a known planned color even when CV abstains and saves exact SMS choice",async()=>{
+    const display={name:"Black",hex:"#25282A",status:"planned" as const,revision:"c".repeat(64),suggestions:[]};
+    const updated={...display,name:"Pepper",hex:"#4E4B48",status:"verified" as const,revision:"d".repeat(64)};
+    spy.mockImplementation(async (path,init)=>{
+      if(path==="/listing-image-colors/C1717")return {colors:[{name:"Black",hex:"#25282A"},{name:"Pepper",hex:"#4E4B48"}]} as never;
+      if(init?.method==="POST")return {colorDisplay:updated} as never;
+      return {...gallery,groups:gallery.groups.map(g=>({...g,images:g.images.map(i=>({...i,colorDisplay:display}))}))} as never;
+    });
+    mount({...item,listingImages:[{garmentCode:"C1717",count:2,mainThumbnailUrl:"/main.png",mainColorDisplay:display}]},{canDelete:true});
+    expect(container.querySelector(".etsy-garment-color")?.getAttribute("title")).toContain("Black");
+    await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
+    expect(document.querySelector(".etsy-listing-image-review-frame > .etsy-garment-color")?.textContent).toBe("Black");
+    await act(async()=>{document.querySelector<HTMLButtonElement>(".etsy-image-color-edit-button")!.click();});
+    const select=document.querySelector<HTMLSelectElement>('[aria-label="Màu áo SMS"]')!;
+    await act(async()=>{select.value="Pepper";select.dispatchEvent(new Event("change",{bubbles:true}));});
+    await act(async()=>{Array.from(document.querySelectorAll<HTMLButtonElement>(".etsy-image-color-editor button")).find(b=>b.textContent==="Lưu")!.click();});
+    const call=spy.mock.calls.find(([,init])=>init?.method==="POST");
+    expect(call?.[0]).toContain("/1/color");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({confirm:true,color_name:"Pepper",output_sha256:"a".repeat(64),expected_color_revision:"c".repeat(64)});
+    expect(document.querySelector(".etsy-listing-image-review-frame > .etsy-garment-color")?.textContent).toBe("Pepper ✓");
+  });
   it("keeps Main in the left track and badges in the right track",()=>{
     const mainRecord = {...item, listingImages: [
       {garmentCode:"G180",count:6},
