@@ -1157,3 +1157,60 @@ def test_pool_failure_circuit_is_worker_scoped(env):
         for j in db.scalars(wd.jobs(TENANT).where(Job.status=="failed")):
             wd.health_event(j,"muse-image-01","zero_output_failure",wd.utc()-timedelta(minutes=11))
     assert c.get(wd.PREFIX+"/config",headers=auth()).json()["workerHealth"]["state"]=="probe"
+
+
+def _recovered_unused_grant(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,la=grant(c)
+    assert finish(c,a,la,outcome="failed",outboxResolved=True).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        db.get(Job,a["jobId"]).completed_at=wd.utc()-timedelta(minutes=6)
+        db.flush()
+        assert [x["jobId"] for x in sweep(db,TENANT)["requeued"]]==[a["jobId"]]
+    b,lb=grant(c)
+    assert b["jobId"]==a["jobId"] and b["epoch"]==2
+    expire(eng,b["jobId"])
+    return b,lb
+
+
+def test_pool_unused_later_grant_releases_and_prior_owner_advances(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    b,lb=_recovered_unused_grant(env)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        report=sweep(db,TENANT)
+        assert [x["reason"] for x in report["requeued"]]==["unused_recovered_grant_expired"]
+        j=db.get(Job,b["jobId"])
+        assert j.payload_json["poolAutoRecovery"]["epoch"]==1
+        assert j.payload_json["poolUnusedRecovery"]["epoch"]==2
+        assert j.status=="retry" and j.claimed_by is None
+        assert j.attempt_count==2
+        assert sweep(db,TENANT)["requeued"]==[]
+    new,ln=grant(c)
+    assert new["listingId"]==L2
+    other,lo=grant(c,T2)
+    assert other["jobId"]==b["jobId"] and other["epoch"]==3
+    assert other["completedRoles"]==[]
+    assert upload(c,b,lb,1).status_code==404
+
+
+@pytest.mark.parametrize("change",["used","heartbeat","no_closure","wrong_epoch","hold","pending"])
+def test_pool_later_grant_fails_closed_on_uncertain_evidence(env,change):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    b,lb=_recovered_unused_grant(env)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,b["jobId"]);d=j.payload_json
+        if change=="used":wd.set_data(j,leaseUseObserved=True)
+        elif change=="heartbeat":wd.set_data(j,lastHeartbeatAt=wd.utc().isoformat())
+        elif change=="no_closure":wd.set_data(j,poolClosedReconciled=None)
+        elif change=="wrong_epoch":wd.set_data(j,poolClosedReconciled={**d["poolClosedReconciled"],"epoch":99})
+        elif change=="hold":wd.set_data(j,providerHold={"reason":"provider_policy_refusal"})
+        elif change=="pending":wd.set_data(j,intents={"1":{"busyUntil":0}})
+        db.flush()
+        assert sweep(db,TENANT)["requeued"]==[]
+        assert j.status=="processing" and j.claimed_by=="muse-image-01"

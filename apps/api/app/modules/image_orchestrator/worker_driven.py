@@ -862,6 +862,16 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         retry.sort(key=lambda j:(-len(j.payload_json.get("receipts",{})),
                                  aware(j.next_attempt_at),j.id))
     for j in retry:
+        # A worker that just lost a provably unused recovered grant must
+        # advance to other work rather than immediately consume its last
+        # claim on the same pack. Another ready worker may claim at once.
+        # The exclusion is bounded so a single healthy worker cannot starve
+        # this listing indefinitely.
+        released=j.payload_json.get("poolUnusedRecovery") or {}
+        released_at=parse_stamp(released.get("at"))
+        if (pool_enabled() and released.get("previousWorker")==who.worker
+                and released_at and released_at+timedelta(minutes=15)>now):
+            continue
         try:
             source(db,j)
             receipts(db,j)
