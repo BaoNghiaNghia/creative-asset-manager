@@ -37,6 +37,7 @@ def contract():
     return {"policy": POLICY, "enabled": enabled(),
             "sourceAuthority": "CAM_saved_native_master_generation",
             "sameOriginalShaRequiresNewVideo": False,
+            "sameSourceCompletedRetryPlaceholderReuse": True,
             "newOriginalShaRequiresNewArtworkQa": True,
             "preserveOldDriveMedia": True, "preserveActiveLeases": True,
             "recheckAtClaim": True,
@@ -57,13 +58,49 @@ class Latest:
         return design_media_path(self.job_id, self.asset_id) if self.asset_id else None
 
 
+def _same_source_placeholder(payload):
+    """An AI queue receipt is not a replacement Native Master.
+
+    Reuse is allowed only when this completed retry identifies the exact old
+    asset and independently fetched exactly the same source image bytes.
+    Pending retries, different sources, and actual new masters remain fences.
+    """
+    retry=payload.get("retry")
+    result=payload.get("result")
+    src=payload.get("source")
+    return bool(isinstance(retry,dict) and isinstance(result,dict)
+        and result.get("status")=="needs_ai"
+        and result.get("reason")=="imagegen_extension_queued"
+        and result.get("output_sha256") is None
+        and isinstance(result.get("source_sha256"),str)
+        and SHA.fullmatch(result["source_sha256"])
+        and isinstance(retry.get("source_job_id"),str) and JOB.fullmatch(retry["source_job_id"])
+        and isinstance(retry.get("asset_id"),str) and ASSET.fullmatch(retry["asset_id"])
+        and isinstance(retry.get("output_sha256"),str) and SHA.fullmatch(retry["output_sha256"])
+        and isinstance(src,dict) and verified_image_url(src.get("url")))
+
+
+def _placeholder_matches(payload, row, asset, source_url):
+    retry=payload["retry"]
+    result=payload["result"]
+    return bool(source_url and source_url==verified_image_url(payload["source"]["url"])
+        and retry["source_job_id"]==row.id and retry["asset_id"]==asset["id"]
+        and retry["output_sha256"]==asset["output_sha256"]
+        and retry.get("variant")==asset.get("variant")
+        and retry.get("position") in ("front","unknown")
+        and (retry.get("position")==asset.get("position")
+             or (retry.get("position")=="front" and asset.get("position")=="unknown"))
+        and result["source_sha256"]==asset.get("source_sha256"))
+
+
 def choose(rows):
     """Rows in CAM generation order, newest first; mappings append immutably.
 
-    Explicit retries wait for their saved Native Master. Failed/cancelled
-    retries do not replace the last saved design. A newer generation with
-    only non-front art is not permission to fall back to an older front.
+    Explicit pending retries wait for their saved Native Master. A completed
+    same-byte queue placeholder may retain the exact last saved original,
+    never a different source or an older asset than a newly saved master.
     """
+    placeholders=[]
     for row in rows:
         if row.cancellation_requested or row.status == "failed":
             continue
@@ -71,14 +108,17 @@ def choose(rows):
         retry = isinstance(payload.get("retry"), dict)
         if row.status != "completed":
             if retry:
-                return Latest("awaiting_original", row.id)
+                return Latest("awaiting_original", placeholders[0][0] if placeholders else row.id)
             continue
         assets = payload.get("design_assets")
         native = [a for a in assets if isinstance(a, dict)
                   and a.get("artwork_kind") == "native_master_v2"] if isinstance(assets, list) else []
         if not native:
             if retry:
-                return Latest("awaiting_original", row.id)
+                if _same_source_placeholder(payload) and not assets:
+                    placeholders.append((row.id,payload))
+                    continue
+                return Latest("awaiting_original", placeholders[0][0] if placeholders else row.id)
             continue
         # Never substitute a print PNG, thumbnail, or a malformed Native
         # Master. Front evidence outranks unknown placement in this generation.
@@ -96,9 +136,11 @@ def choose(rows):
         a = candidates[-1]
         src = payload.get("source")
         url = verified_image_url(src.get("url") if isinstance(src, dict) else None)
+        if placeholders and not all(_placeholder_matches(q,row,a,url) for _,q in placeholders):
+            return Latest("awaiting_original", placeholders[0][0])
         return Latest("saved", row.id, a["output_sha256"], a["id"],
                       a["position"], url if url and len(url) <= 1024 else None)
-    return None
+    return Latest("awaiting_original",placeholders[0][0]) if placeholders else None
 
 
 def load(db, tenant, listing_ids):

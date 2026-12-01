@@ -202,3 +202,54 @@ class LatestTests(TestCase):
         self.assertEqual(result["updated"],0)
         self.assertEqual(self.job().artwork_sha256,NEW)
         self.assertEqual(self.job().status,"qa_hold")
+
+
+class SameSourcePlaceholderTests(LatestTests):
+    def placeholder(self, **changes):
+        self.old.payload_json={**self.old.payload_json,
+            "design_assets":[{**asset(OLD),"source_sha256":"e"*64}]}
+        self.db.commit()
+        r=self.add_source(assets=[])
+        p=dict(r.payload_json)
+        p["retry"]={"source_job_id":self.old.id,"asset_id":"c"*24,
+                    "output_sha256":OLD,"variant":1,"position":"front"}
+        p["result"]={"status":"needs_ai","reason":"imagegen_extension_queued",
+                    "source_sha256":"e"*64,"output_sha256":None}
+        p.update(changes)
+        r.payload_json=p
+        self.db.commit()
+        return r
+
+    def test_completed_same_byte_placeholder_keeps_last_saved_native(self):
+        old=dict(self.job().output_receipts)
+        r=self.placeholder()
+        assert self.latest().digest==OLD and self.latest().job_id==self.old.id
+        assert self.sweep()["artworkVersionsAdvanced"]==0
+        assert self.job().output_receipts==old
+        # Actual new native on the same retry supersedes fallback.
+        r.payload_json={**r.payload_json,"design_assets":[asset(NEW)]}
+        self.db.commit()
+        assert self.latest().digest==NEW
+        assert self.sweep()["artworkVersionsAdvanced"]==1
+
+    def test_changed_source_or_unproven_retry_still_blocks(self):
+        r=self.placeholder()
+        baseline=dict(r.payload_json)
+        for changes in (
+            {"source":{"url":"https://i.etsystatic.com/different.jpg"}},
+            {"result":{**baseline["result"],"source_sha256":"f"*64}},
+            {"result":{**baseline["result"],"reason":"unknown"}},
+            {"retry":{**baseline["retry"],"asset_id":"d"*24}},
+            {"retry":{**baseline["retry"],"output_sha256":NEW}},
+            {"retry":{**baseline["retry"],"position":"back"}},
+            {"retry":{**baseline["retry"],"variant":2}},
+        ):
+            r.payload_json={**baseline,**changes};self.db.commit()
+            assert self.latest().state=="awaiting_original"
+        r.payload_json=baseline;r.status="pending";self.db.commit()
+        assert self.latest().state=="awaiting_original"
+
+    def test_placeholder_does_not_skip_a_newer_saved_original(self):
+        r=self.placeholder()
+        self.add_source(NEW,age=5)
+        assert self.latest().state=="awaiting_original"

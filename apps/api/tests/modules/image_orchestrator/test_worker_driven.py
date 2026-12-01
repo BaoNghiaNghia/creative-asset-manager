@@ -1263,3 +1263,140 @@ def test_advisory_legacy_defer_released_only_by_reconciled_owner(env):
     assert result.status_code==200,result.text
     assert result.json()["job"]["workerId"] is None
     assert result.json()["job"]["completedRoles"]==[1]
+
+
+def test_pool_terminal_unused_chain_does_not_strand_last_attempt(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    b,lb=_recovered_unused_grant(env)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,b["jobId"])
+        # Reproduce a final unused epoch after a reconciled failed epoch
+        # and an already-fenced unused grant, as seen in production.
+        at=wd.utc()-timedelta(hours=3)
+        wd.set_data(j,epoch=wd.MAX_CLAIMS,
+            poolClosedReconciled={"at":at.isoformat(),"epoch":wd.MAX_CLAIMS-2,
+                "workerId":"muse-image-01","completedRoles":[]},
+            poolAutoRecovery={"at":(at+timedelta(minutes=6)).isoformat(),
+                "epoch":wd.MAX_CLAIMS-2,"previousWorker":"muse-image-01",
+                "completedRoles":[],"reason":"worker_reconciled_failure"},
+            poolUnusedRecovery={"at":(at+timedelta(minutes=40)).isoformat(),
+                "epoch":wd.MAX_CLAIMS-1,"previousWorker":"muse-image-01",
+                "completedRoles":[],"reason":"unused_recovered_grant_expired"})
+        j.attempt_count=wd.MAX_CLAIMS
+        j.claimed_at=wd.utc()-timedelta(hours=2)
+        j.lease_expires_at=wd.utc()-timedelta(hours=1)
+        db.flush()
+        report=sweep(db,TENANT)
+        assert len(report["requeued"])==1
+        assert report["requeued"][0]["status"]=="failed"
+        assert j.last_error_code=="image_job_attempt_limit"
+        assert j.lease_expires_at is None and j.attempt_count==wd.MAX_CLAIMS
+        assert j.payload_json["poolUnusedRecovery"]["epoch"]==wd.MAX_CLAIMS
+    fresh,_=grant(c)
+    assert fresh["listingId"]!=b["listingId"]
+
+
+def test_pool_old_used_grant_isolated_without_transferring_partial_pack(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,remote,_,_=env
+    a,la=grant(c)
+    assert upload(c,a,la,1).status_code==200
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        expired=wd.utc()-timedelta(minutes=31)
+        j.lease_expires_at=expired
+        wd.set_data(j,lastHeartbeatAt=(expired-timedelta(minutes=30)).isoformat())
+        db.info["muse_image_lite_test"]=True
+        db.flush()
+        report=sweep(db,TENANT)
+        assert report["requeued"]==[] and len(report["parked"])==1
+        assert j.status=="failed" and j.claimed_by=="muse-image-01"
+        assert j.last_error_code=="image_reconciliation_required"
+        assert sweep(db,TENANT)["parked"]==[]
+    isolated=read(c,a).json()
+    assert isolated["completedRoles"]==[1]
+    assert isolated["localReconciliationRequired"]
+    assert c.get(wd.PREFIX,headers=auth()).json()["reconciliationItems"][0]["jobId"]==a["jobId"]
+    assert upload(c,a,la,2).status_code==409
+    assert read(c,a,T2).status_code==404
+    # Other ready work is not blocked by the isolated reservation.
+    b,lb=grant(c,T2)
+    assert b["listingId"]!=a["listingId"]
+    path=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
+    body=pool_release_body(isolated)
+    assert c.post(path,json=body,headers=auth(T2)).status_code==404
+    assert c.post(path,json={**body,"outboxResolved":False},headers=auth()).status_code==422
+    release=c.post(path,json=body,headers=auth())
+    assert release.status_code==200,release.text
+    assert release.json()["job"]["completedRoles"]==[1]
+    assert not release.json()["job"]["localReconciliationRequired"]
+    with Session(eng) as db,db.begin():
+        db.get(Job,a["jobId"]).next_attempt_at=wd.utc()-timedelta(seconds=1)
+    recovered,lr=grant(c)
+    assert recovered["jobId"]==a["jobId"]
+    assert recovered["completedRoles"]==[1]
+    assert upload(c,recovered,lr,2).status_code==200
+    assert remote.await_count==2
+
+
+@pytest.mark.parametrize("change",["pending","busy","refusal","cooldown","recent"])
+def test_pool_old_used_grant_stays_owned_if_upload_or_hold_uncertain(env,change):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,la=grant(c)
+    assert upload(c,a,la,1).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,a["jobId"])
+        expired=wd.utc()-timedelta(minutes=31)
+        j.lease_expires_at=expired
+        wd.set_data(j,lastHeartbeatAt=(expired-timedelta(minutes=30)).isoformat())
+        d=j.payload_json
+        if change=="pending":
+            wd.set_data(j,intents={**d["intents"],"2":{"busyUntil":0,"imageSha256":"a"*64}})
+        elif change=="busy":
+            wd.set_data(j,intents={"1":{**d["intents"]["1"],"busyUntil":int(wd.utc().timestamp())+60}})
+        elif change=="refusal":
+            wd.set_data(j,providerHold={"reason":"provider_policy_refusal"})
+        elif change=="cooldown":
+            wd.set_data(j,providerCooldown=True)
+        elif change=="recent":
+            j.lease_expires_at=wd.utc()-timedelta(minutes=5)
+        db.flush()
+        assert sweep(db,TENANT)["parked"]==[]
+        assert j.status=="processing"
+
+
+def test_pool_isolated_pack_can_resume_in_one_reconciled_claim(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,remote,_,_=env
+    a,la=grant(c)
+    assert upload(c,a,la,1).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,a["jobId"])
+        expired=wd.utc()-timedelta(minutes=31)
+        j.lease_expires_at=expired
+        wd.set_data(j,lastHeartbeatAt=(expired-timedelta(minutes=30)).isoformat())
+        db.flush()
+        assert len(sweep(db,TENANT)["parked"])==1
+    assert claim(c,resumeJobId=a["jobId"]).status_code==409
+    assert claim(c,T2,resumeJobId=a["jobId"],priorWorkReconciled=True).status_code==409
+    r=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True)
+    assert r.status_code==200,r.text
+    b=r.json()["job"]
+    assert b["jobId"]==a["jobId"] and b["epoch"]==a["epoch"]+1
+    assert b["completedRoles"]==[1] and not b["localReconciliationRequired"]
+    assert upload(c,b,r.json()["lease"],2).status_code==200
+    assert remote.await_count==2
+
+
+def test_pool_discovery_scans_past_first_100_ineligible_listings(env):
+    c,eng,_,_,_=env
+    with Session(eng) as db,db.begin():
+        for i in range(105):
+            db.add(Picked(tenant_id=TENANT,listing_key=str(100000000+i)))
+    a,_=grant(c)
+    assert a["listingId"]==L1

@@ -60,6 +60,7 @@ POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
 MAX_CLAIMS = 5
+CLAIM_SCAN_LIMIT = 500
 SHA = r"^[a-f0-9]{64}$"
 WORKER = re.compile(r"muse-image-[0-9]{2,3}\Z")
 BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{48,128})\Z")
@@ -500,6 +501,9 @@ def view(db,job):
         "completedRoles":sorted(map(int,saved)),
         "missingRoles":[] if reconciliation else sorted(ROLE_IDS-set(map(int,saved))),
         "reconciliationRequired":reconciliation,
+        "localReconciliationRequired":job.status=="failed" and job.last_error_code=="image_reconciliation_required",
+        **({"staleReservation":d["poolStaleReservation"]} if job.last_error_code=="image_reconciliation_required"
+           and d.get("poolStaleReservation") else {}),
         "receipts":saved,"pendingUploads":{r:{"imageSha256":v["imageSha256"],
             "color":v["color"]} for r,v in d.get("intents",{}).items()
             if r not in saved and r not in retired},
@@ -698,7 +702,7 @@ def candidate_keys(db,tenant,after):
         Deleted.listing_key==Picked.listing_key))
     return list(db.scalars(select(Picked.listing_key).where(Picked.tenant_id==tenant,
         Picked.listing_key>after,~old,~central,~deleted)
-        .order_by(Picked.listing_key).limit(101)))
+        .order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
 
 def bind(db,job,who,request=None):
@@ -712,14 +716,17 @@ def bind(db,job,who,request=None):
         previous[request[0]]=request[1]
     now=utc()
     job.claimed_by=who.worker
-    job.status="processing";job.claimed_at=now
+    job.status="processing";job.claimed_at=now;job.completed_at=None
     job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     job.attempt_count+=1;job.last_error_code=None
     set_data(job,epoch=epoch,leaseHash=digest(token),claimRequests=previous,
              activeClaimRequest=request[0] if request else None,
              leaseUseObserved=False,lastHeartbeatAt=None,
              lastOwner=who.worker,progressSeq=0,lastProgressAt=now.isoformat(),
-             progress="claimed",providerCooldown=False)
+             progress="claimed",providerCooldown=False,
+             poolStaleReservation=None,
+             **({"previousStaleReservation":job.payload_json["poolStaleReservation"]}
+                if job.payload_json.get("poolStaleReservation") else {}))
     reconcile_deleted_receipts(db,job)
     db.flush()
     result=view(db,job)
@@ -752,6 +759,10 @@ def config(response:Response,who:Identity,db:Db):
             "releaseReconciledPath":PREFIX+"/{jobId}/release-reconciled",
             "watchdogSeconds":60,"localRecoverySeconds":PROGRESS_TIMEOUT_SECONDS,
             "stallLeaseFenceSeconds":POOL_STALL_FENCE_SECONDS,
+            "expiredUsedReservationIsolationSeconds":POOL_STALL_FENCE_SECONDS,
+            "isolatedPackRequiresOwnerReconciliation":True,
+            "isolatedPackResumeSupported":True,
+            "freshClaimRequiresLocalSingleRenderer":True,
             "preserveVerifiedRoles":True,"providerCooldownPerWorker":True,
             "reconciledDeferredHoldSupported":True,
             "holdReasons":sorted(HOLD_ERRORS),
@@ -774,13 +785,18 @@ def work(response:Response,who:Identity,db:Db):
     rows=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(
             (Job.status=="processing").desc(),Job.created_at).limit(20)))
+    isolated=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
+        Job.status=="failed",Job.last_error_code=="image_reconciliation_required")
+        .order_by(Job.updated_at.desc()).limit(20)))
     state,_=policy_state(who)
     transport=claim_enabled(db,who)
     health=worker_health(db,who)
     return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker) and health["claimAllowed"],
         "workerHealth":health,
         "resumeAllowed":transport,"policySyncRequired":not sp.synchronized(state,who.worker),
-        "items":[view(db,j) for j in rows],"claimNextPath":PREFIX+"/claim-next"}
+        "items":[view(db,j) for j in rows],
+        "reconciliationItems":[view(db,j) for j in isolated],
+        "claimNextPath":PREFIX+"/claim-next"}
 
 
 @router.post("/claim-next")
@@ -822,8 +838,31 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         raise HTTPException(409,"image_unstarted_recovery_not_active")
     if body.resumeJobId:
         j=next((x for x in owned if x.id==body.resumeJobId),None)
+        if j is None and body.priorWorkReconciled and pool_enabled():
+            # The existing explicit resume request already attests that the
+            # prior local renderer and outbox were reconciled. Accept it for
+            # an isolated expired reservation too, without a second release
+            # call or a new gate. The old pack has not been transferred.
+            isolated=db.scalar(jobs(who.tenant).where(Job.id==body.resumeJobId,
+                Job.claimed_by==who.worker,Job.status=="failed",
+                Job.last_error_code=="image_reconciliation_required")
+                .with_for_update().execution_options(populate_existing=True))
+            if isolated is not None:
+                d=isolated.payload_json
+                mark=d.get("poolStaleReservation") or {}
+                saved=receipts(db,isolated)
+                intents=d.get("intents",{})
+                if (not isolated.cancellation_requested and isolated.lease_expires_at is None
+                        and d.get("leaseHash") is None and not d.get("providerHold")
+                        and d.get("providerCooldown") is not True
+                        and mark.get("workerId")==who.worker
+                        and mark.get("epoch")==d.get("epoch")
+                        and mark.get("completedRoles")==sorted(map(int,saved))
+                        and set(intents)==set(saved)
+                        and all(v.get("busyUntil")==0 for v in intents.values())):
+                    j=isolated
         check(j is not None and body.priorWorkReconciled,"image_resume_evidence_required")
-        check(j.status=="processing" or aware(j.next_attempt_at)<=now,"image_retry_not_due")
+        check(j.status in ("processing","failed") or aware(j.next_attempt_at)<=now,"image_retry_not_due")
         if j.attempt_count>=MAX_CLAIMS:
             j.status="failed";j.lease_expires_at=None;j.completed_at=now
             j.last_error_code="image_job_attempt_limit"
@@ -883,7 +922,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             continue
         return bind(db,j,who,request)
     keys=candidate_keys(db,who.tenant,body.after)
-    for listing in keys[:100]:
+    for listing in keys[:CLAIM_SCAN_LIMIT]:
         if not p._LISTING.fullmatch(listing):continue
         item=candidate_discovery.inspect_worker_listing(db,who.tenant,listing)
         if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":continue
@@ -916,7 +955,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         db.add(job);db.flush()
         return bind(db,job,who,request)
     db.commit()
-    return {"status":"empty","nextAfter":keys[99] if len(keys)>100 else None}
+    return {"status":"empty","nextAfter":keys[CLAIM_SCAN_LIMIT-1] if len(keys)>CLAIM_SCAN_LIMIT else None}
 
 
 class SelectColorPlan(Lease):
@@ -1022,9 +1061,18 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
         and d.get("progress")=="deferred" and expiry is None
         and d.get("leaseHash") is None and d.get("providerCooldown") is not True
         and (body.holdReason is not None or job.last_error_code not in HOLD_ERRORS))
+    isolated=d.get("poolStaleReservation")
+    closed_isolated=(job.status=="failed" and job.last_error_code=="image_reconciliation_required"
+        and job.claimed_by==who.worker and expiry is None and d.get("leaseHash") is None
+        and isinstance(isolated,dict) and isolated.get("workerId")==who.worker
+        and isolated.get("epoch")==body.expectedEpoch
+        and isolated.get("completedRoles")==evidence["completedRoles"]
+        and (body.expectedLeaseExpiresAt is None or
+             parse_stamp(isolated.get("leaseExpiresAt"))==body.expectedLeaseExpiresAt)
+        and not d.get("providerHold") and d.get("providerCooldown") is not True)
     check(not job.cancellation_requested and d.get("epoch")==body.expectedEpoch
           and ((job.status=="processing" and expiry is not None
-                and expiry==body.expectedLeaseExpiresAt) or closed_deferred),
+                and expiry==body.expectedLeaseExpiresAt) or closed_deferred or closed_isolated),
           "image_pool_release_evidence_changed")
     # A HOLD never bypasses an existing provider cooldown or creates a new grant.
     now=utc()
