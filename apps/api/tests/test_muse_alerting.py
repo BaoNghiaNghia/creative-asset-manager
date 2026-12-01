@@ -40,7 +40,8 @@ class Tests(TestCase):
         state={"active":{ALERT["id"]:ALERT}}
         self.assertIsNone(a.reserve_delivery(state,NOW,False))
         r=a.reserve_delivery(state,NOW,True)
-        self.assertIn("Missing runner heartbeat",r["message"])
+        self.assertIn("MUSE VIDEO",r["message"])
+        self.assertIn("Video 1: chưa xác nhận heartbeat",r["message"])
         self.assertIsNone(a.reserve_delivery(state,NOW,True))
         self.assertTrue(a.finish_delivery(state,r,NOW,False,1800))
         self.assertIsNone(a.reserve_delivery(state,NOW+timedelta(seconds=1799),True))
@@ -49,7 +50,7 @@ class Tests(TestCase):
         self.assertIsNone(a.reserve_delivery(state,NOW+timedelta(hours=2),True))
         state["active"]={}
         r3=a.reserve_delivery(state,NOW+timedelta(hours=2),True)
-        self.assertIn("Resolved",r3["message"])
+        self.assertIn("Đã phục hồi",r3["message"])
 
     def test_config_opt_in(self):
         with patch.dict(a.os.environ,{},clear=True):

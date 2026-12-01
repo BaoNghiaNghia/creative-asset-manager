@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from app.core.database import SessionLocal
 from app.modules.application_logs.model import ApplicationLogModel
 from . import observability as obs
+from .telegram_text import LANES,lane_for,render
 
 POLICY = "CAM_MUSE_WATCHDOG_V1"
 STATE_KEY = "cam:watchdog-state:v1"
@@ -94,6 +95,8 @@ def evaluate(state, alerts, now):
             aid.endswith(":recent-error") or aid.startswith("generic:")):
             continue
         eligible[aid] = {"severity":a["severity"],"message":str(a.get("message",""))[:240]}
+        if a.get("telegram"):
+            eligible[aid]["telegram"]=str(a["telegram"])[:180]
     for aid in sorted(set(old)|set(active)|set(eligible))[:40]:
         previous = old.get(aid) or {}
         if aid in eligible:
@@ -120,43 +123,62 @@ def fingerprint(active):
                                      separators=(",",":")).encode()).hexdigest()
 
 
-def reserve_delivery(state, now, configured):
-    """Reserve one grouped snapshot before sending; no secret in state."""
+def delivery_lanes(state):
+    """Retain legacy resolution history; refresh active alerts once in V2 format."""
+    if "deliveryByLane" in state:
+        return dict(state["deliveryByLane"])
+    old=state.get("delivery") or {}
+    lanes={}
+    for lane in LANES:
+        ids=[k for k in old.get("sentIds",[]) if lane_for(k)==lane]
+        d={"sentIds":ids}
+        if old.get("status") in ("sending","retry_pending"):
+            d.update(nextAttemptEpoch=old.get("nextAttemptEpoch",0),status="retry_pending")
+        lanes[lane]=d
+    return lanes
+
+
+def reserve_delivery(state, now, configured, lane=None):
+    """Independent incident fingerprints, reminder timers and retry states."""
     if not configured:
         return None
-    active=state.get("active") or {}
-    delivery=dict(state.get("delivery") or {})
+    if lane is None:
+        for name in LANES:
+            reservation=reserve_delivery(state,now,configured,name)
+            if reservation is not None:
+                return reservation
+        return None
+    if lane not in LANES:
+        raise ValueError("unknown delivery lane")
+    active={k:v for k,v in (state.get("active") or {}).items() if lane_for(k)==lane}
+    lanes=delivery_lanes(state)
+    delivery=dict(lanes.get(lane) or {})
     target=fingerprint(active)
     previous=delivery.get("sentFingerprint")
     if previous==target:
-        # Keep the existing incident dedupe, with a sparse reminder for
-        # unresolved image incidents (never repeat resolved snapshots).
         from .image_watch import age
         since=age(now,delivery.get("lastSuccessUtc"))
-        if not (active and any(k.startswith("image-") for k in active)
-                and since is not None and since>=IMAGE_REMINDER_SECONDS):
+        if not (active and since is not None and since>=IMAGE_REMINDER_SECONDS):
             return None
-    if not active and not previous:
+    if not active and not previous and not delivery.get("sentIds"):
         return None
     ts=int(now.timestamp())
-    if ts<int(delivery.get("nextAttemptEpoch",0)):
+    if ts<max(int(delivery.get("nextAttemptEpoch",0)),int(state.get("providerRetryEpoch",0))):
         return None
     attempt=str(uuid4())
     delivery.update({"attemptId":attempt,"status":"sending","nextAttemptEpoch":ts+MIN_SEND_GAP,
                      "lastAttemptUtc":obs.aware(now).isoformat()})
-    state["delivery"]=delivery
+    lanes[lane]=delivery
+    state["deliveryByLane"]=lanes
     resolved=sorted(set(delivery.get("sentIds") or [])-set(active))
-    lines=["CAM Muse watchdog", "Active incidents: "+str(len(active))]
-    for aid,a in sorted(active.items()):
-        lines.append(a["severity"].upper()+": "+a["message"])
-    if resolved:
-        lines.append("Resolved: "+", ".join(resolved))
-    lines.append("Open CAM > Etsy Spy > Muse Monitor for details.")
-    return {"id":attempt,"fingerprint":target,"ids":sorted(active),"message":"\n".join(lines)[:3500]}
+    return {"id":attempt,"lane":lane,"fingerprint":target,"ids":sorted(active),
+            "message":render(lane,active,resolved)[:3500]}
 
 
 def finish_delivery(state, reservation, now, success, delay=0):
-    delivery=dict(state.get("delivery") or {})
+    lane=reservation["lane"]
+    lanes=delivery_lanes(state)
+    delivery=dict(lanes.get(lane) or {})
     if delivery.get("attemptId")!=reservation["id"]:
         return False
     delivery["status"]="sent" if success else "retry_pending"
@@ -166,9 +188,13 @@ def finish_delivery(state, reservation, now, success, delay=0):
                          "failures":0,"lastSuccessUtc":obs.aware(now).isoformat()})
     else:
         delivery["failures"]=min(8,int(delivery.get("failures",0))+1)
+    if not success and delay:
+        state["providerRetryEpoch"]=max(int(state.get("providerRetryEpoch",0)),
+                                         int(now.timestamp())+min(86400,max(0,delay)))
     seconds=MIN_SEND_GAP if success else max(MIN_SEND_GAP,min(3600,MIN_SEND_GAP*2**min(3,delivery["failures"]-1)),min(86400,max(0,delay)))
     delivery["nextAttemptEpoch"]=int(now.timestamp())+seconds
-    state["delivery"]=delivery
+    lanes[lane]=delivery
+    state["deliveryByLane"]=lanes
     return True
 
 
@@ -201,7 +227,13 @@ def summary(db, tenant, now=None):
     now=now or obs.utcnow()
     row=state_row(db,tenant,now)
     state=(row.payload_json or {}) if row else {}
-    delivery=state.get("delivery") or {}
+    lanes=delivery_lanes(state)
+    statuses=[d.get("status","ready") for d in lanes.values()]
+    delivery={"status":"retry_pending" if "retry_pending" in statuses else
+              "sending" if "sending" in statuses else "sent" if "sent" in statuses else "ready",
+              "lastSuccessUtc":max((d["lastSuccessUtc"] for d in lanes.values() if d.get("lastSuccessUtc")),default=None)}
+    if "deliveryByLane" not in state:
+        delivery=state.get("delivery") or delivery
     age=int((now-obs.aware(row.received_at)).total_seconds()) if row else None
     configured=telegram_config() is not None
     requested=os.getenv("CAM_MUSE_TELEGRAM_ENABLED","false").lower().strip()=="true"
@@ -210,7 +242,8 @@ def summary(db, tenant, now=None):
             "activeIncidentIds":sorted((state.get("active") or {}).keys()),
             "telegram":{"configured":configured,
                 "status":delivery.get("status","ready") if configured else "invalid_config" if requested else "not_configured",
-                "lastSuccessUtc":delivery.get("lastSuccessUtc") if configured else None}}
+                "lastSuccessUtc":delivery.get("lastSuccessUtc") if configured else None,
+                "byLane":{k:{"status":v.get("status","ready"),"lastSuccessUtc":v.get("lastSuccessUtc")} for k,v in lanes.items()}}}
 
 
 def run_configured_watchdog():
@@ -229,17 +262,35 @@ def run_configured_watchdog():
         from .image_watch import safe_collect
         report["imageProgress"]=safe_collect(db,tenant,now)
         row=state_row(db,tenant,now,create=True)
-        state,opened,resolved=evaluate(row.payload_json,derive_alerts(report,now),now)
+        prior=dict(row.payload_json or {})
+        from . import video_lease_watch
+        try:
+            with db.begin_nested():
+                observed,video_alerts=video_lease_watch.collect(db,tenant,prior.get("videoLeaseObservation"),now)
+            prior["videoLeaseObservation"]=observed
+        except Exception:
+            # Observer failure must not stop Image delivery or falsely
+            # declare a previously observed stalled video recovered.
+            video_alerts=[{"id":k,**v} for k,v in (prior.get("active") or {}).items()
+                          if k.startswith("video-lease:")]
+            video_alerts.append({"id":"video-watch:read-failed","severity":"warning",
+                           "message":"Video progress monitor unavailable.",
+                           "telegram":"Không đọc được tiến độ Video."})
+        state,opened,resolved=evaluate(prior,derive_alerts(report,now)+video_alerts,now)
         if opened or resolved:
             obs._write(db,tenant,"CAM_WATCHDOG_TRANSITION","watchdog:"+str(uuid4()),
                        {"origin":"cam_observed","opened":opened,"resolved":resolved,
                         "activeIncidentIds":sorted(state["active"])},now,now,
                        level="warning" if opened else "info")
-        reservation=reserve_delivery(state,now,config is not None)
+        reservations=[r for lane in LANES if (r:=reserve_delivery(state,now,config is not None,lane)) is not None]
         save(row,state,now)
         db.commit()
-    if reservation is not None:
-        ok,delay=send_telegram(config,reservation["message"])
+    provider_delay=0
+    for reservation in reservations:
+        # Both lanes share one bot. Respect real Telegram Retry-After.
+        ok,delay=(False,provider_delay) if provider_delay else send_telegram(config,reservation["message"])
+        if delay:
+            provider_delay=max(provider_delay,delay)
         stamp=obs.utcnow()
         with SessionLocal() as db:
             if lock(db,tenant):
@@ -249,7 +300,7 @@ def run_configured_watchdog():
                     if finish_delivery(state,reservation,stamp,ok,delay):
                         save(row,state,stamp)
                         obs._write(db,tenant,"CAM_WATCHDOG_DELIVERY","watchdog:delivery:"+reservation["id"],
-                            {"origin":"cam_observed","delivery":"sent" if ok else "retry_pending"},
+                            {"origin":"cam_observed","lane":reservation["lane"],"delivery":"sent" if ok else "retry_pending"},
                             stamp,stamp,level="info" if ok else "warning")
                         db.commit()
     return {"skipped":False,"opened":opened,"resolved":resolved,"active":len(state["active"]),
