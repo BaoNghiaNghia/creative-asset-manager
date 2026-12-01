@@ -160,7 +160,12 @@ async def _periodic_muse_watchdog():
     from app.modules.muse_bridge.alerting import run_configured_watchdog, INTERVAL
     logger = logging.getLogger("uvicorn.error")
     logger.info("Muse incident watchdog started interval_seconds=%s", INTERVAL)
+    from app.modules.image_orchestrator.autonomous_pool import run_configured as run_image_pool
     while True:
+        try:
+            await asyncio.to_thread(run_image_pool)
+        except Exception:
+            logger.error("Muse image pool recovery sweep failed")
         try:
             report = await asyncio.to_thread(run_configured_watchdog)
             if report and not report.get("skipped"):

@@ -69,7 +69,8 @@ def active_job_incident(job,now):
         prefix="image-extract:"
     if progress is None:
         return incident(prefix+safe_id(job.id),"error",label+": processing without a progress timestamp.")
-    if progress>=WARN_SECONDS:
+    warn_seconds=600 if not is_wd else WARN_SECONDS
+    if progress>=warn_seconds:
         return incident(prefix+safe_id(job.id),
             "error" if progress>=CRITICAL_SECONDS else "warning",
             f"{label}: no observed progress for {progress//60} min; heartbeat is not completion. Check safe recovery.")

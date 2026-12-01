@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -46,6 +46,12 @@ ROSTER = "muse-image-worker-driven-v1.json"
 ROLE_IDS = set(range(1,13+1))
 LEASE_SECONDS = 1800
 PROGRESS_TIMEOUT_SECONDS = 600
+POOL_PROTOCOL = "CAM_IMAGE_AUTONOMOUS_POOL_V2"
+POOL_STALL_FENCE_SECONDS = 1800
+POOL_BREAKER_SECONDS = 600
+POOL_RECOVERY_GRACE_SECONDS = 300
+POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_retry",
+    "renderer_unavailable","renderer_failed","image_generation_failed"))
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
 MAX_CLAIMS = 5
@@ -64,6 +70,59 @@ def utc():
 
 def aware(d):
     return d.replace(tzinfo=timezone.utc) if d and d.tzinfo is None else d
+
+
+def pool_enabled():
+    return os.getenv("CAM_MUSE_IMAGE_AUTONOMOUS_POOL_ENABLED","true").lower().strip()=="true"
+
+
+def parse_stamp(raw):
+    if not isinstance(raw,str):
+        return None
+    try:
+        value=datetime.fromisoformat(raw.replace("Z","+00:00"))
+        return value if value.tzinfo else None
+    except (ValueError,TypeError):
+        return None
+
+
+def worker_health(db,who,now=None):
+    """Separate account cooldown / bounded failure circuit from pack ownership.
+    Only the authenticated worker's own history is queried, within its tenant.
+    No extra schema or renderer authority.
+    """
+    now=now or utc()
+    cd=Job.payload_json["poolCooldownUntil"][who.worker].as_string()
+    cooldown=parse_stamp(db.scalar(jobs(who.tenant).with_only_columns(func.max(cd))))
+    if cooldown and cooldown>now:
+        return {"state":"cooldown","retryAt":cooldown,"claimAllowed":False}
+    if not pool_enabled():
+        return {"state":"ready","retryAt":None,"claimAllowed":True}
+    record=Job.payload_json["poolHealth"][who.worker]
+    at=record["at"].as_string()
+    kind=record["kind"].as_string()
+    rows=db.execute(jobs(who.tenant).with_only_columns(at,kind).where(at.is_not(None))
+                   .order_by(at.desc(),Job.id).limit(2)).all()
+    if len(rows)==2 and all(r[1]=="zero_output_failure" for r in rows):
+        stamps=[parse_stamp(r[0]) for r in rows]
+        if all(stamps) and stamps[1]>=now-timedelta(hours=2):
+            until=stamps[0]+timedelta(seconds=POOL_BREAKER_SECONDS)
+            return {"state":"recovering" if until>now else "probe",
+                    "retryAt":until if until>now else None,"claimAllowed":until<=now}
+    return {"state":"ready","retryAt":None,"claimAllowed":True}
+
+
+def health_event(job,worker,kind,now):
+    events=dict(job.payload_json.get("poolHealth",{}))
+    events[worker]={"kind":kind,"at":now.isoformat()}
+    set_data(job,poolHealth=events)
+
+
+def record_cooldown(job,worker,until):
+    history=dict(job.payload_json.get("poolCooldownUntil",{}))
+    previous=parse_stamp(history.get(worker))
+    history[worker]=max(until,previous or until).isoformat()
+    set_data(job,poolCooldownUntil=history)
 
 
 def digest(raw):
@@ -396,7 +455,7 @@ def progress_watchdog(job):
     return {"timeoutSeconds":PROGRESS_TIMEOUT_SECONDS,"secondsWithoutProgress":seconds,
             "stalled":job.status=="processing" and seconds is not None and seconds>=PROGRESS_TIMEOUT_SECONDS,
             "automaticRelease":False,"safeReleaseRequires":["rendererIdle","outboxResolved"],
-            "releaseOutcome":"retry"}
+            "releaseOutcome":"retry","reconciledPoolReleaseSupported":pool_enabled()}
 
 
 def view(db,job):
@@ -593,6 +652,19 @@ class AbandonExpired(BaseModel):
     outboxReconciled:Literal[True]
 
 
+class ReconciledRelease(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expectedEpoch:int=Field(ge=1,strict=True)
+    expectedLeaseExpiresAt:AwareDatetime
+    expectedCompletedRoles:list[int]=Field(max_length=13)
+    priorWorkReconciled:Literal[True]
+    rendererIdle:Literal[True]
+    outboxResolved:Literal[True]
+    lease:SecretStr|None=None
+    retryAfterSeconds:int=Field(default=60,ge=60,le=86400)
+    providerCooldownSeconds:int=Field(default=0,ge=0,le=86400)
+
+
 class Finish(Lease):
     outcome:Literal["success","retry","deferred","failed"]
     rendererIdle:bool
@@ -647,15 +719,22 @@ def config(response:Response,who:Identity,db:Db):
     state,workers=policy_state(who)
     transport=claim_enabled(db,who)
     sync=sp.synchronized(state,who.worker)
+    health=worker_health(db,who)
     return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
         "sharedImagePolicy":sp.describe(state,who.worker,workers),
         "policySyncRequired":not sync,"resumeAllowed":transport,
         "availableColors":available_colors(),
         "progressTimeoutSeconds":PROGRESS_TIMEOUT_SECONDS,
         "stallReleaseRequiresWorkerReconciliation":True,
-        "claimAllowed":transport and sync,"rendererManagedBy":"muse",
+        "claimAllowed":transport and sync and health["claimAllowed"],"rendererManagedBy":"muse",
+        "workerHealth":health,
+        "autonomousPool":{"protocol":POOL_PROTOCOL,"enabled":pool_enabled(),
+            "releaseReconciledPath":PREFIX+"/{jobId}/release-reconciled",
+            "watchdogSeconds":60,"localRecoverySeconds":PROGRESS_TIMEOUT_SECONDS,
+            "stallLeaseFenceSeconds":POOL_STALL_FENCE_SECONDS,
+            "preserveVerifiedRoles":True,"providerCooldownPerWorker":True},
         "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
-        "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":120,
+        "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":60 if pool_enabled() else 120,
         "leaseRecovery":{"protocol":LEASE_RECOVERY,"claimRequestIdRequiredForReplay":True,
             "claimSecretFormat":"32_random_bytes_lowercase_hex",
             "replayExtendsLease":False,"unstartedRecoverySupported":True,
@@ -672,7 +751,9 @@ def work(response:Response,who:Identity,db:Db):
             (Job.status=="processing").desc(),Job.created_at).limit(20)))
     state,_=policy_state(who)
     transport=claim_enabled(db,who)
-    return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker),
+    health=worker_health(db,who)
+    return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker) and health["claimAllowed"],
+        "workerHealth":health,
         "resumeAllowed":transport,"policySyncRequired":not sp.synchronized(state,who.worker),
         "items":[view(db,j) for j in rows],"claimNextPath":PREFIX+"/claim-next"}
 
@@ -739,6 +820,11 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     for j in owned:
         if j.status=="processing" or aware(j.next_attempt_at)<=now:
             return {"status":"resume_required","job":view(db,j)}
+    # Account cooldown and circuit apply only to new grants, never delivery,
+    # explicit reconciliation, or already-owned active jobs.
+    health=worker_health(db,who,now)
+    if not health["claimAllowed"]:
+        return {"status":"cooldown","retryAt":health["retryAt"],"reason":health["state"]}
     # All policy writers and claims share the same tenant transaction lock.
     # The exact active snapshot is selected once; no config/read-only ACK.
     state,_=policy_state(who)
@@ -747,6 +833,11 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
         .order_by(Job.next_attempt_at,Job.id).limit(20).with_for_update()))
+    if pool_enabled():
+        # Oldest due window remains bounded; prefer packs with more saved
+        # roles within it, not an unbounded sort over every historical pack.
+        retry.sort(key=lambda j:(-len(j.payload_json.get("receipts",{})),
+                                 aware(j.next_attempt_at),j.id))
     for j in retry:
         try:
             source(db,j)
@@ -834,6 +925,61 @@ def abandon_expired(jid:str,body:AbandonExpired,response:Response,who:Identity,d
     return {"status":"quarantined","reason":"operation_cancelled","job":result}
 
 
+@router.post("/{jid}/release-reconciled")
+def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Identity,db:Db):
+    """Worker-owned, exact-evidence release, including a lost/expired lease.
+    A heartbeat or mere expiry is never proof that the renderer is idle.
+    """
+    private(response);lock_tenant(db,who.tenant)
+    check(pool_enabled(),"image_pool_disabled")
+    job=get_job(db,who,jid,lock=True,status=True);d=job.payload_json
+    check(job.claimed_by==who.worker or (job.claimed_by is None and d.get("lastOwner")==who.worker),
+          "image_pool_owner_changed")
+    evidence={"epoch":body.expectedEpoch,"leaseExpiresAt":body.expectedLeaseExpiresAt.isoformat(),
+              "completedRoles":sorted(body.expectedCompletedRoles),
+              "retryAfterSeconds":body.retryAfterSeconds,
+              "providerCooldownSeconds":body.providerCooldownSeconds}
+    marker=d.get("poolRelease")
+    if (job.status in ("retry","failed","completed") and job.lease_expires_at is None
+            and d.get("epoch")==body.expectedEpoch
+            and isinstance(marker,dict) and marker.get("workerId")==who.worker
+            and marker.get("evidence")==evidence):
+        return {"status":job.status,"job":view(db,job),"replayed":True}
+    check(job.status=="processing" and not job.cancellation_requested
+          and d.get("epoch")==body.expectedEpoch
+          and aware(job.lease_expires_at)==body.expectedLeaseExpiresAt,
+          "image_pool_release_evidence_changed")
+    now=utc()
+    if aware(job.lease_expires_at)>now:
+        check(body.lease is not None and same_lease(job,who,body.expectedEpoch,body.lease.get_secret_value()),
+              "image_job_lease_invalid")
+    source(db,job)
+    saved,retired,_=receipt_state(db,job)
+    check(not retired and sorted(map(int,saved))==evidence["completedRoles"],
+          "image_pool_release_receipts_changed")
+    intents=d.get("intents",{})
+    check(set(intents)==set(saved) and all(v.get("busyUntil")==0 for v in intents.values()),
+          "image_pool_release_outbox_pending")
+    if body.providerCooldownSeconds:
+        record_cooldown(job,who.worker,now+timedelta(seconds=body.providerCooldownSeconds))
+    job.lease_expires_at=None
+    set_data(job,poolRelease={"workerId":who.worker,"at":now.isoformat(),"evidence":evidence},
+             leaseHash=None,activeClaimRequest=None,providerCooldown=False)
+    if len(saved)==13:
+        job.status="completed";job.completed_at=now;job.last_error_code=None
+        set_data(job,progress="complete")
+        health_event(job,who.worker,"success",now)
+    elif job.attempt_count<MAX_CLAIMS:
+        job.status="retry";job.claimed_by=None;job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
+        job.completed_at=None;job.last_error_code="worker_stall"
+        set_data(job,progress="pool_requeued")
+    else:
+        job.status="failed";job.completed_at=now;job.last_error_code="image_job_attempt_limit"
+        set_data(job,progress="quarantined")
+    result=view(db,job);db.commit()
+    return {"status":job.status,"job":result}
+
+
 @router.get("/{jid}/artwork")
 async def artwork(jid:str,who:Identity,db:Db,
                   epoch:Annotated[int,Header(alias="X-CAM-Epoch",ge=1)],
@@ -857,12 +1003,23 @@ def heartbeat(jid:str,body:Heartbeat,response:Response,who:Identity,db:Db):
     private(response);job=get_job(db,who,jid,lock=True)
     own(job,who,body.epoch,body.token())
     now=utc()
-    job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     if body.progressSeq>job.payload_json.get("progressSeq",0):
         set_data(job,progressSeq=body.progressSeq,lastProgressAt=now.isoformat(),progress=body.state)
+    d=job.payload_json
+    last=parse_stamp(d.get("lastProgressAt"))
+    elapsed=(now-last).total_seconds() if last else None
+    pending=set(d.get("intents",{}))-set(d.get("receipts",{}))
+    # Do not keep a stale, non-progressing reservation alive forever. Never
+    # shorten an existing lease or deny a pending exact-SHA upload, and never
+    # transfer a used grant without the worker's reconciliation attestation.
+    stalled=pool_enabled() and elapsed is not None and elapsed>=PROGRESS_TIMEOUT_SECONDS
+    renew=not(pool_enabled() and elapsed is not None and elapsed>=POOL_STALL_FENCE_SECONDS and not pending)
+    if renew:
+        job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     set_data(job,lastHeartbeatAt=now.isoformat(),leaseUseObserved=True)
     db.commit()
-    return {"status":"active","leaseExpiresAt":aware(job.lease_expires_at)}
+    return {"status":"active","leaseExpiresAt":aware(job.lease_expires_at),
+            "leaseRenewed":renew,"recoveryRequired":stalled}
 
 
 def color_metadata(job,role,sha,color):
@@ -1018,6 +1175,7 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
         check(len(saved)==13 and not pending and body.outboxResolved,"image_pack_incomplete")
         job.status="completed";job.completed_at=now
         set_data(job,progress="complete")
+        health_event(job,who.worker,"success",now)
     elif body.outcome=="retry":
         check(body.outboxResolved and not pending and not body.providerCooldown,
               "image_outbox_reconciliation_required")
@@ -1031,9 +1189,24 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
         job.status="retry";job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
         job.last_error_code=body.errorCode
         set_data(job,leaseHash=None,progress="deferred",providerCooldown=body.providerCooldown)
+        if body.providerCooldown:
+            # Old clients with unresolved outboxes retain their reservation.
+            # A resolved outbox and no pending upload is the explicit safe
+            # handoff signal; the old account still observes its own cooldown.
+            if (pool_enabled() and body.outboxResolved and not pending
+                    and job.attempt_count<MAX_CLAIMS):
+                record_cooldown(job,who.worker,job.next_attempt_at)
+                job.claimed_by=None;job.next_attempt_at=now
+                set_data(job,progress="pool_requeued",providerCooldown=False,activeClaimRequest=None)
     else:
         job.status="failed";job.completed_at=now;job.last_error_code=body.errorCode
         set_data(job,leaseHash=None,progress="quarantined")
+        if pool_enabled() and body.errorCode in POOL_TRANSIENT_ERRORS:
+            if not saved and not pending:
+                health_event(job,who.worker,"zero_output_failure",now)
+            if body.outboxResolved and not pending:
+                set_data(job,poolClosedReconciled={"at":now.isoformat(),"epoch":d.get("epoch"),
+                    "workerId":who.worker,"completedRoles":sorted(map(int,saved))})
     job.lease_expires_at=None
     result=view(db,job);db.commit()
     return result

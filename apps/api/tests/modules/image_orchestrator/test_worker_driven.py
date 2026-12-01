@@ -962,3 +962,134 @@ def test_preview_admission_respects_deletion_history(env):
         assert candidate_discovery.inspect_worker_listing(db,TENANT,L1)["reason"]=="DELETION_REQUIRES_RECONCILIATION"
     assert grant(c)[0]["listingId"]==L2
     remote.assert_not_called()
+
+
+def pool_release_body(status,**updates):
+    return {"expectedEpoch":status["epoch"],"expectedLeaseExpiresAt":status["leaseExpiresAt"],
+            "expectedCompletedRoles":status["completedRoles"],"priorWorkReconciled":True,
+            "rendererIdle":True,"outboxResolved":True,**updates}
+
+
+def test_pool_cooldown_releases_only_reconciled_pack_and_fences_old_owner(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    released=finish(c,a,lease,outcome="deferred",providerCooldown=True,
+                    retryAfterSeconds=600,outboxResolved=True)
+    assert released.status_code==200,released.text
+    assert released.json()["workerId"] is None
+    cfg=c.get(wd.PREFIX+"/config",headers=auth()).json()
+    assert cfg["autonomousPool"]["enabled"] and cfg["workerHealth"]["state"]=="cooldown"
+    assert not cfg["claimAllowed"] and claim(c).json()["status"]=="cooldown"
+    b,newlease=grant(c,T2)
+    assert b["jobId"]==a["jobId"] and b["epoch"]==2
+    assert b["completedRoles"]==[1] and b["missingRoles"]==list(range(2,14))
+    assert b["sharedImagePolicy"]==a["sharedImagePolicy"]
+    assert upload(c,a,lease,2).status_code==404
+    assert upload(c,b,newlease,1,token=T2).status_code==200
+    assert remote.await_count==1
+    assert upload(c,b,newlease,2,token=T2).status_code==200
+
+
+def test_pool_reconciled_release_expired_and_replay(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    expire(eng,a["jobId"])
+    status=read(c,a).json()
+    path=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
+    body=pool_release_body(status)
+    assert c.post(path,json=body,headers=auth(T2)).status_code==404
+    assert c.post(path,json={**body,"expectedCompletedRoles":[]},headers=auth()).status_code==409
+    assert c.post(path,json={**body,"rendererIdle":False},headers=auth()).status_code==422
+    released=c.post(path,json=body,headers=auth())
+    assert released.status_code==200,released.text
+    assert released.json()["status"]=="retry"
+    assert c.post(path,json=body,headers=auth()).json()["replayed"] is True
+    with Session(eng) as db,db.begin():
+        db.get(Job,a["jobId"]).next_attempt_at=wd.utc()-timedelta(seconds=1)
+    b,newlease=grant(c,T2)
+    assert b["jobId"]==a["jobId"] and b["completedRoles"]==[1]
+    assert c.post(path,json=body,headers=auth()).status_code==404
+    assert upload(c,b,newlease,2,token=T2).status_code==200
+
+
+def test_pool_release_live_requires_lease_and_no_pending_upload(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    path=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
+    assert c.post(path,json=pool_release_body(read(c,a).json()),headers=auth()).status_code==409
+    remote.side_effect=wd.HTTPException(503,"fixture")
+    assert upload(c,a,lease,1).status_code==503
+    body=pool_release_body(read(c,a).json(),lease=lease)
+    assert c.post(path,json=body,headers=auth()).status_code==409
+    assert read(c,a).json()["status"]=="processing"
+
+
+def test_pool_heartbeat_stall_does_not_extend_but_new_progress_does(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        wd.set_data(j,lastProgressAt=(wd.utc()-timedelta(seconds=1801)).isoformat())
+    before=read(c,a).json()["leaseExpiresAt"]
+    body={"epoch":a["epoch"],"lease":lease,"state":"rendering","progressSeq":0}
+    path=wd.PREFIX+"/"+a["jobId"]+"/heartbeat"
+    stale=c.post(path,headers=auth(),json=body).json()
+    assert stale["recoveryRequired"] and not stale["leaseRenewed"]
+    assert stale["leaseExpiresAt"]==before
+    fresh=c.post(path,headers=auth(),json={**body,"progressSeq":1}).json()
+    assert fresh["leaseRenewed"] and not fresh["recoveryRequired"]
+
+
+def test_pool_sweep_only_unused_expired_or_reconciled_terminal(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,la=grant(c)
+    b,lb=grant(c,T2)
+    assert c.post(wd.PREFIX+"/"+b["jobId"]+"/heartbeat",headers=auth(T2),json={
+        "epoch":b["epoch"],"lease":lb,"state":"rendering","progressSeq":0}).status_code==200
+    expire(eng,a["jobId"]);expire(eng,b["jobId"])
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        result=sweep(db,TENANT)
+        assert [x["jobId"] for x in result["requeued"]]==[a["jobId"]]
+        assert db.get(Job,b["jobId"]).status=="processing"
+    x,lx=grant(c)
+    assert x["jobId"]==a["jobId"] and x["epoch"]==2
+    assert finish(c,x,lx,outcome="failed",outboxResolved=True).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        db.get(Job,x["jobId"]).completed_at=wd.utc()-timedelta(minutes=6)
+        db.flush()
+        # One automated recovery per pack, not a hot loop.
+        assert sweep(db,TENANT)["requeued"]==[]
+
+
+def test_pool_closed_safe_zero_role_recovers_once(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,la=grant(c)
+    assert finish(c,a,la,outcome="failed",outboxResolved=True).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        db.get(Job,a["jobId"]).completed_at=wd.utc()-timedelta(minutes=6)
+        db.flush()
+        assert [x["jobId"] for x in sweep(db,TENANT)["requeued"]]==[a["jobId"]]
+    b,lb=grant(c,T2)
+    assert b["jobId"]==a["jobId"] and b["epoch"]==2
+
+
+def test_pool_failure_circuit_is_worker_scoped(env):
+    c,eng,_,_,_=env
+    for _ in range(2):
+        a,lease=grant(c)
+        assert finish(c,a,lease,outcome="failed",outboxResolved=True).status_code==200
+    cfg=c.get(wd.PREFIX+"/config",headers=auth()).json()
+    assert cfg["workerHealth"]["state"]=="recovering" and not cfg["claimAllowed"]
+    assert claim(c).json()["reason"]=="recovering"
+    assert grant(c,T2)[0]["listingId"]==L3
+    with Session(eng) as db,db.begin():
+        for j in db.scalars(wd.jobs(TENANT).where(Job.status=="failed")):
+            wd.health_event(j,"muse-image-01","zero_output_failure",wd.utc()-timedelta(minutes=11))
+    assert c.get(wd.PREFIX+"/config",headers=auth()).json()["workerHealth"]["state"]=="probe"
