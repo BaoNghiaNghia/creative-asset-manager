@@ -49,6 +49,10 @@ LEASE_SECONDS = 1800
 PROGRESS_TIMEOUT_SECONDS = 600
 POOL_PROTOCOL = "CAM_IMAGE_AUTONOMOUS_POOL_V2"
 POOL_STALL_FENCE_SECONDS = 1800
+# Explicitly reported provider refusals require review, not another renderer.
+# The generic worker_retry code does not establish a policy refusal.
+HOLD_ERRORS = frozenset(("provider_policy_refusal", "integrity_check_failed",
+                         "renderer_integrity_unclassified"))
 POOL_BREAKER_SECONDS = 600
 POOL_RECOVERY_GRACE_SECONDS = 300
 POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_retry",
@@ -505,6 +509,7 @@ def view(db,job):
         "lastProgressAt":d.get("lastProgressAt"),"progress":d.get("progress"),
         "leaseUseObserved":d.get("leaseUseObserved"),
         "unstartedRecoveryEligible":not reconciliation and not saved and unstarted_eligible(job),
+        **({"providerHold":d["providerHold"]} if d.get("providerHold") else {}),
         "lastErrorCode":job.last_error_code,"retryAt":aware(job.next_attempt_at)}
 
 
@@ -663,7 +668,9 @@ class AbandonExpired(BaseModel):
 class ReconciledRelease(BaseModel):
     model_config=ConfigDict(extra="forbid")
     expectedEpoch:int=Field(ge=1,strict=True)
-    expectedLeaseExpiresAt:AwareDatetime
+    # null is meaningful only for an already released, owned deferred job.
+    expectedLeaseExpiresAt:AwareDatetime|None
+    holdReason:Literal["provider_policy_refusal","integrity_check_failed","renderer_integrity_unclassified"]|None=None
     expectedCompletedRoles:list[int]=Field(max_length=13)
     priorWorkReconciled:Literal[True]
     rendererIdle:Literal[True]
@@ -745,7 +752,10 @@ def config(response:Response,who:Identity,db:Db):
             "releaseReconciledPath":PREFIX+"/{jobId}/release-reconciled",
             "watchdogSeconds":60,"localRecoverySeconds":PROGRESS_TIMEOUT_SECONDS,
             "stallLeaseFenceSeconds":POOL_STALL_FENCE_SECONDS,
-            "preserveVerifiedRoles":True,"providerCooldownPerWorker":True},
+            "preserveVerifiedRoles":True,"providerCooldownPerWorker":True,
+            "reconciledDeferredHoldSupported":True,
+            "holdReasons":sorted(HOLD_ERRORS),
+            "holdRequiresRendererIdleAndResolvedOutbox":True},
         "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
         "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":60 if pool_enabled() else 120,
         "leaseRecovery":{"protocol":LEASE_RECOVERY,"claimRequestIdRequiredForReplay":True,
@@ -983,22 +993,29 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
     job=get_job(db,who,jid,lock=True,status=True);d=job.payload_json
     check(job.claimed_by==who.worker or (job.claimed_by is None and d.get("lastOwner")==who.worker),
           "image_pool_owner_changed")
-    evidence={"epoch":body.expectedEpoch,"leaseExpiresAt":body.expectedLeaseExpiresAt.isoformat(),
+    evidence={"epoch":body.expectedEpoch,"leaseExpiresAt":body.expectedLeaseExpiresAt.isoformat() if body.expectedLeaseExpiresAt else None,
               "completedRoles":sorted(body.expectedCompletedRoles),
               "retryAfterSeconds":body.retryAfterSeconds,
-              "providerCooldownSeconds":body.providerCooldownSeconds}
+              "providerCooldownSeconds":body.providerCooldownSeconds,
+              **({"holdReason":body.holdReason} if body.holdReason else {})}
     marker=d.get("poolRelease")
     if (job.status in ("retry","failed","completed") and job.lease_expires_at is None
             and d.get("epoch")==body.expectedEpoch
             and isinstance(marker,dict) and marker.get("workerId")==who.worker
             and marker.get("evidence")==evidence):
         return {"status":job.status,"job":view(db,job),"replayed":True}
-    check(job.status=="processing" and not job.cancellation_requested
-          and d.get("epoch")==body.expectedEpoch
-          and aware(job.lease_expires_at)==body.expectedLeaseExpiresAt,
+    expiry=aware(job.lease_expires_at)
+    closed_deferred=(body.holdReason is not None and body.expectedLeaseExpiresAt is None
+        and job.status=="retry" and job.claimed_by==who.worker
+        and d.get("progress")=="deferred" and expiry is None
+        and d.get("leaseHash") is None and d.get("providerCooldown") is not True)
+    check(not job.cancellation_requested and d.get("epoch")==body.expectedEpoch
+          and ((job.status=="processing" and expiry is not None
+                and expiry==body.expectedLeaseExpiresAt) or closed_deferred),
           "image_pool_release_evidence_changed")
+    # A HOLD never bypasses an existing provider cooldown or creates a new grant.
     now=utc()
-    if aware(job.lease_expires_at)>now:
+    if expiry is not None and expiry>now:
         check(body.lease is not None and same_lease(job,who,body.expectedEpoch,body.lease.get_secret_value()),
               "image_job_lease_invalid")
     source(db,job)
@@ -1017,6 +1034,11 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
         job.status="completed";job.completed_at=now;job.last_error_code=None
         set_data(job,progress="complete")
         health_event(job,who.worker,"success",now)
+    elif body.holdReason:
+        job.status="failed";job.completed_at=now;job.last_error_code=body.holdReason
+        set_data(job,progress="provider_hold",
+                 providerHold={"reason":body.holdReason,"at":now.isoformat(),
+                               "epoch":d.get("epoch"),"completedRoles":sorted(map(int,saved))})
     elif job.attempt_count<MAX_CLAIMS:
         job.status="retry";job.claimed_by=None;job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
         job.completed_at=None;job.last_error_code="worker_stall"
@@ -1215,14 +1237,25 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
     try:
         saved=reconcile_deleted_receipts(db,job)
     except HTTPException as exc:
-        if exc.status_code!=409 or body.outcome!="failed":raise
+        if exc.status_code!=409 or body.outcome!="failed" or body.errorCode in HOLD_ERRORS:raise
         saved=job.payload_json.get("receipts",{})
     d=job.payload_json
     pending=set(d.get("intents",{}))-set(saved)
     now=utc()
     check(not any(v.get("busyUntil",0)>int(now.timestamp()) for k,v in d.get("intents",{}).items()
                   if k in pending),"image_upload_in_progress")
-    if body.outcome=="success":
+    if body.outcome!="success" and body.errorCode in HOLD_ERRORS:
+        # A renderer refusal is a pack-local HOLD, never an account circuit
+        # event or an invitation to transfer the same request to another worker.
+        check(body.outboxResolved and not pending,"image_outbox_reconciliation_required")
+        if body.providerCooldown:
+            record_cooldown(job,who.worker,now+timedelta(seconds=body.retryAfterSeconds))
+        job.status="failed";job.completed_at=now;job.last_error_code=body.errorCode
+        set_data(job,leaseHash=None,activeClaimRequest=None,providerCooldown=False,
+                 progress="provider_hold",providerHold={"reason":body.errorCode,
+                     "at":now.isoformat(),"epoch":d.get("epoch"),
+                     "completedRoles":sorted(map(int,saved))})
+    elif body.outcome=="success":
         source(db,job)
         check(len(saved)==13 and not pending and body.outboxResolved,"image_pack_incomplete")
         job.status="completed";job.completed_at=now

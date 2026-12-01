@@ -1014,6 +1014,70 @@ def test_pool_reconciled_release_expired_and_replay(env):
     assert upload(c,b,newlease,2,token=T2).status_code==200
 
 
+def test_reconciled_deferred_hold_keeps_receipts_and_unblocks_worker(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    deferred=finish(c,a,lease,outcome="deferred",errorCode="worker_retry")
+    assert deferred.status_code==200,deferred.text
+    state=read(c,a).json()
+    assert state["status"]=="retry" and state["leaseExpiresAt"] is None
+    path=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
+    body=pool_release_body(state,holdReason="renderer_integrity_unclassified")
+    # Null expiry alone never authorizes release to another worker.
+    assert c.post(path,json=pool_release_body(state),headers=auth()).status_code==409
+    assert c.post(path,json=body,headers=auth(T2)).status_code==404
+    assert c.post(path,json={**body,"expectedEpoch":99},headers=auth()).status_code==409
+    assert c.post(path,json={**body,"expectedCompletedRoles":[]},headers=auth()).status_code==409
+    assert c.post(path,json={**body,"outboxResolved":False},headers=auth()).status_code==422
+    held=c.post(path,json=body,headers=auth())
+    assert held.status_code==200,held.text
+    job=held.json()["job"]
+    assert job["status"]=="failed" and job["progress"]=="provider_hold"
+    assert job["completedRoles"]==[1] and job["attempts"]==1
+    assert job["providerHold"]["reason"]=="renderer_integrity_unclassified"
+    assert c.post(path,json=body,headers=auth()).json()["replayed"] is True
+    b,newlease=grant(c)
+    assert b["listingId"]!=a["listingId"]
+    assert remote.await_count==1
+
+@pytest.mark.parametrize("outcome",["deferred","retry","failed"])
+def test_explicit_refusal_not_retried_or_transferred(env,outcome):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    denied=finish(c,a,lease,outcome=outcome,errorCode="provider_policy_refusal",outboxResolved=False)
+    assert denied.status_code==409
+    result=finish(c,a,lease,outcome=outcome,errorCode="provider_policy_refusal")
+    assert result.status_code==200,result.text
+    job=result.json()
+    assert job["status"]=="failed" and job["completedRoles"]==[1]
+    assert job["progress"]=="provider_hold" and job["attempts"]==1
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        row=db.get(Job,a["jobId"])
+        row.completed_at=wd.utc()-timedelta(minutes=20)
+        db.flush()
+        assert sweep(db,TENANT)["requeued"]==[]
+        assert row.payload_json.get("poolClosedReconciled") is None
+    b,_=grant(c,T2)
+    assert b["listingId"]!=a["listingId"]
+    assert remote.await_count==1
+
+def test_refusal_with_actual_account_cooldown_does_not_transfer(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    held=finish(c,a,lease,outcome="deferred",errorCode="integrity_check_failed",
+                providerCooldown=True,retryAfterSeconds=600)
+    assert held.status_code==200,held.text
+    assert held.json()["status"]=="failed"
+    assert claim(c).json()["status"]=="cooldown"
+    b,_=grant(c,T2)
+    assert b["listingId"]!=a["listingId"]
+    assert remote.await_count==1
+
 def test_pool_release_live_requires_lease_and_no_pending_upload(env):
     c,eng,remote,_,_=env
     a,lease=grant(c)
