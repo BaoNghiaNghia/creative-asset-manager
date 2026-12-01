@@ -25,6 +25,7 @@ STATE_TYPE = "CAM_WATCHDOG_STATE"
 INTERVAL = 120
 CONFIRMATIONS = 2
 MIN_SEND_GAP = 300
+IMAGE_REMINDER_SECONDS = 4*3600
 LOGGER = logging.getLogger("uvicorn.error")
 
 
@@ -127,7 +128,15 @@ def reserve_delivery(state, now, configured):
     delivery=dict(state.get("delivery") or {})
     target=fingerprint(active)
     previous=delivery.get("sentFingerprint")
-    if previous==target or (not active and not previous):
+    if previous==target:
+        # Keep the existing incident dedupe, with a sparse reminder for
+        # unresolved image incidents (never repeat resolved snapshots).
+        from .image_watch import age
+        since=age(now,delivery.get("lastSuccessUtc"))
+        if not (active and any(k.startswith("image-") for k in active)
+                and since is not None and since>=IMAGE_REMINDER_SECONDS):
+            return None
+    if not active and not previous:
         return None
     ts=int(now.timestamp())
     if ts<int(delivery.get("nextAttemptEpoch",0)):
@@ -217,6 +226,8 @@ def run_configured_watchdog():
         if not lock(db,tenant):
             return {"skipped":True}
         report=muse.muse_automation_diagnostics(Response(),tenant=tenant,db=db)
+        from .image_watch import safe_collect
+        report["imageProgress"]=safe_collect(db,tenant,now)
         row=state_row(db,tenant,now,create=True)
         state,opened,resolved=evaluate(row.payload_json,derive_alerts(report,now),now)
         if opened or resolved:

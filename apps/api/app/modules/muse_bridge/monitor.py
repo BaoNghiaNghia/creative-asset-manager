@@ -66,6 +66,7 @@ def derive_alerts(report, now=None):
             add("generic:expired", "info", str(counts["genericExpiredClaims"])+" expired non-video task claim(s); separate from garment video recovery.")
         if counts.get("missingLeaseExpiry"):
             add(family+":missing-expiry", "error", str(counts["missingLeaseExpiry"])+" "+family+" claim(s) without an expiry; operator review required.")
+    alerts.extend((report.get("imageProgress") or {}).get("alerts",[]))
     return alerts
 
 
@@ -78,6 +79,8 @@ def monitor_report(response, principal, db):
     if tenant != configured_tenant:
         raise HTTPException(404, "Muse monitor is not configured for this tenant")
     result = muse.muse_automation_diagnostics(response, tenant=tenant, db=db)
+    from .image_watch import safe_collect
+    result["imageProgress"] = safe_collect(db,tenant)
     result["alerts"] = derive_alerts(result)
     result["videoAspectPhase"] = muse._video_aspect_phase()
     result["readOnly"] = True
