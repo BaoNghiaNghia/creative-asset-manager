@@ -189,7 +189,12 @@ def refill_block_reason(job, history, now, muse):
         historical_safety = ("rights denied", "permission denied", "provider_refused",
                              "provider refusal", "provider refused", "safety refusal",
                              "content policy", "content_policy", "integrity_check_failed")
-        if any(mark in notes for mark in (blocked if c is history[0] else historical_safety)):
+        from . import workflow_contract
+        markers=blocked if c is history[0] else historical_safety
+        if workflow_contract.advisory_admitted(job) and c.phase=="review_artwork" and (
+                (job.output_receipts or {}).get(workflow_contract.ADVISORY_KEY,{}).get("priorCommandId")==c.command_id):
+            markers=tuple(mark for mark in markers if mark!="garment_mismatch_hold")
+        if any(mark in notes for mark in markers):
             return "explicit_hold_history"
         # Older failed artwork reviews must not override a newer genuine QA pass,
         # except explicit safety/rights/provider restrictions handled above.
@@ -295,6 +300,10 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     # recovery. Revision changes never touch an active claim or old media.
     import sys
     stats.update(latest_artwork.reconcile(db, tenant, jobs, now, sys.modules[__name__], muse))
+    db.flush()
+    from . import source_qa_advisory
+    admitted=source_qa_advisory.sweep(db,tenant,jobs,now,sys.modules[__name__],muse,cap=cap)
+    stats["sourceQaAdvisoryAdmitted"]=len(admitted)
     db.flush()
     # Historical partial uploads predate the first-aspect QA metadata. Only
     # backfill missing pending states, never manufacture a review verdict.

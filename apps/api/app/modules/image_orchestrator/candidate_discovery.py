@@ -26,6 +26,7 @@ def reviewed_front(db,tenant,listing,selected,rows):
     """Reuse exact accepted visual placement evidence; read only."""
     from app.modules.muse_bridge.model import CamMuseJob
     from app.modules.muse_bridge.native_placement_review import choose_matches, approved_unknown
+    from app.modules.muse_bridge.workflow_contract import advisory_admitted
     _,unknown=choose_matches([r for r in rows if r.status=="completed"],selected.digest)
     if unknown is None or unknown.locator!=(selected.job_id,selected.asset_id):
         return False
@@ -34,7 +35,8 @@ def reviewed_front(db,tenant,listing,selected,rows):
         or job.product_image_url!=selected.source_url):
         return False
     return approved_unknown(unknown,selected.digest,selected.source_url,
-                            (job.output_receipts or {}).get("visual_qa"))
+                            (job.output_receipts or {}).get("visual_qa"),
+                            source_advisory=advisory_admitted(job))
 
 
 def preview_gallery_snapshot(rows):

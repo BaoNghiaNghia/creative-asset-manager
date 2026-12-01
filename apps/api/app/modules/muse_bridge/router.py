@@ -431,7 +431,7 @@ def _stored_native_asset(db: Session, tenant: str, listing_id: str, digest: str)
         pinned, is_pinned = latest_artwork.pinned_match(db, tenant, job)
         if is_pinned:
             if pinned and (pinned.position == "front" or placement_review.approved_unknown(
-                    pinned, digest, job.product_image_url, _qa_record(job))):
+                    pinned, digest, job.product_image_url, _qa_record(job), source_advisory=workflow.advisory_admitted(job))):
                 return pinned.locator
             return None
     front, unknown = _native_asset_matches(db, tenant, listing_id, digest)
@@ -441,7 +441,7 @@ def _stored_native_asset(db: Session, tenant: str, listing_id: str, digest: str)
         job = db.get(CamMuseJob, (tenant, listing_id))
         if (job is not None and job.artwork_sha256 == digest
                 and placement_review.approved_unknown(
-                    unknown, digest, job.product_image_url, _qa_record(job))):
+                    unknown, digest, job.product_image_url, _qa_record(job), source_advisory=workflow.advisory_admitted(job))):
             return unknown.locator
     return None
 
@@ -2365,8 +2365,7 @@ def _pilot_dispatch_readiness(tenant: str, db: Session, by_listing: dict) -> lis
             _story_v33_enabled() and claimable and job.attempts < 5
             and job.source_state == "ready_for_muse"
             and job.artwork_sha256 and job.artwork_asset_path
-            and isinstance(qa, dict) and qa.get("verdict") == "pass"
-            and qa.get("artwork_sha256") == job.artwork_sha256
+            and workflow.source_dispatch_allowed(job)
             and not receipts.get("videoCapabilityHold")
             and len(_verified_video_ratios(job)) < 2
             and _story_candidate_v33(job)
@@ -2833,7 +2832,7 @@ def visual_review_queue(
         job = db.get(CamMuseJob, (tenant, listing_id))
         result["artworkQa"] = workflow.artwork_qa(job) if job else None
         result["visualQaRequired"] = not (
-            result["artworkQa"] is not None and result["artworkQa"]["status"] == "pass"
+            result["artworkQa"] is not None and result["artworkQa"]["dispatchAuthorized"]
         )
     return result
 
@@ -5098,11 +5097,9 @@ def _eligible_phase(db: Session, tenant: str,
     if (job.source_state == "ready_for_muse"
             and claimable and job.attempts < 5
             and job.artwork_asset_path
-            and isinstance(_qa_record(job), dict)
-            and _qa_record(job).get("verdict") == "pass"
-            and _qa_record(job).get("artwork_sha256") == cmd.artwork_sha256):
+            and workflow.source_dispatch_allowed(job)):
         qa = _qa_record(job)
-        if qa.get("placement_review") is not None:
+        if qa.get("placement_review") is not None or workflow.advisory_admitted(job):
             match = _stored_native_asset(db, tenant, job.listing_key, job.artwork_sha256)
             if not match or job.artwork_asset_path != (
                 f"/api/v1/etsy-spy/image-agents/designs/{match[0]}/{match[1]}/original"

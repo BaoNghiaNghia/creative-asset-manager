@@ -757,6 +757,8 @@ def config(response:Response,who:Identity,db:Db):
             "holdReasons":sorted(HOLD_ERRORS),
             "holdRequiresRendererIdleAndResolvedOutbox":True},
         "bundlePinRequired":False,"visualQaAuthority":"muse_worker",
+        "visualQaMode":"advisory","acceptedVisualQaHeaders":["pass","warn"],
+        "visualQaInstructions":"Creative or aesthetic warnings must not block a valid image. Use X-CAM-Image-QA: warn to save it without falsely reporting pass. Source identity, garment/color contract, PNG, SHA, storage, provider policy and lease checks remain mandatory.",
         "leaseSeconds":LEASE_SECONDS,"heartbeatSeconds":60,"idlePollSeconds":60 if pool_enabled() else 120,
         "leaseRecovery":{"protocol":LEASE_RECOVERY,"claimRequestIdRequiredForReplay":True,
             "claimSecretFormat":"32_random_bytes_lowercase_hex",
@@ -1015,10 +1017,11 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
             and marker.get("evidence")==evidence):
         return {"status":job.status,"job":view(db,job),"replayed":True}
     expiry=aware(job.lease_expires_at)
-    closed_deferred=(body.holdReason is not None and body.expectedLeaseExpiresAt is None
+    closed_deferred=(body.expectedLeaseExpiresAt is None
         and job.status=="retry" and job.claimed_by==who.worker
         and d.get("progress")=="deferred" and expiry is None
-        and d.get("leaseHash") is None and d.get("providerCooldown") is not True)
+        and d.get("leaseHash") is None and d.get("providerCooldown") is not True
+        and (body.holdReason is not None or job.last_error_code not in HOLD_ERRORS))
     check(not job.cancellation_requested and d.get("epoch")==body.expectedEpoch
           and ((job.status=="processing" and expiry is not None
                 and expiry==body.expectedLeaseExpiresAt) or closed_deferred),
@@ -1148,7 +1151,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     lease:Annotated[str,Header(alias="X-CAM-Image-Lease")],
     sha:Annotated[str,Header(alias="X-CAM-Image-Sha256",pattern=SHA)],
     art_sha:Annotated[str,Header(alias="X-CAM-Artwork-Sha256",pattern=SHA)],
-    qa:Annotated[Literal["pass"],Header(alias="X-CAM-Image-QA")],
+    qa:Annotated[Literal["pass","warn"],Header(alias="X-CAM-Image-QA")],
     color:Annotated[str|None,Header(alias="X-CAM-Color",max_length=80)]=None,
     runner:Annotated[str|None,Header(alias="X-CAM-Runner-Version",pattern=r"^[A-Za-z0-9_.-]{1,100}$")]=None,
     policy_revision:Annotated[int|None,Header(alias="X-CAM-Policy-Revision",ge=1)]=None,
@@ -1221,7 +1224,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
         native_width=width,native_height=height,source_job_id="cam-image-wd-"+job.id,
         sms_color_metadata=meta,garment_color_observation=observation))
     rec={"role":role,"imageSha256":sha,"width":width,"height":height,"color":normalized,
-        "workerId":who.worker,"workerQa":"pass","independentCamVisualQa":False,
+        "workerId":who.worker,"workerQa":qa,"independentCamVisualQa":False,
         "storageVerified":True,"runnerVersion":runner,"savedAt":utc().isoformat(),
         **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"],
             "policyApplicationAuthority":"worker_reported"}
@@ -1284,15 +1287,16 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
         job.status="retry";job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
         job.last_error_code=body.errorCode
         set_data(job,leaseHash=None,progress="deferred",providerCooldown=body.providerCooldown)
-        if body.providerCooldown:
-            # Old clients with unresolved outboxes retain their reservation.
-            # A resolved outbox and no pending upload is the explicit safe
-            # handoff signal; the old account still observes its own cooldown.
-            if (pool_enabled() and body.outboxResolved and not pending
-                    and job.attempt_count<MAX_CLAIMS):
+        # A reconciled deferred pack must not monopolize a worker; respect
+        # actual retry delay for ordinary deferrals, and worker-local cooldown
+        # for provider rate limits. Unresolved legacy outboxes stay owned.
+        if (pool_enabled() and body.outboxResolved and not pending
+                and job.attempt_count<MAX_CLAIMS):
+            if body.providerCooldown:
                 record_cooldown(job,who.worker,job.next_attempt_at)
-                job.claimed_by=None;job.next_attempt_at=now
-                set_data(job,progress="pool_requeued",providerCooldown=False,activeClaimRequest=None)
+                job.next_attempt_at=now
+            job.claimed_by=None
+            set_data(job,progress="pool_requeued",providerCooldown=False,activeClaimRequest=None)
     else:
         job.status="failed";job.completed_at=now;job.last_error_code=body.errorCode
         set_data(job,leaseHash=None,progress="quarantined")

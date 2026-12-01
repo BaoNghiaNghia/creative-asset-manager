@@ -336,7 +336,7 @@ def observe_recovery(tenant, report=None, failed=False):
     allowed = ("closed", "expiredCommandsRecovered", "expiredJobsReleased",
                "newVideoCommands", "newReviewCommands", "eligibleInflight",
                "eligibleInflightAfter", "reviewInflightAfter", "videoInflightAfter",
-               "transitionalOverflow", "cap", "partialQaMetadataRepaired", "heldPendingListings", "sourceScopeRechecksQueued", "readyVideoListings", "activeVideoListings",
+               "transitionalOverflow", "cap", "partialQaMetadataRepaired", "heldPendingListings", "sourceScopeRechecksQueued", "sourceQaAdvisoryAdmitted", "readyVideoListings", "activeVideoListings",
                "artworkVersionsAdvanced", "artworkVersionsRestored", "artworkVersionsDeferred",
                "artworkVersionsHeld", "artworkVersionsAwaitingOriginal", "skipped",
                "newPickedVideoJobs", "newPickedSourceReviewJobs", "newPickedMissingSourceJobs",

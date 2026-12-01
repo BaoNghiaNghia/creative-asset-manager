@@ -229,3 +229,56 @@ def test_operator_park_routes_reject_missing_operator_credentials(db, monkeypatc
     response=client.post(path,json=p.model_dump(mode="json"),headers={"Authorization":"Bearer "+"a"*48})
     assert response.status_code==401
     assert not s.park_active(j)
+
+
+@pytest.mark.parametrize("case",["front","unknown_front","tag","wrong_placement","wrong_design","provider_refusal","stale"])
+def test_source_scope_advisory_preserves_failed_verdict_and_real_holds(db,case):
+    from app.modules.muse_bridge import workflow_contract as w, native_placement_review as pr
+    from app.modules.muse_bridge import latest_artwork as latest
+    lid="1234567899";uid=str(uuid4());aid="c"*24
+    pos="unknown" if case in ("unknown_front","wrong_placement") else "front"
+    native=pr.NativeMatch(uid,aid,pos)
+    source="https://i.etsystatic.com/test.jpg"
+    review={"verdict":"fail","reviewer":"muse","artwork_sha256":SHA,
+        "confidence":.8 if case=="tag" else .98,
+        "checks":{k:True for k in w.CHECKS},
+        "notes":"Artwork matches. Source photo has no readable Comfort Colors C1717 tag." if case=="tag" else
+        "GARMENT_MISMATCH_HOLD: source sweatshirt is not C1717; all artwork checks passed."}
+    if pos=="unknown":
+        review["placement_review"]={"policy":pr.POLICY,"jobId":uid,"assetId":aid,
+            "placementReviewId":pr.review_id(native,SHA,source),
+            "observedPlacement":"back" if case=="wrong_placement" else "front_center"}
+    if case=="wrong_design":review["checks"]["designMatchesSource"]=False
+    if case=="provider_refusal":review["notes"]+=" Provider refusal."
+    if case=="stale":review["artwork_sha256"]="b"*64
+    row=J(tenant_id=TENANT,listing_key=lid,picked_at=NOW,title="Test shirt",
+        artwork_sha256=SHA,product_image_url=source,status="qa_hold",source_state="qa_hold",
+        attempts=0,output_receipts={"visual_qa":review})
+    db.add(row)
+    db.add(ProcessingJobModel(id=uid,tenant_id=TENANT,entity_type="etsy_listing",entity_id=lid,
+        job_type=latest.EXTRACTION_JOB_TYPE,idempotency_key=uid,status="completed",
+        payload_json={"source":{"url":source},"design_assets":[{"id":aid,"position":pos,
+            "artwork_kind":"native_master_v2","method":"imagegen","output_sha256":SHA}]}))
+    db.flush()
+    cmd=command(db,row,phase="review_artwork",age=60)
+    cmd.details={"notes":"GARMENT_UNVERIFIED_HOLD: no Comfort Colors tag." if case=="tag" else
+        "GARMENT_MISMATCH_HOLD: source sweatshirt is not C1717."}
+    db.commit()
+    result=q.reconcile_queue(db,TENANT,NOW)
+    if case in ("front","unknown_front","tag"):
+        assert result["sourceQaAdvisoryAdmitted"]==1
+        assert result["newVideoCommands"]==1
+        assert row.status=="pending"
+        assert row.output_receipts["visual_qa"]==review
+        qa=w.artwork_qa(row)
+        assert qa["status"]=="advisory" and qa["sourceVerdict"]=="fail" and qa["dispatchAuthorized"]
+        assert m._stored_native_asset(db,TENANT,lid,SHA)==(uid,aid)
+        assert row.attempts==0
+        assert q.reconcile_queue(db,TENANT,NOW)["newVideoCommands"]==0
+        row.product_image_url=source+"?changed=1"
+        assert not w.source_dispatch_allowed(row)
+    else:
+        assert result["sourceQaAdvisoryAdmitted"]==0
+        assert row.status=="qa_hold"
+        assert w.artwork_qa(row)["status"]!="advisory"
+        assert result["newVideoCommands"]==0

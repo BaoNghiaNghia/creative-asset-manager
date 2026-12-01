@@ -6,6 +6,10 @@ Never turn a failed review, local cache, or source metadata into approval.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+
 POLICY = "CAM_MUSE_SERVER_DRIVEN_WORKFLOW_V1"
 QA_SCOPE = "CAM_MUSE_ARTWORK_QA_SCOPE_V2"
 CHECKS = ("sourceImageReviewed", "designMatchesSource", "originalTextPreserved",
@@ -34,6 +38,42 @@ def review_scope():
     }
 
 
+ADVISORY_POLICY = "CAM_MUSE_ADVISORY_SOURCE_SCOPE_V1"
+ADVISORY_KEY = "sourceQaAdvisory"
+
+
+def advisory_enabled():
+    return os.getenv("CAM_MUSE_ADVISORY_QA_ENABLED", "true").strip().lower() == "true"
+
+
+def review_fingerprint(review):
+    return hashlib.sha256(json.dumps(review,sort_keys=True,separators=(",",":"),
+        ensure_ascii=False).encode()).hexdigest()
+
+
+def advisory_admitted(job):
+    receipts = getattr(job,"output_receipts",None) or {}
+    review = receipts.get("visual_qa")
+    marker = receipts.get(ADVISORY_KEY)
+    return bool(advisory_enabled() and isinstance(review,dict) and isinstance(marker,dict)
+        and marker.get("policy")==ADVISORY_POLICY
+        and marker.get("artworkSha256")==job.artwork_sha256==review.get("artwork_sha256")
+        and review.get("verdict")=="fail"
+        and marker.get("reviewSha256")==review_fingerprint(review)
+        and marker.get("sourceImageFingerprint")==review_fingerprint(getattr(job,"product_image_url",None))
+        and marker.get("artworkAssetPath")==getattr(job,"artwork_asset_path",None)
+        and isinstance(marker.get("artworkAssetPath"),str)
+        and marker["artworkAssetPath"].endswith("/original")
+        and isinstance(review.get("checks"),dict)
+        and all(review["checks"].get(k) is True for k in CHECKS))
+
+
+def source_dispatch_allowed(job):
+    review = (getattr(job,"output_receipts",None) or {}).get("visual_qa")
+    return bool(isinstance(review,dict) and review.get("artwork_sha256")==job.artwork_sha256
+        and (review.get("verdict")=="pass" or advisory_admitted(job)))
+
+
 def artwork_qa(job):
     receipts = job.output_receipts if isinstance(job.output_receipts, dict) else {}
     review = receipts.get("visual_qa")
@@ -44,7 +84,7 @@ def artwork_qa(job):
     elif not matches:
         status = "stale"
     elif review.get("verdict") == "fail":
-        status = "fail"
+        status = "advisory" if advisory_admitted(job) else "fail"
     elif review.get("verdict") == "pass":
         status = "pass"
     else:
@@ -53,6 +93,9 @@ def artwork_qa(job):
     return {
         "authority": "CAM",
         "status": status,
+        "sourceVerdict": review.get("verdict") if matches else None,
+        "dispatchAuthorized": source_dispatch_allowed(job),
+        "sourceAdvisoryPolicy": ADVISORY_POLICY if status=="advisory" else None,
         "sourceScopeRecheckState": scope_recheck.get("state") if isinstance(scope_recheck, dict) else None,
         "artworkSha256": job.artwork_sha256,
         "reviewRecordMatchesCurrentSha": bool(matches),
@@ -79,7 +122,7 @@ def execution(job, phase, headers):
         "neverRegenerateVerifiedRatios": True,
         "instruction": (
             "Follow the returned phase. For create_video, use the existing CAM "
-            "QA record; missing local QA cache is not a blocker. For review_artwork "
+            "QA record; advisory with dispatchAuthorized=true is an explicit CAM source-scope waiver, not a QA pass. Missing local QA cache is not a blocker. For review_artwork "
             "read the artwork review contract; source garment is not an output QA gate. "
             "Use the exact videoJobClaim body and current headers. Do not infer "
             "additional proof requirements from legacy configuration. Claim is "
@@ -91,6 +134,8 @@ def execution(job, phase, headers):
 def config():
     return {
         "version": POLICY,
+        "visualQaMode": "advisory" if advisory_enabled() else "strict",
+        "sourceAdvisoryPolicy": ADVISORY_POLICY,
         "reviewScope": review_scope(),
         "qaStatusPathTemplate": "/api/v1/muse-bridge/jobs/{listingId}/artwork-qa",
         "discoveryPath": "/api/v1/muse-bridge/commands?limit=20",

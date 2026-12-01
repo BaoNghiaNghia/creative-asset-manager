@@ -91,7 +91,7 @@ def review_contract(match, digest, source_url):
     }
 
 
-def approved_unknown(match, digest, source_url, review):
+def approved_unknown(match, digest, source_url, review, *, source_advisory=False):
     if match is None or match.position != "unknown" or not isinstance(review, dict):
         return False
     record = review.get("placement_review")
@@ -101,7 +101,7 @@ def approved_unknown(match, digest, source_url, review):
     checks = review.get("checks") or {}
     confidence = review.get("confidence")
     return bool(
-        rid and review.get("verdict") == "pass"
+        rid and (review.get("verdict") == "pass" or (source_advisory and review.get("verdict")=="fail"))
         and review.get("artwork_sha256") == digest
         and record.get("policy") == POLICY
         and record.get("observedPlacement") == "front_center"

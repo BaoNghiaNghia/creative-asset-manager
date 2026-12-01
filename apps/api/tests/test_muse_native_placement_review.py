@@ -31,6 +31,8 @@ class FakeDb:
     def __init__(self, row):
         self.row = row
         self.commits = 0
+        # The native matcher is mocked; there is no newer generation.
+        self.info = {"muse_latest_artwork":{TENANT:{LISTING:None}}}
     def scalar(self, _):
         return self.row
     def get(self, *_):

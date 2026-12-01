@@ -1018,14 +1018,14 @@ def test_reconciled_deferred_hold_keeps_receipts_and_unblocks_worker(env):
     c,eng,remote,_,_=env
     a,lease=grant(c)
     assert upload(c,a,lease,1).status_code==200
-    deferred=finish(c,a,lease,outcome="deferred",errorCode="worker_retry")
+    deferred=finish(c,a,lease,outcome="deferred",errorCode="worker_retry",outboxResolved=False)
     assert deferred.status_code==200,deferred.text
     state=read(c,a).json()
     assert state["status"]=="retry" and state["leaseExpiresAt"] is None
     path=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
     body=pool_release_body(state,holdReason="renderer_integrity_unclassified")
     # Null expiry alone never authorizes release to another worker.
-    assert c.post(path,json=pool_release_body(state),headers=auth()).status_code==409
+    assert c.post(path,json={**pool_release_body(state),"outboxResolved":False},headers=auth()).status_code==422
     assert c.post(path,json=body,headers=auth(T2)).status_code==404
     assert c.post(path,json={**body,"expectedEpoch":99},headers=auth()).status_code==409
     assert c.post(path,json={**body,"expectedCompletedRoles":[]},headers=auth()).status_code==409
@@ -1214,3 +1214,52 @@ def test_pool_later_grant_fails_closed_on_uncertain_evidence(env,change):
         db.flush()
         assert sweep(db,TENANT)["requeued"]==[]
         assert j.status=="processing" and j.claimed_by=="muse-image-01"
+
+
+def test_advisory_image_upload_preserves_actual_qa_and_integrity(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    data=png(1)
+    h=headers(a,lease,data)
+    h["X-CAM-Image-QA"]="warn"
+    url=wd.PREFIX+"/"+a["jobId"]+"/images/1"
+    assert c.put(url,content=data,headers={**h,"X-CAM-Image-Sha256":"f"*64}).status_code in (409,422)
+    result=c.put(url,content=data,headers=h)
+    assert result.status_code==200,result.text
+    assert result.json()["workerQa"]=="warn"
+    assert result.json()["storageVerified"]
+    assert not result.json()["independentCamVisualQa"]
+    assert read(c,a).json()["completedRoles"]==[1]
+    assert c.put(url,content=data,headers={**h,"X-CAM-Image-QA":"invalid"}).status_code==422
+
+
+def test_advisory_reconciled_ordinary_defer_handoff(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    result=finish(c,a,lease,outcome="deferred",outboxResolved=True,retryAfterSeconds=60)
+    assert result.status_code==200
+    assert result.json()["workerId"] is None
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,a["jobId"])
+        assert j.status=="retry" and wd.aware(j.next_attempt_at)>wd.utc()
+        j.next_attempt_at=wd.utc()-timedelta(seconds=1)
+    b,lb=grant(c,T2)
+    assert b["jobId"]==a["jobId"] and b["completedRoles"]==[1]
+
+
+def test_advisory_legacy_defer_released_only_by_reconciled_owner(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    assert finish(c,a,lease,outcome="deferred",outboxResolved=False).status_code==200
+    state=read(c,a).json()
+    assert state["workerId"]=="muse-image-01"
+    path=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
+    body=pool_release_body(state)
+    assert c.post(path,json=body,headers=auth(T2)).status_code==404
+    assert c.post(path,json={**body,"rendererIdle":False},headers=auth()).status_code==422
+    result=c.post(path,json=body,headers=auth())
+    assert result.status_code==200,result.text
+    assert result.json()["job"]["workerId"] is None
+    assert result.json()["job"]["completedRoles"]==[1]
