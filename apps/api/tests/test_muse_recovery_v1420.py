@@ -155,6 +155,49 @@ class RecoveryTests(TestCase):
         self.db.commit()
         self.assertFalse(s.check_candidate(self.job(), [self.prior()], NATIVE))
 
+    def test_operator_reviewed_legacy_front_failure_gets_fresh_review_not_pass(self):
+        old = self.job().output_receipts["visual_qa"]
+        original = {**old, "confidence": .90}
+        self.job().output_receipts = {"visual_qa": original}
+        self.db.commit()
+        self.assertFalse(s.check_candidate(self.job(), [self.prior()], NATIVE))
+        self.assertEqual(self.sweep()["newReviewCommands"], 0)
+        self.assertTrue(s.check_candidate(self.job(), [self.prior()], NATIVE,
+                                         admission=s.FRONT_SCOPE_ADMISSION))
+        payload = self.payload(admission=s.FRONT_SCOPE_ADMISSION)
+        self.assertEqual(self.approve(payload)["state"], "approved_pending_slot")
+        self.assertEqual(self.job().output_receipts["visual_qa"], original)
+        result = self.sweep()
+        self.assertEqual(result["sourceScopeRechecksQueued"], 1)
+        self.assertEqual(result["newVideoCommands"], 0)
+        job = self.job()
+        cmd = self.db.get(C, (TENANT, result["newCommands"][0]["commandId"]))
+        self.assertEqual(job.status, "qa_hold")
+        self.assertEqual(job.attempts, 0)
+        self.assertEqual(self.prior().attempts, 1)
+        self.assertEqual(cmd.phase, "review_artwork")
+        self.assertEqual(s.claim_limit(cmd), 4)
+        self.assertEqual(job.output_receipts[s.KEY]["priorReview"], original)
+        self.assertEqual(w.review_scope()["minimumConfidence"], .95)
+        self.assertEqual(self.sweep()["newReviewCommands"], 0)
+
+    def test_explicit_front_admission_does_not_admit_real_failures_or_unknown(self):
+        old = self.job().output_receipts["visual_qa"]
+        admission = s.FRONT_SCOPE_ADMISSION
+        for changes in (
+            {"confidence": .89},
+            {"confidence": .90, "notes": "GARMENT_MISMATCH_HOLD: source not C1717; integrity_check_failed"},
+            {"confidence": .90, "checks": {**old["checks"], "originalTextPreserved": False}},
+            {"confidence": .90, "review_scope_policy": w.QA_SCOPE},
+        ):
+            self.job().output_receipts = {"visual_qa": {**old, **changes}}
+            self.db.commit()
+            self.assertFalse(s.check_candidate(self.job(), [self.prior()], NATIVE, admission=admission))
+        self.job().output_receipts = {"visual_qa": {**old, "confidence": .90}}
+        self.db.commit()
+        self.assertFalse(s.check_candidate(self.job(), [self.prior()],
+            p.NativeMatch("job-1", "b"*24, "unknown"), admission=admission))
+
     def test_changed_source_after_approval_not_queued(self):
         self.approve()
         self.job().product_image_url=SOURCE+"?changed=1"

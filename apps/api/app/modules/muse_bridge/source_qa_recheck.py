@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -17,6 +18,7 @@ from . import native_placement_review as placement, workflow_contract as workflo
 
 POLICY = "CAM_MUSE_SOURCE_QA_RECHECK_V1"
 KEY = "sourceQaScopeRecheck"
+FRONT_SCOPE_ADMISSION = "operator_reviewed_legacy_front_scope_error_v1"
 
 
 class Approval(BaseModel):
@@ -25,6 +27,7 @@ class Approval(BaseModel):
     priorReviewSha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     priorCommandId: str = Field(pattern=r"^[a-f0-9-]{36}$")
     reason: str = Field(min_length=15, max_length=240)
+    admission: Literal["operator_reviewed_legacy_front_scope_error_v1"] | None = None
 
 
 def fingerprint(value):
@@ -80,7 +83,7 @@ def historical_source_garment_scope(review_notes, command_notes):
     )
 
 
-def check_candidate(job, history, native):
+def check_candidate(job, history, native, *, admission=None):
     """Conservative historical scope error, not a new approval or pass."""
     if (job is None or job.status != "qa_hold" or job.source_state != "qa_hold"
             or job.attempts != 0 or job.lease_hash is not None
@@ -99,7 +102,10 @@ def check_candidate(job, history, native):
     if (qa.get("verdict") != "fail" or qa.get("reviewer") != "muse"
             or qa.get("review_scope_policy") == workflow.QA_SCOPE
             or qa.get("artwork_sha256") != job.artwork_sha256
-            or type(confidence) not in (int, float) or not 0.95 <= confidence <= 1
+            or type(confidence) not in (int, float) or not (
+                0.95 <= confidence <= 1 or (
+                    admission == FRONT_SCOPE_ADMISSION and native.position == "front"
+                    and 0.90 <= confidence < 0.95))
             or not isinstance(checks, dict)
             or not all(checks.get(k) is True for k in workflow.CHECKS)
             or not isinstance(notes, str)):
@@ -153,7 +159,8 @@ def approve(db, tenant, listing_id, payload, now, native_lookup):
     if old:
         if (old.get("priorReviewSha256") == payload.priorReviewSha256
                 and old.get("priorCommandId") == payload.priorCommandId
-                and old.get("artworkSha256") == payload.artworkSha256):
+                and old.get("artworkSha256") == payload.artworkSha256
+                and old.get("admission") == payload.admission):
             return {"ok": True, "policy": POLICY, "listingId": listing_id,
                     "state": old["state"], "reused": True, "videoApproved": False}
         raise HTTPException(409, "Re-review already requested; no repeat authorization")
@@ -162,7 +169,9 @@ def approve(db, tenant, listing_id, payload, now, native_lookup):
         CamMuseCommand.listing_key == listing_id,
     ).limit(2)).all()
     native = native_lookup(db, tenant, job)
-    if (not check_candidate(job, history, native)
+    from . import latest_artwork
+    if (not latest_artwork.current(db, tenant, job, fresh=True)
+            or not check_candidate(job, history, native, admission=payload.admission)
             or job.artwork_sha256 != payload.artworkSha256
             or history[0].command_id != payload.priorCommandId
             or fingerprint(job.output_receipts["visual_qa"]) != payload.priorReviewSha256):
@@ -174,7 +183,8 @@ def approve(db, tenant, listing_id, payload, now, native_lookup):
                 "sourceImageSha256": fingerprint(job.product_image_url),
                 "nativeJobId": native.job_id, "nativeAssetId": native.asset_id,
                 "nativePosition": native.position, "priorReviewAttempts": history[0].attempts,
-                "operatorReason": payload.reason, "approvedAtUtc": now.isoformat()}
+                "operatorReason": payload.reason, "approvedAtUtc": now.isoformat(),
+                **({"admission": payload.admission} if payload.admission else {})}
     job.output_receipts = {**job.output_receipts, KEY: approval}
     job.updated_at = now
     db.commit()
@@ -184,7 +194,7 @@ def approve(db, tenant, listing_id, payload, now, native_lookup):
 
 def prepared_receipts(job, history, native, now, command_id):
     m = marker(job)
-    if not pending(job) or not check_candidate(job, history, native):
+    if not pending(job) or not check_candidate(job, history, native, admission=m.get("admission") if m else None):
         return None
     qa = job.output_receipts["visual_qa"]
     if (m.get("artworkSha256") != job.artwork_sha256
