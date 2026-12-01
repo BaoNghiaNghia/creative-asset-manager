@@ -2292,6 +2292,8 @@ systemctl start \
   creative-asset-manager-stage0-enrichment.timer \
   creative-asset-manager-stage1-recovery.timer
 
+systemctl enable --now creative-asset-manager-muse-image-daily-audit.timer
+
 systemctl start \
   creative-asset-manager-error-logger.service
 

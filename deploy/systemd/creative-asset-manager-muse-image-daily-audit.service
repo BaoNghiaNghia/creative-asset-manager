@@ -7,13 +7,13 @@ After=network-online.target postgresql.service
 Type=oneshot
 User=creative-assets
 Group=creative-assets
-WorkingDirectory=./current/apps/api
+WorkingDirectory=/opt/creative-asset-manager/current/apps/api
 EnvironmentFile=/etc/creative-asset-manager/production.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
 StateDirectory=creative-asset-manager
 StateDirectoryMode=0750
-ExecStart=./current/apps/api/.venv/bin/python -m app.operations.muse_image_daily_audit --apply
+ExecStart=/opt/creative-asset-manager/current/apps/api/.venv/bin/python -m app.operations.muse_image_daily_audit --apply
 TimeoutStartSec=5min
 NoNewPrivileges=true
 PrivateTmp=true
