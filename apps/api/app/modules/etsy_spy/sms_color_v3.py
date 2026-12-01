@@ -46,7 +46,7 @@ def print_palette():
 
 def base_metadata(raw):
     if not isinstance(raw,dict):return None
-    data={k:v for k,v in raw.items() if k!="operator_assignment"}
+    data={k:v for k,v in raw.items() if k not in ("operator_assignment","extension_plan")}
     return data or None
 
 def revision(row):
@@ -73,13 +73,14 @@ def make_assignment(row,name):
 
 def set_assignment(row,name):
     x=make_assignment(row,name)
-    row.sms_color_metadata={**(base_metadata(row.sms_color_metadata) or {}),"operator_assignment":x}
+    row.sms_color_metadata={**(row.sms_color_metadata or {}),"operator_assignment":x}
     return x
 
 def display(row):
     from .sms_mockup_sync import row_metadata
     from .garment_color_observation import row_observation
-    m=assignment(row) or row_metadata(row)
+    from .extension_color_evidence import row_plan
+    m=assignment(row) or row_metadata(row) or row_plan(row)
     o=row_observation(row)
     out={"name":None,"hex":None,"status":"review","revision":revision(row),"suggestions":[]}
     if row.slot==13:

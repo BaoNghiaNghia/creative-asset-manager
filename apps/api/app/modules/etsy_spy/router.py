@@ -1901,7 +1901,7 @@ async def report_sms_mockup_colors(listing_key:str,request:Request,response:Resp
         raise HTTPException(409,detail={"code":str(exc)}) from None
     for r,m in pending:
         if base_metadata(r.sms_color_metadata) is None:
-            r.sms_color_metadata=m
+            r.sms_color_metadata={**(r.sms_color_metadata or {}),**m}
         elif r.slot!=13:
             set_assignment(r,m["color_name"])
     if pending:

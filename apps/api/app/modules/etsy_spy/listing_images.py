@@ -250,6 +250,16 @@ async def save_listing_output(
     source_job = str(payload.get("source_job_id") or "")
     if source_job and not re.fullmatch(r"[A-Za-z0-9_-]{4,128}", source_job):
         raise HTTPException(422, "Invalid source ImageGen job ID")
+    # Compatibility for the installed Extension's flat color declaration.
+    # An untrusted or old declaration never blocks delivery of a valid PNG.
+    if color_meta is None and payload.get("image_metadata_schema"):
+        from .extension_color_evidence import claim
+        try:
+            color_meta = claim(payload, sku=garment, slot=slot, image_sha=sha,
+                design_sha=design_sha, source_sha=source_sha, source_job=source_job,
+                expected_slots=expected_slots)
+        except (ValueError, TypeError):
+            color_meta = None
     # The Drive helper makes a small private thumbnail, verifies the
     # configured account/folder, and stores the original by content SHA.
     from .imagegen_drive import store_listing_output_to_drive
@@ -331,6 +341,101 @@ async def save_listing_output(
             "placement": placement, "storage_root_folder_id": _DRIVE_ROOT,
             "preview_only": review_only,
             "drive_manifest_id": manifest}
+
+
+@listing_image_router.post("/image-agents/{agent_id}/listing-color-metadata")
+async def recover_extension_colors(agent_id: str, request: Request,
+        authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    """Bounded, exact-receipt metadata repair. No media or SMS writes.
+
+    A paired Image Agent can report its own saved plan, not certify dye color.
+    Every item is checked against the current Picked, SHA and Extension job.
+    Existing operator assignments and canonical Muse plans remain immutable.
+    """
+    import json
+    from .extension_color_evidence import claim, merge, JOB
+    agent = authenticate_agent(db, agent_id, authorization, image_only=True)
+    tenant = agent.tenant_id
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "JSON required")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 65536:
+            raise HTTPException(413, "Color repair batch too large")
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(422, "Invalid color repair request") from None
+    if (not isinstance(body, dict) or set(body) != {"items", "apply"} or
+        type(body["apply"]) is not bool or not isinstance(body["items"], list) or
+        not 1 <= len(body["items"]) <= 40):
+        raise HTTPException(422, "Expected bounded color repair batch")
+    if body["apply"] and db.get_bind().dialect.name == "postgresql":
+        from app.modules.image_orchestrator.lite_api import lock_tenant
+        lock_tenant(db, tenant)
+    seen = set()
+    results = []
+    for i, item in enumerate(body["items"]):
+        result = {"index": i, "status": "invalid"}
+        if not isinstance(item, dict):
+            results.append(result)
+            continue
+        listing, pack, slot = item.get("listing_id"), item.get("pack_id"), item.get("slot")
+        sku, expected = item.get("garment_code"), item.get("expected_slots")
+        sha, design_sha, source_sha = (item.get(k) for k in ("sha256","design_sha256","source_sha256"))
+        job, placement = item.get("source_job_id"), item.get("placement")
+        try:
+            if type(expected) is not int or expected not in _SUPPORTED_SLOT_COUNTS or type(slot) is not int:
+                raise ValueError("invalid_slot")
+            verified_identity(listing, pack, slot, sku, expected_slots=expected)
+            if (not isinstance(listing, str) or not isinstance(pack, str) or
+                not all(isinstance(s, str) and _SHA.fullmatch(s) for s in (sha,design_sha,source_sha)) or
+                not isinstance(job,str) or not JOB.fullmatch(job) or
+                not isinstance(placement,str) or not _PLACEMENT.fullmatch(placement) or
+                item.get("saved_sidecar_verified") is not True):
+                raise ValueError("receipt_identity_invalid")
+            key = (listing, pack, slot)
+            if key in seen:
+                raise ValueError("duplicate_batch_identity")
+            seen.add(key)
+            incoming = claim(item, sku=sku, slot=slot, image_sha=sha, design_sha=design_sha,
+                source_sha=source_sha, source_job=job, expected_slots=expected)
+        except (ValueError, TypeError, KeyError, HTTPException):
+            results.append(result)
+            continue
+        # Identical tenant, Picked listing, media SHA, source job and role.
+        if db.get(Picked, (tenant, listing)) is None or db.get(DeletedListingImage, (tenant,listing,pack,slot,sha)) is not None:
+            results.append({**result, "status": "missing_or_deleted"})
+            continue
+        query = select(ListingImage).where(ListingImage.tenant_id == tenant,
+            ListingImage.listing_key == listing, ListingImage.pack_id == pack, ListingImage.slot == slot)
+        if body["apply"]:
+            query = query.with_for_update()
+        row = db.scalar(query)
+        if (row is None or row.output_sha256 != sha or row.design_sha256 != design_sha or
+            row.source_sha256 != source_sha or row.source_job_id != job or
+            row.garment_code != sku or row.placement != placement):
+            results.append({**result, "status": "missing_or_stale"})
+            continue
+        try:
+            updated = merge(row, incoming)
+        except (ValueError, TypeError):
+            results.append({**result, "status": "conflict"})
+            continue
+        if updated == row.sms_color_metadata:
+            result["status"] = "already_saved"
+        elif not body["apply"]:
+            result["status"] = "would_save"
+        else:
+            row.sms_color_metadata = updated
+            result["status"] = "saved"
+        results.append(result)
+    if body["apply"]:
+        db.commit()
+    else:
+        db.rollback()
+    return {"ok": True, "applied": body["apply"], "results": results, "sms_written": False}
 
 
 @listing_image_router.get("/image-agents/{agent_id}/listing-image-coverage")
@@ -696,7 +801,7 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         ListingImage.pack_id, ListingImage.slot, ListingImage.thumbnail_sha256,
         ListingImage.source_job_id, ListingImage.sms_color_metadata,
         ListingImage.output_sha256, ListingImage.garment_color_observation,
-        ListingImage.design_sha256,
+        ListingImage.design_sha256, ListingImage.source_sha256,
     ).where(ListingImage.tenant_id == tenant_id,
             ListingImage.listing_key.in_(listing_keys))
       .order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
@@ -706,7 +811,7 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
     from types import SimpleNamespace
     from .garment_color_observation import row_observation
     from .sms_color_v3 import display
-    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata, output_sha, raw_observation, design_sha in saved:
+    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata, output_sha, raw_observation, design_sha, source_sha in saved:
         badge = counts.get(listing_key, {}).get(garment)
         if not badge:
             continue
@@ -719,8 +824,8 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
             legacy_muse=(listing_key, job_id) in legacy_muse)
         badge["generationCounts"][generation_source] += 1
         color_row=SimpleNamespace(garment_code=garment,slot=slot,design_sha256=design_sha,
-            output_sha256=output_sha,thumbnail_sha256=thumbnail_sha,
-            garment_color_observation=raw_observation,sms_color_metadata=metadata)
+            source_sha256=source_sha,source_job_id=job_id,output_sha256=output_sha,
+            thumbnail_sha256=thumbnail_sha,garment_color_observation=raw_observation,sms_color_metadata=metadata)
         observation=row_observation(color_row)
         color_display=display(color_row)
         if "previewThumbnailUrl" not in badge:
