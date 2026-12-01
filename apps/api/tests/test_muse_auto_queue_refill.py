@@ -405,3 +405,74 @@ def test_continuity_retry_wave_is_rate_limited(db):
     j.attempts=p.job_limit(j)
     db.commit()
     assert q.reconcile_queue(db,TENANT,NOW)["videoContinuityAdmitted"]==0
+
+
+def strict_continuation(db,monkeypatch,attempts=8):
+    from app.modules.muse_bridge import production_recovery as p
+    monkeypatch.setattr(m,"_story_v33_enabled",lambda:True)
+    monkeypatch.setattr(m,"_story_lite_enabled",lambda:True)
+    monkeypatch.setattr(m,"_story_v33_allowed_for_job",lambda j:True)
+    monkeypatch.setattr(m,"_v4_fabric_pilot_enabled",lambda:False)
+    j=job(db,900,True,attempts=attempts)
+    continuity_source(db,j)
+    spec=m._build_job_story_spec(j)
+    pin={"storyVersion":m.STORY_VERSION,"storyOutputContract":m.STORY_OUTPUT_CONTRACT,
+         "storySourceContract":m.STORY_SOURCE_CONTRACT,"garmentSku":"C1717",
+         "artworkSha256":SHA,"targetDurationSeconds":m.STORY_DURATION_SECONDS,
+         "heroGenerationPlans":{r:{k:v[k] for k in ("heroRequestId","heroSeed","storyId")}
+                                for r,v in spec["aspectPlans"].items()}}
+    j.output_receipts={**j.output_receipts,"story_contract_v33":pin,
+        p.KEY:{"policy":p.POLICY,"artworkSha256":SHA,
+               "atUtc":(NOW-timedelta(minutes=25)).isoformat(),
+               "baselineJobAttempts":5,"jobClaimLimit":8,"phaseRecoveryLimit":4}}
+    for age in (20,15,10):
+        command(db,j,scope=["16:9"],age=age)
+    c=command(db,j,scope=["16:9"],age=1)
+    c.details={**c.details,"notes":"failureCategory=lease_or_contract. CAM_STORY_12S_TWO_TAKE_V1 conflicts with Native Video Direct. No video rendered; nothing uploaded."}
+    db.flush()
+    return j,c
+
+
+def test_native_contract_recovery_preserves_vertical_and_reopens_horizontal(db,monkeypatch):
+    from app.modules.muse_bridge import native_contract_recovery as n,production_recovery as p
+    j,c=strict_continuation(db,monkeypatch)
+    old=deepcopy(j.output_receipts)
+    db.commit()
+    report=q.reconcile_queue(db,TENANT,NOW)
+    assert report["nativeContractsRecovered"]==1 and report["newVideoCommands"]==1
+    assert j.attempts==8 and p.job_limit(j)==11
+    assert j.output_receipts["drive_uploads"]==old["drive_uploads"]
+    assert j.output_receipts[n.KEY]["previousStoryContract"]==old["story_contract_v33"]
+    assert j.output_receipts["visual_qa"]==old["visual_qa"]
+    assert j.output_receipts["story_contract_v33"]["heroGenerationPlans"]==old["story_contract_v33"]["heroGenerationPlans"]
+    assert m._verified_video_ratios(j)=={"9:16"}
+    claim=m._video_job_claim_contract(j)
+    assert claim["body"]["storyOutputContract"]==m.LITE_OUTPUT
+    assert claim["missingVideoAspectRatios"]==["16:9"]
+    assert q.reconcile_queue(db,TENANT,NOW)["nativeContractsRecovered"]==0
+    assert c.status=="failed"
+
+
+@pytest.mark.parametrize("block",["live_job","active_command","refusal","unverified_upload","regeneration","wrong_source","unknown_error","disabled"])
+def test_native_contract_recovery_never_overrides_active_or_unsafe_work(db,monkeypatch,block):
+    from app.modules.muse_bridge import native_contract_recovery as n
+    j,c=strict_continuation(db,monkeypatch)
+    if block=="live_job":
+        j.status="claimed";j.lease_expires_at=NOW+timedelta(minutes=5)
+    elif block=="active_command":
+        c.status="claimed";c.lease_expires_at=NOW+timedelta(minutes=5)
+    elif block=="refusal":
+        c.details={**c.details,"notes":c.details["notes"]+" Provider refusal."}
+    elif block=="unverified_upload":
+        j.output_receipts={**j.output_receipts,"drive_uploads":{"9:16":{"storageVerified":False}}}
+    elif block=="regeneration":
+        j.output_receipts={**j.output_receipts,"videoRegeneration":{"requiredVideoAspectRatios":["16:9"]}}
+    elif block=="wrong_source":
+        j.artwork_asset_path="/wrong"
+    elif block=="unknown_error":
+        c.details={**c.details,"notes":"unknown error"}
+    else:
+        monkeypatch.setattr(n,"enabled",lambda:False)
+    db.commit()
+    assert n.sweep(db,TENANT,[j],NOW,m,q)==[]
+    assert j.output_receipts["story_contract_v33"]["storyOutputContract"]==m.STORY_OUTPUT_CONTRACT

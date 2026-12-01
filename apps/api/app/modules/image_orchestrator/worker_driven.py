@@ -49,6 +49,7 @@ LEASE_SECONDS = 1800
 PROGRESS_TIMEOUT_SECONDS = 600
 POOL_PROTOCOL = "CAM_IMAGE_AUTONOMOUS_POOL_V2"
 POOL_STALL_FENCE_SECONDS = 1800
+POOL_EXPIRED_ISOLATION_SECONDS = 60
 # Explicitly reported provider refusals require review, not another renderer.
 # The generic worker_retry code does not establish a policy refusal.
 HOLD_ERRORS = frozenset(("provider_policy_refusal", "integrity_check_failed",
@@ -759,7 +760,7 @@ def config(response:Response,who:Identity,db:Db):
             "releaseReconciledPath":PREFIX+"/{jobId}/release-reconciled",
             "watchdogSeconds":60,"localRecoverySeconds":PROGRESS_TIMEOUT_SECONDS,
             "stallLeaseFenceSeconds":POOL_STALL_FENCE_SECONDS,
-            "expiredUsedReservationIsolationSeconds":POOL_STALL_FENCE_SECONDS,
+            "expiredUsedReservationIsolationSeconds":POOL_EXPIRED_ISOLATION_SECONDS,
             "isolatedPackRequiresOwnerReconciliation":True,
             "isolatedPackResumeSupported":True,
             "freshClaimRequiresLocalSingleRenderer":True,

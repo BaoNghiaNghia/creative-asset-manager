@@ -73,7 +73,7 @@ from . import latest_artwork
 from . import renderer_canary
 from . import shared_video_policy
 from . import banked_video_repair
-from . import execution_policy, production_recovery
+from . import execution_policy, production_recovery, native_contract_recovery
 
 
 class MuseObservedRoute(APIRoute):
@@ -2022,6 +2022,18 @@ def muse_worker_shared_config(
     )
     config["workflowController"] = workflow.config()
     config["videoContinuity"] = production_recovery.contract()
+    config["nativeContinuation"] = native_contract_recovery.contract()
+    if _story_lite_enabled():
+        config["newVideoClaimRequiresStoryAndPlacementAck"] = False
+        config["newVideoUploadRequiresSourcePlacementPreflight"] = False
+        config["v33DeterministicPrintPlacementRequired"] = False
+        config["perListingJobClaimPolicy"] = (
+            "Use THIS command's live videoJobClaim.body unchanged. Native Flex is the default "
+            "for new work; use the actual per-listing contract for any remaining historical "
+            "lease. Muse chooses the creative scene, hero and native duration. Do not assemble "
+            "native takes or enforce obsolete strict geometry for a Native Flex claim. "
+            "Preserve verified videos; generate only the required missing aspect.")
+
     from .queue_recovery import configured_queue_cap
     config["videoBacklog"] = {"policy":"CAM_VIDEO_SOURCE_BACKLOG_V1",
         "queueCapacity":configured_queue_cap(),"rendererConcurrencyUnchanged":True,
@@ -4465,6 +4477,10 @@ async def upload_ugc_video(
         receipts["videoContentQa"] = "pending_review"
         receipts["videoGarmentQa"] = "pending_independent_visual_review"
         if lite:
+            migrated=receipts.get(native_contract_recovery.KEY)
+            if isinstance(migrated,dict):
+                receipts["videoContractByAspect"]={
+                    r: uploads[r].get("storyOutputContract") for r in ("9:16","16:9")}
             receipts["videoQaApproval"] = "not_required_for_linkage"
             receipts["videoStoryQa"] = "pending_review"
             receipts["videoCharacterQa"] = "pending_review"

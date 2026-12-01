@@ -81,7 +81,7 @@ def sweep(db, tenant, now=None):
             or_(Job.attempt_count==1,
                 (Job.payload_json["poolAutoRecovery"]["reason"].as_string()=="worker_reconciled_failure")),
             (Job.status=="processing") &
-            (Job.lease_expires_at<=now-timedelta(seconds=wd.POOL_STALL_FENCE_SECONDS)) &
+            (Job.lease_expires_at<=now-timedelta(seconds=wd.POOL_EXPIRED_ISOLATION_SECONDS)) &
             (Job.payload_json["leaseUseObserved"].as_boolean().is_(True)),
             (Job.status=="failed") & (Job.attempt_count<wd.MAX_CLAIMS) & (Job.lease_expires_at.is_(None)) &
             (Job.completed_at<=now-timedelta(seconds=wd.POOL_RECOVERY_GRACE_SECONDS)) &
@@ -101,7 +101,7 @@ def sweep(db, tenant, now=None):
             # can later release it with the ordinary reconciliation contract.
             expiry=wd.aware(job.lease_expires_at)
             last=wd.parse_stamp(d.get("lastHeartbeatAt"))
-            if not (expiry and expiry<=now-timedelta(seconds=wd.POOL_STALL_FENCE_SECONDS)
+            if not (expiry and expiry<=now-timedelta(seconds=wd.POOL_EXPIRED_ISOLATION_SECONDS)
                     and last and last<=expiry and job.claimed_by==d.get("lastOwner")
                     and not d.get("poolStaleReservation")):
                 continue

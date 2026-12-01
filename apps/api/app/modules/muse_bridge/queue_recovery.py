@@ -18,7 +18,7 @@ from sqlalchemy import select, text
 from .model import CamMuseCommand, CamMuseJob
 from . import skip_reconciliation as skips
 from . import source_qa_recheck as recheck
-from . import latest_artwork, production_recovery
+from . import latest_artwork, production_recovery, native_contract_recovery
 
 POLICY = "CAM_SMART_QUEUE_RECOVERY_V1"
 REFILL_POLICY = "CAM_AUTO_QUEUE_REFILL_V1"
@@ -204,7 +204,8 @@ def refill_block_reason(job, history, now, muse):
             return "explicit_hold_history"
         # Older failed artwork reviews must not override a newer genuine QA pass,
         # except explicit safety/rights/provider restrictions handled above.
-        if c is history[0] and aware(c.updated_at) > now - timedelta(minutes=5):
+        if (c is history[0] and aware(c.updated_at) > now - timedelta(minutes=5)
+                and not native_contract_recovery.superseded_conflict(job,c)):
             return "recent_failure"
     return None
 
@@ -248,6 +249,9 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
         CamMuseJob.tenant_id == tenant,
     ).order_by(CamMuseJob.picked_at.asc()).limit(3000)).all()
     import sys
+    upgraded=native_contract_recovery.sweep(db,tenant,jobs,now,muse,sys.modules[__name__])
+    stats["nativeContractsRecovered"]=len(upgraded)
+    stats["nativeContractRecoveredListings"]=upgraded
     continuity=production_recovery.sweep(db,tenant,jobs,now,sys.modules[__name__],muse)
     stats["videoContinuityAdmitted"]=len(continuity)
     stats["videoContinuityListingIds"]=continuity

@@ -1363,7 +1363,7 @@ def test_pool_old_used_grant_stays_owned_if_upload_or_hold_uncertain(env,change)
         elif change=="cooldown":
             wd.set_data(j,providerCooldown=True)
         elif change=="recent":
-            j.lease_expires_at=wd.utc()-timedelta(minutes=5)
+            j.lease_expires_at=wd.utc()-timedelta(seconds=30)
         db.flush()
         assert sweep(db,TENANT)["parked"]==[]
         assert j.status=="processing"
@@ -1377,7 +1377,7 @@ def test_pool_isolated_pack_can_resume_in_one_reconciled_claim(env):
     with Session(eng) as db,db.begin():
         db.info["muse_image_lite_test"]=True
         j=db.get(Job,a["jobId"])
-        expired=wd.utc()-timedelta(minutes=31)
+        expired=wd.utc()-timedelta(seconds=61)
         j.lease_expires_at=expired
         wd.set_data(j,lastHeartbeatAt=(expired-timedelta(minutes=30)).isoformat())
         db.flush()
