@@ -15,6 +15,70 @@ ASSET = "a" * 24
 FOLDER = "1BnPuw93Wif2gJ5HEzWpz70GhrrJsdKvi"
 
 
+@pytest.mark.parametrize("slots,slot,contract,rev,filename", [
+    (10, 1, None, 0, "01-main.png"),
+    (10, 10, None, 0, "10-variant-6.png"),
+    (13, 1, None, 0, "01-main.png"),
+    (13, 11, None, 0, "11-colorway-7.png"),
+    (13, 12, None, 0, "12-colorway-8.png"),
+    (13, 13, None, 0, "13-benefit-infographic.png"),
+    (10, 1, None, 2, "01-main-rev-0002.png"),
+    (13, 1, None, 2, "01-folded-main-rev-0002.png"),
+    (13, 1, module._CENTRAL_ROLE_CONTRACT, 0, "sp-"+"a"*40+"-01-base-worn-hero.png"),
+    (13, 13, module._CENTRAL_ROLE_CONTRACT, 0, "sp-"+"a"*40+"-13-benefit-infographic.png"),
+])
+def test_listing_output_extended_slots_keep_legacy_paths(slots, slot, contract, rev, filename):
+    import io
+    from PIL import Image
+    from app.modules.etsy_spy import listing_drive_folders as folders
+
+    # Legacy names are an existing public path contract; only the V13
+    # extension uses new role names.
+    buf = io.BytesIO()
+    Image.new("RGB", (512, 512), (18, 30, 45)).save(buf, "PNG")
+    png = buf.getvalue()
+    requests = []
+
+    async def store(req):
+        payload = b"".join([chunk async for chunk in req.body])
+        assert hashlib.sha256(payload).hexdigest() == req.content_hash
+        requests.append(req)
+        return SimpleNamespace(
+            remote_file_id="fixture_original_file" if len(requests) == 1 else "fixture_thumb_file",
+            remote_folder_id=req.destination_folder_id,
+        )
+
+    provider = SimpleNamespace(store_asset=store)
+    hierarchy = {
+        "garment_folder_id": "fixture_garment_folder",
+        "thumbnail_folder_id": "fixture_thumbnail_folder",
+        "relative_path": "listing/design/C1717",
+    }
+    pack = "sp-" + "a" * 40
+    with (
+        patch.object(module, "provider_and_folder", return_value=(provider, folders.ROOT_FOLDER_ID)),
+        patch.object(module, "verify_private_drive_destination", new_callable=AsyncMock),
+        patch.object(folders, "ensure_listing_output_folders", new_callable=AsyncMock, return_value=hierarchy),
+        patch.object(folders, "verify_listing_file_provenance", new_callable=AsyncMock) as proof,
+    ):
+        result = asyncio.run(module.store_listing_output_to_drive(
+            tenant_id=TENANT, pack_id=pack, slot=slot,
+            digest=hashlib.sha256(png).hexdigest(), png=png,
+            listing_id="123456789", design_sha256="b" * 64,
+            placement="front", garment_code="C1717",
+            main_revision_number=rev, expected_slots=slots, role_contract=contract,
+        ))
+    assert requests[0].filename == filename
+    assert requests[1].filename == filename.replace(".png","-thumb.png")
+    suffix=f":rev-{rev:04d}" if rev else ""
+    assert requests[0].asset_id==f"{pack}:listing-{slot:02d}:original{suffix}"
+    assert requests[1].asset_id==f"{pack}:listing-{slot:02d}:thumbnail{suffix}"
+    assert len(requests) == proof.await_count == 2
+    assert requests[0].destination_folder_id == hierarchy["garment_folder_id"]
+    assert requests[1].destination_folder_id == hierarchy["thumbnail_folder_id"]
+    assert result
+
+
 class FakeDrive:
     def __init__(self):
         self.uploads = []

@@ -1697,3 +1697,65 @@ def test_pool_discovery_scans_past_first_100_ineligible_listings(env):
             db.add(Picked(tenant_id=TENANT,listing_key=str(100000000+i)))
     a,_=grant(c)
     assert a["listingId"]==L1
+
+def test_final_infographic_scoped_repair_is_owner_only_one_time_and_preserves_receipts(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,remote,_,_=env
+    job,lease=grant(c)
+    colors=c.get(wd.PREFIX+"/config",headers=auth()).json()["availableColors"]
+    for role in range(1,13):
+        assert upload(c,job,lease,role,color=colors[0] if role<=4 else colors[role-4]).status_code==200
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,job["jobId"])
+        row.attempt_count=wd.MAX_CLAIMS-1
+        wd.set_data(row,epoch=wd.MAX_CLAIMS-1)
+        row.lease_expires_at=wd.utc()-timedelta(seconds=61)
+    final=claim(c,resumeJobId=job["jobId"],priorWorkReconciled=True)
+    assert final.status_code==200,final.text
+    old=final.json()["job"];old_lease=final.json()["lease"]
+    assert old["epoch"]==wd.MAX_CLAIMS
+    assert finish(c,old,old_lease,outcome="deferred",outboxResolved=False).status_code==200
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        row=db.get(Job,old["jobId"])
+        row.next_attempt_at=wd.utc()-timedelta(seconds=1)
+        db.flush()
+        assert len(sweep(db,TENANT)["parked"])==1
+        before=dict(row.payload_json["receipts"])
+    status=read(c,old).json()
+    assert status["finalInfographicRepairEligible"] is True
+    assert status["missingRoles"]==[13] and status["attempts"]==wd.MAX_CLAIMS
+    body={**recovery_fields(old),"recoverUnstarted":False,"repairFinalInfographic":True}
+    assert claim(c,T2,**body).status_code==409
+    assert claim(c,**{**body,"rendererIdle":False}).status_code==422
+    assert claim(c,**{**body,"expectedEpoch":4}).status_code==409
+    for field,value in (("providerHold",{"reason":"provider_policy_refusal"}),
+                        ("lastHeartbeatAt",wd.utc().isoformat()),
+                        ("leaseUseObserved",True)):
+        with Session(eng) as db,db.begin():
+            row=db.get(Job,old["jobId"]);original=row.payload_json.get(field)
+            wd.set_data(row,**{field:value})
+        assert claim(c,**body).status_code==409
+        with Session(eng) as db,db.begin():
+            wd.set_data(db.get(Job,old["jobId"]),**{field:original})
+    response=claim(c,**body)
+    assert response.status_code==200,response.text
+    d=response.json();j=d["job"];token=d["lease"]
+    assert j["epoch"]==wd.MAX_CLAIMS+1==j["attempts"]==j["maxAttempts"]
+    assert j["missingRoles"]==[13] and j["finalInfographicRepair"]["authorizedRoles"]==[13]
+    assert j["sharedImagePolicy"]==old["sharedImagePolicy"]
+    assert claim(c,**body).json()["lease"]==token
+    assert claim(c,**{**body,**replay_fields()}).status_code==409
+    assert upload(c,old,old_lease,13,color=None).status_code==409
+    assert upload(c,j,token,1,color=colors[0]).status_code==409
+    assert upload(c,j,token,13,color=None).status_code==200
+    assert finish(c,j,token).json()["status"]=="completed"
+    assert remote.await_count==13
+    with Session(eng) as db:
+        row=db.get(Job,j["jobId"])
+        assert all(row.payload_json["receipts"][key]==v for key,v in before.items())
+        assert row.attempt_count==wd.MAX_CLAIMS+1
+    assert claim(c,**body).status_code==409
+    assert claim(c,**{**body,**replay_fields()}).status_code==409
+    fresh,_=grant(c)
+    assert fresh["jobId"]!=j["jobId"]

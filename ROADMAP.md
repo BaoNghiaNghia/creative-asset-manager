@@ -763,3 +763,10 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 
 - [x] Add receipt-time sort and a tenant/Picked-scoped aggregate saved-image view including seasonal Later listings; classify verified 1600px worker-driven outputs separately from legacy previews.
 - [ ] Verify backend and frontend production release readback. No source asset or SMS readiness change.
+
+## CAM final infographic recovery and V13 storage (2026-12-02)
+
+- [x] Support noncentral Extension slots 11-13 without changing legacy or central filenames.
+- [x] Add an explicit original-owner, one-time Role 13 grant for an exhausted provably-unused isolated 12/13 pack; preserve the normal claim cap and all receipts.
+- [ ] Verify actual Muse adoption, local reconciliation and saved Role 13 receipt.
+- [ ] Validate an artwork-preserving worker-side video compositor on actual motion before authorizing a distinct missing-aspect recovery contract.

@@ -55,3 +55,35 @@ Discovery scans up to 500 candidate listings per request and preserves the nextA
 No migration. CAM_MUSE_IMAGE_AUTONOMOUS_POOL_ENABLED=false disables new autonomous recovery; existing recorded account cooldowns remain honored. Restart the API to change its environment.
 
 Extension progress warning is now 10 minutes. This release does not authorize blind release of an Extension claim. Extension/remote Muse runner adoption of local reconciliation, the new API and accurate progress reporting must be verified separately. Existing Telegram incident delivery remains active; clearing an incident alone does not prove a pack was completed.
+
+## One-time final infographic repair
+
+The existing five-claim budget stays unchanged for ordinary work. An isolated
+pack with all twelve immutable photo roles and no Role 13 can opt in to one
+additional, explicitly scoped grant if CAM proves the final old grant was
+unused, has no live lease, pending/busy intent, cancellation, provider HOLD,
+cooldown or deletion, and all source and receipt identities still agree.
+
+Read autonomousPool.finalInfographicRepair in config and
+finalInfographicRepairEligible in the owned reconciliation item's status.
+The original worker only, after independently reconciling its local renderer,
+journal and outbox and ensuring it has no other reserved job, may persist a
+new replayable claim-next request with repairFinalInfographic=true,
+resumeJobId, exact expectedEpoch, priorWorkReconciled=true,
+rendererIdle=true, outboxResolved=true, and the normal new replay ID/secret.
+Do not use recoverUnstarted on this request. A real cooldown, policy sync
+requirement, or any mismatch still denies the grant. This records the actual
+worker attestation, not a CAM-certified renderer state.
+
+The grant increments epoch and attempts (six for this scope only), preserves
+the old claim fingerprints, pinned policy, palette and twelve receipts,
+and restricts upload to Role 13. Replaying the same request returns the same
+grant; no seventh claim or broad retry is allowed. Old clients and all
+other packs keep their existing behavior. Failed scoped repairs are isolated;
+never regenerate Roles 1-12 or override a provider refusal. Rollback to a
+previous binary leaves the old receipts intact and must not issue another
+grant; allow in-flight repair to finish or reconcile before rollback.
+
+Extension V13 storage also preserves the historical slot 1-10 filenames,
+uses the validated V13 role names for 11-13, and leaves asset identity,
+revision suffix, central pack paths and byte verification unchanged.

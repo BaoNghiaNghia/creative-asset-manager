@@ -62,6 +62,7 @@ POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
 MAX_CLAIMS = 5
+FINAL_INFOGRAPHIC_REPAIR = "CAM_IMAGE_FINAL_INFOGRAPHIC_REPAIR_V1"
 CLAIM_SCAN_LIMIT = 500
 SHA = r"^[a-f0-9]{64}$"
 WORKER = re.compile(r"muse-image-[0-9]{2,3}\Z")
@@ -73,7 +74,7 @@ _DIAGNOSTIC_FIELDS=frozenset(("expectedEpoch","expectedLeaseExpiresAt",
     "expectedCompletedRoles","priorWorkReconciled","rendererIdle","outboxResolved",
     "retryAfterSeconds","providerCooldownSeconds","lease","holdReason","epoch",
     "outcome","errorCode","providerCooldown","state","progressSeq","resumeJobId",
-    "claimRequestId","claimSecret","recoverUnstarted","colorPlanProtocol","after"))
+    "claimRequestId","claimSecret","recoverUnstarted","repairFinalInfographic","colorPlanProtocol","after"))
 
 from fastapi.routing import APIRoute
 
@@ -494,6 +495,38 @@ def progress_watchdog(job):
             "releaseOutcome":"retry","reconciledPoolReleaseSupported":pool_enabled()}
 
 
+def final_infographic_eligible(job,saved,retired,tombstones):
+    """Only a provably unused, isolated final grant with twelve saved roles.
+
+    This is not a general retry extension or a transfer of an old renderer.
+    The original owner must explicitly reconcile and opt into one new grant.
+    """
+    d=job.payload_json
+    mark=d.get("poolStaleReservation") or {}
+    intents=d.get("intents",{})
+    roles=list(range(1,13))
+    return bool(pool_enabled()
+        and job.status=="failed" and job.last_error_code=="image_reconciliation_required"
+        and not job.cancellation_requested and job.lease_expires_at is None
+        and d.get("leaseHash") is None and d.get("activeClaimRequest") is None
+        and job.attempt_count==MAX_CLAIMS and d.get("epoch")==MAX_CLAIMS
+        and not d.get("finalInfographicRepair") and not d.get("providerHold")
+        and d.get("providerCooldown") is not True
+        and d.get("leaseUseObserved") is False and d.get("lastHeartbeatAt") is None
+        and d.get("progressSeq")==0 and d.get("progress")=="awaiting_reconciliation"
+        and job.claimed_by==d.get("lastOwner")==mark.get("workerId")
+        and isinstance(job.claimed_by,str) and WORKER.fullmatch(job.claimed_by)
+        and mark.get("epoch")==MAX_CLAIMS
+        and mark.get("reason") in ("exhausted_closed_unused_partial_grant_isolated",
+                                  "expired_unused_partial_grant_isolated")
+        and mark.get("completedRoles")==roles
+        and not retired and not tombstones
+        and sorted(map(int,saved))==roles
+        and set(saved)==set(d.get("receipts",{}))==set(intents)
+        and all(v.get("busyUntil")==0 and v.get("imageSha256")==saved[k].get("imageSha256")
+                for k,v in intents.items()))
+
+
 def view(db,job):
     d=job.payload_json
     pinned=job_policy(job)
@@ -526,7 +559,9 @@ def view(db,job):
             "roleNames":{"1":"hero","2":"macro","3":"worn_closeup","4":"folded_editorial",
                          **{str(i):"colorway" for i in range(5,13)},"13":"infographic"}},
         "status":job.status,"workerId":job.claimed_by,"epoch":d.get("epoch",0),
-        "attempts":job.attempt_count,"maxAttempts":MAX_CLAIMS,
+        "attempts":job.attempt_count,"maxAttempts":MAX_CLAIMS+(1 if d.get("finalInfographicRepair") else 0),
+        "finalInfographicRepairEligible":not reconciliation and final_infographic_eligible(job,saved,retired,tombstones),
+        **({"finalInfographicRepair":d["finalInfographicRepair"]} if d.get("finalInfographicRepair") else {}),
         "leaseExpiresAt":aware(job.lease_expires_at),
         "completedRoles":sorted(map(int,saved)),
         "missingRoles":[] if reconciliation else sorted(ROLE_IDS-set(map(int,saved))),
@@ -581,6 +616,7 @@ class Claim(BaseModel):
     claimRequestId:str|None=Field(default=None,pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
     claimSecret:SecretStr|None=None
     recoverUnstarted:bool=Field(default=False,strict=True)
+    repairFinalInfographic:bool=Field(default=False,strict=True)
     expectedEpoch:int|None=Field(default=None,ge=1,strict=True)
     rendererIdle:bool=Field(default=False,strict=True)
     outboxResolved:bool=Field(default=False,strict=True)
@@ -594,7 +630,9 @@ def claim_request(who,body):
     """
     check((body.claimRequestId is None)==(body.claimSecret is None),
           "image_claim_replay_fields_required",422)
-    if body.recoverUnstarted:
+    check(not (body.recoverUnstarted and body.repairFinalInfographic),
+          "image_recovery_modes_conflict",422)
+    if body.recoverUnstarted or body.repairFinalInfographic:
         check(body.claimRequestId and body.resumeJobId and body.expectedEpoch
               and body.priorWorkReconciled is True and body.rendererIdle is True
               and body.outboxResolved is True,
@@ -611,6 +649,7 @@ def claim_request(who,body):
         "after":body.after,"resumeJobId":body.resumeJobId,
         "priorWorkReconciled":body.priorWorkReconciled,"recoverUnstarted":body.recoverUnstarted,
         "expectedEpoch":body.expectedEpoch,"rendererIdle":body.rendererIdle,
+        **({"repairFinalInfographic":True} if body.repairFinalInfographic else {}),
         "outboxResolved":body.outboxResolved,
         **({"colorPlanProtocol":body.colorPlanProtocol} if body.colorPlanProtocol else {})
         },sort_keys=True,separators=(",",":")))
@@ -743,13 +782,14 @@ def candidate_keys(db,tenant,after):
         .order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
 
-def bind(db,job,who,request=None):
-    check(job.attempt_count<MAX_CLAIMS,"image_job_attempt_limit")
+def bind(db,job,who,request=None,*,final_infographic=False):
+    limit=MAX_CLAIMS+(1 if final_infographic else 0)
+    check(job.attempt_count<limit,"image_job_attempt_limit")
     epoch=job.payload_json.get("epoch",0)+1
     token=request_lease(who,job,epoch,request) if request else secrets.token_urlsafe(48)
     previous=dict(job.payload_json.get("claimRequests",{}))
     if request:
-        check(request[0] not in previous and len(previous)<MAX_CLAIMS,
+        check(request[0] not in previous and len(previous)<limit,
               "image_claim_request_consumed")
         previous[request[0]]=request[1]
     now=utc()
@@ -801,6 +841,10 @@ def config(response:Response,who:Identity,db:Db):
             "expiredUsedReservationIsolationSeconds":POOL_EXPIRED_ISOLATION_SECONDS,
             "isolatedPackRequiresOwnerReconciliation":True,
             "isolatedPackResumeSupported":True,
+            "finalInfographicRepair":{"protocol":FINAL_INFOGRAPHIC_REPAIR,
+                "claimField":"repairFinalInfographic","additionalClaims":1,
+                "requiredCompletedRoles":list(range(1,13)),"authorizedRoles":[13],
+                "originalOwnerOnly":True,"requiresReconciledIdleOutbox":True},
             "freshClaimRequiresLocalSingleRenderer":True,
             "preserveVerifiedRoles":True,"providerCooldownPerWorker":True,
             "interruptedUploadReadbackEnabled":interrupted_upload.enabled(),
@@ -854,6 +898,26 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     owned=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(Job.created_at)
         .with_for_update().execution_options(populate_existing=True)))
+    if body.repairFinalInfographic:
+        # A scoped explicit repair never claims fresh work as a side effect.
+        check(not owned and pool_enabled(),"image_final_infographic_worker_busy")
+        check(worker_health(db,who,now)["claimAllowed"],"image_worker_recovery_or_cooldown")
+        state,_=policy_state(who)
+        check(sp.synchronized(state,who.worker),"image_policy_sync_required")
+        job=db.scalar(jobs(who.tenant).where(Job.id==body.resumeJobId,
+            Job.claimed_by==who.worker).with_for_update().execution_options(populate_existing=True))
+        check(job is not None and job.payload_json.get("epoch")==body.expectedEpoch,
+              "image_final_infographic_not_eligible")
+        source(db,job)
+        saved,retired,tombstones=receipt_state(db,job)
+        check(final_infographic_eligible(job,saved,retired,tombstones),
+              "image_final_infographic_not_eligible")
+        set_data(job,finalInfographicRepair={"protocol":FINAL_INFOGRAPHIC_REPAIR,
+            "at":now.isoformat(),"workerId":who.worker,"priorEpoch":body.expectedEpoch,
+            "epoch":body.expectedEpoch+1,"completedRoles":list(range(1,13)),
+            "authorizedRoles":[13],"priorWorkReconciledByWorker":True,
+            "priorReceiptShas":{key:rec["imageSha256"] for key,rec in saved.items()}})
+        return bind(db,job,who,request,final_infographic=True)
     # Cancelled grants are already fenced by own() and replay_claim(). Close
     # them under the same row/tenant lock instead of making the worker wait
     # for lease expiry or allowing a cancelled explicit resume to bind again.
@@ -1252,6 +1316,9 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     policy_sha:Annotated[str|None,Header(alias="X-CAM-Policy-Sha256",pattern=SHA)]=None):
     private(response);check(role in ROLE_IDS,"image_role_invalid",422)
     job=get_job(db,who,jid);own(job,who,epoch,lease,completed=True)
+    repair=job.payload_json.get("finalInfographicRepair")
+    if repair:
+        check(repair.get("epoch")==epoch and role==13,"image_final_infographic_role_scope")
     check(job.payload_json["artworkSha256"]==art_sha,"image_source_changed")
     pinned=job_policy(job)
     if job.payload_json.get("sharedImagePolicy") is not None:
@@ -1271,6 +1338,11 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     meta=color_metadata(job,role,sha,color);normalized=meta["color_name"]
     reject_deleted_sha(db,job,role,sha)
     saved=reconcile_deleted_receipts(db,job);key=str(role)
+    if repair:
+        check(repair.get("epoch")==epoch and role==13 and
+              all(saved.get(k,{}).get("imageSha256")==sha0
+                  for k,sha0 in repair["priorReceiptShas"].items()),
+              "image_final_infographic_receipts_changed")
     if key in saved:
         rec=saved[key];check(rec["imageSha256"]==sha and rec["color"]==normalized,"image_slot_immutable")
         return rec

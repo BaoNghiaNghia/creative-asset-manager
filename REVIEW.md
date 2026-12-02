@@ -3409,3 +3409,19 @@ Independent read-only Telegram polling service with fixed tenant-scoped reports 
 ## CAM Saved Listing Image Gallery (2026-12-02)
 
 Additive read-only gallery mode with stable server pagination; season routing and the existing Picked/tenant ACL remain intact. Native Muse classification requires a matching worker-driven job, pack, artwork/source hashes, role, verified output SHA and 1600px dimensions. Legacy manifest/SMS readiness remains unchanged. 102 backend regression tests passed; the live-frontend-lineage UI tests cover source counters, newest pack selection, polling, delete reconciliation and view navigation (83 tests across the final targeted files). No migration, new dependencies, credential changes or image writes. Production verification pending.
+
+## CAM final infographic recovery and V13 storage (2026-12-02)
+
+Root cause of the Extension slot 11 error: noncentral output filename selection
+used a ten-role dictionary even for a validated 13-role request. The fallback
+uses the validated role map only for the newly added slots, preserving asset
+IDs, legacy paths and central names. Final infographic recovery is a narrow
+explicit opt-in using the existing authenticated claim route and durable replay.
+Requires original owner, a provably unused isolated final grant, exactly twelve
+verified unchanged roles, no deletion/hold/cooldown/pending write and actual
+worker reconciliation. Only the additional scoped grant may reach attempt six;
+its upload path rejects every role except 13. No migration, credentials,
+provider restrictions, saved outputs or global claim cap change. Existing
+strict fabric-composite pilot is not compatible with Native Flex pins and is
+not verified on real moving fabric; keep it disabled for the two exhausted V4
+cases until a genuinely different worker-side renderer path has evidence.

@@ -436,9 +436,11 @@ async def store_listing_output_to_drive(
     if role_contract == _CENTRAL_ROLE_CONTRACT:
         filename = f"{pack_id}-{role_files[slot]}"
     else:
+        # Keep deployed noncentral filenames for slots 01-10. V13 adds
+        # three slots; use its validated role map for those new filenames.
         filename = (role_files[slot].replace(".png",
                     f"-rev-{main_revision_number:04d}.png")
-                    if main_revision_number else _ROLE_FILES[slot])
+                    if main_revision_number else _ROLE_FILES.get(slot, role_files[slot]))
     remote = await put("original", png, digest,
                        hierarchy["garment_folder_id"], filename)
     small = await put("thumbnail", thumbnail, thumb_sha,
