@@ -96,6 +96,37 @@ class ReferencePromptTests(TestCase):
             row.output_receipts["videoWorkScope"]["referenceFirst"]=True
             self.assertEqual(m._story_candidate_v33(row)["promptStrategy"],"reference_first")
 
+    def test_v4_prospective_scope_and_legacy_pin(self):
+        from app.modules.muse_bridge import shared_video_policy as policy
+        old = policy._default()["active"]
+        new = policy._snapshot(2, {**old["settings"],
+            "creativeProfile": policy.NATURAL_COMMERCE_V4,
+            "heroLens9x16Mm": 50, "heroLens16x9Mm": 85}, "fixture")
+        pin = {"storyVersion": m.STORY_VERSION, "storyOutputContract": s.LITE_OUTPUT,
+            "storySourceContract": s.LITE_SOURCE, "creativePolicy": s.LITE_POLICY,
+            "garmentSku": "C1717", "artworkSha256": SHA,
+            "targetDurationSeconds": s.LITE_TARGET_SECONDS, "sharedVideoPolicy": old}
+        row = SimpleNamespace(status="pending", lease_expires_at=None,
+            artwork_sha256=SHA, source_state="ready_for_muse", attempts=1,
+            listing_key="4396438712", title="Christmas Tree", output_receipts={})
+        with (patch.object(m, "_build_job_story_spec", return_value=base()),
+              patch.object(m, "_story_lite_for_job", return_value=True),
+              patch.object(m, "_job_required_aspects", return_value=["9:16","16:9"]),
+              patch.object(m, "_verified_video_ratios", return_value={"9:16"}),
+              patch.object(policy, "active", return_value=new)):
+            story=m._story_candidate_v33(row)
+            self.assertEqual(story["sharedVideoPolicy"],new)
+            self.assertNotIn("managedCreativeProfile",story["aspectPlans"]["9:16"])
+            wide=story["aspectPlans"]["16:9"]
+            self.assertIn("85 mm equivalent",wide["referenceImagePrompt"])
+            self.assertNotIn("50 mm equivalent",str(wide))
+            self.assertEqual(wide["heroRequestId"],"hero-16:9")
+            row.output_receipts={"story_contract_v33":pin}
+            legacy=m._story_candidate_v33(row)
+            self.assertEqual(legacy["sharedVideoPolicy"],old)
+            self.assertNotIn("managedCreativeProfile",legacy["aspectPlans"]["16:9"])
+            self.assertIn("50 mm equivalent",legacy["aspectPlans"]["16:9"]["referenceImagePrompt"])
+
     def test_strict_story_contract_does_not_get_reference_first(self):
         row=SimpleNamespace(status="claimed",lease_expires_at=NOW+timedelta(minutes=15),
             artwork_sha256=SHA,source_state="ready_for_muse",attempts=1,

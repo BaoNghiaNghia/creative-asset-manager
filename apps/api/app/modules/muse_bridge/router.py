@@ -615,7 +615,9 @@ def _story_candidate_v33(job) -> dict | None:
         if snapshot is not None:
             story = shared_video_policy.apply_story(
                 story, snapshot, job.listing_key, job.artwork_sha256)
-        if receipts.get("heroRepairByAspect"):
+        v4 = bool(snapshot and snapshot["settings"].get("creativeProfile")
+                  == shared_video_policy.NATURAL_COMMERCE_V4)
+        if receipts.get("heroRepairByAspect") and not v4:
             from .regeneration import apply_hero_repairs
             story = apply_hero_repairs(story, job)
         # Compact print is a prospective, aspect-scoped hero preparation
@@ -672,6 +674,16 @@ def _story_candidate_v33(job) -> dict | None:
         if reference_first and safe_ratios:
             story = apply_safe_framing(story, [
                 ratio for ratio in safe_ratios if ratio not in _verified_video_ratios(job)])
+        if v4 and reference_first:
+            from . import natural_commerce_v4
+            # Only the existing prospectively authorized missing aspects.
+            # All saved ratios and old pinned revisions remain untouched.
+            story = natural_commerce_v4.apply(story, snapshot, [
+                ratio for ratio in safe_ratios if ratio not in _verified_video_ratios(job)],
+                title=job.title)
+            if receipts.get("heroRepairByAspect"):
+                from .regeneration import apply_hero_repairs
+                story = apply_hero_repairs(story, job)
         return story
     except ValueError:
         return None

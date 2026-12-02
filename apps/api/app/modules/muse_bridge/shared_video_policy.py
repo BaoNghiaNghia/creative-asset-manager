@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from .worker_accounts import registration_file
 
 VERSION = "CAM_MUSE_VIDEO_SHARED_POLICY_V1"
@@ -25,6 +25,8 @@ BASE = "/api/v1/muse-bridge/video-policy"
 MAX_BYTES = 65536
 MAX_HISTORY = 12
 MAX_PROPOSALS = 4
+NATURAL_COMMERCE_V4 = "CAM_MUSE_NATURAL_COMMERCE_V4"
+V4_PACKAGE_SHA256 = "545af9cee6299d6e1565580f8a79fbf988d850f98688f46db93a692d869d7139"
 
 class CreativeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -33,6 +35,17 @@ class CreativeSettings(BaseModel):
     expressionStyle: Literal["natural", "warm", "calm"] = "natural"
     motionStyle: Literal["natural_everyday", "subtle_posture", "small_step"] = "natural_everyday"
     lightingStyle: Literal["natural_soft", "existing_reference"] = "natural_soft"
+    # Optional additive settings: omit nulls to retain legacy snapshot SHA.
+    creativeProfile: Literal["CAM_MUSE_NATURAL_COMMERCE_V4"] | None = None
+    heroLens9x16Mm: Literal[50] | None = None
+    heroLens16x9Mm: Literal[85] | None = None
+
+    @model_validator(mode="after")
+    def coherent_profile(self):
+        values = (self.creativeProfile, self.heroLens9x16Mm, self.heroLens16x9Mm)
+        if values != (None, None, None) and values != (NATURAL_COMMERCE_V4, 50, 85):
+            raise ValueError("V4 profile requires the exact 50mm/85mm lens pair")
+        return self
 
 class CreativePatch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -41,6 +54,16 @@ class CreativePatch(BaseModel):
     expressionStyle: Literal["natural", "warm", "calm"] | None = None
     motionStyle: Literal["natural_everyday", "subtle_posture", "small_step"] | None = None
     lightingStyle: Literal["natural_soft", "existing_reference"] | None = None
+    creativeProfile: Literal["CAM_MUSE_NATURAL_COMMERCE_V4"] | None = None
+    heroLens9x16Mm: Literal[50] | None = None
+    heroLens16x9Mm: Literal[85] | None = None
+
+    @model_validator(mode="after")
+    def coherent_profile_patch(self):
+        values = (self.creativeProfile, self.heroLens9x16Mm, self.heroLens16x9Mm)
+        if values != (None, None, None) and values != (NATURAL_COMMERCE_V4, 50, 85):
+            raise ValueError("Submit V4 profile and both focal lengths together")
+        return self
 
 class ChangeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -64,7 +87,7 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 def _snapshot(revision, settings, actor, time=None):
-    values = CreativeSettings.model_validate(settings).model_dump()
+    values = CreativeSettings.model_validate(settings).model_dump(exclude_none=True)
     core = {"policyVersion": VERSION, "revision": revision, "settings": values}
     return {**core, "sha256": _digest(core), "updatedAtUtc": time, "updatedBy": actor}
 
@@ -255,13 +278,23 @@ def decide(request):
     return _mutate(request.expectedRevision, apply)
 
 def config():
-    return {**active(), "scope": "video_only_new_story_lite_jobs",
+    snapshot = active()
+    v4 = snapshot["settings"].get("creativeProfile") == NATURAL_COMMERCE_V4
+    return {**snapshot, "scope": "video_only_new_story_lite_jobs",
+            "supportedCreativeProfiles": [NATURAL_COMMERCE_V4],
+            **({"creativeProfile": NATURAL_COMMERCE_V4,
+                "templatePackageSha256": V4_PACKAGE_SHA256,
+                "heroFocalLengthMm": {"9:16": 50, "16:9": 85},
+                "managedPromptTypes": ["CAM_MUSE_HERO_9_16_V4", "CAM_MUSE_HERO_16_9_V4",
+                    "CAM_MUSE_MOTION_9_16_V4", "CAM_MUSE_MOTION_16_9_V4",
+                    "CAM_MUSE_NATURAL_MOTION_REPAIR_V4"]} if v4 else {}),
             "proposalPath": BASE + "/proposals",
             "operatorPublishPath": BASE + "/operator",
             "operatorDecisionPath": BASE + "/operator/decision",
             "operatorApprovalRequired": True,
             "policyPinnedAt": "video_job_claim",
-            "castingMode": "deterministic_synthetic_prompt_profiles_not_face_assets",
+            "castingMode": ("audience_aware_advisory_casting_not_face_assets" if v4
+                            else "deterministic_synthetic_prompt_profiles_not_face_assets"),
             "verifiedReferenceFacePool": False,
             "instructions": (
                 "Use live per-job storySpecV33 and its pinned sharedVideoPolicy. "
@@ -303,6 +336,10 @@ def apply_story(story, snapshot, listing_key, artwork_sha):
     light = {"natural_soft": "Prefer soft natural light for a new reference.",
              "existing_reference": "Preserve lighting appropriate to the existing reference scene."}
     story["sharedVideoPolicy"] = snapshot
+    if settings.get("creativeProfile") == NATURAL_COMMERCE_V4:
+        # Managed templates are applied only to authorized aspects in the
+        # final generator stage. Do not inject a legacy identity or lens.
+        return story
     for ratio, plan in story["aspectPlans"].items():
         if "referenceImagePrompt" not in plan:
             # Pre-upgrade non-reference-first prompts are not altered.

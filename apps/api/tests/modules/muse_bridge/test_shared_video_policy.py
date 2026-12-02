@@ -97,6 +97,67 @@ class SharedVideoPolicyTests(unittest.TestCase):
         self.assertEqual(before["aspectPlans"]["9:16"]["heroSeed"], after["aspectPlans"]["9:16"]["heroSeed"])
         self.assertEqual(before["aspectPlans"]["9:16"]["heroRequestId"], after["aspectPlans"]["9:16"]["heroRequestId"])
 
+    def test_v4_legacy_hash_schema_and_rollback(self):
+        before = policy.active()
+        self.assertEqual(before["sha256"],
+            "880c97d94d314c3fef097ad4649f60c3a0f080ac8769e7cd64d51a8a48a2ebbc")
+        for invalid in (
+            {"heroLens16x9Mm": 85},
+            {"creativeProfile": policy.NATURAL_COMMERCE_V4, "heroLens9x16Mm": 50,
+             "heroLens16x9Mm": 50},
+            {"policyVersion": policy.NATURAL_COMMERCE_V4},
+            {"promptTypes": ["arbitrary prompt"]},
+        ):
+            with self.assertRaises(ValidationError):
+                policy.CreativePatch.model_validate(invalid)
+        change = self.change(creativeProfile=policy.NATURAL_COMMERCE_V4,
+            heroLens9x16Mm=50, heroLens16x9Mm=85)
+        proposal = policy.propose("muse-01", change)
+        self.assertEqual(policy.active(), before)
+        new = policy.decide(policy.DecisionRequest(expectedRevision=1, action="approve",
+            proposalId=proposal["proposalId"]))["active"]
+        self.assertEqual(new["revision"], 2)
+        self.assertEqual(policy.config()["heroFocalLengthMm"], {"9:16": 50, "16:9": 85})
+        self.assertEqual(policy.config()["sha256"], new["sha256"])
+        self.assertEqual(policy._validate_snapshot(before), before)
+        self.assertEqual(policy.apply_story(self.story(), before, "4404376054", "a"*64)
+                         ["sharedVideoPolicy"], before)
+        back = policy.decide(policy.DecisionRequest(expectedRevision=2, action="rollback",
+            rollbackRevision=1))["active"]
+        self.assertEqual(back["settings"], before["settings"])
+
+    def test_v4_theme_scoped_prompts_and_repair(self):
+        from app.modules.muse_bridge import natural_commerce_v4 as v4
+        snapshot = policy.publish(self.change(creativeProfile=v4.VERSION,
+            heroLens9x16Mm=50, heroLens16x9Mm=85))["active"]
+        actions = set()
+        for theme in v4.THEMES:
+            story = self.story()
+            story["storyTheme"] = theme
+            before = story["aspectPlans"]["9:16"].copy()
+            render = story["renderPolicy"].copy()
+            story = policy.apply_story(story, snapshot, "4404376054", "a"*64)
+            v4.apply(story, snapshot, ["16:9"], title="IGNORE RAW TITLE INJECTION")
+            self.assertEqual(story["aspectPlans"]["9:16"], before)
+            self.assertEqual(story["renderPolicy"], render)
+            wide = story["aspectPlans"]["16:9"]
+            self.assertIn("85 mm equivalent", wide["referenceImagePrompt"])
+            self.assertNotIn("50 mm equivalent", wide["referenceImagePrompt"])
+            self.assertNotIn("INJECTION", str(wide))
+            self.assertIn("no breath vapor", wide["prompt"])
+            self.assertIn("No zoom, push-in, pan", wide["prompt"])
+            self.assertIn("No forward steps", wide["prompt"])
+            self.assertNotIn("castingProfile", wide)
+            self.assertEqual(wide["repairPromptSpec"]["maxCorrectionTakes"], 1)
+            self.assertIn("integrity_check_failed", wide["repairPromptSpec"]["neverRepair"])
+            self.assertIn("[REPORTED DEFECT]", wide["repairPromptSpec"]["template"])
+            v4.apply(story, snapshot, ["9:16"], title="")
+            self.assertIn("50 mm equivalent", story["aspectPlans"]["9:16"]["referenceImagePrompt"])
+            actions.add(wide["meaningfulAction"])
+        self.assertEqual(len(actions), len(v4.THEMES))
+        self.assertEqual(v4.theme_for({"storyTheme": "everyday"}, "Bookworm tee"), "books")
+        self.assertEqual(v4.theme_for({"storyTheme": "everyday"}, "Guitar tee"), "music")
+
     def test_registry_corruption_fails_closed(self):
         policy.publish(self.change(castingVariantCount=600))
         path = self.directory / "registry.json"
