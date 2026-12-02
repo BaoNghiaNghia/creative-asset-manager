@@ -3405,3 +3405,7 @@ Independent read-only Telegram polling service with fixed tenant-scoped reports 
 ## CAM SMS Color Match V3 (2026-12-01)
 
 197 configured SMS colors, 195 reference photos, default 36-color C1717 print pool. Additive opt-in claim contract for new jobs; preserve old leases/receipts and existing generation provenance. Operator writes require tenant manage, exact SHA, expected revision, audit. No migration, new dependencies, credential changes or SMS writes. 93 backend tests and frontend typecheck passed. No independent new photographic classifier or bulk color certification. See `docs/operations/CAM_SMS_COLOR_MATCH_V3.md`.
+
+## CAM Saved Listing Image Gallery (2026-12-02)
+
+Additive read-only gallery mode with stable server pagination; season routing and the existing Picked/tenant ACL remain intact. Native Muse classification requires a matching worker-driven job, pack, artwork/source hashes, role, verified output SHA and 1600px dimensions. Legacy manifest/SMS readiness remains unchanged. 102 backend regression tests passed; the live-frontend-lineage UI tests cover source counters, newest pack selection, polling, delete reconciliation and view navigation (83 tests across the final targeted files). No migration, new dependencies, credential changes or image writes. Production verification pending.

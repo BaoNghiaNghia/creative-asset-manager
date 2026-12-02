@@ -716,3 +716,57 @@ def test_generation_source_is_per_saved_image_and_legacy_lookup_is_tenant_bound(
         ).where(EtsySpyListingImage.tenant_id == tenant)).all())
         assert sql_sources == sources
     engine.dispose()
+
+def test_verified_native_muse_output_is_not_legacy_preview():
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine, tables=[
+        EtsySpyPicked.__table__, EtsySpyListingImage.__table__,
+        ProcessingJobModel.__table__])
+    tenant, listing = "boostgame", "1234567890"
+    pack = "sp-" + "a" * 40
+    job_id = "12345678-1234-4234-8234-123456789abc"
+    try:
+        with Session(engine) as db:
+            db.add(EtsySpyPicked(tenant_id=tenant, listing_key=listing))
+            db.add(ProcessingJobModel(
+                id=job_id, tenant_id=tenant, entity_id=listing,
+                entity_type="cam_muse_image", job_type="cam_muse_image_worker_driven",
+                idempotency_key=job_id, status="completed",
+                payload_json={"packId": pack, "artworkSha256": "b"*64,
+                    "sourceSha256": "c"*64, "receipts": {
+                        "1": {"role":1, "imageSha256":"d"*64, "storageVerified":True,
+                              "width":1600, "height":1600},
+                        "2": {"role":2, "imageSha256":"a"*64, "storageVerified":True,
+                              "width":1600, "height":1600},
+                    }}))
+            for slot, owner in ((1, "cam-image-wd-"+job_id),
+                                (2, "cam-image-wd-"+job_id), (3, None)):
+                db.add(EtsySpyListingImage(
+                    tenant_id=tenant, listing_key=listing, pack_id=pack, slot=slot,
+                    garment_code="C1717", placement="front",
+                    design_sha256="b"*64, source_sha256="c"*64,
+                    output_sha256="d"*64, thumbnail_sha256="e"*64,
+                    drive_folder_id="folder", drive_thumbnail_folder_id="thumb",
+                    drive_file_id="original", drive_thumbnail_id="thumbnail",
+                    native_width=1600, native_height=1600, source_job_id=owner))
+            db.commit()
+            principal = SimpleNamespace(active_tenant_id=tenant)
+            result = read_listing_gallery(listing, principal=principal, db=db)
+            images = {image["slot"]:image for image in result["groups"][0]["images"]}
+            assert images[1]["nativeMuseOutput"] is True
+            assert images[1]["previewOnly"] is False
+            assert images[1]["manifestReady"] is False
+            assert images[2]["previewOnly"] and not images[2]["nativeMuseOutput"]
+            assert images[3]["previewOnly"] and not images[3]["nativeMuseOutput"]
+            badge = listing_badges(db,tenant,{listing})[listing][0]
+            assert badge["count"] == 3 and badge["nativeMuseCount"] == 1
+            assert badge["reviewCount"] == 2
+            assert badge["generationCounts"] == {"muse":2,"extension":1,"unknown":0}
+            try:
+                read_listing_gallery(listing,principal=SimpleNamespace(active_tenant_id="other"),db=db)
+            except HTTPException as error:
+                assert error.status_code == 404
+            else:
+                raise AssertionError("cross-tenant gallery must be denied")
+    finally:
+        engine.dispose()

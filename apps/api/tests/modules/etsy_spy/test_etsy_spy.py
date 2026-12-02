@@ -3918,3 +3918,54 @@ def test_thumbnail_override_reextract_preserves_design_and_scope(scenario, monke
         assert db.query(ProcessingJobModel).filter_by(job_type="etsy_design_extract").count() == 3
         row = client.get("/api/v1/etsy-spy/listings?pick_state=picked").json()["items"][0]
         assert row["thumbnailUrl"] == later_url
+
+def test_saved_image_gallery_recent_sort_includes_seasonal_later_without_unpick(scenario):
+    client, db, _ = scenario
+    agent, headers = pair(client, db)
+    seasonal, ordinary, empty, unpicked = ("1234500901", "1234500902", "1234500903", "1234500904")
+    payload = batch("image-gallery-scope")
+    payload["records"]["listings"] = [
+        {**product(title=title), "listingKey":key,
+         "url":f"https://www.etsy.com/listing/{key}/test"}
+        for key,title in [(seasonal,"Friendsgiving Thanksgiving Shirt"),
+                          (ordinary,"Cat Lover Shirt"),(empty,"Flower Shirt"),
+                          (unpicked,"Book Shirt")]]
+    assert sync(client,agent,headers,payload).status_code==200
+    for key in (seasonal,ordinary,empty):
+        db.add(EtsySpyPicked(tenant_id="boostgame",listing_key=key))
+    now=datetime.now(timezone.utc)
+    for tenant,key,created in [
+        ("boostgame",seasonal,now),
+        ("boostgame",ordinary,now-timedelta(hours=2)),
+        ("boostgame",unpicked,now+timedelta(hours=1)),
+        ("other-tenant",empty,now+timedelta(hours=2)),
+    ]:
+        db.add(EtsySpyListingImage(
+            tenant_id=tenant,listing_key=key,pack_id="sp-"+"a"*40,slot=1,
+            garment_code="C1717",design_sha256="a"*64,source_sha256="b"*64,
+            placement="front",drive_folder_id="folder",drive_thumbnail_folder_id="thumb",
+            output_sha256="c"*64,thumbnail_sha256="d"*64,drive_file_id="original",
+            drive_thumbnail_id="thumbnail",created_at=created,
+            source_job_id="cam-image-pack-test",native_width=1600,native_height=1600))
+    db.commit()
+    url="/api/v1/etsy-spy/listings"
+    normal=client.get(url,params={"pick_state":"picked","sort":"listingImageRecent"}).json()
+    assert [i["listingKey"] for i in normal["items"]]==[ordinary,empty]
+    assert db.get(EtsySpyPicked,("boostgame",seasonal)) is not None
+    for direction,expected in [("desc",[seasonal,ordinary]),("asc",[ordinary,seasonal])]:
+        seen=[]
+        for page in (1,2):
+            r=client.get(url,params={"pick_state":"picked","image_gallery":"true",
+                "sort":"listingImageRecent","dir":direction,"page":page,"page_size":1})
+            assert r.status_code==200,r.text
+            result=r.json()
+            assert result["total"]==2
+            item=result["items"][0]
+            seen.append(item["listingKey"])
+            assert item["galleryLater"]==(item["listingKey"]==seasonal)
+            assert item["listingImages"][0]["generationCounts"]["muse"]==1
+        assert seen==expected
+    for extra in ({"pick_state":"eligible"},{"observed_day":"2026-12-02"},{"group":"sports"}):
+        params={"pick_state":"picked","image_gallery":"true",**extra}
+        assert client.get(url,params=params).status_code==422
+    assert client.get(url,params={"pick_state":"later"}).json()["items"][0]["listingKey"]==seasonal

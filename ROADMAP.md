@@ -758,3 +758,8 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 
 - [x] Snapshot SMS catalog and reference photos, correct G185 shades, add opt-in locked image role plans and compact SHA-bound operator color selection. 93 targeted backend tests and frontend typecheck passed.
 - [ ] Verify production rollout and runner adoption; canary legacy re-observation before any mass assignment. See `docs/operations/CAM_SMS_COLOR_MATCH_V3.md`.
+
+## CAM Saved Listing Image Gallery (2026-12-02)
+
+- [x] Add receipt-time sort and a tenant/Picked-scoped aggregate saved-image view including seasonal Later listings; classify verified 1600px worker-driven outputs separately from legacy previews.
+- [ ] Verify backend and frontend production release readback. No source asset or SMS readiness change.

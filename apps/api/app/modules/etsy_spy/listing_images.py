@@ -769,65 +769,85 @@ def _legacy_muse_jobs(db: Session, tenant_id: str, rows):
     return {tuple(row) for row in jobs}
 
 
+def _native_worker_outputs(db: Session, tenant_id: str, rows):
+    """Recognize saved native Muse images from matching CAM receipts only.
+
+    This is a gallery display classification, not a manifest, SMS readiness
+    or independent creative QA approval. Extension previews retain their
+    historical 2000px review rule.
+    """
+    prefix = "cam-image-wd-"
+    candidates = [row for row in rows
+        if row.native_width == 1600 and row.native_height == 1600
+        and (row.source_job_id or "").startswith(prefix)
+        and _LEGACY_LITE_JOB_ID.fullmatch(row.source_job_id[len(prefix):])]
+    if not candidates:
+        return set()
+    jobs = {job.id: job for job in db.scalars(select(ProcessingJobModel).where(
+        ProcessingJobModel.tenant_id == tenant_id,
+        ProcessingJobModel.job_type == "cam_muse_image_worker_driven",
+        ProcessingJobModel.entity_type == "cam_muse_image",
+        ProcessingJobModel.id.in_({row.source_job_id[len(prefix):] for row in candidates}),
+    ))}
+    verified = set()
+    for row in candidates:
+        job = jobs.get(row.source_job_id[len(prefix):])
+        data = (job.payload_json or {}) if job else {}
+        receipt = (data.get("receipts") or {}).get(str(row.slot)) or {}
+        if (job is not None and job.entity_id == row.listing_key
+                and data.get("packId") == row.pack_id
+                and data.get("artworkSha256") == row.design_sha256
+                and data.get("sourceSha256") == row.source_sha256
+                and receipt.get("role") == row.slot
+                and receipt.get("storageVerified") is True
+                and receipt.get("imageSha256") == row.output_sha256
+                and receipt.get("width") == row.native_width
+                and receipt.get("height") == row.native_height):
+            verified.add((row.listing_key, row.pack_id, row.slot, row.output_sha256))
+    return verified
+
+
+def _native_output_key(row):
+    return (row.listing_key, row.pack_id, row.slot, row.output_sha256)
+
+
 def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
-    """One batched query: per-garment counts plus real C1717 Main thumbnail."""
+    """Batch gallery projections from saved rows, not generated-job totals."""
     if not listing_keys:
         return {}
+    saved = list(db.scalars(select(ListingImage).where(
+        ListingImage.tenant_id == tenant_id,
+        ListingImage.listing_key.in_(listing_keys),
+    ).order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
+               ListingImage.slot.asc())))
     counts = defaultdict(dict)
-    # Two bounded page-level queries avoid N+1 and show newest saved Main.
-    review_case = case((or_(
-        ListingImage.native_width.is_(None),
-        ListingImage.native_height.is_(None),
-        ListingImage.native_width < 2000,
-        ListingImage.native_height < 2000,
-    ), 1), else_=0)
-    rows = db.execute(select(
-        ListingImage.listing_key, ListingImage.garment_code,
-        func.count(), func.sum(review_case),
-    ).where(ListingImage.tenant_id == tenant_id,
-            ListingImage.listing_key.in_(listing_keys))
-      .group_by(ListingImage.listing_key, ListingImage.garment_code))
-    for listing_key, garment, quantity, review_quantity in rows:
-        counts[listing_key][garment] = {
-            "garmentCode": garment, "count": int(quantity),
-            "reviewCount": int(review_quantity or 0),
-            "generationCounts": {"extension": 0, "muse": 0, "unknown": 0}}
-    # The row thumbnail must represent any saved ImageGen output, even when
-    # slot 01 (Main) has not been uploaded yet. Previously only slot 01 was
-    # queried, leaving the Picked primary cell blank despite saved slots 02+.
-    # Keep the latest real Main separately for callers which require slot 01.
-    saved = db.execute(select(
-        ListingImage.listing_key, ListingImage.garment_code,
-        ListingImage.pack_id, ListingImage.slot, ListingImage.thumbnail_sha256,
-        ListingImage.source_job_id, ListingImage.sms_color_metadata,
-        ListingImage.output_sha256, ListingImage.garment_color_observation,
-        ListingImage.design_sha256, ListingImage.source_sha256,
-    ).where(ListingImage.tenant_id == tenant_id,
-            ListingImage.listing_key.in_(listing_keys))
-      .order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
-                ListingImage.slot.asc())).all()
     legacy_muse = _legacy_muse_jobs(db, tenant_id,
-        ((row[0], row[5], row[6]) for row in saved))
-    from types import SimpleNamespace
+        ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in saved))
+    native_outputs = _native_worker_outputs(db, tenant_id, saved)
     from .garment_color_observation import row_observation
     from .sms_color_v3 import display
-    for listing_key, garment, pack_id, slot, thumbnail_sha, job_id, metadata, output_sha, raw_observation, design_sha, source_sha in saved:
-        badge = counts.get(listing_key, {}).get(garment)
-        if not badge:
-            continue
+    for row in saved:
+        garment, pack_id, slot = row.garment_code, row.pack_id, row.slot
+        thumbnail_sha = row.thumbnail_sha256
         if (not _PACK.fullmatch(pack_id) or not _SHA.fullmatch(thumbnail_sha)
                 or not isinstance(slot, int) or not 1 <= slot <= 13):
             raise HTTPException(409, "Invalid saved Listing Image preview identity")
+        badge = counts[row.listing_key].setdefault(garment, {
+            "garmentCode": garment, "count": 0, "reviewCount": 0,
+            "generationCounts": {"extension": 0, "muse": 0, "unknown": 0}})
+        badge["count"] += 1
+        native = _native_output_key(row) in native_outputs
+        if native:
+            badge["nativeMuseCount"] = badge.get("nativeMuseCount", 0) + 1
+        elif listing_preview_requires_review(row.native_width, row.native_height):
+            badge["reviewCount"] += 1
         url = (f"/api/v1/etsy-spy/listing-images/{pack_id}/{slot}/thumbnail"
                f"?v={thumbnail_sha[:12]}")
-        generation_source = _image_generation_source(job_id, metadata,
-            legacy_muse=(listing_key, job_id) in legacy_muse)
+        generation_source = _image_generation_source(row.source_job_id, row.sms_color_metadata,
+            legacy_muse=(row.listing_key, row.source_job_id) in legacy_muse)
         badge["generationCounts"][generation_source] += 1
-        color_row=SimpleNamespace(garment_code=garment,slot=slot,design_sha256=design_sha,
-            source_sha256=source_sha,source_job_id=job_id,output_sha256=output_sha,
-            thumbnail_sha256=thumbnail_sha,garment_color_observation=raw_observation,sms_color_metadata=metadata)
-        observation=row_observation(color_row)
-        color_display=display(color_row)
+        observation = row_observation(row)
+        color_display = display(row)
         if "previewThumbnailUrl" not in badge:
             badge["previewThumbnailUrl"] = url
             badge["previewGenerationSource"] = generation_source
@@ -924,7 +944,9 @@ def read_listing_gallery(
     from .garment_color_observation import row_observation
     from .sms_color_v3 import display
     groups: dict[str, list] = defaultdict(list)
+    native_outputs = _native_worker_outputs(db, tenant, rows)
     for row in rows:
+        native = _native_output_key(row) in native_outputs
         image = {
             "generationSource": _image_generation_source(
                 row.source_job_id, row.sms_color_metadata,
@@ -934,8 +956,9 @@ def read_listing_gallery(
             "designSha256": row.design_sha256, "placement": row.placement,
             "manifestReady": bool(row.drive_manifest_id) and not
                 listing_preview_requires_review(row.native_width, row.native_height),
-            "previewOnly": listing_preview_requires_review(
+            "previewOnly": not native and listing_preview_requires_review(
                 row.native_width, row.native_height),
+            "nativeMuseOutput": native,
             "width": row.native_width, "height": row.native_height,
             "savedAt": row.created_at,
             "colorMetadata": row.sms_color_metadata,

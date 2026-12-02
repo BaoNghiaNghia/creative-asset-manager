@@ -580,9 +580,19 @@ def _listings_query(
     source: str = "", badge: str = "", tm: str = "",
     sort: str = "observedAt", direction: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
-    group_key: str = "",
+    group_key: str = "", image_gallery: bool = False,
 ) -> tuple[Any, Any]:
-    condition = _listing_state_conditions(tenant, pick_state, observed_day)
+    if image_gallery:
+        # Keep the existing Picked ACL while bypassing discovery-only seasonal routing.
+        if pick_state != "picked" or observed_day is not None or group_key:
+            raise HTTPException(422, "Image gallery requires Picked scope and all days")
+        condition = [Listing.tenant_id == tenant, _picked_condition(tenant),
+            select(literal(1)).select_from(ListingImage).where(
+                ListingImage.tenant_id == tenant,
+                ListingImage.listing_key == Listing.listing_key,
+            ).exists()]
+    else:
+        condition = _listing_state_conditions(tenant, pick_state, observed_day)
     group_keys = None
     if group_key:
         if group_key not in GROUP_LABELS or observed_day is None:
@@ -675,6 +685,11 @@ def _listings_query(
                 ProcessingJobModel.status == "completed",
                 ProcessingJobModel.cancellation_requested.is_(False),
             ).correlate(root).scalar_subquery())
+        elif sort == "listingImageRecent":
+            column = select(func.max(ListingImage.created_at)).where(
+                ListingImage.tenant_id == tenant,
+                ListingImage.listing_key == root.listing_key,
+            ).correlate(root).scalar_subquery()
         elif sort in {"listingImage", "listingImageMuse", "listingImageExtension"}:
             image_count = select(func.count(ListingImage.slot)).where(
                 ListingImage.tenant_id == tenant,
@@ -1002,20 +1017,20 @@ def listings(
     q: str = "", session_id: str | None = None, source: str = "",
     badge: str = "", tm: str = "", sort: str = "observedAt", dir: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
-    group_key: str = Query("", alias="group"),
+    group_key: str = Query("", alias="group"), image_gallery: bool = False,
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
     tenant = principal.active_tenant_id
     query, total_q = _listings_query(
         tenant, q=q, session_id=session_id, source=source, badge=badge,
         tm=tm, sort=sort, direction=dir, pick_state=pick_state,
-        observed_day=observed_day, group_key=group_key,
+        observed_day=observed_day, group_key=group_key, image_gallery=image_gallery,
     )
     rows, total = _paged(db, query, total_q, page, page_size)
     later_by_key: dict[str, LaterMatch] = {}
     auto_by_key: dict[str, str] = {}
     seed_ids: set[str] = set()
-    if pick_state == "later" and rows:
+    if (pick_state == "later" or image_gallery) and rows:
         ids = {listing.listing_key for listing, _ in rows}
         auto_by_key = _auto_later_labels_for_ids(db, tenant, ids)
         later_by_key = {entry.listing_key: entry for entry in db.scalars(
@@ -1119,6 +1134,8 @@ def listings(
              "fullImageUrl": overrides_by_key[listing.listing_key],
              "thumbnailOverrideUrl": overrides_by_key[listing.listing_key]}
             if listing.listing_key in overrides_by_key else {}),
+         **({"galleryLater": listing.listing_key in auto_by_key or listing.listing_key in later_by_key}
+            if image_gallery else {}),
          **({"tiktokListing": tiktok_by_key.get(listing.listing_key, {"status": "not_queued", "draft_only": True}),
              "smsPush": sms_by_key.get(listing.listing_key),
              "listingImages": listing_image_badges.get(listing.listing_key, []),
@@ -2717,13 +2734,14 @@ def export_listings(
     q: str = "", session_id: str | None = None, source: str = "",
     badge: str = "", tm: str = "", sort: str = "observedAt", dir: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
-    group_key: str = Query("", alias="group"),
+    group_key: str = Query("", alias="group"), image_gallery: bool = False,
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
     query, _ = _listings_query(principal.active_tenant_id, q=q, session_id=session_id,
                               source=source, badge=badge, tm=tm,
                               sort=sort, direction=dir, pick_state=pick_state,
-                              observed_day=observed_day, group_key=group_key)
+                              observed_day=observed_day, group_key=group_key,
+                              image_gallery=image_gallery)
     rows = db.execute(query.limit(MAX_CSV_ROWS)).all()
     headers = ["sessionId", "keyword", "sourceKind", "badge", "tm", "bought24h",
                "views24h", "inCarts", "demandScore", "pageTitle", "url", "observedAt"]
