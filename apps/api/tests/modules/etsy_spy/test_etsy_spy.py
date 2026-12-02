@@ -3785,6 +3785,67 @@ def test_eligible_extraction_excludes_stale_and_preserves_picked_priority(scenar
     assert client.post(path + "/claim", headers=auth).json()["task"] is None
 
 
+@pytest.mark.parametrize("blocked", ["ready", "delayed", "active"])
+def test_strict_picked_first_blocks_materialized_eligible_retry(scenario, monkeypatch, tmp_path, blocked):
+    from app.modules.etsy_spy.extraction import create_extraction_on_pick
+
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAM_ETSY_ELIGIBLE_EXTRACTION_ENABLED", "1")
+    monkeypatch.delenv("CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED", raising=False)
+    client, db, _ = scenario
+    scout, headers = pair(client, db)
+    payload = batch("strict-picked-first")
+    first = payload["records"]["listings"][0]
+    first["fullImageUrl"] = "https://i.etsystatic.com/123/il_fullxfull.first.jpg"
+    second = {**first, "listingKey": "1234567888", "pageTitle": "Second Shirt",
+              "url": "https://www.etsy.com/listing/1234567888/second",
+              "fullImageUrl": "https://i.etsystatic.com/123/il_fullxfull.second.jpg"}
+    payload["records"]["listings"].append(second)
+    assert sync(client, scout, headers, payload).status_code == 200
+    # Both jobs originally arrived from Eligible. Pick promotes the first by
+    # actual membership, even though its immutable source_scope is eligible.
+    for key in ("1234567890", "1234567888"):
+        listing = db.query(EtsySpyListing).filter_by(listing_key=key).one()
+        assert create_extraction_on_pick(db, "boostgame", listing, datetime.now(timezone.utc), source_scope="eligible") is not None
+    db.commit()
+    assert client.put("/api/v1/etsy-spy/listings/1234567890/pick", json={"picked": True}).status_code == 200
+    picked = db.query(ProcessingJobModel).filter_by(entity_id="1234567890", job_type="etsy_design_extract").one()
+    eligible = db.query(ProcessingJobModel).filter_by(entity_id="1234567888", job_type="etsy_design_extract").one()
+    assert picked.payload_json["source_scope"] == "eligible"
+    eligible.priority = 30
+    eligible.status = "retry"
+    now = datetime.now(timezone.utc)
+    if blocked == "delayed":
+        picked.status = "retry"
+        picked.next_attempt_at = now + timedelta(minutes=10)
+    elif blocked == "active":
+        picked.status = "processing"
+        picked.claimed_by = "etsy-image:other-worker"
+        picked.claimed_at = now
+        picked.lease_expires_at = now + timedelta(minutes=10)
+    db.commit()
+    paired = client.post("/api/v1/etsy-spy/image-agents", json={"name": "Strict Picked first"}).json()
+    path = "/api/v1/etsy-spy/image-agents/" + paired["agent_id"]
+    auth = {"Authorization": "Bearer " + paired["token"]}
+    response = client.post(path + "/claim", headers=auth)
+    assert response.status_code == 200, response.text
+    if blocked == "ready":
+        claim = response.json()
+        assert claim["task"]["listing_key"] == "1234567890"
+        assert client.post(path + "/result", headers=auth, json={
+            "job_id": claim["task"]["id"], "lease_token": claim["lease_token"], "status": "needs_ai", "engine": "ai_review"}).status_code == 200
+    else:
+        assert response.json()["task"] is None
+        db.refresh(picked)
+        picked.status = "completed"
+        db.commit()
+    db.refresh(eligible)
+    assert eligible.status == "retry"
+    claim = client.post(path + "/claim", headers=auth).json()
+    assert claim["task"]["listing_key"] == "1234567888"
+
+
 @pytest.mark.parametrize("scope", ["eligible", "picked"])
 def test_thumbnail_override_reextract_preserves_design_and_scope(scenario, monkeypatch, tmp_path, scope):
     client, db, principal = scenario

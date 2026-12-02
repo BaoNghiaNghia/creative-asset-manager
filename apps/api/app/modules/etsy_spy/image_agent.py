@@ -682,9 +682,26 @@ def claim_image_job(
         if job is None:
             return {"task": None, "pause_reason": "existing_lease_not_reclaimable"}
     else:
+        # Current Picked membership, not historical source_scope or numeric
+        # retry priority, is the authority for extraction scheduling.
+        picked = select(EtsySpyPicked.listing_key).where(
+            EtsySpyPicked.tenant_id == agent.tenant_id,
+            EtsySpyPicked.listing_key == ProcessingJobModel.entity_id,
+        ).correlate(ProcessingJobModel).exists()
+        picked_backlog = db.scalar(select(ProcessingJobModel.id).where(
+            ProcessingJobModel.tenant_id == agent.tenant_id,
+            ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+            ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
+            ProcessingJobModel.status.in_(("pending", "retry", "processing")),
+            ProcessingJobModel.cancellation_requested.is_(False),
+            or_(ProcessingJobModel.status == "processing",
+                ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts),
+            picked,
+        ).limit(1)) is not None
         job = db.scalar(
             select(ProcessingJobModel)
             .where(
+                picked if picked_backlog else True,
                 ProcessingJobModel.tenant_id == agent.tenant_id,
                 ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
                 ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
@@ -705,7 +722,7 @@ def claim_image_job(
             .order_by(desc(ProcessingJobModel.priority), ProcessingJobModel.created_at)
             .with_for_update(skip_locked=True).limit(1)
         )
-    if job is None and previous is None:
+    if job is None and previous is None and not picked_backlog:
         job = enqueue_next_eligible(db, agent.tenant_id)
     if job is None:
         agent.last_seen_at = utcnow()
