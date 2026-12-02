@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -566,7 +566,9 @@ def view(db,job):
         "completedRoles":sorted(map(int,saved)),
         "missingRoles":[] if reconciliation else sorted(ROLE_IDS-set(map(int,saved))),
         "reconciliationRequired":reconciliation,
-        "localReconciliationRequired":job.status=="failed" and job.last_error_code=="image_reconciliation_required",
+        "localReconciliationRequired":(job.status=="failed" and job.last_error_code=="image_reconciliation_required")
+            or bool((d.get("camReceiptCompletion") or {}).get("localReconciliationPending")),
+        **({"camReceiptCompletion":d["camReceiptCompletion"]} if d.get("camReceiptCompletion") else {}),
         **({"staleReservation":d["poolStaleReservation"]} if job.last_error_code=="image_reconciliation_required"
            and d.get("poolStaleReservation") else {}),
         "receipts":saved,"pendingUploads":{r:{"imageSha256":v["imageSha256"],
@@ -841,6 +843,9 @@ def config(response:Response,who:Identity,db:Db):
             "expiredUsedReservationIsolationSeconds":POOL_EXPIRED_ISOLATION_SECONDS,
             "isolatedPackRequiresOwnerReconciliation":True,
             "isolatedPackResumeSupported":True,
+            "unusedGrantRecoverySeconds":PROGRESS_TIMEOUT_SECONDS,
+            "verifiedReceiptCompletionSupported":True,
+            "verifiedReceiptCompletionRequiresLocalReconciliation":True,
             "finalInfographicRepair":{"protocol":FINAL_INFOGRAPHIC_REPAIR,
                 "claimField":"repairFinalInfographic","additionalClaims":1,
                 "requiredCompletedRoles":list(range(1,13)),"authorizedRoles":[13],
@@ -874,8 +879,11 @@ def work(response:Response,who:Identity,db:Db):
         Job.status.in_(("processing","retry"))).order_by(
             (Job.status=="processing").desc(),Job.created_at).limit(20)))
     isolated=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
-        Job.status=="failed",Job.last_error_code=="image_reconciliation_required")
-        .order_by(Job.updated_at.desc()).limit(20)))
+        or_(
+            (Job.status=="failed") & (Job.last_error_code=="image_reconciliation_required"),
+            (Job.status=="completed") &
+            (Job.payload_json["camReceiptCompletion"]["localReconciliationPending"].as_boolean().is_(True)))
+        ).order_by(Job.updated_at.desc()).limit(20)))
     state,_=policy_state(who)
     transport=claim_enabled(db,who)
     health=worker_health(db,who)
@@ -1017,6 +1025,9 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         # The exclusion is bounded so a single healthy worker cannot starve
         # this listing indefinitely.
         released=j.payload_json.get("poolUnusedRecovery") or {}
+        initial=j.payload_json.get("poolAutoRecovery") or {}
+        if not released and initial.get("reason")=="unused_grant_stalled":
+            released=initial
         released_at=parse_stamp(released.get("at"))
         if (pool_enabled() and released.get("previousWorker")==who.worker
                 and released_at and released_at+timedelta(minutes=15)>now):
@@ -1163,6 +1174,28 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
             and isinstance(marker,dict) and marker.get("workerId")==who.worker
             and marker.get("evidence")==evidence):
         return {"status":job.status,"job":view(db,job),"replayed":True}
+    completion=d.get("camReceiptCompletion")
+    if (job.status=="completed" and isinstance(completion,dict)
+            and completion.get("localReconciliationPending") is True):
+        # Media completion was decided by CAM's durable ledger, not by an
+        # invented local renderer-idle assertion. Only the authenticated
+        # original owner can acknowledge actual local cleanup.
+        check(job.lease_expires_at is None and d.get("leaseHash") is None
+              and not job.cancellation_requested and not body.holdReason
+              and not body.providerCooldownSeconds and completion.get("workerId")==who.worker
+              and completion.get("epoch")==body.expectedEpoch==d.get("epoch")
+              and completion.get("completedRoles")==evidence["completedRoles"]==list(range(1,14))
+              and (body.expectedLeaseExpiresAt is None or
+                   parse_stamp((d.get("poolStaleReservation") or {}).get("leaseExpiresAt"))==body.expectedLeaseExpiresAt),
+              "image_pool_completion_evidence_changed")
+        saved,retired,tombstones=receipt_state(db,job)
+        check(not retired and not tombstones and set(map(int,saved))==ROLE_IDS,
+              "image_pool_release_receipts_changed")
+        set_data(job,camReceiptCompletion={**completion,"localReconciliationPending":False,
+            "localReconciledAt":utc().isoformat()},
+            poolRelease={"workerId":who.worker,"at":utc().isoformat(),"evidence":evidence})
+        result=view(db,job);db.commit()
+        return {"status":"completed","job":result}
     expiry=aware(job.lease_expires_at)
     closed_deferred=(body.expectedLeaseExpiresAt is None
         and job.status=="retry" and job.claimed_by==who.worker

@@ -770,3 +770,6 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 - [x] Add an explicit original-owner, one-time Role 13 grant for an exhausted provably-unused isolated 12/13 pack; preserve the normal claim cap and all receipts.
 - [ ] Verify actual Muse adoption, local reconciliation and saved Role 13 receipt.
 - [ ] Validate an artwork-preserving worker-side video compositor on actual motion before authorizing a distinct missing-aspect recovery contract.
+
+### Muse recovery continuity (2026-12-02)
+- Recover proven-unused image grants after 600 seconds under the existing pool lock, including consecutive fenced epochs. Finalize isolated 13-role verified ledgers without rerender; separately require owner local reconciliation. No schema changes. Video source/placement and provider holds remain authoritative.

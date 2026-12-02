@@ -17,45 +17,88 @@ LOGGER = logging.getLogger("uvicorn.error")
 MAX_RECOVERIES = 20
 
 
-def unused_after_reconciled_failure(job, now):
-    """Narrow evidence for the next grant after the existing safe sweep.
+UNUSED_INITIAL = ("unused_grant_expired", "unused_grant_stalled")
+UNUSED_CHAIN = ("unused_recovered_grant_expired", "unused_recovered_grant_stalled")
 
-    A new epoch is not sufficient evidence: require both the actual worker
-    closure attestation and the committed recovery from exactly its prior
-    epoch. No provider HOLD, pending work, or unknown local closure.
+
+def unused_after_reconciled_failure(job, now):
+    """Continue a CAM-written unused-grant chain; never infer idle from expiry.
+
+    A prior server recovery marker is durable evidence of the preceding fenced
+    grant. Its owner can differ from the current owner after pool handoff.
+    The original anchor remains immutable throughout the bounded chain.
     """
     d=job.payload_json
     epoch=d.get("epoch")
-    closure=d.get("poolClosedReconciled")
     recovery=d.get("poolAutoRecovery")
     if not (type(epoch) is int and epoch>1 and job.attempt_count==epoch
-            and isinstance(closure,dict) and isinstance(recovery,dict)
-            and closure.get("epoch")==recovery.get("epoch")
-            and closure.get("workerId")==recovery.get("previousWorker")==job.claimed_by==d.get("lastOwner")
-            and recovery.get("reason")=="worker_reconciled_failure"
-            and closure.get("completedRoles")==recovery.get("completedRoles")==[]
-            and not d.get("providerHold")):
+            and isinstance(recovery,dict) and not d.get("providerHold")
+            and isinstance(job.claimed_by,str) and wd.WORKER.fullmatch(job.claimed_by)
+            and job.claimed_by==d.get("lastOwner")
+            and type(recovery.get("epoch")) is int and 0<recovery["epoch"]<epoch
+            and isinstance(recovery.get("previousWorker"),str)
+            and wd.WORKER.fullmatch(recovery["previousWorker"])
+            and recovery.get("completedRoles")==[]):
         return False
-    closed=wd.parse_stamp(closure.get("at"))
     recovered=wd.parse_stamp(recovery.get("at"))
     claimed=wd.aware(job.claimed_at)
-    if not (closed and recovered and claimed and closed<=recovered<=claimed<=now):
+    if not (recovered and claimed and recovered<=claimed<=now):
+        return False
+    if recovery.get("reason")=="worker_reconciled_failure":
+        closure=d.get("poolClosedReconciled")
+        if not (isinstance(closure,dict) and closure.get("epoch")==recovery["epoch"]
+                and closure.get("workerId")==recovery["previousWorker"]
+                and closure.get("completedRoles")==[]):
+            return False
+        closed=wd.parse_stamp(closure.get("at"))
+        if not (closed and closed<=recovered):
+            return False
+    elif recovery.get("reason") not in UNUSED_INITIAL or recovery["epoch"]!=1:
         return False
     unused=d.get("poolUnusedRecovery")
     if unused is None:
-        return recovery.get("epoch")==epoch-1
-    # The previous unused grant was already fenced without any renderer
-    # access. Do not strand the next unused grant at the attempt ceiling.
+        return recovery["epoch"]==epoch-1
     if not isinstance(unused,dict):
         return False
     stamp=wd.parse_stamp(unused.get("at"))
-    return bool(unused.get("epoch")==epoch-1
-        and recovery.get("epoch")==epoch-2
-        and unused.get("reason")=="unused_recovered_grant_expired"
-        and unused.get("previousWorker")==job.claimed_by
+    return bool(unused.get("epoch")==epoch-1 and recovery["epoch"]<epoch-1
+        and unused.get("reason") in UNUSED_CHAIN
+        and isinstance(unused.get("previousWorker"),str)
+        and wd.WORKER.fullmatch(unused["previousWorker"])
         and unused.get("completedRoles")==[]
         and stamp and recovered<=stamp<=claimed)
 
+
+def finalize_isolated_complete(db,job,now):
+    """Finalize durable media only; do not attest the local renderer is idle."""
+    d=job.payload_json
+    mark=d.get("poolStaleReservation")
+    if not (job.status=="failed" and job.last_error_code=="image_reconciliation_required"
+            and job.lease_expires_at is None and d.get("leaseHash") is None
+            and not job.cancellation_requested and not d.get("providerHold")
+            and d.get("providerCooldown") is not True
+            and isinstance(mark,dict) and mark.get("workerId")==job.claimed_by==d.get("lastOwner")
+            and mark.get("epoch")==d.get("epoch") and mark.get("completedRoles")==list(range(1,14))
+            and isinstance(job.claimed_by,str) and wd.WORKER.fullmatch(job.claimed_by)):
+        return False
+    try:
+        wd.source(db,job)
+        saved,retired,tombstones=wd.receipt_state(db,job)
+    except HTTPException as exc:
+        if exc.status_code not in (404,409):raise
+        return False
+    intents=d.get("intents",{})
+    if (retired or tombstones or set(map(int,saved))!=wd.ROLE_IDS
+            or set(intents)!=set(saved)
+            or any(v.get("busyUntil")!=0 or v.get("imageSha256")!=saved[k].get("imageSha256")
+                   for k,v in intents.items())):
+        return False
+    job.status="completed";job.completed_at=now;job.last_error_code=None
+    wd.set_data(job,progress="complete",activeClaimRequest=None,
+        camReceiptCompletion={"at":now.isoformat(),"epoch":d.get("epoch"),
+            "workerId":job.claimed_by,"completedRoles":list(range(1,14)),
+            "localReconciliationPending":True})
+    return True
 
 
 def sweep(db, tenant, now=None):
@@ -76,10 +119,21 @@ def sweep(db, tenant, now=None):
         Job.cancellation_requested.is_(False),
         or_(
             (Job.status=="processing") &
+            (Job.claimed_at<=now-timedelta(seconds=wd.PROGRESS_TIMEOUT_SECONDS)) &
+            (Job.payload_json["leaseUseObserved"].as_boolean().is_(False)) &
+            or_(Job.attempt_count==1,
+                Job.payload_json["poolAutoRecovery"]["reason"].as_string().in_(
+                    ("worker_reconciled_failure",)+UNUSED_INITIAL)),
+            (Job.status=="processing") &
             (Job.lease_expires_at<=now) &
             (Job.payload_json["leaseUseObserved"].as_boolean().is_(False)) &
             or_(Job.attempt_count==1,
-                (Job.payload_json["poolAutoRecovery"]["reason"].as_string()=="worker_reconciled_failure")),
+                Job.payload_json["poolAutoRecovery"]["reason"].as_string().in_(
+                    ("worker_reconciled_failure",)+UNUSED_INITIAL)),
+            (Job.status=="failed") &
+            (Job.last_error_code=="image_reconciliation_required") &
+            (Job.lease_expires_at.is_(None)) &
+            (Job.payload_json["receipts"]["13"]["storageVerified"].as_boolean().is_(True)),
             (Job.status=="processing") &
             (Job.lease_expires_at<=now-timedelta(seconds=wd.POOL_EXPIRED_ISOLATION_SECONDS)) &
             or_(
@@ -102,6 +156,12 @@ def sweep(db, tenant, now=None):
     for job in rows:
         d=job.payload_json
         if d.get("protocol")!=wd.PROTOCOL or d.get("providerCooldown") is True or d.get("providerHold"):
+            continue
+        if job.status=="failed" and job.last_error_code=="image_reconciliation_required":
+            if finalize_isolated_complete(db,job,now):
+                out["requeued"].append({"jobId":job.id,"listingId":job.entity_id,
+                    "previousWorker":job.claimed_by,"completedRoles":list(range(1,14)),
+                    "status":"completed","reason":"cam_verified_receipt_completion"})
             continue
         # Legacy final deferral could remain owned forever despite having
         # no lease. Fence it without granting extra attempts or assuming
@@ -182,12 +242,19 @@ def sweep(db, tenant, now=None):
             if not (d.get("leaseUseObserved") is False
                     and d.get("lastHeartbeatAt") is None and d.get("progressSeq")==0
                     and d.get("progress")=="claimed" and not d.get("receipts") and not d.get("intents")
-                    and wd.aware(job.lease_expires_at)<=now):
+                    and wd.aware(job.lease_expires_at) is not None
+                    and wd.aware(job.claimed_at) is not None):
+                continue
+            expired=wd.aware(job.lease_expires_at)<=now
+            last=wd.parse_stamp(d.get("lastProgressAt"))
+            stalled=bool(last and wd.aware(job.claimed_at)<=last<=now-timedelta(
+                seconds=wd.PROGRESS_TIMEOUT_SECONDS))
+            if not (expired or stalled):
                 continue
             if job.attempt_count==1 and d.get("epoch")==1:
-                reason="unused_grant_expired"
+                reason="unused_grant_expired" if expired else "unused_grant_stalled"
             elif unused_after_reconciled_failure(job,now):
-                reason="unused_recovered_grant_expired"
+                reason="unused_recovered_grant_expired" if expired else "unused_recovered_grant_stalled"
             else:
                 continue
         else:
@@ -225,7 +292,7 @@ def sweep(db, tenant, now=None):
                 "previousWorker":previous,"completedRoles":sorted(map(int,saved))}
         # Preserve the prior closure and first recovery; track the latest
         # provably unused later grant without resetting the attempt budget.
-        marker="poolUnusedRecovery" if reason=="unused_recovered_grant_expired" else "poolAutoRecovery"
+        marker="poolUnusedRecovery" if reason in UNUSED_CHAIN else "poolAutoRecovery"
         wd.set_data(job,leaseHash=None,activeClaimRequest=None,providerCooldown=False,
             progress="complete" if job.status=="completed" else ("quarantined" if exhausted else "pool_requeued"),
             **{marker:record})

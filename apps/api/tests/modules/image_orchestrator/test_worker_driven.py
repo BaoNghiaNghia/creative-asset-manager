@@ -1759,3 +1759,112 @@ def test_final_infographic_scoped_repair_is_owner_only_one_time_and_preserves_re
     assert claim(c,**{**body,**replay_fields()}).status_code==409
     fresh,_=grant(c)
     assert fresh["jobId"]!=j["jobId"]
+
+def test_pool_unused_grant_recovers_at_ten_minutes_and_fences_old_lease(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,a["jobId"])
+        old=wd.utc()-timedelta(seconds=601)
+        j.claimed_at=old
+        wd.set_data(j,lastProgressAt=old.isoformat())
+        assert wd.aware(j.lease_expires_at)>wd.utc()
+        db.flush()
+        out=sweep(db,TENANT)
+        assert [x["reason"] for x in out["requeued"]]==["unused_grant_stalled"]
+        assert j.lease_expires_at is None and j.status=="retry"
+    assert c.post(wd.PREFIX+"/"+a["jobId"]+"/heartbeat",headers=auth(),json={
+        "epoch":a["epoch"],"lease":lease,"state":"rendering","progressSeq":1}).status_code in (404,409)
+    fresh,_=grant(c)
+    assert fresh["listingId"]!=a["listingId"]
+    recovered,_=grant(c,T2)
+    assert recovered["jobId"]==a["jobId"] and recovered["epoch"]==2
+    expire(eng,a["jobId"])
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert sweep(db,TENANT)["requeued"][0]["reason"]=="unused_recovered_grant_expired"
+
+
+def test_pool_unused_chain_survives_more_than_two_grants(env):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,lease=_recovered_unused_grant(env)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,a["jobId"])
+        now=wd.utc()
+        old=now-timedelta(minutes=40)
+        d=j.payload_json
+        wd.set_data(j,epoch=4,
+            poolClosedReconciled={**d["poolClosedReconciled"],"at":(now-timedelta(hours=2)).isoformat()},
+            poolAutoRecovery={**d["poolAutoRecovery"],"at":(now-timedelta(minutes=110)).isoformat()},
+            poolUnusedRecovery={
+            "epoch":3,"previousWorker":"muse-image-02","completedRoles":[],
+            "reason":"unused_recovered_grant_expired","at":old.isoformat()})
+        j.attempt_count=4
+        j.claimed_at=now-timedelta(minutes=31)
+        j.lease_expires_at=now-timedelta(minutes=1)
+        wd.set_data(j,lastProgressAt=j.claimed_at.isoformat())
+        db.flush()
+        out=sweep(db,TENANT)
+        assert out["requeued"][0]["reason"]=="unused_recovered_grant_expired"
+        assert j.attempt_count==4 and j.status=="retry" and j.lease_expires_at is None
+        assert j.payload_json["poolUnusedRecovery"]["epoch"]==4
+
+
+@pytest.mark.parametrize("change",[None,"hold","intent","deleted","wrong_owner"])
+def test_pool_finalizes_isolated_complete_without_inventing_local_ack(env,change):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    palette=wd.available_colors()
+    colors=[x for x in palette if x!="Black"][:8]
+    for role in range(1,14):
+        result=upload(c,a,lease,role,color="Black" if role<=4 else colors[role-5] if role<=12 else None)
+        assert result.status_code==200,result.text
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        j=db.get(Job,a["jobId"])
+        expired=wd.utc()-timedelta(seconds=120)
+        j.lease_expires_at=expired
+        wd.set_data(j,lastHeartbeatAt=(expired-timedelta(seconds=1)).isoformat())
+        db.flush()
+        assert len(sweep(db,TENANT)["parked"])==1
+        assert j.status=="failed"
+        if change=="hold":wd.set_data(j,providerHold={"reason":"provider_policy_refusal"})
+        elif change=="intent":
+            intents=dict(j.payload_json["intents"]);intents["13"]={**intents["13"],"busyUntil":9999999999}
+            wd.set_data(j,intents=intents)
+        elif change=="deleted":
+            row=db.scalar(select(Gallery).where(Gallery.tenant_id==TENANT,Gallery.listing_key==L1,Gallery.slot==1))
+            db.delete(row)
+        elif change=="wrong_owner":
+            mark=dict(j.payload_json["poolStaleReservation"]);mark["workerId"]="muse-image-02"
+            wd.set_data(j,poolStaleReservation=mark)
+        db.flush()
+        out=sweep(db,TENANT)
+        if change:
+            assert out["requeued"]==[] and j.status=="failed"
+            return
+        assert out["requeued"][0]["reason"]=="cam_verified_receipt_completion"
+        assert j.status=="completed" and j.payload_json["camReceiptCompletion"]["localReconciliationPending"]
+        assert j.payload_json["poolStaleReservation"]["rendererIdleVerified"] is False
+    state=read(c,a).json()
+    assert state["completedRoles"]==list(range(1,14))
+    assert state["localReconciliationRequired"] and state["status"]=="completed"
+    work=c.get(wd.PREFIX,headers=auth()).json()
+    assert a["jobId"] in [x["jobId"] for x in work["reconciliationItems"]]
+    payload={"expectedEpoch":a["epoch"],"expectedLeaseExpiresAt":None,
+        "expectedCompletedRoles":list(range(1,14)),"priorWorkReconciled":True,
+        "rendererIdle":True,"outboxResolved":True}
+    url=wd.PREFIX+"/"+a["jobId"]+"/release-reconciled"
+    assert c.post(url,headers=auth(T2),json=payload).status_code==404
+    assert c.post(url,headers=auth(),json={**payload,"rendererIdle":False}).status_code==422
+    ack=c.post(url,headers=auth(),json=payload)
+    assert ack.status_code==200,ack.text
+    assert ack.json()["status"]=="completed"
+    assert not ack.json()["job"]["localReconciliationRequired"]
+    assert c.post(url,headers=auth(),json=payload).json()["replayed"]
+    assert remote.await_count==13

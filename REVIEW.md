@@ -3425,3 +3425,6 @@ provider restrictions, saved outputs or global claim cap change. Existing
 strict fabric-composite pilot is not compatible with Native Flex pins and is
 not verified on real moving fabric; keep it disabled for the two exhausted V4
 cases until a genuinely different worker-side renderer path has evidence.
+
+### Muse recovery continuity (2026-12-02)
+- Scoped image recovery: autonomous_pool.py, worker_driven.py and test_worker_driven.py. Existing tenant/worker identity, exact receipt SHA and source checks, immutable media, attempt budget and single-renderer contract retained. Never infer local idle or outbox resolution from heartbeat/lease expiry. CAM receipt completion is a durable ledger decision; original worker ACK is independently recorded. Rollback uses prior immutable backend release; completed receipts and fenced lease history remain valid. No migration, new dependency or credential change.
