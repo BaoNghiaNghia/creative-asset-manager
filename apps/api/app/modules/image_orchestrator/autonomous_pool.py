@@ -89,6 +89,10 @@ def sweep(db, tenant, now=None):
                 or_(*(Job.payload_json["receipts"][str(role)]["storageVerified"].as_boolean().is_(True)
                       for role in wd.ROLE_IDS))
             ),
+            (Job.status=="retry") & (Job.attempt_count>=wd.MAX_CLAIMS) &
+            (Job.lease_expires_at.is_(None)) & (Job.next_attempt_at<=now) &
+            (Job.payload_json["progress"].as_string()=="deferred") &
+            (Job.payload_json["leaseUseObserved"].as_boolean().is_(False)),
             (Job.status=="failed") & (Job.attempt_count<wd.MAX_CLAIMS) & (Job.lease_expires_at.is_(None)) &
             (Job.completed_at<=now-timedelta(seconds=wd.POOL_RECOVERY_GRACE_SECONDS)) &
             (Job.payload_json["poolClosedReconciled"]["at"].as_string().is_not(None)) &
@@ -98,6 +102,38 @@ def sweep(db, tenant, now=None):
     for job in rows:
         d=job.payload_json
         if d.get("protocol")!=wd.PROTOCOL or d.get("providerCooldown") is True or d.get("providerHold"):
+            continue
+        # Legacy final deferral could remain owned forever despite having
+        # no lease. Fence it without granting extra attempts or assuming
+        # local closure. Keep all receipt and reconciliation evidence.
+        if (job.status=="retry" and job.attempt_count>=wd.MAX_CLAIMS
+                and job.attempt_count==d.get("epoch") and job.lease_expires_at is None
+                and d.get("leaseHash") is None and d.get("progress")=="deferred"
+                and d.get("leaseUseObserved") is False and d.get("lastHeartbeatAt") is None
+                and d.get("progressSeq")==0 and job.claimed_by==d.get("lastOwner")
+                and isinstance(job.claimed_by,str) and wd.WORKER.fullmatch(job.claimed_by)
+                and job.last_error_code in wd.POOL_TRANSIENT_ERRORS
+                and not d.get("poolStaleReservation") and wd.aware(job.next_attempt_at)<=now):
+            try:
+                wd.source(db,job)
+                saved,retired,tombstones=wd.receipt_state(db,job)
+            except HTTPException as exc:
+                if exc.status_code not in (404,409):raise
+                continue
+            intents=d.get("intents",{})
+            if (retired or tombstones or set(intents)!=set(saved)
+                    or any(v.get("busyUntil")!=0 for v in intents.values())):
+                continue
+            record={"at":now.isoformat(),"epoch":d.get("epoch"),"workerId":job.claimed_by,
+                    "leaseExpiresAt":None,"completedRoles":sorted(map(int,saved)),
+                    "rendererIdleVerified":False,"outboxResolvedByWorker":False,
+                    "reason":"exhausted_closed_unused_partial_grant_isolated"}
+            job.status="failed";job.completed_at=now
+            job.last_error_code="image_reconciliation_required"
+            wd.set_data(job,leaseHash=None,activeClaimRequest=None,
+                        progress="awaiting_reconciliation",poolStaleReservation=record)
+            out["parked"].append({"jobId":job.id,"listingId":job.entity_id,"previousWorker":job.claimed_by,
+                "completedRoles":record["completedRoles"],"status":job.status,"reason":record["reason"]})
             continue
         unused_partial = (d.get("leaseUseObserved") is False
             and job.attempt_count>1 and job.attempt_count==d.get("epoch")

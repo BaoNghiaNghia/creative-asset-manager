@@ -1347,13 +1347,21 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
         # A reconciled deferred pack must not monopolize a worker; respect
         # actual retry delay for ordinary deferrals, and worker-local cooldown
         # for provider rate limits. Unresolved legacy outboxes stay owned.
-        if (pool_enabled() and body.outboxResolved and not pending
-                and job.attempt_count<MAX_CLAIMS):
+        if pool_enabled() and body.outboxResolved and not pending:
             if body.providerCooldown:
                 record_cooldown(job,who.worker,job.next_attempt_at)
                 job.next_attempt_at=now
-            job.claimed_by=None
-            set_data(job,progress="pool_requeued",providerCooldown=False,activeClaimRequest=None)
+            if job.attempt_count<MAX_CLAIMS:
+                job.claimed_by=None
+                set_data(job,progress="pool_requeued",providerCooldown=False,activeClaimRequest=None)
+            else:
+                # A reconciled terminal deferral must not reserve the worker
+                # indefinitely. Preserve the receipts, owner and attempt cap.
+                job.status="failed";job.completed_at=now
+                job.last_error_code="image_job_attempt_limit"
+                set_data(job,progress="quarantined",providerCooldown=False,activeClaimRequest=None,
+                         poolClosedReconciled={"at":now.isoformat(),"epoch":d.get("epoch"),
+                             "workerId":who.worker,"completedRoles":sorted(map(int,saved))})
     else:
         job.status="failed";job.completed_at=now;job.last_error_code=body.errorCode
         set_data(job,leaseHash=None,progress="quarantined")

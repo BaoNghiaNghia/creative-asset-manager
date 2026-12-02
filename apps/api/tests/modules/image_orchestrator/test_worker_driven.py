@@ -1265,6 +1265,50 @@ def test_advisory_legacy_defer_released_only_by_reconciled_owner(env):
     assert result.json()["job"]["completedRoles"]==[1]
 
 
+@pytest.mark.parametrize("outbox_resolved", [True,False])
+def test_pool_terminal_deferred_never_grants_extra_attempt(env,outbox_resolved):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    assert upload(c,a,lease,1).status_code==200
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,a["jobId"])
+        row.attempt_count=wd.MAX_CLAIMS-1
+        wd.set_data(row,epoch=wd.MAX_CLAIMS-1)
+        row.lease_expires_at=wd.utc()-timedelta(seconds=61)
+    resumed=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True)
+    assert resumed.status_code==200,resumed.text
+    b=resumed.json()["job"];lb=resumed.json()["lease"]
+    assert b["epoch"]==wd.MAX_CLAIMS and b["completedRoles"]==[1]
+    result=finish(c,b,lb,outcome="deferred",outboxResolved=outbox_resolved,retryAfterSeconds=60)
+    assert result.status_code==200,result.text
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        row=db.get(Job,b["jobId"])
+        assert row.attempt_count==wd.MAX_CLAIMS and row.lease_expires_at is None
+        if outbox_resolved:
+            assert row.status=="failed" and row.last_error_code=="image_job_attempt_limit"
+            assert row.payload_json["poolClosedReconciled"]["completedRoles"]==[1]
+        else:
+            assert row.status=="retry"
+            row.next_attempt_at=wd.utc()-timedelta(seconds=1)
+            db.flush()
+            report=sweep(db,TENANT)
+            assert report["requeued"]==[]
+            assert report["parked"][0]["reason"]=="exhausted_closed_unused_partial_grant_isolated"
+            assert row.status=="failed"
+            mark=row.payload_json["poolStaleReservation"]
+            assert mark["completedRoles"]==[1] and mark["leaseExpiresAt"] is None
+            assert mark["outboxResolvedByWorker"] is False
+        assert sweep(db,TENANT)["parked"]==[]
+    state=read(c,b).json()
+    assert state["completedRoles"]==[1]
+    assert state["attempts"]==wd.MAX_CLAIMS
+    assert upload(c,b,lb,2).status_code==409
+    fresh,_=grant(c)
+    assert fresh["jobId"]!=b["jobId"]
+
+
 def test_pool_terminal_unused_chain_does_not_strand_last_attempt(env):
     from app.modules.image_orchestrator.autonomous_pool import sweep
     c,eng,_,_,_=env
