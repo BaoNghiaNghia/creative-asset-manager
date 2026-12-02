@@ -514,6 +514,54 @@ def test_explicit_unstarted_recovery_fences_original_grant(env):
     assert upload(c,b,new,1).status_code==200
 
 
+@pytest.mark.parametrize("change",["none","pending","heartbeat","hold","busy","wrong_owner"])
+def test_unstarted_partial_grant_recovery_preserves_old_roles(env,change):
+    c,eng,remote,_,_=env
+    a,old=grant(c)
+    assert upload(c,a,old,1).status_code==200
+    expire(eng,a["jobId"])
+    reply=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True)
+    assert reply.status_code==200,reply.text
+    b=reply.json()["job"];lb=reply.json()["lease"]
+    assert b["epoch"]==2 and b["completedRoles"]==[1]
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,b["jobId"]);d=row.payload_json
+        if change=="pending":
+            wd.set_data(row,intents={**d["intents"],"2":{"busyUntil":0,"imageSha256":"a"*64,"color":"Black"}})
+        elif change=="heartbeat":
+            wd.set_data(row,lastHeartbeatAt=wd.utc().isoformat(),leaseUseObserved=True)
+        elif change=="hold":
+            wd.set_data(row,providerHold={"reason":"provider_policy_refusal"})
+        elif change=="busy":
+            wd.set_data(row,intents={"1":{**d["intents"]["1"],"busyUntil":int(wd.utc().timestamp())+60}})
+    body=recovery_fields(b)
+    r=claim(c,T2 if change=="wrong_owner" else T1,**body)
+    if change!="none":
+        assert r.status_code==409,r.text
+        return
+    assert r.status_code==200,r.text
+    d=r.json();new=d["job"];ln=d["lease"]
+    assert new["epoch"]==3 and new["attempts"]==3
+    assert new["completedRoles"]==[1] and ln!=lb
+    assert new["sharedImagePolicy"]==b["sharedImagePolicy"]
+    assert upload(c,b,lb,2).status_code==409
+    assert claim(c,**body).json()["lease"]==ln
+    assert upload(c,new,ln,1).status_code==200
+    assert remote.await_count==1
+
+def test_worker_validation_header_does_not_disclose_values_or_unknown_fields(env):
+    c,eng,_,_,_=env
+    a,lease=grant(c)
+    body=pool_release_body(a,lease="never-echo-this-value",rendererIdle=False)
+    body["private_untrusted_key"]="private-untrusted-value"
+    result=c.post(wd.PREFIX+"/"+a["jobId"]+"/release-reconciled",json=body,headers=auth())
+    assert result.status_code==422
+    assert result.json()=={"detail":"invalid_image_request"}
+    assert result.headers["X-CAM-Invalid-Fields"]=="rendererIdle,request_schema"
+    assert "private_untrusted_key" not in str(result.headers)
+    assert "never-echo-this-value" not in result.text
+    assert read(c,a).json()["status"]=="processing"
+
 @pytest.mark.parametrize("usage",["artwork","heartbeat","upload","legacy","provider_failure"])
 def test_unstarted_recovery_rejects_observed_or_unknown_work(env,usage,monkeypatch):
     c,eng,remote,_,_=env

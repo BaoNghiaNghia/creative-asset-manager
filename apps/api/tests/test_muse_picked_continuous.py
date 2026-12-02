@@ -170,7 +170,8 @@ def test_video_source_backlog_prioritizes_pending_and_never_duplicates_detached(
     db.commit()
     report=b.refill(db,TENANT,NOW,m._verified_video_ratios)
     assert report=={"videoSourcePrioritized":1,"videoSourceNeedsReconciliation":1,
-                    "videoSourceExtractionPending":2,"videoSourcePlacementBlocked":1}
+                    "videoSourceExtractionPending":2,"videoSourcePlacementBlocked":1,
+                    "videoSourceFirstExtractionQueued":0}
     assert not db.scalar(select(P.id).where(P.entity_id==stale,P.status=="pending"))
     assert db.get(J,(TENANT,stale)).status=="missing_source"
     assert db.scalar(select(P.priority).where(P.entity_id==waiting))==80
@@ -180,3 +181,35 @@ def test_video_source_backlog_prioritizes_pending_and_never_duplicates_detached(
     again=b.refill(db,TENANT,NOW+timedelta(hours=1),m._verified_video_ratios)
     assert again["videoSourcePrioritized"]==0
     assert again["videoSourceNeedsReconciliation"]==1
+
+
+def test_video_source_backlog_first_extraction_only(db,monkeypatch):
+    from app.modules.muse_bridge import video_source_backlog as b
+    monkeypatch.setattr(b.extraction,"extraction_enabled",lambda:True)
+    good=pick(db,201);no_url=pick(db,202);held=pick(db,203)
+    cancelled=pick(db,204);other=pick(db,205,"other")
+    for key in (good,no_url,held,cancelled,other):
+        t="other" if key==other else TENANT
+        listing=db.scalar(select(Listing).where(Listing.tenant_id==t,Listing.listing_key==key))
+        if key!=no_url:
+            listing.metadata_json={"fullImageUrl":URL}
+        db.add(J(tenant_id=t,listing_key=key,picked_at=NOW,title="Fixture shirt",
+            status="missing_source",source_state="missing_source",attempts=0,
+            output_receipts={"visual_qa":{"notes":"operator hold"}} if key==held else {}))
+    uid=str(uuid4())
+    db.add(P(id=uid,tenant_id=TENANT,entity_type="etsy_listing",entity_id=cancelled,
+        job_type=la.EXTRACTION_JOB_TYPE,status="failed",idempotency_key=uid,
+        cancellation_requested=True,payload_json={},provider_key=b.extraction.EXTRACTION_ENGINE,
+        provider_scope="external"))
+    db.commit()
+    report=b.refill(db,TENANT,NOW,m._verified_video_ratios)
+    assert report["videoSourceFirstExtractionQueued"]==1
+    created=db.scalar(select(P).where(P.entity_id==good,P.tenant_id==TENANT))
+    assert created.status=="pending" and created.priority==b.PRIORITY
+    assert created.payload_json["source"]["url"]==URL
+    assert created.payload_json["manual_qa_required"] is True
+    assert db.get(J,(TENANT,good)).status=="missing_source"
+    assert db.scalar(select(P.id).where(P.entity_id.in_([no_url,held,other]))) is None
+    again=b.refill(db,TENANT,NOW+timedelta(minutes=1),m._verified_video_ratios)
+    assert again["videoSourceFirstExtractionQueued"]==0
+    assert again["videoSourceExtractionPending"]==1

@@ -1,6 +1,7 @@
 """Feed missing Picked video sources to the existing extraction queue.
 
-No new renderer, no duplicate extraction, no media writes, no QA pass or lease transfer. Keep
+No new renderer, no duplicate extraction, no media writes, no QA pass or lease transfer.
+Prepare first extraction for never-extracted Picked listings using the existing queue. Keep
 non-front and refused sources out of this front-only repair lane.
 """
 from hashlib import sha256
@@ -9,7 +10,7 @@ import os
 from sqlalchemy import select, text
 
 from app.modules.etsy_spy import extraction
-from app.modules.etsy_spy.model import EtsySpyPicked as Picked
+from app.modules.etsy_spy.model import EtsySpyPicked as Picked, EtsySpyListing as Listing
 from app.modules.processing.model import ProcessingJobModel as P
 from .model import CamMuseJob, CamMuseCommand
 from . import latest_artwork as latest, production_recovery as continuity, skip_reconciliation as skips
@@ -17,6 +18,7 @@ from . import latest_artwork as latest, production_recovery as continuity, skip_
 POLICY = "CAM_VIDEO_SOURCE_BACKLOG_V1"
 PRIORITY = 80
 MAX_SCAN = 3000
+MAX_NEW_EXTRACTIONS = 20
 
 
 def enabled():
@@ -76,7 +78,8 @@ def _detached_placeholder(rows):
 
 def refill(db,tenant,now,verified_ratios):
     stats={"videoSourcePrioritized":0,"videoSourceNeedsReconciliation":0,
-           "videoSourceExtractionPending":0,"videoSourcePlacementBlocked":0}
+           "videoSourceExtractionPending":0,"videoSourcePlacementBlocked":0,
+           "videoSourceFirstExtractionQueued":0}
     if not enabled() or not extraction.extraction_enabled() or not _lock(db,tenant):
         return stats
     jobs=list(db.scalars(select(CamMuseJob).join(Picked,
@@ -117,6 +120,30 @@ def refill(db,tenant,now,verified_ratios):
             continue
         if _detached_placeholder(rows):
             stats["videoSourceNeedsReconciliation"]+=1
+            continue
+        # A Picked video listing can be enrolled before its first extraction.
+        # Recover only a genuinely absent source job, never restart an old
+        # failed, cancelled, detached or already attempted generation.
+        if (rows or job.status!="missing_source" or job.source_state!="missing_source"
+                or job.attempts!=0 or job.lease_hash is not None
+                or job.lease_expires_at is not None or job.artwork_sha256
+                or job.artwork_asset_path or job.output_receipts
+                or stats["videoSourceFirstExtractionQueued"]>=MAX_NEW_EXTRACTIONS):
+            continue
+        pick=db.scalar(select(Picked).where(Picked.tenant_id==tenant,
+                                            Picked.listing_key==job.listing_key))
+        listing=db.scalar(select(Listing).where(Listing.tenant_id==tenant,
+                    Listing.listing_key==job.listing_key).order_by(
+                    Listing.observed_at.desc().nullslast(),Listing.updated_at.desc().nullslast(),
+                    Listing.agent_id,Listing.source_session_id,Listing.keyword).limit(1))
+        if pick is None or listing is None:
+            continue
+        # The existing helper owns URL validation, immutable idempotency
+        # keys and the standard external-agent extraction contract.
+        created=extraction.create_extraction_on_pick(db,tenant,listing,pick.picked_at)
+        if created is not None and created.status=="pending" and not created.cancellation_requested:
+            created.priority=max(created.priority,PRIORITY)
+            stats["videoSourceFirstExtractionQueued"]+=1
     db.commit()
     return stats
 

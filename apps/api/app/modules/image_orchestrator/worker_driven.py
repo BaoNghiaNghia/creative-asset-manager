@@ -16,6 +16,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
@@ -66,7 +67,35 @@ SHA = r"^[a-f0-9]{64}$"
 WORKER = re.compile(r"muse-image-[0-9]{2,3}\Z")
 BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{48,128})\Z")
 assert TYPE not in JOB_TYPES
-router = APIRouter(prefix=PREFIX,tags=["muse-image-worker-driven"],route_class=RedactedRoute)
+# Preserve the legacy error detail while exposing only allowlisted schema
+# field names. Never return validation inputs, unknown keys, secrets or URLs.
+_DIAGNOSTIC_FIELDS=frozenset(("expectedEpoch","expectedLeaseExpiresAt",
+    "expectedCompletedRoles","priorWorkReconciled","rendererIdle","outboxResolved",
+    "retryAfterSeconds","providerCooldownSeconds","lease","holdReason","epoch",
+    "outcome","errorCode","providerCooldown","state","progressSeq","resumeJobId",
+    "claimRequestId","claimSecret","recoverUnstarted","colorPlanProtocol","after"))
+
+from fastapi.routing import APIRoute
+
+class WorkerRequestRoute(APIRoute):
+    def get_route_handler(self):
+        original=super().get_route_handler()
+        async def handler(request):
+            try:
+                return await original(request)
+            except RequestValidationError as exc:
+                fields=set()
+                for item in exc.errors():
+                    loc=item.get("loc",())
+                    if len(loc)>1 and loc[0]=="body" and isinstance(loc[1],str) and loc[1] in _DIAGNOSTIC_FIELDS:
+                        fields.add(loc[1])
+                    else:
+                        fields.add("request_schema")
+                raise HTTPException(422,"invalid_image_request",headers={
+                    "X-CAM-Invalid-Fields":",".join(sorted(fields))}) from None
+        return handler
+
+router = APIRouter(prefix=PREFIX,tags=["muse-image-worker-driven"],route_class=WorkerRequestRoute)
 policy_router = APIRouter(prefix=sp.BASE,tags=["muse-image-shared-policy"],route_class=RedactedRoute)
 Db = Annotated[Session,Depends(get_db)]
 
@@ -513,7 +542,7 @@ def view(db,job):
                            for role in sorted(deleted_roles)},
         "lastProgressAt":d.get("lastProgressAt"),"progress":d.get("progress"),
         "leaseUseObserved":d.get("leaseUseObserved"),
-        "unstartedRecoveryEligible":not reconciliation and not saved and unstarted_eligible(job),
+        "unstartedRecoveryEligible":not reconciliation and unstarted_eligible(job,saved,retired,tombstones),
         **({"providerHold":d["providerHold"]} if d.get("providerHold") else {}),
         "lastErrorCode":job.last_error_code,"retryAt":aware(job.next_attempt_at)}
 
@@ -616,27 +645,35 @@ def replay_claim(db,who,request):
     return {"status":"claimed","job":view(db,job),"lease":lease,"replayed":True}
 
 
-def unstarted_eligible(job):
+def unstarted_eligible(job,saved,retired,tombstones):
     d=job.payload_json
+    intents=d.get("intents",{})
+    # The current grant has never authorized any renderer input or upload.
+    # A resumed partial pack may contain receipts from older epochs. Do not
+    # require those receipts to be absent; require exact verified closure.
     return bool(job.status=="processing" and not job.cancellation_requested
           and aware(job.lease_expires_at) is not None
           and aware(job.lease_expires_at)>utc()
-          and job.attempt_count==1 and d.get("leaseUseObserved") is False
+          and 0<job.attempt_count<MAX_CLAIMS and job.attempt_count==d.get("epoch")
+          and d.get("leaseUseObserved") is False and not d.get("providerHold")
+          and d.get("providerCooldown") is not True
           and d.get("lastHeartbeatAt") is None and d.get("progressSeq")==0
-          and d.get("progress")=="claimed" and not d.get("intents")
-          and not d.get("receipts"))
+          and d.get("progress")=="claimed" and not retired and not tombstones
+          and set(intents)==set(saved)==set(d.get("receipts",{}))
+          and all(v.get("busyUntil")==0 for v in intents.values())
+          and (job.attempt_count==1 or bool(saved)))
 
 
 def unstarted_recovery(db,job,who,body,request):
-    # Do not infer safety from absent history in older jobs. Only first
-    # grants issued by this protocol with a durable no-use marker qualify.
-    # Worker attests real renderer/outbox reconciliation; CAM independently
-    # requires no authorized artwork delivery, heartbeat, intent or receipt.
+    # Require explicit local reconciliation, exact owner/epoch and a
+    # server-observed no-use marker for the CURRENT grant. Old verified
+    # receipts are preserved; unresolved or retired receipts fail closed.
     check(job.id==body.resumeJobId and job.claimed_by==who.worker
-          and job.payload_json.get("epoch")==body.expectedEpoch
-          and unstarted_eligible(job),"image_unstarted_recovery_not_safe")
+          and job.payload_json.get("epoch")==body.expectedEpoch,
+          "image_unstarted_recovery_not_safe")
     source(db,job)
-    check(not receipts(db,job),"image_unstarted_recovery_not_safe")
+    saved,retired,tombstones=receipt_state(db,job)
+    check(unstarted_eligible(job,saved,retired,tombstones),"image_unstarted_recovery_not_safe")
     return bind(db,job,who,request)
 
 
@@ -778,6 +815,9 @@ def config(response:Response,who:Identity,db:Db):
         "leaseRecovery":{"protocol":LEASE_RECOVERY,"claimRequestIdRequiredForReplay":True,
             "claimSecretFormat":"32_random_bytes_lowercase_hex",
             "replayExtendsLease":False,"unstartedRecoverySupported":True,
+            "unstartedPartialRecoverySupported":True,
+            "unstartedRecoveryConsumesClaimAttempt":True,
+            "validationErrorFieldsHeader":"X-CAM-Invalid-Fields",
             "expiredAbandonSupported":True,"expiredAbandonPath":PREFIX+"/{jobId}/abandon-expired"},
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
