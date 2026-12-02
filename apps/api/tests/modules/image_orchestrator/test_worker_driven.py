@@ -1369,6 +1369,58 @@ def test_pool_old_used_grant_stays_owned_if_upload_or_hold_uncertain(env,change)
         assert j.status=="processing"
 
 
+@pytest.mark.parametrize("change", ["none","pending","busy","hold","heartbeat","progress","recent"])
+def test_pool_unused_partial_resume_expiry_preserves_receipts(env,change):
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c,eng,remote,_,_=env
+    a,old_lease=grant(c)
+    assert upload(c,a,old_lease,1).status_code==200
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,a["jobId"])
+        row.lease_expires_at=wd.utc()-timedelta(seconds=61)
+    resumed=claim(c,resumeJobId=a["jobId"],priorWorkReconciled=True)
+    assert resumed.status_code==200,resumed.text
+    b=resumed.json()["job"];lease=resumed.json()["lease"]
+    assert b["epoch"]==2 and b["completedRoles"]==[1]
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        row=db.get(Job,b["jobId"]);d=row.payload_json
+        row.lease_expires_at=wd.utc()-timedelta(seconds=61)
+        assert d["leaseUseObserved"] is False
+        if change=="pending":
+            wd.set_data(row,intents={**d["intents"],"2":{"busyUntil":0,"imageSha256":"a"*64}})
+        elif change=="busy":
+            wd.set_data(row,intents={"1":{**d["intents"]["1"],"busyUntil":int(wd.utc().timestamp())+60}})
+        elif change=="hold":
+            wd.set_data(row,providerHold={"reason":"provider_policy_refusal"})
+        elif change=="heartbeat":
+            wd.set_data(row,lastHeartbeatAt=wd.utc().isoformat())
+        elif change=="progress":
+            wd.set_data(row,progressSeq=1)
+        elif change=="recent":
+            row.lease_expires_at=wd.utc()-timedelta(seconds=30)
+        db.flush()
+        report=sweep(db,TENANT)
+        assert report["requeued"]==[]
+        if change!="none":
+            assert report["parked"]==[] and row.status=="processing"
+            return
+        assert report["parked"][0]["reason"]=="expired_unused_partial_grant_isolated"
+        assert row.claimed_by=="muse-image-01" and row.attempt_count==2
+        assert row.status=="failed" and row.lease_expires_at is None
+        assert row.payload_json["poolStaleReservation"]["rendererIdleVerified"] is False
+        assert sweep(db,TENANT)["parked"]==[]
+    state=read(c,b).json()
+    assert state["completedRoles"]==[1] and state["localReconciliationRequired"]
+    assert upload(c,b,lease,2).status_code==409
+    assert claim(c,T2,resumeJobId=b["jobId"],priorWorkReconciled=True).status_code==409
+    recovered=claim(c,resumeJobId=b["jobId"],priorWorkReconciled=True)
+    assert recovered.status_code==200,recovered.text
+    assert recovered.json()["job"]["completedRoles"]==[1]
+    assert recovered.json()["job"]["epoch"]==3
+    assert remote.await_count==1
+
+
 def test_pool_isolated_pack_can_resume_in_one_reconciled_claim(env):
     from app.modules.image_orchestrator.autonomous_pool import sweep
     c,eng,remote,_,_=env

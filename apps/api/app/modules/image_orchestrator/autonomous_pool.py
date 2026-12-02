@@ -82,7 +82,13 @@ def sweep(db, tenant, now=None):
                 (Job.payload_json["poolAutoRecovery"]["reason"].as_string()=="worker_reconciled_failure")),
             (Job.status=="processing") &
             (Job.lease_expires_at<=now-timedelta(seconds=wd.POOL_EXPIRED_ISOLATION_SECONDS)) &
-            (Job.payload_json["leaseUseObserved"].as_boolean().is_(True)),
+            or_(
+                Job.payload_json["leaseUseObserved"].as_boolean().is_(True),
+                (Job.payload_json["leaseUseObserved"].as_boolean().is_(False)) &
+                (Job.attempt_count>1) &
+                or_(*(Job.payload_json["receipts"][str(role)]["storageVerified"].as_boolean().is_(True)
+                      for role in wd.ROLE_IDS))
+            ),
             (Job.status=="failed") & (Job.attempt_count<wd.MAX_CLAIMS) & (Job.lease_expires_at.is_(None)) &
             (Job.completed_at<=now-timedelta(seconds=wd.POOL_RECOVERY_GRACE_SECONDS)) &
             (Job.payload_json["poolClosedReconciled"]["at"].as_string().is_not(None)) &
@@ -93,18 +99,26 @@ def sweep(db, tenant, now=None):
         d=job.payload_json
         if d.get("protocol")!=wd.PROTOCOL or d.get("providerCooldown") is True or d.get("providerHold"):
             continue
-        if job.status=="processing" and d.get("leaseUseObserved") is True:
-            # A truly expired used grant is not evidence of renderer idle.
-            # Fence and isolate the pack, retaining its owner and all saved
-            # receipts; no other worker may regenerate it. This removes the
-            # reservation from the fresh-work lane. Only the original worker
-            # can later release it with the ordinary reconciliation contract.
+        unused_partial = (d.get("leaseUseObserved") is False
+            and job.attempt_count>1 and job.attempt_count==d.get("epoch")
+            and d.get("lastHeartbeatAt") is None and d.get("progressSeq")==0
+            and d.get("progress")=="claimed" and bool(d.get("receipts")))
+        if job.status=="processing" and (d.get("leaseUseObserved") is True or unused_partial):
+            # Neither a used grant nor a later unused partial grant proves
+            # prior local renderer/outbox closure. Isolate without transfer.
             expiry=wd.aware(job.lease_expires_at)
             last=wd.parse_stamp(d.get("lastHeartbeatAt"))
             if not (expiry and expiry<=now-timedelta(seconds=wd.POOL_EXPIRED_ISOLATION_SECONDS)
-                    and last and last<=expiry and job.claimed_by==d.get("lastOwner")
+                    and (unused_partial or (last and last<=expiry))
+                    and job.claimed_by==d.get("lastOwner")
                     and not d.get("poolStaleReservation")):
                 continue
+            if unused_partial:
+                try:
+                    wd.source(db,job)
+                except HTTPException as exc:
+                    if exc.status_code not in (404,409):raise
+                    continue
             try:
                 saved,retired,tombstones=wd.receipt_state(db,job)
             except HTTPException as exc:
@@ -115,14 +129,18 @@ def sweep(db, tenant, now=None):
                 continue
             record={"at":now.isoformat(),"epoch":d.get("epoch"),"workerId":job.claimed_by,
                     "leaseExpiresAt":expiry.isoformat(),"completedRoles":sorted(map(int,saved)),
-                    "rendererIdleVerified":False,"outboxResolvedByWorker":False}
+                    "rendererIdleVerified":False,"outboxResolvedByWorker":False,
+                    "reason":("expired_unused_partial_grant_isolated" if unused_partial
+                              else "expired_used_grant_isolated")}
+            if unused_partial and not saved:
+                continue
             job.status="failed";job.lease_expires_at=None;job.completed_at=now
             job.last_error_code="image_reconciliation_required"
             wd.set_data(job,leaseHash=None,activeClaimRequest=None,
                         progress="awaiting_reconciliation",poolStaleReservation=record)
             out["parked"].append({"jobId":job.id,"listingId":job.entity_id,"previousWorker":job.claimed_by,
                                  "completedRoles":record["completedRoles"],"status":job.status,
-                                 "reason":"expired_used_grant_isolated"})
+                                 "reason":record["reason"]})
             continue
         if job.status=="processing":
             if not (d.get("leaseUseObserved") is False
