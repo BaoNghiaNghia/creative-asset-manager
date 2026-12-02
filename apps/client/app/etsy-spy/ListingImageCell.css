@@ -544,3 +544,5 @@
 .etsy-image-color-editor button:disabled{opacity:.5;cursor:default}
 .etsy-image-color-edit-button{display:flex;align-items:center;gap:3px}
 .etsy-image-color-suggestions{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+
+.etsy-native-muse-note{display:block;color:#047857;font-size:10px;font-weight:600;line-height:1.3;text-align:center;padding:3px 4px}

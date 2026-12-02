@@ -75,6 +75,7 @@ const MEDIA_SORTS = [
   { id: "listingImage", label: "Tất cả" },
   { id: "listingImageMuse", label: "MUSE" },
   { id: "listingImageExtension", label: "EXT" },
+  { id: "listingImageRecent", label: "Mới lưu" },
 ] as const;
 const isMediaSort = (sort: string) => MEDIA_SORTS.some(item => item.id === sort);
 
@@ -86,7 +87,7 @@ type TikTokListingOverview = {
 type Options = {
   tab: VisibleSpyTab; page: number; pageSize: number; q: string;
   pickState: "eligible" | "picked" | "later";
-  blacklistView: boolean; winKeywordsView: boolean;
+  blacklistView: boolean; winKeywordsView: boolean; galleryMode?: boolean;
   observedDay: string; group: string;
   sessionId: string; source: string; badge: string;
   status: string; level: string; phase: string; sort: string; dir: "asc" | "desc";
@@ -131,11 +132,12 @@ function fromLocation(): Options {
   const tab = wasLogsTab ? "products" : TABS.find(t => t.id === p.get("tab"))?.id || "products";
   return {
     ...baseOptions, tab,
+    galleryMode: tab === "products" && p.get("pick_state") === "picked" && p.get("image_gallery") === "true" && !p.get("panel"),
     pickState: p.get("pick_state") === "picked" ? "picked"
       : p.get("pick_state") === "later" ? "later" : "eligible",
     blacklistView: tab === "products" && p.get("panel") === "blacklist",
     winKeywordsView: tab === "products" && p.get("panel") === "win-keywords",
-    observedDay: p.get("observed_day") === "all" ? "all"
+    observedDay: p.get("image_gallery") === "true" || p.get("observed_day") === "all" ? "all"
       : /^\d{4}-\d{2}-\d{2}$/.test(p.get("observed_day") || "")
         ? p.get("observed_day")!
         : p.get("pick_state") === "picked" ? "all" : vietnamCalendarDay(),
@@ -158,8 +160,10 @@ function queryFor(o: Options): URLSearchParams {
   if (o.tab === "products" && o.pickState !== "eligible" && !o.blacklistView && !o.winKeywordsView)
     query.set("pick_state", o.pickState);
   if (o.tab === "products" && !o.blacklistView && !o.winKeywordsView) {
-    query.set("observed_day", o.observedDay);
-    if (o.group && o.observedDay !== "all") query.set("group", o.group);
+    const gallery = o.pickState === "picked" && o.galleryMode;
+    if (gallery) query.set("image_gallery", "true");
+    query.set("observed_day", gallery ? "all" : o.observedDay);
+    if (!gallery && o.group && o.observedDay !== "all") query.set("group", o.group);
   }
   if (o.tab === "products" && o.blacklistView) query.set("panel", "blacklist");
   if (o.tab === "products" && o.winKeywordsView) query.set("panel", "win-keywords");
@@ -442,7 +446,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
   onSelect: (listingKey: string, checked: boolean) => void;
   onListingQueued: () => void; optimizerEnabled: boolean;
   onInspect: (item: Listing) => void; isInspected: boolean; showDesign: boolean;
-  mediaSort?: "muse" | "extension";
+  mediaSort?: "muse" | "extension" | "recent";
 }) {
   const [imagePreview, setImagePreview] = useState<{
     left: number; bottom: number; width: number; maxHeight: number; imageMaxHeight: number;
@@ -546,6 +550,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
                 Review draft PNG
               </a>
             </>}
+          {item.galleryLater && <small className="etsy-later-match-reason" title="Sản phẩm đang ở Later; ảnh vẫn được giữ">Later · ảnh đã lưu</small>}
           {item.later && <small className="etsy-later-match-reason"
             title={item.laterReason || "Grouped by Later keyword theme"}>
             {item.laterManual ? "Later mẫu" : "Tự gom"} · {item.laterReason || "Chủ đề thiết kế liên quan"}
@@ -912,7 +917,7 @@ export function EtsySpyPage() {
   useEffect(() => setInspectedKey(null), [selectionScope]);
   const loading = !rows && (fetching || tableResult?.selectionScope !== selectionScope);
   const isPickedSelection = options.tab === "products" && options.pickState === "picked" &&
-    !options.blacklistView && !options.winKeywordsView;
+    !options.blacklistView && !options.winKeywordsView && !options.galleryMode;
   const selectable = options.tab === "products" &&
     (options.pickState === "eligible" || isPickedSelection) &&
     !options.blacklistView && !options.winKeywordsView;
@@ -1006,14 +1011,15 @@ export function EtsySpyPage() {
   // The existing Picked-only background poll adapts to active job status.
   // Do not trigger a full-page refresh for active jobs: that duplicates data
   // requests and unnecessarily rerenders the summary, filters and open viewers.
-  const pickedPollDelay = (isPickedSelection || options.pickState === "eligible") && rows
-    ? pickedPollInterval(rows.items as Listing[]) : 30_000;
+  const pickedPollDelay = options.pickState === "picked" && (options.galleryMode || isMediaSort(options.sort))
+    ? 15_000 : (isPickedSelection || options.pickState === "eligible") && rows
+      ? pickedPollInterval(rows.items as Listing[]) : 30_000;
 
   // Date and theme counts must belong to the currently selected product
   // parent, never to a stale Eligible fetch after switching to Picked/Later.
   const facetScope = options.pickState;
   const showProductFacets = options.tab === "products" &&
-    !options.blacklistView && !options.winKeywordsView;
+    !options.blacklistView && !options.winKeywordsView && !options.galleryMode;
   const facetDay = options.observedDay === "all" ? null : options.observedDay;
   useEffect(() => {
     if (!showProductFacets) return;
@@ -1141,11 +1147,17 @@ export function EtsySpyPage() {
     // table request whenever focus fires. Picked and all-day views need
     // the immediate receipt/media refresh independently.
     const refreshOnFocus = options.pickState === "picked" || options.observedDay === "all";
-    if (refreshOnFocus) window.addEventListener("focus", poll);
+    if (refreshOnFocus) {
+      window.addEventListener("focus", poll);
+      document.addEventListener("visibilitychange", poll);
+    }
     return () => {
       disposed = true;
       window.clearInterval(interval);
-      if (refreshOnFocus) window.removeEventListener("focus", poll);
+      if (refreshOnFocus) {
+        window.removeEventListener("focus", poll);
+        document.removeEventListener("visibilitychange", poll);
+      }
     };
   }, [requestKey, selectionScope, options, pickedPollDelay]);
   const addBlacklist = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -1428,7 +1440,7 @@ export function EtsySpyPage() {
     update({
       tab, q: "", sessionId: "", source: "", badge: "", group: "",
       status: "", level: "", phase: "", pickState: "eligible",
-      blacklistView: false, winKeywordsView: false,
+      blacklistView: false, winKeywordsView: false, galleryMode: false,
       // Each product KPI card starts at Today + All groups, not the previous date/theme.
       observedDay: clockDay,
       sort: tab === "products" ? "observedAt" : tab === "logs" ? "at" : "updatedAt",
@@ -1454,7 +1466,7 @@ export function EtsySpyPage() {
     { title: "Picked", value: summary?.picked ?? 0,
       tone: "picked", tab: "products", filters: { pickState: "picked", observedDay: "all" },
       selected: activeTab === "products" && !isBlacklistView && !isWinKeywordsView &&
-        options.pickState === "picked" },
+        options.pickState === "picked" && !options.galleryMode },
     { title: "Later", value: summary?.later ?? 0,
       tone: "later", tab: "products", filters: { pickState: "later" },
       selected: activeTab === "products" && !isBlacklistView && !isWinKeywordsView &&
@@ -1498,7 +1510,11 @@ export function EtsySpyPage() {
           actions={<>
             <div className="etsy-stage-heading-actions">
             <MuseMonitor />
-            {activeTab === "products" && options.pickState === "picked" && !isBlacklistView && !isWinKeywordsView && <SmsSyncReceipts canManage={canManage} />}
+            {activeTab === "products" && <button type="button" className="etsy-btn"
+              aria-pressed={Boolean(options.galleryMode)} title="Tất cả ảnh đã lưu, gồm sản phẩm Later còn quyền Picked"
+              onClick={() => selectTab("products", {pickState: "picked", galleryMode: true,
+                observedDay: "all", sort: "listingImageRecent", dir: "desc"})}>Gallery ảnh</button>}
+            {activeTab === "products" && options.pickState === "picked" && !options.galleryMode && !isBlacklistView && !isWinKeywordsView && <SmsSyncReceipts canManage={canManage} />}
             {activeTab === "products" && !isWinKeywordsView && <form className="etsy-blacklist-form"
               onSubmit={addBlacklist} aria-label="Blacklist product title phrases">
               <span className="etsy-blacklist-icon" aria-hidden="true">⊘</span>
@@ -1529,7 +1545,9 @@ export function EtsySpyPage() {
           </>}
         />
         {activeTab === "products" && !showProductFacets && <div className="etsy-facet-context">
-          {isBlacklistView
+          {options.galleryMode
+            ? "Gallery ảnh đã lưu · tất cả ngày · gồm sản phẩm Later · tự cập nhật 15 giây · chỉ xem."
+            : isBlacklistView
             ? "Blacklist · quản lý cụm từ bị chặn, không sử dụng phân nhóm sản phẩm theo ngày."
             : "Win Keyword · danh sách ghi chú keyword, không sử dụng phân nhóm sản phẩm theo ngày."}
         </div>}
@@ -1578,7 +1596,7 @@ export function EtsySpyPage() {
               ? "No Win Keywords match your search."
               : "No Win Keywords yet. Enter a keyword phrase above and press Enter."}</p>}
         </section> : <>
-    {SHOW_ETSY_OPERATIONS_PANELS && activeTab === "products" && options.pickState === "picked" &&
+    {SHOW_ETSY_OPERATIONS_PANELS && activeTab === "products" && options.pickState === "picked" && !options.galleryMode &&
       !isBlacklistView && !isWinKeywordsView && <section className="etsy-extraction-backfill"
         aria-label="Picked design extraction queue">
         <div>
@@ -1593,7 +1611,7 @@ export function EtsySpyPage() {
         </button>
         {extractionBackfillMessage && <span role="status">{extractionBackfillMessage}</span>}
       </section>}
-    {SHOW_ETSY_OPERATIONS_PANELS && activeTab === "products" && options.pickState === "picked" &&
+    {SHOW_ETSY_OPERATIONS_PANELS && activeTab === "products" && options.pickState === "picked" && !options.galleryMode &&
       !isBlacklistView && !isWinKeywordsView && <section className="etsy-extraction-backfill"
         aria-label="Picked TikTok listing skill queue">
         <div>
@@ -1683,6 +1701,7 @@ export function EtsySpyPage() {
                   <option value="tiktokListing">TikTok SEO · trạng thái</option>
                   <option value="listingImage">Media · tổng số ảnh</option>
                   <option value="listingImageMuse">Media · số ảnh Muse</option>
+                  <option value="listingImageRecent">Media · ảnh mới lưu gần nhất</option>
                   <option value="listingImageExtension">Media · số ảnh Extension</option>
                   <option value="videoUgc">Video UGC · số video đã lưu</option>
                 </>}
@@ -1810,6 +1829,7 @@ export function EtsySpyPage() {
               {summary?.source_status === "never_synced" ? "Chưa có dữ liệu Scout"
                 : rows && rows.total > 0 && options.page > 1 ? "Trang này không còn sản phẩm"
                 : activeProductFilters.length > 0 ? "Không tìm thấy sản phẩm phù hợp"
+                : options.galleryMode ? "Chưa có ảnh đã lưu"
                 : options.pickState === "picked" ? "Chưa có sản phẩm Picked"
                 : options.pickState === "later" ? "Chưa có sản phẩm Later"
                 : "Chưa có sản phẩm khả dụng"}
@@ -1892,14 +1912,14 @@ export function EtsySpyPage() {
               aria-sort={isMediaSort(options.sort) ? (options.dir === "asc" ? "ascending" : "descending") : undefined}>
               <div className="etsy-media-sort">
                 <button type="button" className="etsy-column-sort" aria-label="Sort by Media"
-                  title="Media: đảo chiều sắp xếp theo số ảnh của nguồn đã chọn"
+                  title="Media: đảo chiều sắp xếp ảnh theo chế độ đã chọn"
                   onClick={() => sortColumn(isMediaSort(options.sort) ? options.sort : "listingImage")}>
                   <span className="etsy-column-sort-label">Media</span>
                   <span className={"etsy-column-sort-icon" + (isMediaSort(options.sort) ? " active" : "")}
                     aria-hidden="true">{isMediaSort(options.sort) ? (options.dir === "asc" ? "↑" : "↓") : "↕"}</span>
                 </button>
                 <select className="etsy-media-sort-source" aria-label="Sắp xếp Media theo nguồn"
-                  title="Sắp xếp theo tổng ảnh, số ảnh Muse hoặc số ảnh Extension"
+                  title="Sắp xếp theo tổng ảnh, nguồn Muse/Extension hoặc lần lưu gần nhất"
                   value={isMediaSort(options.sort) ? options.sort : "listingImage"}
                   onChange={event => {
                     if (isMediaSort(event.target.value)) update({ sort: event.target.value, dir: "desc" });
@@ -1930,8 +1950,8 @@ export function EtsySpyPage() {
           </tr></thead><tbody>
             {activeTab === "products" ? <ObservedClock>{(rows.items as Listing[]).map(item =>
               <ProductRow key={item.listingKey}
-                item={item} canPick={canManage} showDesign={options.pickState !== "later"}
-                mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : undefined}
+                item={item} canPick={canManage && !options.galleryMode} showDesign={options.pickState !== "later"}
+                mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : options.sort === "listingImageRecent" ? "recent" : undefined}
                 busy={pickBusyKey !== null || laterBusyKey !== null || bulkBusy || tiktokSelectedBusy}
                 selectable={selectable}
                 selectDisabled={isPickedSelection && (!tiktokOverview?.enabled ||

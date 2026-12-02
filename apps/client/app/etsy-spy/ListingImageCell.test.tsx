@@ -35,7 +35,7 @@ const gallery:ListingImageGallery={
 };
 let root:Root,container:HTMLDivElement;
 function mount(record:Listing=item, options:{
-  canDelete?: boolean; onImageDeleted?: () => void; sourceSort?: "muse" | "extension";
+  canDelete?: boolean; onImageDeleted?: () => void; sourceSort?: "muse" | "extension" | "recent";
 }={}) {
   container=document.createElement("div");document.body.append(container);
   root=createRoot(container);
@@ -381,6 +381,40 @@ describe("Listing Image saved output badges",()=>{
     expect(garmentTiles[1].getAttribute("aria-pressed")).toBe("true");
     expect(groups[0].querySelector(".etsy-listing-image-tile.is-selected")).toBeNull();
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+  it("opens the newest Muse pack and refreshes saved roles without moving selection",async()=>{
+    vi.useFakeTimers();
+    const visibility=vi.spyOn(document,"visibilityState","get").mockReturnValue("visible");
+    try {
+      const oldMuse="sp-"+"c".repeat(40),newMuse="sp-"+"d".repeat(40);
+      const base=gallery.groups[0].images[0];
+      const make=(packId:string,slot:number,source:"extension"|"muse",savedAt:string)=>({
+        ...base,packId,slot,generationSource:source,savedAt,
+        sha256:(packId.slice(-1)).repeat(63)+String(slot),
+        width:1600,height:1600,nativeMuseOutput:source==="muse",
+        originalUrl:"/"+packId+"/"+slot+"/original",
+      });
+      const extension=make(pack,1,"extension","2026-12-02T10:00:00Z");
+      const older=make(oldMuse,1,"muse","2026-12-01T10:00:00Z");
+      const newest=make(newMuse,1,"muse","2026-12-02T09:00:00Z");
+      const newest2=make(newMuse,2,"muse","2026-12-02T09:01:00Z");
+      const images=[extension,older,newest];
+      const result=(rows:typeof images)=>({...gallery,total:rows.length,
+        groups:[{garmentCode:"C1717",count:rows.length,images:rows}]});
+      spy.mockResolvedValue(result(images));
+      mount({...item,listingImages:[{garmentCode:"C1717",count:3,
+        mainThumbnailUrl:"/extension.png",mainGenerationSource:"extension",
+        generationCounts:{muse:2,extension:1,unknown:0}}]},{sourceSort:"muse"});
+      expect(container.querySelector(".etsy-media-source-count.is-muse")?.textContent).toBe("2 MUSE");
+      expect(container.querySelector(".etsy-media-source-count.is-extension")?.textContent).toBe("1 EXT");
+      await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-badge")!.click();});
+      expect(document.querySelector(".etsy-listing-image-fullsize")?.getAttribute("href")).toBe(newest.originalUrl);
+      expect(document.querySelector(".etsy-native-muse-note")?.textContent).toContain("1600");
+      spy.mockResolvedValue(result([...images,newest2]));
+      await act(async()=>{await vi.advanceTimersByTimeAsync(15_000);});
+      expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(4);
+      expect(document.querySelector(".etsy-listing-image-fullsize")?.getAttribute("href")).toBe(newest.originalUrl);
+    } finally {visibility.mockRestore();vi.useRealTimers();}
   });
   it("reuses gallery metadata on quick reopen but refreshes on badge changes",async()=>{
     spy.mockResolvedValue(gallery);

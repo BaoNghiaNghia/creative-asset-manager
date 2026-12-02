@@ -342,6 +342,27 @@ afterEach(async () => {
 });
 
 describe("Etsy Spy native CAM dashboard", () => {
+  it("opens all-days saved image gallery with recent ordering and restores ordinary Picked",async()=>{
+    await start({initialUrl:"/etsy-spy?pick_state=picked&observed_day=2026-12-01&sort=observedAt"});
+    const button=Array.from(container!.querySelectorAll<HTMLButtonElement>("button"))
+      .find(node=>node.textContent==="Gallery ảnh")!;
+    expect(button).toBeTruthy();
+    await act(async()=>{button.click();await new Promise(resolve=>setTimeout(resolve,65));});
+    const params=new URLSearchParams(window.location.search);
+    expect(params.get("image_gallery")).toBe("true");
+    expect(params.get("pick_state")).toBe("picked");
+    expect(params.get("observed_day")).toBe("all");
+    expect(params.get("sort")).toBe("listingImageRecent");
+    const query=observed.filter(url=>url.includes("/listings?")).at(-1)!;
+    expect(query).toContain("image_gallery=true");
+    expect(query).not.toContain("observed_day=");
+    expect(container?.querySelector(".etsy-observed-day")).toBeNull();
+    expect(container?.textContent).toContain("gồm sản phẩm Later");
+    await act(async()=>{container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
+      await new Promise(resolve=>setTimeout(resolve,65));});
+    expect(new URLSearchParams(window.location.search).has("image_gallery")).toBe(false);
+  });
+
   it("shows a source-only item-review recommendation beside the Etsy demand badge", async () => {
     reviewAuditProjection = {
       version:1,source:"etsy_item_reviews_modal",status:"observed",
