@@ -1393,6 +1393,159 @@ def test_pool_isolated_pack_can_resume_in_one_reconciled_claim(env):
     assert remote.await_count==2
 
 
+def _interrupted_upload_fixture(env, *, legacy=False):
+    from app.modules.image_orchestrator import interrupted_upload as recovery
+    from app.modules.etsy_spy.imagegen_drive import _listing_output_thumbnail
+    c, eng, remote, _, _ = env
+    job, lease = grant(c)
+    assert upload(c, job, lease, 1).status_code == 200
+    data = png(2)
+    remote.side_effect = wd.HTTPException(503, "fixture")
+    assert upload(c, job, lease, 2, data).status_code == 503
+    with Session(eng) as db, db.begin():
+        row = db.get(Job, job["jobId"])
+        row.lease_expires_at = wd.utc() - timedelta(minutes=31)
+        wd.set_data(row, lastHeartbeatAt=(row.lease_expires_at - timedelta(minutes=30)).isoformat())
+        intents = dict(row.payload_json["intents"])
+        intent = {**intents["2"], "busyUntil": 0}
+        if legacy:
+            intent = {k: intent[k] for k in ("imageSha256", "color", "operationId", "busyUntil")}
+        intents["2"] = intent
+        wd.set_data(row, intents=intents)
+        db.flush()
+        snap = recovery.snapshot(db, row)
+        assert snap is not None
+    thumb, (width, height) = _listing_output_thumbnail(data)
+    proof = {"png": data, "drive_file_id": "fixture_original_02",
+        "drive_thumbnail_id": "fixture_thumbnail_02", "drive_folder_id": snap.folder,
+        "drive_thumbnail_folder_id": snap.thumb_folder,
+        "thumbnail_sha256": wd.digest(thumb), "native_width": width, "native_height": height}
+    return job, lease, snap, proof
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_interrupted_upload_verified_readback_preserves_receipts_and_owner(env, legacy):
+    from app.modules.image_orchestrator import interrupted_upload as recovery
+    from app.modules.image_orchestrator.autonomous_pool import sweep
+    c, eng, remote, _, _ = env
+    job, lease, snap, proof = _interrupted_upload_fixture(env, legacy=legacy)
+    with Session(eng) as db, db.begin():
+        db.info["muse_image_lite_test"] = True
+        assert recovery.apply_readback(db, TENANT, snap, proof)
+        row = db.get(Job, job["jobId"])
+        assert row.claimed_by == "muse-image-01"
+        assert row.attempt_count == 1
+        assert wd.aware(row.lease_expires_at) == snap.expiry
+        receipt = wd.receipts(db, row)["2"]
+        assert receipt["workerQa"] == (None if legacy else "pass")
+        assert receipt["independentCamVisualQa"] is False
+        assert receipt["recoveryEvidence"]["noNewRender"] is True
+        assert not recovery.apply_readback(db, TENANT, snap, proof)
+        report = sweep(db, TENANT)
+        assert len(report["parked"]) == 1
+    state = read(c, job).json()
+    assert state["completedRoles"] == [1, 2]
+    assert state["pendingUploads"] == {}
+    assert state["localReconciliationRequired"]
+    assert upload(c, job, lease, 3).status_code == 409
+    assert claim(c, T2, resumeJobId=job["jobId"], priorWorkReconciled=True).status_code == 409
+    resumed = claim(c, resumeJobId=job["jobId"], priorWorkReconciled=True)
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["job"]["completedRoles"] == [1, 2]
+    assert resumed.json()["job"]["epoch"] == job["epoch"] + 1
+    assert remote.await_count == 2
+
+
+@pytest.mark.parametrize("change", ["missing", "thumb", "folder", "epoch", "busy",
+    "provider_hold", "source", "lease", "other_intent", "cancel", "tenant"])
+def test_interrupted_upload_readback_rejects_uncertain_or_changed_evidence(env, change):
+    from app.modules.image_orchestrator import interrupted_upload as recovery
+    _, eng, _, _, _ = env
+    job, _, snap, proof = _interrupted_upload_fixture(env)
+    with Session(eng) as db, db.begin():
+        db.info["muse_image_lite_test"] = True
+        row = db.get(Job, job["jobId"])
+        tenant = TENANT
+        if change == "missing":
+            proof = None
+        elif change == "thumb":
+            proof["thumbnail_sha256"] = "a" * 64
+        elif change == "folder":
+            proof["drive_folder_id"] = "wrong_fixture_folder"
+        elif change == "epoch":
+            wd.set_data(row, epoch=snap.epoch + 1)
+        elif change == "busy":
+            intents = dict(row.payload_json["intents"])
+            intents["2"] = {**intents["2"], "busyUntil": int(wd.utc().timestamp()) + 600}
+            wd.set_data(row, intents=intents)
+        elif change == "provider_hold":
+            wd.set_data(row, providerHold={"reason": "provider_policy_refusal"})
+        elif change == "source":
+            wd.set_data(row, artworkSha256="a"*64)
+        elif change == "lease":
+            row.lease_expires_at = wd.utc() + timedelta(minutes=30)
+        elif change == "other_intent":
+            wd.set_data(row, intents={**row.payload_json["intents"], "3": dict(snap.intent)})
+        elif change == "cancel":
+            row.cancellation_requested = True
+        elif change == "tenant":
+            tenant = "another-fixture"
+        db.flush()
+        try:
+            assert recovery.apply_readback(db, tenant, snap, proof) is False
+        except wd.HTTPException:
+            pass
+        assert set(row.payload_json["receipts"]) == {"1"}
+        assert row.attempt_count == 1
+        assert row.claimed_by == "muse-image-01"
+
+
+def test_interrupted_upload_live_stall_readback_never_renews_or_transfers(env):
+    from app.modules.image_orchestrator import interrupted_upload as recovery
+    c, eng, _, _, _ = env
+    job, lease, _, proof = _interrupted_upload_fixture(env)
+    with Session(eng) as db, db.begin():
+        db.info["muse_image_lite_test"] = True
+        row = db.get(Job, job["jobId"])
+        row.lease_expires_at = wd.utc() + timedelta(minutes=20)
+        wd.set_data(row, lastProgressAt=(wd.utc()-timedelta(minutes=11)).isoformat())
+        db.flush()
+        snap = recovery.snapshot(db, row)
+        assert snap is not None
+        assert recovery.apply_readback(db, TENANT, snap, proof)
+        assert row.status == "processing"
+        assert row.claimed_by == "muse-image-01"
+        assert wd.aware(row.lease_expires_at) == snap.expiry
+    state = read(c, job).json()
+    assert state["completedRoles"] == [1, 2]
+    assert state["pendingUploads"] == {}
+    # The original owner can retry its exact output and receive the existing receipt.
+    assert upload(c, job, lease, 2, png(2)).status_code == 200
+
+
+def test_interrupted_upload_stale_pending_fence_does_not_renew_forever(env):
+    c, eng, _, _, _ = env
+    job, lease, snap, _ = _interrupted_upload_fixture(env)
+    with Session(eng) as db, db.begin():
+        row = db.get(Job, job["jobId"])
+        row.lease_expires_at = wd.utc() + timedelta(minutes=20)
+        wd.set_data(row, lastProgressAt=(wd.utc()-timedelta(minutes=31)).isoformat())
+    before = read(c, job).json()["leaseExpiresAt"]
+    body = {"epoch": job["epoch"], "lease": lease, "state": "recovering", "progressSeq": 0}
+    path = wd.PREFIX+"/"+job["jobId"]+"/heartbeat"
+    stale = c.post(path, headers=auth(), json=body).json()
+    assert stale["recoveryRequired"] and not stale["leaseRenewed"]
+    assert stale["leaseExpiresAt"] == before
+    assert read(c, job).json()["pendingUploads"]["2"]["imageSha256"] == snap.intent["imageSha256"]
+    with Session(eng) as db, db.begin():
+        row = db.get(Job, job["jobId"])
+        intents = dict(row.payload_json["intents"])
+        intents["2"] = {**intents["2"], "busyUntil": int(wd.utc().timestamp())+600}
+        wd.set_data(row, intents=intents)
+    busy = c.post(path, headers=auth(), json=body).json()
+    assert busy["leaseRenewed"]
+
+
 def test_pool_discovery_scans_past_first_100_ineligible_listings(env):
     c,eng,_,_,_=env
     with Session(eng) as db,db.begin():

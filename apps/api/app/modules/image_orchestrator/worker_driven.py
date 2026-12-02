@@ -739,6 +739,7 @@ def bind(db,job,who,request=None):
 @router.get("/config")
 def config(response:Response,who:Identity,db:Db):
     private(response)
+    from . import interrupted_upload
     state,workers=policy_state(who)
     transport=claim_enabled(db,who)
     sync=sp.synchronized(state,who.worker)
@@ -765,6 +766,8 @@ def config(response:Response,who:Identity,db:Db):
             "isolatedPackResumeSupported":True,
             "freshClaimRequiresLocalSingleRenderer":True,
             "preserveVerifiedRoles":True,"providerCooldownPerWorker":True,
+            "interruptedUploadReadbackEnabled":interrupted_upload.enabled(),
+            "interruptedUploadReadbackSeconds":interrupted_upload.INTERVAL,
             "reconciledDeferredHoldSupported":True,
             "holdReasons":sorted(HOLD_ERRORS),
             "holdRequiresRendererIdleAndResolvedOutbox":True},
@@ -1141,11 +1144,13 @@ def heartbeat(jid:str,body:Heartbeat,response:Response,who:Identity,db:Db):
     last=parse_stamp(d.get("lastProgressAt"))
     elapsed=(now-last).total_seconds() if last else None
     pending=set(d.get("intents",{}))-set(d.get("receipts",{}))
-    # Do not keep a stale, non-progressing reservation alive forever. Never
-    # shorten an existing lease or deny a pending exact-SHA upload, and never
-    # transfer a used grant without the worker's reconciliation attestation.
+    # A pending intent protects the exact SHA, not indefinite lease renewal.
+    # Honor an in-flight upload fence; after it expires, heartbeat-only
+    # traffic must not extend a stalled reservation forever. Never shorten
+    # the current lease, discard an intent, or transfer an unreconciled pack.
+    upload_busy=any(d["intents"][k].get("busyUntil",0)>int(now.timestamp()) for k in pending)
     stalled=pool_enabled() and elapsed is not None and elapsed>=PROGRESS_TIMEOUT_SECONDS
-    renew=not(pool_enabled() and elapsed is not None and elapsed>=POOL_STALL_FENCE_SECONDS and not pending)
+    renew=not(pool_enabled() and elapsed is not None and elapsed>=POOL_STALL_FENCE_SECONDS and not upload_busy)
     if renew:
         job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     set_data(job,lastHeartbeatAt=now.isoformat(),leaseUseObserved=True)
@@ -1240,7 +1245,10 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
         check(prior.get("busyUntil",0)<=int(now.timestamp()),"image_upload_in_progress")
     op=uuid4().hex
     intents[key]={"imageSha256":sha,"color":normalized,"operationId":op,
-        "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS}
+        "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS,
+        "workerQa":qa,"runnerVersion":runner,"workerId":who.worker,"epoch":epoch,
+        **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"]}
+           if job.payload_json.get("sharedImagePolicy") is not None else {})}
     set_data(job,intents=intents,leaseUseObserved=True)
     job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     job_data={**d,"tenant":who.tenant,"listingId":job.entity_id}

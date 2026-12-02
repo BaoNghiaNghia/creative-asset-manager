@@ -176,6 +176,17 @@ async def _periodic_muse_watchdog():
         await asyncio.sleep(INTERVAL)
 
 
+async def _periodic_muse_image_readback():
+    from app.modules.image_orchestrator.interrupted_upload import run_configured, INTERVAL
+    logger = logging.getLogger("uvicorn.error")
+    while True:
+        try:
+            await asyncio.to_thread(run_configured)
+        except Exception:
+            logger.error("Muse interrupted image readback sweep failed")
+        await asyncio.sleep(INTERVAL)
+
+
 async def _periodic_etsy_system_logs():
     while True:
         try:
@@ -197,6 +208,7 @@ async def lifespan(_app: FastAPI):
     muse_recovery_task = None
     muse_watchdog_task = None
     muse_image_admission_task = None
+    muse_image_readback_task = None
     try:
         init_database(settings)
         SHADOW_SEARCH.start()
@@ -208,11 +220,20 @@ async def lifespan(_app: FastAPI):
         from app.modules.muse_bridge.alerting import enabled as watchdog_enabled
         if watchdog_enabled():
             muse_watchdog_task = asyncio.create_task(_periodic_muse_watchdog())
+        from app.modules.image_orchestrator import interrupted_upload
+        if interrupted_upload.enabled():
+            muse_image_readback_task = asyncio.create_task(_periodic_muse_image_readback())
         from app.modules.image_orchestrator import auto_admission
         if auto_admission.enabled():
             muse_image_admission_task = asyncio.create_task(auto_admission.run())
         yield
     finally:
+        if muse_image_readback_task is not None:
+            muse_image_readback_task.cancel()
+            try:
+                await muse_image_readback_task
+            except asyncio.CancelledError:
+                pass
         if muse_image_admission_task is not None:
             muse_image_admission_task.cancel()
             try:

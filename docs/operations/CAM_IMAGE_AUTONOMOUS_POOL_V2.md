@@ -5,7 +5,7 @@ Both Muse Image workers pull independently using the existing authenticated Work
 ## Worker contract
 
 - Read image-jobs/config and respect workerHealth, claimAllowed, policy ACK and provider cooldown. Poll while idle using idlePollSeconds (60). Keep at most one live renderer per worker.
-- Increase progressSeq only for new real progress, not heartbeat/status reads. Heartbeat reports recoveryRequired after 600 seconds without progress. After 1800 seconds, absent pending uploads, heartbeat no longer extends a non-progressing lease; it never shortens an existing lease.
+- Increase progressSeq only for new real progress, not heartbeat/status reads. Heartbeat reports recoveryRequired after 600 seconds without progress. After 1800 seconds without progress, heartbeat alone no longer extends a non-progressing lease unless an upload intent is still within its busy fence. It never shortens an existing lease or discards pending bytes.
 - Reconcile local renderer, journal and upload outbox before release. If the renderer is confirmed idle and all output is reconciled, POST image-jobs/{jobId}/release-reconciled with exact expectedEpoch, expectedLeaseExpiresAt, expectedCompletedRoles from status, priorWorkReconciled=true, rendererIdle=true, outboxResolved=true, and the current lease if still live. The optional retryAfterSeconds defaults to 60; providerCooldownSeconds must reflect an actual provider cooldown.
 - The server refuses unknown/pending/busy uploads, source changes, cancellation, stale epochs and mismatched receipts. If 13 verified roles already exist, it completes without rendering again; otherwise it returns the same pack to the pool when claim budget permits. The next grant fences the old epoch.
 - Existing completion API with outcome=deferred, providerCooldown=true, outboxResolved=true and no pending uploads releases a genuinely recoverable pack while the account remains in cooldown. Unresolved outbox stays owned. Never use cooldown or the shared retry pool to reroute a provider refusal.
@@ -17,7 +17,38 @@ Both Muse Image workers pull independently using the existing authenticated Work
 
 The watchdog runs every 60 seconds. A bounded tenant-scoped sweep recovers unused first grants and the verified unused-grant recovery chain, or closed transient failures with a worker reconciliation attestation and no pending uploads. At the attempt ceiling a provably unused grant is closed rather than left processing. No attempt counter is reset. Existing daily audit remains.
 
-A used grant expired for at least 1800 seconds with consistent saved receipts and no unresolved/busy intents may be isolated as failed/image_reconciliation_required. The original worker remains owner of that pack and the previous lease is fenced; the pack is NOT transferred, automatically retried, or reported as recovered production. The worker's fresh-job lane is available, but its local single-renderer lock remains mandatory. GET image-jobs exposes reconciliationItems; the original owner can resume an isolated pack directly using resumeJobId and priorWorkReconciled=true, or use release-reconciled with exact epoch, roles, and real rendererIdle/outboxResolved. Never assert these flags based on expiry alone. Pending uploads, genuine holds, and inconsistent receipts remain excluded.
+A used grant expired for at least 60 seconds with consistent saved receipts and no unresolved/busy intents may be isolated as failed/image_reconciliation_required. The original worker remains owner of that pack and the previous lease is fenced; the pack is NOT transferred, automatically retried, or reported as recovered production. The worker's fresh-job lane is available, but its local single-renderer lock remains mandatory. GET image-jobs exposes reconciliationItems; the original owner can resume an isolated pack directly using resumeJobId and priorWorkReconciled=true, or use release-reconciled with exact epoch, roles, and real rendererIdle/outboxResolved. Never assert these flags based on expiry alone. Pending uploads, genuine holds, and inconsistent receipts remain excluded.
+
+## Interrupted upload self-healing
+
+CAM checks every 60 seconds for an expired used grant or a live grant
+without real progress for at least 600 seconds. A readback is eligible only
+for a partial pack with previously verified gallery receipts, exactly one
+pending upload intent whose busy fence has elapsed, a current pinned source
+and consistent saved roles, no provider HOLD/cooldown/cancellation/deletion,
+and one known original/thumbnail folder pair. At most two Drive probes per
+sweep, each bounded by 45 seconds; a failed/ambiguous probe backs off five
+minutes. The exact original and thumbnail must be unique and match tenant,
+asset and folder provenance, full byte SHA and deterministic thumbnail
+derivation. No Drive file or folder is created or overwritten. A tenant-lock
+CAS rechecks the job/epoch/expiry/intent/source/receipts before atomically
+projecting the missing gallery row and receipt. The original owner, lease,
+attempt counters, and all prior receipts remain unchanged. New intents
+retain the actual validated upload QA header and runner metadata; legacy
+recovery records unknown QA as null, never PASS. The ordinary pool
+isolation/reconciliation protocol still governs transfer and resume. If
+proof is absent or conflicting (including a first-role upload without a
+verified folder pair), leave the intent intact; the original worker must
+resolve its actual outbox or retry identical bytes with an authorized lease.
+
+The capability is advertised in image-jobs/config under autonomousPool:
+interruptedUploadReadbackEnabled, interruptedUploadReadbackSeconds.
+Set CAM_MUSE_INTERRUPTED_UPLOAD_READBACK_ENABLED=false and restart the API
+to disable this readback; existing images and receipts remain valid.
+No schema migration, new credential, provider retry or independent visual
+QA claim. The worker must still implement 60-second polling, genuine
+progressSeq, local renderer/outbox reconciliation, and bounded same-SHA
+retry instead of an indefinite status/409 loop.
 
 Discovery scans up to 500 candidate listings per request and preserves the nextAfter cursor. For both image and video, a completed needs_ai/imagegen_extension_queued retry with no replacement output may retain the previous saved Original ONLY when its exact prior job/asset/variant/output SHA and actual source bytes and URL match. Pending retries, changed sources, malformed records, and newly saved Originals remain authoritative. This does not certify visual QA or print readiness.
 

@@ -456,6 +456,64 @@ async def store_listing_output_to_drive(
             "native_height": dimensions[1]}
 
 
+async def readback_interrupted_listing_output(*, tenant_id: str, pack_id: str,
+        slot: int, digest: str, garment_folder_id: str, thumbnail_folder_id: str,
+        max_bytes: int) -> dict | None:
+    """Read-only, exact private Drive proof for an interrupted upload.
+    Never creates a folder, rewrites bytes, or resolves ambiguous matches.
+    Existing folder identities must come from the same verified CAM pack.
+    """
+    from .listing_drive_folders import ROOT_FOLDER_ID, verify_listing_file_provenance
+    if (not re.fullmatch(r"sp-[a-f0-9]{40}", pack_id)
+            or type(slot) is not int or not 1 <= slot <= 13
+            or not re.fullmatch(r"[a-f0-9]{64}", digest)
+            or not all(_DRIVE_ID.fullmatch(x) for x in (garment_folder_id, thumbnail_folder_id))
+            or garment_folder_id == thumbnail_folder_id):
+        raise HTTPException(409, "ImageGen readback identity invalid")
+    provider, root = provider_and_folder()
+    if root != ROOT_FOLDER_ID:
+        raise HTTPException(503, "ImageGen Drive root mismatch")
+    await verify_private_drive_destination(provider, root)
+    token = await provider.get_access_token()
+    outputs = {}
+    async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"},
+            timeout=httpx.Timeout(15, connect=5), follow_redirects=False) as client:
+        for label, parent in (("original", garment_folder_id), ("thumbnail", thumbnail_folder_id)):
+            asset = f"{pack_id}:listing-{slot:02d}:{label}"
+            query = (f"'{parent}' in parents and trashed = false and "
+                     f"appProperties has {{ key='cam_asset_id' and value='{asset}' }}")
+            response = await client.get("https://www.googleapis.com/drive/v3/files", params={
+                "q": query, "pageSize": "3", "fields": "nextPageToken,files(id,parents,appProperties)",
+                "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"})
+            response.raise_for_status()
+            body = response.json()
+            files = body.get("files") or []
+            if not files and not body.get("nextPageToken"):
+                return None
+            if len(files) != 1 or body.get("nextPageToken"):
+                raise HTTPException(409, "Ambiguous interrupted listing output")
+            file = files[0]
+            sha = (file.get("appProperties") or {}).get("cam_content_hash")
+            if (not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha)
+                    or label == "original" and sha != digest):
+                raise HTTPException(409, "Interrupted listing output SHA mismatch")
+            await verify_listing_file_provenance(provider=provider, remote_file_id=file["id"],
+                folder_id=parent, tenant_id=tenant_id, asset_id=asset, sha256=sha)
+            raw = await read_design_from_drive(tenant_id=tenant_id, asset_id=asset,
+                remote_id=file["id"], sha256=sha,
+                max_bytes=max_bytes if label == "original" else 2 * 1024 * 1024)
+            if hashlib.sha256(raw).hexdigest() != sha:
+                raise HTTPException(409, "Interrupted listing readback mismatch")
+            outputs[label] = (file["id"], sha, raw)
+    original, small = outputs["original"], outputs["thumbnail"]
+    generated, dimensions = await asyncio.to_thread(_listing_output_thumbnail, original[2])
+    if hashlib.sha256(generated).hexdigest() != small[1]:
+        raise HTTPException(409, "Interrupted listing thumbnail mismatch")
+    return {"png": original[2], "drive_file_id": original[0], "drive_thumbnail_id": small[0],
+        "drive_folder_id": garment_folder_id, "drive_thumbnail_folder_id": thumbnail_folder_id,
+        "thumbnail_sha256": small[1], "native_width": dimensions[0], "native_height": dimensions[1]}
+
+
 async def delete_listing_output_files_from_drive(
     *, tenant_id: str, pack_id: str, slot: int,
     drive_file_id: str, drive_thumbnail_id: str,
