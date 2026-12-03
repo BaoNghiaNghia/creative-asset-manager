@@ -1,32 +1,36 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { WorkspaceNavigation, roleBasedNavbarModules } from "./WorkspaceNavigation";
+import { WorkspaceNavigation, roleBasedNavbarModules, type WorkspaceRoute } from "./WorkspaceNavigation";
+import { POD_SECTIONS, podHref } from "../pod-production/navigation";
 import { workspaceRouteForApplicationRoute, requiredPermissionForApplicationRoute } from "../AppRoute";
 
 describe("WorkspaceNavigation permissions", () => {
-  it("opens all authorized groups by default even when Etsy Spy is active", () => {
-    const markup = renderToStaticMarkup(<WorkspaceNavigation active="etsy-spy"
-      permissions={["ai_operations.read", "realistic_review_ugc.read", "etsy_spy.read"]}
-      navigationModules={["operations", "realistic-review-ugc", "tiktokshop", "etsy-spy"]}
-      showReviewBoard={false} />);
-    expect(markup.match(/aria-expanded="true"/g)).toHaveLength(6);
+  it.each<WorkspaceRoute>(["assets", "inventory", "operations", "branding-dna", "realistic-review-ugc", "tiktokshop", "etsy-spy", "pod-production", "queue", "generation", "review-board", "access"])("opens every authorized group by default with %s active", (active) => {
+    const markup = renderToStaticMarkup(<WorkspaceNavigation active={active}
+      permissions={["ai_operations.read", "realistic_review_ugc.read", "etsy_spy.read", "pod_production.read", "inventory.read", "public_review.read", "tenant_members.read"]}
+      navigationModules={null}
+      showReviewBoard={true} />);
+    expect(markup.match(/aria-expanded="true"/g)).toHaveLength(7);
+    expect(markup).not.toContain('aria-expanded="false"');
+    for (const section of POD_SECTIONS) expect(markup).toContain('href="' + podHref(section.id) + '"');
     expect(markup).toContain('id="workspace-ai-operations-submenu"');
     expect(markup).toContain('id="workspace-rrugc-submenu"');
     expect(markup).toContain('id="workspace-tiktokshop-submenu"');
     expect(markup).toContain("Pipeline overview");
     expect(markup).toContain("GatorHats Products");
     expect(markup).toContain("Scout &amp; UGC");
-    expect(markup).toMatch(/href="\/etsy-spy"[^>]*aria-current="page"/);
+    if (active === "etsy-spy") expect(markup).toMatch(/href="\/etsy-spy"[^>]*aria-current="page"/);
   });
 
   it("does not expand groups that are excluded by module grants", () => {
     const markup = renderToStaticMarkup(<WorkspaceNavigation active="etsy-spy"
-      permissions={["ai_operations.read", "realistic_review_ugc.read", "etsy_spy.read"]}
+      permissions={["ai_operations.read", "realistic_review_ugc.read", "etsy_spy.read", "pod_production.read"]}
       navigationModules={["etsy-spy"]} showReviewBoard={false} />);
     expect(markup).not.toContain('aria-expanded="true"');
     expect(markup).not.toContain("workspace-ai-operations-submenu");
     expect(markup).not.toContain("workspace-rrugc-submenu");
     expect(markup).not.toContain("workspace-tiktokshop-submenu");
+    expect(markup).not.toContain("POD Production");
   });
   it("derives Viewer checkbox defaults from the same legacy navbar visibility", () => {
     const viewerPermissions = [
