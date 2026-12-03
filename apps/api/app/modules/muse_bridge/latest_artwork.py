@@ -74,17 +74,25 @@ def _same_source_placeholder(payload):
         and result.get("output_sha256") is None
         and isinstance(result.get("source_sha256"),str)
         and SHA.fullmatch(result["source_sha256"])
-        and isinstance(retry.get("source_job_id"),str) and JOB.fullmatch(retry["source_job_id"])
-        and isinstance(retry.get("asset_id"),str) and ASSET.fullmatch(retry["asset_id"])
-        and isinstance(retry.get("output_sha256"),str) and SHA.fullmatch(retry["output_sha256"])
-        and isinstance(src,dict) and verified_image_url(src.get("url")))
+        and isinstance(src,dict) and verified_image_url(src.get("url"))
+        and ((retry=={"kind":"thumbnail_override"}
+              and verified_image_url(payload.get("thumbnail_override_url"))==verified_image_url(src.get("url")))
+             or (isinstance(retry.get("source_job_id"),str) and JOB.fullmatch(retry["source_job_id"])
+                 and isinstance(retry.get("asset_id"),str) and ASSET.fullmatch(retry["asset_id"])
+                 and isinstance(retry.get("output_sha256"),str) and SHA.fullmatch(retry["output_sha256"]))))
 
 
 def _placeholder_matches(payload, row, asset, source_url, *, require_current_bytes=True):
     retry=payload["retry"]
     result=payload["result"]
-    return bool(source_url and source_url==verified_image_url(payload["source"]["url"])
-        and retry["source_job_id"]==row.id and retry["asset_id"]==asset["id"]
+    if not source_url or source_url!=verified_image_url(payload["source"]["url"]):
+        return False
+    if retry=={"kind":"thumbnail_override"}:
+        # A thumbnail-only request has no selected asset ID. Reuse requires
+        # exact fetched source bytes and an unambiguous known front master.
+        return bool(asset.get("position")=="front"
+                    and result["source_sha256"]==asset.get("source_sha256"))
+    return bool(retry["source_job_id"]==row.id and retry["asset_id"]==asset["id"]
         and retry["output_sha256"]==asset["output_sha256"]
         and retry.get("variant")==asset.get("variant")
         and retry.get("position") in ("front","unknown")
@@ -143,6 +151,11 @@ def choose(rows):
             # points to this same immutable asset, variant and source URL.
             # Actual newer saved art, pending retries and other source URLs
             # remain authoritative.
+            # A thumbnail-only receipt is not bound to a specific asset;
+            # never choose between multiple possible front Native Masters.
+            if (any(p.get("retry")=={"kind":"thumbnail_override"} for _,p in placeholders)
+                    and (len(front)!=1 or len(valid)!=1)):
+                return Latest("awaiting_original", placeholders[0][0])
             if (not _placeholder_matches(placeholders[0][1],row,a,url)
                     or not all(_placeholder_matches(q,row,a,url,require_current_bytes=False)
                                for _,q in placeholders[1:])):
