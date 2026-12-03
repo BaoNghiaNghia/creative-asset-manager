@@ -1,0 +1,257 @@
+{
+  "viewports": [
+    "tabletLandscape",
+    "tabletPortrait",
+    "mobile",
+    "mobileSmall"
+  ],
+  "steps": [
+    {
+      "name": "reviews-start",
+      "goto": "/realistic-review-ugc?workflow=reviews&stage=stage3",
+      "waitFor": "#rrugc-tab-stage3",
+      "fullPage": false
+    },
+    {
+      "name": "shopify-drawer-open",
+      "click": "button[aria-label=\"Open workspace navigation\"]:visible",
+      "waitFor": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]",
+      "assertions": [
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse nowzent navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse GatorHats navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Embroly navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"products\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]"
+        },
+        {
+          "type": "attribute",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]",
+          "name": "aria-current",
+          "value": "location"
+        },
+        {
+          "type": "count",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify [aria-disabled=\"true\"]",
+          "value": 2
+        },
+        {
+          "type": "no-horizontal-overflow",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify",
+          "maxPx": 1
+        },
+        {
+          "type": "min-control-size",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify .shopify-nav-disclosure",
+          "minPx": 44
+        }
+      ],
+      "fullPage": false
+    },
+    {
+      "name": "shopify-open",
+      "waitFor": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]",
+      "assertions": [
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse nowzent navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse GatorHats navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Embroly navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"products\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]"
+        },
+        {
+          "type": "attribute",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]",
+          "name": "aria-current",
+          "value": "location"
+        },
+        {
+          "type": "count",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify [aria-disabled=\"true\"]",
+          "value": 2
+        },
+        {
+          "type": "no-horizontal-overflow",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify",
+          "maxPx": 1
+        }
+      ],
+      "fullPage": false
+    },
+    {
+      "name": "shopify-nowzent-collapsed",
+      "click": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse nowzent navigation\"]",
+      "assertions": [
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Expand nowzent navigation\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Embroly navigation\"]"
+        },
+        {
+          "type": "count",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify [aria-disabled=\"true\"]",
+          "value": 1
+        }
+      ],
+      "fullPage": false
+    },
+    {
+      "name": "shopify-nowzent-open",
+      "click": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Expand nowzent navigation\"]",
+      "assertions": [
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse nowzent navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse GatorHats navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Embroly navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"products\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]"
+        },
+        {
+          "type": "attribute",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]",
+          "name": "aria-current",
+          "value": "location"
+        },
+        {
+          "type": "count",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify [aria-disabled=\"true\"]",
+          "value": 2
+        },
+        {
+          "type": "no-horizontal-overflow",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify",
+          "maxPx": 1
+        }
+      ],
+      "fullPage": false
+    },
+    {
+      "name": "shopify-platform-collapsed",
+      "click": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]",
+      "assertions": [
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Expand Shopify navigation\"]"
+        },
+        {
+          "type": "count",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify .shopify-nav-shops",
+          "value": 0
+        }
+      ],
+      "fullPage": false
+    },
+    {
+      "name": "shopify-platform-reopened",
+      "click": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Expand Shopify navigation\"]",
+      "assertions": [
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Shopify navigation\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse nowzent navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse GatorHats navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify button[aria-label=\"Collapse Embroly navigation\"] img"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"products\"]"
+        },
+        {
+          "type": "visible",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]"
+        },
+        {
+          "type": "attribute",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify a[data-rrugc-workflow=\"reviews\"]",
+          "name": "aria-current",
+          "value": "location"
+        },
+        {
+          "type": "count",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify [aria-disabled=\"true\"]",
+          "value": 2
+        },
+        {
+          "type": "no-horizontal-overflow",
+          "selector": "#responsive-nav-drawer .workspace-nav-shopify",
+          "maxPx": 1
+        }
+      ],
+      "fullPage": false
+    },
+    {
+      "name": "shopify-drawer-close",
+      "click": "#responsive-nav-drawer button[aria-label=\"Close workspace navigation\"]",
+      "assertions": [
+        {
+          "type": "hidden",
+          "selector": "#responsive-nav-drawer"
+        }
+      ],
+      "fullPage": false
+    }
+  ]
+}
