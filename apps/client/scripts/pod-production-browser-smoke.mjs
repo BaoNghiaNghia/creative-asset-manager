@@ -1,11 +1,12 @@
 // Isolated browser QA: synthetic inputs, no live API or customer data.
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer } from "vite";
+import { createServer, preview } from "vite";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 const dir=".ui-qa/pod-production";
-const server=await createServer({server:{host:"127.0.0.1",port:0,strictPort:true},logLevel:"error"});
+const built=process.env.POD_QA_USE_BUILD==="1";
+const server=built?await preview({preview:{host:"127.0.0.1",port:0,strictPort:true},logLevel:"error"}):await createServer({server:{host:"127.0.0.1",port:0,strictPort:true},logLevel:"error"});
 let browser;
 function rgbaPng(opaque=false){
  const png=new PNG({width:60,height:40});
@@ -28,7 +29,7 @@ function verifyPng(bytes,width,height,transparent){
  return {width,height,dpi:300,transparent};
 }
 try{
- await server.listen();
+ if(!built)await server.listen();
  const info=server.httpServer.address(), base="http://127.0.0.1:"+info.port;
  browser=await chromium.launch({headless:true,args:["--no-sandbox"]});
  const context=await browser.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});
@@ -105,8 +106,36 @@ try{
  await page.screenshot({path:dir+"/mobile-navbar.png"});
  await page.keyboard.press("Escape"); await drawer.waitFor({state:"detached"});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
+ await page.setViewportSize({width:1440,height:1000});
+ await page.goto(base+"/pod-production/overview");
+ await page.getByRole("heading",{name:"From source artwork to print ready"}).waitFor();
+ assert.equal(await page.locator(".pod-grid .pod-tool-card").count(),8);
+ await page.screenshot({path:dir+"/studio-overview.png",fullPage:true});
+ await page.goto(base+"/pod-production/extract");
+ await page.getByRole("heading",{name:"Source gallery"}).waitFor();
+ await page.getByLabel("Select artwork files").setInputFiles([{name:"source.png",mimeType:"image/png",buffer:rgbaPng()}]);
+ await page.getByRole("button",{name:"Use fidelity prompt"}).click();
+ const requestDownload=page.waitForEvent("download");
+ await page.getByRole("button",{name:"Export request"}).click();
+ const requestFile=await requestDownload;
+ await requestFile.saveAs(dir+"/extract-request.json");
+ const request=JSON.parse(await readFile(dir+"/extract-request.json","utf8"));
+ assert.equal(request.status,"draft_not_submitted");
+ assert.equal(request.sources[0].name,"source.png");
+ assert.equal(request.dpi,300);
+ await page.screenshot({path:dir+"/studio-extract.png",fullPage:true});
+ for(const section of ["restore","personalization","library","configuration"]){
+  await page.goto(base+"/pod-production/"+section);
+  await page.locator(".pod-studio").waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
+ }
+ await page.setViewportSize({width:390,height:844});
+ await page.goto(base+"/pod-production/extract");
+ await page.getByRole("heading",{name:"Source gallery"}).waitFor();
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
+ await page.screenshot({path:dir+"/studio-extract-mobile.png",fullPage:true});
  await context.close();
  assert.deepEqual(errors,[]);
  const result={ok:true,upscale:result1,print:result2,opaqueRejected:true,orderReviewRequired:true,manifestVerified:true,mobileNavigation:true,allGroupsExpandedOnEtsySpy:true,jsErrors:errors};
  await writeFile(dir+"/result.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
-}finally{if(browser)await browser.close();await server.close();}
+}finally{if(browser)await browser.close();if(built)await new Promise(resolve=>server.httpServer.close(resolve));else await server.close();}
