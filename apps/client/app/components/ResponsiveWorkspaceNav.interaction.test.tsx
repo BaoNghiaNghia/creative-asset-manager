@@ -50,13 +50,13 @@ describe("mobile workspace overflow interactions", () => {
 
 
   it("opens GatorHats Products and Reviews from the phone GatorHats tab", async () => {
-    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Choose Shopify shop and module"]');
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Choose Shopify Assets shop and module"]');
     expect(trigger).not.toBeNull();
     await act(async () => { trigger?.click(); });
     const dialog = host.querySelector('#mobile-rrugc-workflow-dialog');
     expect(dialog).not.toBeNull();
-    expect(trigger?.textContent).toBe("Shopify");
-    expect(dialog?.querySelector("header strong")?.textContent).toBe("Shopify");
+    expect(trigger?.textContent).toBe("Shopify Assets");
+    expect(dialog?.querySelector("header strong")?.textContent).toBe("Shopify Assets");
     const nowzent = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Collapse nowzent navigation"]');
     expect(nowzent).not.toBeNull();
     expect(dialog?.querySelector("#mobile-shopify-nowzent-submenu [aria-disabled=true]")).not.toBeNull();

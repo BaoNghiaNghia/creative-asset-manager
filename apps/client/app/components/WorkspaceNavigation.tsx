@@ -143,7 +143,7 @@ export function WorkspaceNavigation({
     ] : []),
     ...(canViewBranding ? [{ id: "branding-dna" as const, href: "/branding-dna", label: "Branding DNA" }] : []),
     ...(canViewRrugc ? [
-      { id: "realistic-review-ugc" as const, href: rrugcWorkflowHref("products"), label: "Shopify" },
+      { id: "realistic-review-ugc" as const, href: rrugcWorkflowHref("products"), label: "Shopify Assets" },
     ] : []),
     ...(canViewTiktokshop ? [
       { id: "tiktokshop" as const, href: "/tiktokshop/scout-ugc", label: "Tiktokshop" },

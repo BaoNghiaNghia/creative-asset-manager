@@ -6,6 +6,8 @@
   background:transparent; color:var(--cam-nav-text, #344562); font:inherit; font-size:var(--cam-font-sm, 12px);
   font-weight:600; text-align:left; cursor:pointer;
 }
+/* Breadcrumb separators must not appear on collapsible sidebar groups. */
+.workspace-navigation .shopify-nav-disclosure::after { content:none; display:none; margin:0; }
 .workspace-navigation .workspace-nav-shopify > .shopify-nav-disclosure { min-height:var(--cam-control-sm, 34px); }
 .workspace-navigation .shopify-nav-disclosure span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .workspace-navigation .shopify-nav-disclosure .workspace-nav-expander-icon { flex:0 0 16px; }

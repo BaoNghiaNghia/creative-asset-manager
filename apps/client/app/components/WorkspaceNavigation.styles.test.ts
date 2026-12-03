@@ -18,6 +18,11 @@ function stylesFor(css: string, selector: string): Map<string, string> {
 }
 
 describe("Shared workspace sidebar visual sizing", () => {
+  it("does not render legacy breadcrumb slashes on Shopify Assets disclosure buttons", () => {
+    const css = readFileSync(new URL("./ShopifyNavigation.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.workspace-navigation \.shopify-nav-disclosure::after\s*\{[^}]*content\s*:\s*none\s*;[^}]*display\s*:\s*none\s*;/);
+  });
+
   it("keeps Asset Explorer labels and row heights equal to AI Operations and Access Management", () => {
     const explorerLink = stylesFor(explorer, ".product-shell .sidebar .workspace-navigation a");
     const sharedLink = stylesFor(access, ".ops-sidebar .workspace-navigation a,.access-sidebar .workspace-navigation a");

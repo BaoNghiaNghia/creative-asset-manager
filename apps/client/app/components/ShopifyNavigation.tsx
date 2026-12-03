@@ -31,8 +31,8 @@ export function ShopifyNavigation({ selected, idPrefix = "workspace", firstLinkR
   useEffect(() => { if (selected) { setOpen(true); setShops(v => ({ ...v, GatorHats: true })); } }, [selected]);
   const rootId = idPrefix + "-shopify-submenu";
   return <div className="workspace-nav-group workspace-nav-shopify">
-    <Disclosure label="Shopify" icon={platformIcon} active={Boolean(selected)} open={open} controls={rootId} onToggle={() => setOpen(v => !v)} />
-    {open && <div id={rootId} className="workspace-nav-submenu shopify-nav-shops" aria-label="Shopify shops">
+    <Disclosure label="Shopify Assets" icon={platformIcon} active={Boolean(selected)} open={open} controls={rootId} onToggle={() => setOpen(v => !v)} />
+    {open && <div id={rootId} className="workspace-nav-submenu shopify-nav-shops" aria-label="Shopify Assets shops">
       {SHOPS.map(shop => {
         const gator = shop === "GatorHats";
         const id = idPrefix + (gator ? "-rrugc-submenu" : "-" + shop.toLowerCase() + "-submenu");

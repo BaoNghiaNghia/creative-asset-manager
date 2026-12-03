@@ -179,7 +179,7 @@ describe("WorkspaceNavigation permissions", () => {
     expect(markup).toContain("Access Management");
   });
 
-  it("places GatorHats Products and Reviews within the Shopify tree", () => {
+  it("places GatorHats Products and Reviews within the Shopify Assets tree", () => {
     const markup = renderToStaticMarkup(
       <WorkspaceNavigation
         active="realistic-review-ugc"
@@ -194,6 +194,7 @@ describe("WorkspaceNavigation permissions", () => {
     expect(markup).not.toContain("Realistic Review UGC");
     expect(markup).toContain('aria-label="Collapse GatorHats navigation"');
     expect(markup).toContain('id="workspace-shopify-submenu"');
+    expect(markup).toContain('aria-label="Collapse Shopify Assets navigation"');
     expect(markup).toContain('id="workspace-nowzent-submenu"');
     expect(markup).toContain('id="workspace-embroly-submenu"');
     expect(markup.match(/aria-disabled="true"/g)).toHaveLength(2);
