@@ -18,6 +18,7 @@ describe("WorkspacePageHeader", () => {
       "realistic-review-ugc",
       "tiktokshop",
       "etsy-spy",
+      "pod-production",
       "branding-dna",
       "queue",
       "generation",

@@ -35,7 +35,7 @@ const gallery:ListingImageGallery={
 };
 let root:Root,container:HTMLDivElement;
 function mount(record:Listing=item, options:{
-  canDelete?: boolean; onImageDeleted?: () => void; sourceSort?: "muse" | "extension";
+  canDelete?: boolean; onImageDeleted?: () => void; sourceSort?: "muse" | "extension" | "recent";
 }={}) {
   container=document.createElement("div");document.body.append(container);
   root=createRoot(container);
@@ -45,6 +45,53 @@ function mount(record:Listing=item, options:{
 afterEach(()=>{act(()=>root?.unmount());container?.remove();
   document.querySelectorAll(".etsy-listing-image-overlay").forEach(node=>node.remove());spy.mockReset();});
 describe("Listing Image saved output badges",()=>{
+  it("shows a compact corner color badge that follows the selected preview",async()=>{
+    const ivory={status:"candidate" as const,candidate_name:"Ivory",candidate_hex:"#E7D7BA",
+      observed_hex:"#E4DCCB",confidence:.82,input_source:"thumbnail" as const,
+      reason:"bilateral_fabric_consensus",sms_verified:false as const};
+    const purple={...ivory,status:"review" as const,candidate_name:null,candidate_hex:null,
+      observed_hex:"#60425E",confidence:.58,reason:"ambiguous_catalogue_shade",
+      alternatives:[{name:"Berry",hex:"#8A486A",distance:10.63},{name:"Dusk",hex:"#6B5771",distance:10.82}]};
+    spy.mockResolvedValue({...gallery,groups:gallery.groups.map(group=>({...group,
+      images:group.images.map((image,index)=>({...image,colorObservation:index===0?ivory:purple}))}))});
+    mount({...item,listingImages:[{garmentCode:"C1717",count:2,
+      mainThumbnailUrl:"/main.png",mainColorObservation:ivory}]});
+    expect(container.querySelector(".etsy-listing-image-main .etsy-garment-color")?.textContent).toBe("≈");
+    await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
+    const dialog=document.querySelector('[role="dialog"]')!;
+    const preview=()=>dialog.querySelector(".etsy-listing-image-review-frame > .etsy-garment-color");
+    expect(preview()?.textContent).toBe("≈ Ivory");
+    expect(preview()?.getAttribute("data-observed-hex")).toBe("#E4DCCB");
+    const tiles=Array.from(dialog.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-tile"));
+    expect(tiles.map(tile=>tile.querySelector(".etsy-listing-image-thumbnail-frame .etsy-garment-color")?.textContent)).toEqual(["≈","?"]);
+    await act(async()=>{tiles[1].click();});
+    expect(preview()?.textContent).toBe("? Berry");
+    expect(preview()?.getAttribute("title")).toContain("Dusk");
+    expect(preview()?.getAttribute("title")).toContain("Chưa xác minh màu SKU SMS");
+    expect(dialog.querySelector(".etsy-listing-color-detail")).toBeNull();
+    expect(dialog.querySelector(".etsy-listing-image-open-icon")).not.toBeNull();
+  });
+  it("shows a known planned color even when CV abstains and saves exact SMS choice",async()=>{
+    const display={name:"Black",hex:"#25282A",status:"planned" as const,revision:"c".repeat(64),suggestions:[]};
+    const updated={...display,name:"Pepper",hex:"#4E4B48",status:"verified" as const,revision:"d".repeat(64)};
+    spy.mockImplementation(async (path,init)=>{
+      if(path==="/listing-image-colors/C1717")return {colors:[{name:"Black",hex:"#25282A"},{name:"Pepper",hex:"#4E4B48"}]} as never;
+      if(init?.method==="POST")return {colorDisplay:updated} as never;
+      return {...gallery,groups:gallery.groups.map(g=>({...g,images:g.images.map(i=>({...i,colorDisplay:display}))}))} as never;
+    });
+    mount({...item,listingImages:[{garmentCode:"C1717",count:2,mainThumbnailUrl:"/main.png",mainColorDisplay:display}]},{canDelete:true});
+    expect(container.querySelector(".etsy-garment-color")?.getAttribute("title")).toContain("Black");
+    await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
+    expect(document.querySelector(".etsy-listing-image-review-frame > .etsy-garment-color")?.textContent).toBe("Black");
+    await act(async()=>{document.querySelector<HTMLButtonElement>(".etsy-image-color-edit-button")!.click();});
+    const select=document.querySelector<HTMLSelectElement>('[aria-label="Màu áo SMS"]')!;
+    await act(async()=>{select.value="Pepper";select.dispatchEvent(new Event("change",{bubbles:true}));});
+    await act(async()=>{Array.from(document.querySelectorAll<HTMLButtonElement>(".etsy-image-color-editor button")).find(b=>b.textContent==="Lưu")!.click();});
+    const call=spy.mock.calls.find(([,init])=>init?.method==="POST");
+    expect(call?.[0]).toContain("/1/color");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({confirm:true,color_name:"Pepper",output_sha256:"a".repeat(64),expected_color_revision:"c".repeat(64)});
+    expect(document.querySelector(".etsy-listing-image-review-frame > .etsy-garment-color")?.textContent).toBe("Pepper ✓");
+  });
   it("keeps Main in the left track and badges in the right track",()=>{
     const mainRecord = {...item, listingImages: [
       {garmentCode:"G180",count:6},
@@ -334,6 +381,40 @@ describe("Listing Image saved output badges",()=>{
     expect(garmentTiles[1].getAttribute("aria-pressed")).toBe("true");
     expect(groups[0].querySelector(".etsy-listing-image-tile.is-selected")).toBeNull();
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+  it("opens the newest Muse pack and refreshes saved roles without moving selection",async()=>{
+    vi.useFakeTimers();
+    const visibility=vi.spyOn(document,"visibilityState","get").mockReturnValue("visible");
+    try {
+      const oldMuse="sp-"+"c".repeat(40),newMuse="sp-"+"d".repeat(40);
+      const base=gallery.groups[0].images[0];
+      const make=(packId:string,slot:number,source:"extension"|"muse",savedAt:string)=>({
+        ...base,packId,slot,generationSource:source,savedAt,
+        sha256:(packId.slice(-1)).repeat(63)+String(slot),
+        width:1600,height:1600,nativeMuseOutput:source==="muse",
+        originalUrl:"/"+packId+"/"+slot+"/original",
+      });
+      const extension=make(pack,1,"extension","2026-12-02T10:00:00Z");
+      const older=make(oldMuse,1,"muse","2026-12-01T10:00:00Z");
+      const newest=make(newMuse,1,"muse","2026-12-02T09:00:00Z");
+      const newest2=make(newMuse,2,"muse","2026-12-02T09:01:00Z");
+      const images=[extension,older,newest];
+      const result=(rows:typeof images)=>({...gallery,total:rows.length,
+        groups:[{garmentCode:"C1717",count:rows.length,images:rows}]});
+      spy.mockResolvedValue(result(images));
+      mount({...item,listingImages:[{garmentCode:"C1717",count:3,
+        mainThumbnailUrl:"/extension.png",mainGenerationSource:"extension",
+        generationCounts:{muse:2,extension:1,unknown:0}}]},{sourceSort:"muse"});
+      expect(container.querySelector(".etsy-media-source-count.is-muse")?.textContent).toBe("2 MUSE");
+      expect(container.querySelector(".etsy-media-source-count.is-extension")?.textContent).toBe("1 EXT");
+      await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-badge")!.click();});
+      expect(document.querySelector(".etsy-listing-image-fullsize")?.getAttribute("href")).toBe(newest.originalUrl);
+      expect(document.querySelector(".etsy-native-muse-note")?.textContent).toContain("1600");
+      spy.mockResolvedValue(result([...images,newest2]));
+      await act(async()=>{await vi.advanceTimersByTimeAsync(15_000);});
+      expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(4);
+      expect(document.querySelector(".etsy-listing-image-fullsize")?.getAttribute("href")).toBe(newest.originalUrl);
+    } finally {visibility.mockRestore();vi.useRealTimers();}
   });
   it("reuses gallery metadata on quick reopen but refreshes on badge changes",async()=>{
     spy.mockResolvedValue(gallery);

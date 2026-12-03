@@ -33,6 +33,7 @@ NAVIGATION_MODULES: dict[str, frozenset[str]] = {
         "realistic_review_ugc.configure", "assets.read", "assets.generate",
     }),
     "etsy-spy": frozenset({"etsy_spy.read", "etsy_spy.manage"}),
+    "pod-production": frozenset({"pod_production.read", "pod_production.run"}),
     "queue": frozenset({
         "ai_operations.read", "ai_jobs.retry", "ai_jobs.cancel",
     }),
@@ -54,6 +55,7 @@ NAVIGATION_LABELS = {
     "realistic-review-ugc": "Realistic Review UGC",
     "tiktokshop": "TikTokShop · Scout & UGC",
     "etsy-spy": "Etsy Spy",
+    "pod-production": "POD Production",
     "queue": "Job Queue",
     "generation": "Video Generation",
     "review-board": "Review Board",
@@ -106,6 +108,7 @@ def navigation_for_api_path(path: str, workspace: str | None = None) -> str | No
             return "tiktokshop"
     prefixes = (
         ("/api/v1/etsy-spy", "etsy-spy"),
+        ("/api/v1/pod-production", "pod-production"),
         ("/api/v1/branding-dna", "branding-dna"),
         ("/api/v1/admin/ai-operations", "operations"),
         ("/api/v1/ai-operations", "operations"),

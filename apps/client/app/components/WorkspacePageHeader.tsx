@@ -49,6 +49,11 @@ export const WORKSPACE_PAGE_HEADERS: Record<WorkspaceRoute, WorkspacePageHeaderD
     title: "Etsy Spy",
     description: "Eligible apparel demand, keyword discovery, trademark evidence, and Windows sync diagnostics.",
   },
+  "pod-production": {
+    eyebrow: "POD Production",
+    title: "POD Production",
+    description: "Order preparation, artwork restoration and print-ready production.",
+  },
   queue: {
     eyebrow: "Operations",
     title: "Job Queue",

@@ -1,0 +1,41 @@
+/* Scoped to POD Production. Preserve the existing CAM shell and navigation. */
+.pod-production-page{padding:20px;min-width:0;max-width:1800px;margin:0 auto;color:var(--text-primary,#1f2937)}
+.pod-production-page *{box-sizing:border-box}
+.pod-page-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px 0 15px;border-bottom:1px solid #e2e8f0;margin-bottom:16px}
+.pod-page-tabs a{padding:7px 10px;border-radius:6px;color:#475569;text-decoration:none;font-size:13px;font-weight:600}
+.pod-page-tabs a.active{background:#e8effb;color:#1d4ed8}
+.pod-panel{border:1px solid #e2e8f0;border-radius:10px;padding:16px;background:#fff;min-width:0}
+.pod-panel h2{font-size:17px;margin:0 0 6px}
+.pod-panel p{font-size:13px;line-height:1.55;margin:6px 0}
+.pod-panel-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.pod-chip,.pod-status{white-space:nowrap;display:inline-block;border:1px solid #d5deeb;background:#f8fafc;border-radius:5px;padding:4px 8px;font-size:12px;font-weight:600}
+.pod-status-done{color:#166534;background:#f0fdf4;border-color:#bbf7d0}
+.pod-status-error{color:#991b1b;background:#fef2f2;border-color:#fecaca}
+.pod-notice{padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc;color:#334155;overflow-wrap:anywhere}
+.pod-order-fields,.pod-control-row{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin:14px 0}
+.pod-order-fields label{min-width:180px;flex:1}
+.pod-order-fields label:last-child{flex:2}
+.pod-production-page label,.pod-control-row>div{display:grid;gap:5px;font-size:13px;font-weight:600}
+.pod-production-page input:not([type=checkbox]),.pod-production-page textarea,.pod-production-page select{border:1px solid #cbd5e1;border-radius:6px;padding:8px;font:inherit;color:#1e293b;background:#fff;max-width:100%}
+.pod-production-page textarea{min-height:60px;resize:vertical}
+.pod-control-row small,.pod-table small,.pod-tool-card small{display:block;color:#64748b;font-size:12px;font-weight:400}
+.pod-upload{border:1px dashed #94a3b8;background:#f8fafc;border-radius:8px;padding:18px;margin:12px 0}
+.pod-upload span{font-size:12px;color:#475569;font-weight:400}
+.pod-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+.pod-actions button,.pod-actions a{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:6px;padding:7px 10px;font:inherit;font-size:13px;text-decoration:none;cursor:pointer}
+.pod-actions button.pod-primary{background:#25519a;border-color:#25519a;color:#fff}
+.pod-actions button:disabled{opacity:.5;cursor:not-allowed}
+.pod-actions>span{font-size:12px;color:#475569}
+.pod-table-wrap{overflow:auto}
+.pod-table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}
+.pod-table th,.pod-table td{padding:10px 8px;border-bottom:1px solid #e2e8f0;vertical-align:middle}
+.pod-table th{background:#f8fafc;font-size:12px;color:#475569}
+.pod-file{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+.pod-file img{width:64px;height:64px;object-fit:contain;background:repeating-conic-gradient(#e2e8f0 0% 25%,#fff 0% 50%) 0 0/14px 14px;border:1px solid #cbd5e1;border-radius:5px}
+.pod-review{display:flex!important;align-items:center;margin-top:8px;font-weight:400!important;white-space:nowrap}
+.pod-empty{border-top:1px solid #e2e8f0;padding:24px;text-align:center;color:#64748b;font-size:13px}
+.pod-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:12px}
+.pod-tool-card{display:grid;gap:6px;border:1px solid #e2e8f0;border-radius:8px;padding:14px;color:#1e293b;text-decoration:none;font-size:13px}
+.pod-tool-card:hover{border-color:#94a3b8;background:#f8fafc}
+.pod-production-page :focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+@media(max-width:720px){.pod-production-page{padding:10px}.pod-panel{padding:12px}.pod-control-row,.pod-order-fields{align-items:stretch}.pod-panel-head{flex-wrap:wrap}.pod-page-tabs a{font-size:12px}.pod-order-fields label{min-width:100%}}

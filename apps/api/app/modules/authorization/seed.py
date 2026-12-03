@@ -36,6 +36,8 @@ PERMISSION_DEFINITIONS = {
     "application_logs.manage": "Manage external log applications",
     "etsy_spy.read": "Read synchronized Etsy Spy tenant data",
     "etsy_spy.manage": "Pair, rotate and revoke Windows Etsy Spy sync agents",
+    "pod_production.read": "Read POD Production workspace",
+    "pod_production.run": "Prepare POD order artwork and print files",
     "realistic_review_ugc.read": "Read Realistic Review UGC workflows",
     "realistic_review_ugc.run": "Run Realistic Review UGC workflows",
     "realistic_review_ugc.configure": "Configure Realistic Review UGC workflows",

@@ -33,7 +33,7 @@ describe("responsive mobile workspace navigation", () => {
     expect(queue.map(item => item.id)).toEqual(["queue"]);
     expect(availableMobileDestinations(["assets.read", "inventory.read"], []).length).toBe(0);
     expect(availableMobileDestinations(["realistic_review_ugc.read"], ["realistic-review-ugc"]))
-      .toEqual([{ id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "GatorHats", shortTitle: "GatorHats" }]);
+      .toEqual([{ id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "Shopify Assets", shortTitle: "Shopify Assets" }]);
     expect(availableMobileDestinations(["realistic_review_ugc.read"], ["tiktokshop"])
       .map(item => item.id)).toEqual(["tiktokshop"]);
   });

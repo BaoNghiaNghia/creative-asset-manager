@@ -73,7 +73,7 @@ class MemberNavigationAccessTests(unittest.TestCase):
         self.assertIn("assets.generate", ugc.permissions)
         self.assertIn("realistic_review_ugc.run", ugc.permissions)
         self.assertNotIn("ai_provider.configure", ugc.permissions)
-        self.assertEqual(len(NAVIGATION_MODULES), 11)
+        self.assertEqual(len(NAVIGATION_MODULES), 12)
         self.assertEqual(NAVIGATION_MODULES["tiktokshop"], NAVIGATION_MODULES["realistic-review-ugc"])
         self.change(["tiktokshop"])
         separate_tiktok = self.authz.get_effective_permissions(tenant_id=self.tenant.id, user_id=self.user.id)
@@ -93,6 +93,21 @@ class MemberNavigationAccessTests(unittest.TestCase):
         self.assertIn("assets.upload", restored.permissions)
         self.session.commit()
         self.assertIn("member_navigation_access_replaced", set(self.session.scalars(select(AuthAuditEventModel.action))))
+
+    def test_pod_production_has_independent_opt_in_scope(self):
+        before = self.authz.get_effective_permissions(tenant_id=self.tenant.id, user_id=self.user.id)
+        self.assertNotIn("pod_production.read", before.permissions)
+        self.assertNotIn("pod_production.run", before.permissions)
+        self.change(["etsy-spy"])
+        etsy = self.authz.get_effective_permissions(tenant_id=self.tenant.id, user_id=self.user.id)
+        self.assertNotIn("pod_production.read", etsy.permissions)
+        self.change(["pod-production"])
+        pod = self.authz.get_effective_permissions(tenant_id=self.tenant.id, user_id=self.user.id)
+        self.assertEqual(pod.navigation_modules, {"pod-production"})
+        self.assertEqual(pod.permissions, frozenset({"pod_production.read", "pod_production.run"}))
+        self.assertEqual(navigation_for_api_path("/api/v1/pod-production/orders"), "pod-production")
+        self.assertIsNone(navigation_for_api_path("/api/v1/pod-production-other/orders"))
+        self.assertNotIn("etsy_spy.read", pod.permissions)
 
     def test_scope_validates_tenant_target_authority_and_admin_lockout(self):
         with self.assertRaises(ValueError):

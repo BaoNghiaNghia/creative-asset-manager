@@ -1,0 +1,32 @@
+/* Shopify > shop > module. Keep the existing CAM spacing and icon language. */
+.workspace-navigation .shopify-nav-disclosure {
+  display:flex; align-items:center; width:100%; min-width:0; min-height:30px;
+  padding:3px var(--cam-space-2, 8px); gap:var(--cam-space-2, 8px);
+  border:1px solid transparent; border-radius:var(--cam-radius-sm, 8px);
+  background:transparent; color:var(--cam-nav-text, #344562); font:inherit; font-size:var(--cam-font-sm, 12px);
+  font-weight:600; text-align:left; cursor:pointer;
+}
+/* Breadcrumb separators must not appear on collapsible sidebar groups. */
+.workspace-navigation .shopify-nav-disclosure::after { content:none; display:none; margin:0; }
+.workspace-navigation .workspace-nav-shopify > .shopify-nav-disclosure { min-height:var(--cam-control-sm, 34px); }
+.workspace-navigation .shopify-nav-disclosure span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.workspace-navigation .shopify-nav-disclosure .workspace-nav-expander-icon { flex:0 0 16px; }
+.workspace-navigation .shopify-nav-disclosure[aria-expanded=true] .workspace-nav-expander-icon { transform:rotate(180deg); }
+.workspace-navigation .shopify-nav-disclosure:hover { background:var(--cam-nav-hover-bg, #f1f5fc); color:var(--cam-nav-active-text, #294b8b); }
+.workspace-navigation .shopify-nav-active-ancestor { background:var(--cam-nav-active-bg, #eaf1ff); color:var(--cam-nav-active-text, #1d4ed8); border-color:var(--cam-nav-active-border, #d2e1ff); }
+.workspace-navigation .shopify-nav-disclosure:focus-visible { outline:2px solid #315fe9; outline-offset:2px; }
+.workspace-navigation .workspace-nav-shopify .shopify-nav-shops,
+.workspace-navigation .workspace-nav-shopify .shopify-nav-modules { margin:0 0 2px 13px; padding:0 0 0 var(--cam-space-2, 8px); gap:1px; min-width:0; }
+.workspace-navigation .shopify-nav-shop { min-width:0; }
+.workspace-navigation .shopify-nav-unavailable {
+  display:flex; align-items:center; min-height:30px; gap:var(--cam-space-2, 8px);
+  padding:3px var(--cam-space-2, 8px); color:#657286; font-size:var(--cam-font-sm, 12px); flex-wrap:wrap;
+}
+.workspace-navigation .shopify-nav-unavailable small { font-size:10px; color:#657286; }
+.mobile-shopify-tree.workspace-navigation { margin:0; padding:0; min-width:0; }
+@media (max-width:1024px) {
+  .responsive-nav-drawer-panel .workspace-navigation .shopify-nav-disclosure,
+  .mobile-shopify-tree .shopify-nav-disclosure,
+  .mobile-shopify-tree .shopify-nav-unavailable,
+  .mobile-shopify-tree .shopify-nav-modules a { min-height:var(--cam-control-touch, 44px); }
+}

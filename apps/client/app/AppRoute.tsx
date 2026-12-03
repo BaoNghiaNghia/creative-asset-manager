@@ -27,10 +27,11 @@ const PublicReviewRoute = lazy(() => import("./public-review/PublicReviewRoute")
 const ReviewBoardPage = lazy(() => import("./review-board/ReviewBoardPage").then(module => ({ default: module.ReviewBoardPage })));
 const RealisticReviewUgcPage = lazy(() => import("./realistic-review-ugc/RealisticReviewUgcPage").then(module => ({ default: module.RealisticReviewUgcPage })));
 const TiktokShopScoutUgcPage = lazy(() => import("./tiktokshop/TiktokShopScoutUgcPage").then(module => ({ default: module.TiktokShopScoutUgcPage })));
+const PodProductionPage = lazy(() => import("./pod-production/PodProductionPage").then(module => ({ default: module.PodProductionPage })));
 const EtsySpyPage = lazy(() => import("./etsy-spy/EtsySpyPage").then(module => ({ default: module.EtsySpyPage })));
 const VideoGenerationPage = lazy(() => import("./video-generation/VideoGenerationPage").then(module => ({ default: module.VideoGenerationPage })));
 
-export type ApplicationRoute = "public-review" | "review-board" | "explorer" | "ai-operations" | "access-management" | "privacy" | "terms" | "inventory" | "job-queue" | "video-generation" | "realistic-review-ugc" | "tiktokshop-scout-ugc" | "etsy-spy" | "branding-dna" | "under-construction";
+export type ApplicationRoute = "public-review" | "review-board" | "explorer" | "ai-operations" | "access-management" | "privacy" | "terms" | "inventory" | "job-queue" | "video-generation" | "realistic-review-ugc" | "tiktokshop-scout-ugc" | "etsy-spy" | "pod-production" | "branding-dna" | "under-construction";
 
 export function routeForPath(pathname: string): ApplicationRoute {
   if (/^\/share\/[A-Za-z0-9_-]{1,128}(?:\/folder\/[^/]{1,1024})?\/?$/.test(pathname)) return "public-review";
@@ -43,6 +44,7 @@ export function routeForPath(pathname: string): ApplicationRoute {
   if (pathname === "/realistic-review-ugc" || pathname === "/realistic-review-ugc/") return "realistic-review-ugc";
   if (pathname === "/tiktokshop/scout-ugc" || pathname === "/tiktokshop/scout-ugc/") return "tiktokshop-scout-ugc";
   if (pathname === "/etsy-spy" || pathname === "/etsy-spy/") return "etsy-spy";
+  if (pathname === "/pod-production" || pathname.startsWith("/pod-production/")) return "pod-production";
   if (pathname === "/video-generation" || pathname.startsWith("/video-generation/")) return "video-generation";
   if (pathname.startsWith("/inventory")) return "inventory";
   if (pathname === "/privacy-policy" || pathname === "/privacy") return "privacy";
@@ -61,6 +63,7 @@ export function workspaceRouteForApplicationRoute(route: ApplicationRoute): Work
   if (route === "realistic-review-ugc") return "realistic-review-ugc";
   if (route === "tiktokshop-scout-ugc") return "tiktokshop";
   if (route === "etsy-spy") return "etsy-spy";
+  if (route === "pod-production") return "pod-production";
   if (route === "review-board") return "review-board";
   if (route === "access-management") return "access";
   return "assets";
@@ -69,7 +72,7 @@ export function workspaceRouteForApplicationRoute(route: ApplicationRoute): Work
 /** Reuse CAM's permission-aware desktop sidebar on workspace routes that
  * need persistent left navigation. Tablets and phones use ResponsiveWorkspaceNav. */
 export function usesDesktopWorkspaceSidebar(route: ApplicationRoute): boolean {
-  return route === "inventory" || route === "branding-dna" || route === "etsy-spy";
+  return route === "inventory" || route === "branding-dna" || route === "etsy-spy" || route === "pod-production";
 }
 
 export function requiredPermissionForApplicationRoute(route: ApplicationRoute): string | null {
@@ -77,6 +80,7 @@ export function requiredPermissionForApplicationRoute(route: ApplicationRoute): 
   if (route === "inventory") return "inventory.read";
   if (route === "realistic-review-ugc" || route === "tiktokshop-scout-ugc") return "realistic_review_ugc.read";
   if (route === "etsy-spy") return "etsy_spy.read";
+  if (route === "pod-production") return "pod_production.read";
   if (route === "access-management") return "tenant_members.read";
   return null;
 }
@@ -132,6 +136,7 @@ export function AppRoute() {
     : route === "realistic-review-ugc" ? <RealisticReviewUgcPage />
     : route === "tiktokshop-scout-ugc" ? <TiktokShopScoutUgcPage />
     : route === "etsy-spy" ? <EtsySpyPage />
+    : route === "pod-production" ? <PodProductionPage permissions={access.status === "allowed" ? access.permissions : []} />
     : route === "job-queue" ? <JobQueuePage />
     : route === "branding-dna" ? <BrandingDnaPage />
     : route === "inventory" ? <InventoryOverviewPage />
@@ -139,7 +144,7 @@ export function AppRoute() {
     : route === "terms" ? <TermsOfServicePage />
     : route === "ai-operations" ? <AiOperationsPage />
     : route === "access-management" ? <AccessManagementPage /> : <App />;
-  return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Etsy Spy workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
+  return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Etsy Spy workspace sidebar" : route === "pod-production" ? "POD Production workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
     kind="application"
     title="Loading application…"
     detail="Preparing the workspace and interface."

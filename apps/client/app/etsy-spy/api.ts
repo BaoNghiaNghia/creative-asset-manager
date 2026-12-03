@@ -120,6 +120,7 @@ export type GarmentColorObservation = {
   confidence: number;
   input_source: "original" | "thumbnail";
   reason: string;
+  alternatives?: Array<{ name: string; hex: string; distance: number }>;
   sms_verified: false;
 };
 export type SmsColorChoice = { name: string; hex: string | null; referenceUrl?: string | null };
@@ -129,7 +130,7 @@ export type GarmentColorDisplay = {
   revision: string; suggestions: SmsColorChoice[];
 };
 export type ListingImageBadge = {
-  garmentCode: string; count: number; reviewCount?: number;
+  garmentCode: string; count: number; reviewCount?: number; nativeMuseCount?: number;
   generationCounts?: Record<ListingImageGenerationSource, number>;
   mainThumbnailUrl?: string; mainPackId?: string;
   mainGenerationSource?: ListingImageGenerationSource;
@@ -147,7 +148,7 @@ export type ListingImageOutput = {
   colorMetadata?: { color_name: string | null; color_source: string } | null;
   packId: string; slot: number; sha256: string;
   designSha256: string; placement: string; manifestReady: boolean;
-  previewOnly?: boolean;
+  previewOnly?: boolean; nativeMuseOutput?: boolean;
   width: number | null; height: number | null; savedAt: string | null;
   thumbnailUrl: string; previewUrl?: string; originalUrl: string;
 };
@@ -179,7 +180,7 @@ export type Listing = {
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
   picked: boolean;
   designs?: DesignAsset[];
-  listingImages?: ListingImageBadge[];
+  listingImages?: ListingImageBadge[]; galleryLater?: boolean;
   videoUgc?: VideoUgcView;
   tiktokListing?: TikTokListingView;
   smsPush?: { status: string; code?: string | null; sentAt?: string | null;

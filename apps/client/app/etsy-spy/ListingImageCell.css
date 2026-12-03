@@ -519,24 +519,30 @@
   .etsy-listing-image-selected-count{font-size:10px}
   .etsy-listing-image-confirm{padding:17px}
 }
-/* V2 color evidence is separate from the image and never burns text into it. */
-.etsy-listing-image-tile{aspect-ratio:auto}
-.etsy-listing-image-thumbnail-frame{position:relative;display:block;width:100%;aspect-ratio:1}
+/* Small overlay: top-left, separate from open/selection/source/slot badges. */
+.etsy-listing-image-thumbnail-frame{position:relative;display:block;width:100%;height:100%;aspect-ratio:1}
 .etsy-garment-color{
-  display:flex;align-items:center;justify-content:center;gap:3px;min-width:0;
-  max-width:100%;padding:2px 3px;border:1px solid #dfe5e9;border-radius:6px;
-  color:#435467;background:#f7f9fa;font-size:9px;font-weight:600;line-height:1.15;
-  white-space:nowrap;overflow:hidden;
+  position:absolute;top:3px;left:3px;z-index:4;
+  display:inline-flex;align-items:center;gap:3px;box-sizing:border-box;
+  max-width:calc(100% - 6px);padding:2px 3px;border:1px solid rgba(255,255,255,.92);
+  border-radius:5px;background:rgba(255,255,255,.94);color:#384152;
+  font-size:9px;line-height:1;font-weight:700;white-space:nowrap;
+  box-shadow:0 1px 3px rgba(0,0,0,.2);
 }
-.etsy-listing-image-tile .etsy-garment-color{margin-top:3px}
-.etsy-garment-color-dot{display:block;width:7px;height:7px;flex:none;border-radius:50%;border:1px solid rgba(0,0,0,.15)}
+.etsy-garment-color-dot{display:block;width:9px;height:9px;flex:none;border-radius:50%;border:1px solid rgba(0,0,0,.18)}
 .etsy-garment-color-label{overflow:hidden;text-overflow:ellipsis}
-.etsy-garment-color.is-review{color:#8b5a16;background:#fff8e9;border-color:#f1dfb5}
-.etsy-garment-color.is-missing,.etsy-garment-color.is-not_applicable{color:#778291}
+.etsy-garment-color.is-review{color:#8b5a16}
+.etsy-garment-color.is-full{top:12px;left:12px;max-width:calc(100% - 68px);padding:5px 7px;font-size:12px;gap:5px}
+.etsy-garment-color.is-full .etsy-garment-color-dot{width:12px;height:12px}
+/* The delete selection box owns the upper-right corner on narrow filmstrips. */
+.etsy-listing-image-thumbnail-frame:has(.etsy-listing-image-select-mark) .etsy-garment-color{padding:2px;gap:0}
+.etsy-listing-image-thumbnail-frame:has(.etsy-listing-image-select-mark) .etsy-garment-color-label{display:none}
 
 .etsy-garment-color.is-mismatch{color:#8b5a16;background:#fff8e9;border-color:#f1dfb5}
-.etsy-image-color-editor{position:absolute;left:8px;top:8px;z-index:3;display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:calc(100% - 16px);background:#fff;border:1px solid #e4e6eb;border-radius:6px;padding:5px 7px;font-size:12px;color:#27313c}
+.etsy-image-color-editor{position:absolute;left:8px;bottom:8px;z-index:6;display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:calc(100% - 16px);background:#fff;border:1px solid #e4e6eb;border-radius:6px;padding:5px 7px;font-size:12px;color:#27313c}
 .etsy-image-color-editor button,.etsy-image-color-editor select{font:inherit;border:1px solid #dfe3e8;border-radius:4px;padding:3px 6px;background:#fff;color:inherit;cursor:pointer}
 .etsy-image-color-editor button:disabled{opacity:.5;cursor:default}
 .etsy-image-color-edit-button{display:flex;align-items:center;gap:3px}
 .etsy-image-color-suggestions{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+
+.etsy-native-muse-note{display:block;color:#047857;font-size:10px;font-weight:600;line-height:1.3;text-align:center;padding:3px 4px}
