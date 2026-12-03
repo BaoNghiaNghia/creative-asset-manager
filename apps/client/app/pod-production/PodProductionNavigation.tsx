@@ -5,7 +5,8 @@ import { POD_SECTIONS, podHref, podSectionForPath } from "./navigation";
 export function PodProductionNavigation({ active, idPrefix, firstLinkRef }: {
   active: boolean; idPrefix?: string; firstLinkRef?: RefObject<HTMLAnchorElement>;
 }) {
-  const [open, setOpen] = useState(active);
+  // Match every other workspace tree: show all authorized sections on mount.
+  const [open, setOpen] = useState(true);
   const uid = useId();
   const id = (idPrefix || uid) + "-pod-production-submenu";
   const current = active && typeof window !== "undefined" ? podSectionForPath(window.location.pathname) : active ? "orders" : null;

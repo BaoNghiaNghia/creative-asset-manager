@@ -40,9 +40,27 @@ try{
  });
  await page.route("**/ready",r=>r.fulfill({json:{status:"ready"}}));
  await mkdir(dir,{recursive:true});
+ const nav=page.locator(".inventory-desktop-sidebar .workspace-navigation");
+ async function verifyExpandedTree(scope){
+  await scope.getByRole("link",{name:"Upscale 4K",exact:true}).waitFor();
+  for(const name of ["AI Operations","Shopify Assets","nowzent","GatorHats","Embroly","Tiktokshop","POD Production"]){
+   assert.equal(await scope.getByRole("button",{name:"Collapse "+name+" navigation",exact:true}).getAttribute("aria-expanded"),"true",name+" should be expanded");
+  }
+  assert.equal(await scope.locator('[aria-expanded="false"]').count(),0);
+ }
+ await page.goto(base+"/etsy-spy");
+ await verifyExpandedTree(nav);
+ await page.screenshot({path:dir+"/expanded-etsy-spy-sidebar.png",fullPage:true});
+ // Mobile opens the same fully expanded tree, not an always-open overlay.
+ await page.setViewportSize({width:390,height:844});
+ await page.getByRole("button",{name:"Open workspace navigation"}).click();
+ const etsyDrawer=page.getByRole("dialog",{name:"Workspace navigation"});
+ await verifyExpandedTree(etsyDrawer);
+ await page.keyboard.press("Escape"); await etsyDrawer.waitFor({state:"detached"});
+ await page.setViewportSize({width:1440,height:1000});
  await page.goto(base+"/pod-production/upscale");
  await page.getByRole("heading",{name:"Batch raster upscale"}).waitFor();
- const nav=page.locator(".inventory-desktop-sidebar .workspace-navigation");
+ await verifyExpandedTree(nav);
  assert.ok((await nav.innerText()).indexOf("Etsy Spy")<(await nav.innerText()).indexOf("POD Production"));
  await page.getByRole("button",{name:"Collapse POD Production navigation"}).first().click();
  assert.equal(await nav.getByRole("link",{name:"Upscale 4K",exact:true}).count(),0);
@@ -89,6 +107,6 @@ try{
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
  await context.close();
  assert.deepEqual(errors,[]);
- const result={ok:true,upscale:result1,print:result2,opaqueRejected:true,orderReviewRequired:true,manifestVerified:true,mobileNavigation:true,jsErrors:errors};
+ const result={ok:true,upscale:result1,print:result2,opaqueRejected:true,orderReviewRequired:true,manifestVerified:true,mobileNavigation:true,allGroupsExpandedOnEtsySpy:true,jsErrors:errors};
  await writeFile(dir+"/result.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{if(browser)await browser.close();await server.close();}
