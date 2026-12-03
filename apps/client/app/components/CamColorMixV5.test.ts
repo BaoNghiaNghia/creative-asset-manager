@@ -3,13 +3,14 @@ import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 describe("CAM Color Mix V5 navigation assets", () => {
-  it("contains exactly 25 vector navigation icons with the approved three-color palette", () => {
+  it("contains exactly 26 vector navigation icons with the approved three-color palette", () => {
     const folder = new URL("../../assets/navigation/", import.meta.url);
     const icons = (readdirSync(folder) as string[]).filter(name => name.endsWith(".svg"));
-    expect(icons).toHaveLength(25);
+    expect(icons).toHaveLength(26);
     expect(icons).toContain("shop.svg");
     expect(icons).toContain("shopify.svg");
     expect(icons).toContain("embroly.svg");
+    expect(icons).toContain("pod-production.svg");
     for (const name of icons) {
       const svg = readFileSync(new URL(name, folder), "utf8");
       expect(svg, name).toContain('viewBox="0 0 24 24"');
