@@ -1,6 +1,7 @@
 import { useEffect, useState, type Ref } from "react";
 import gatorIcon from "../../assets/navigation/realistic-review-ugc.svg";
 import shopIcon from "../../assets/navigation/shop.svg";
+import embrolyIcon from "../../assets/navigation/embroly.svg";
 import platformIcon from "../../assets/navigation/shopify.svg";
 import "./ShopifyNavigation.css";
 import productsIcon from "../../assets/navigation/gatorhats-products.svg";
@@ -11,8 +12,8 @@ import { rrugcWorkflowHref, RRUGC_WORKFLOW_GROUPS } from "../realistic-review-ug
 const SHOPS = ["nowzent", "GatorHats", "Embroly"] as const;
 type Shop = typeof SHOPS[number];
 
-function Disclosure({ label, icon, open, onToggle, controls }: { label: string; icon: string; open: boolean; onToggle: () => void; controls: string }) {
-  return <button type="button" className="shopify-nav-disclosure"
+function Disclosure({ label, icon, open, onToggle, controls, active = false }: { label: string; icon: string; open: boolean; onToggle: () => void; controls: string; active?: boolean }) {
+  return <button type="button" className={"shopify-nav-disclosure" + (active && !open ? " shopify-nav-active-ancestor" : "")}
     aria-label={(open ? "Collapse" : "Expand") + " " + label + " navigation"}
     aria-expanded={open} aria-controls={controls} onClick={onToggle}>
     <img className="workspace-nav-submenu-icon" src={icon} alt="" aria-hidden="true" />
@@ -30,13 +31,13 @@ export function ShopifyNavigation({ selected, idPrefix = "workspace", firstLinkR
   useEffect(() => { if (selected) { setOpen(true); setShops(v => ({ ...v, GatorHats: true })); } }, [selected]);
   const rootId = idPrefix + "-shopify-submenu";
   return <div className="workspace-nav-group workspace-nav-shopify">
-    <Disclosure label="Shopify" icon={platformIcon} open={open} controls={rootId} onToggle={() => setOpen(v => !v)} />
+    <Disclosure label="Shopify" icon={platformIcon} active={Boolean(selected)} open={open} controls={rootId} onToggle={() => setOpen(v => !v)} />
     {open && <div id={rootId} className="workspace-nav-submenu shopify-nav-shops" aria-label="Shopify shops">
       {SHOPS.map(shop => {
         const gator = shop === "GatorHats";
         const id = idPrefix + (gator ? "-rrugc-submenu" : "-" + shop.toLowerCase() + "-submenu");
         return <div className="shopify-nav-shop" key={shop}>
-          <Disclosure label={shop} icon={gator ? gatorIcon : shopIcon} open={shops[shop]} controls={id}
+          <Disclosure label={shop} icon={gator ? gatorIcon : shop === "Embroly" ? embrolyIcon : shopIcon} active={gator && Boolean(selected)} open={shops[shop]} controls={id}
             onToggle={() => setShops(v => ({ ...v, [shop]: !v[shop] }))} />
           {shops[shop] && <div id={id} className="workspace-nav-submenu shopify-nav-modules" aria-label={shop + " sections"}>
             {gator ? RRUGC_WORKFLOW_GROUPS.map(group => <a key={group.id} href={rrugcWorkflowHref(group.id)}
