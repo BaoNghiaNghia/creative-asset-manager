@@ -9,7 +9,7 @@ describe("WorkspaceNavigation permissions", () => {
       permissions={["ai_operations.read", "realistic_review_ugc.read", "etsy_spy.read"]}
       navigationModules={["operations", "realistic-review-ugc", "tiktokshop", "etsy-spy"]}
       showReviewBoard={false} />);
-    expect(markup.match(/aria-expanded="true"/g)).toHaveLength(3);
+    expect(markup.match(/aria-expanded="true"/g)).toHaveLength(6);
     expect(markup).toContain('id="workspace-ai-operations-submenu"');
     expect(markup).toContain('id="workspace-rrugc-submenu"');
     expect(markup).toContain('id="workspace-tiktokshop-submenu"');
@@ -179,7 +179,7 @@ describe("WorkspaceNavigation permissions", () => {
     expect(markup).toContain("Access Management");
   });
 
-  it("places the GatorHats Products and Reviews links directly under GatorHats", () => {
+  it("places GatorHats Products and Reviews within the Shopify tree", () => {
     const markup = renderToStaticMarkup(
       <WorkspaceNavigation
         active="realistic-review-ugc"
@@ -193,6 +193,12 @@ describe("WorkspaceNavigation permissions", () => {
     expect(markup).toContain(">GatorHats</span>");
     expect(markup).not.toContain("Realistic Review UGC");
     expect(markup).toContain('aria-label="Collapse GatorHats navigation"');
+    expect(markup).toContain('id="workspace-shopify-submenu"');
+    expect(markup).toContain('id="workspace-nowzent-submenu"');
+    expect(markup).toContain('id="workspace-embroly-submenu"');
+    expect(markup.match(/aria-disabled="true"/g)).toHaveLength(2);
+    expect(markup.indexOf(">nowzent</span>")).toBeLessThan(markup.indexOf(">GatorHats</span>"));
+    expect(markup.indexOf(">GatorHats</span>")).toBeLessThan(markup.indexOf(">Embroly</span>"));
     expect(markup).toContain('data-rrugc-workflow="products"');
     expect(markup).toContain('data-rrugc-workflow="reviews"');
     expect(markup).toContain('/realistic-review-ugc?workflow=reviews&amp;stage=reviews-stage1');
@@ -204,6 +210,7 @@ describe("WorkspaceNavigation permissions", () => {
     const markup = renderToStaticMarkup(
       <WorkspaceNavigation active="assets" showOperations={false} showReviewBoard={false} permissions={[]} />,
     );
+    expect(markup).not.toContain("workspace-shopify-submenu");
     expect(markup).not.toContain("GatorHats Products");
     expect(markup).not.toContain("GatorHats Reviews");
   });

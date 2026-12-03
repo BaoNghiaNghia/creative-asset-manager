@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchAccessIdentity } from "../../features/access_management";
 import { BrandIcon } from "./Icons";
+import { ShopifyNavigation } from "./ShopifyNavigation";
 import { WorkspaceNavigation, WorkspaceNavigationIcon, mayViewReviewBoard, type WorkspaceRoute } from "./WorkspaceNavigation";
 import { currentRrugcStage, rrugcWorkflowHref, workflowGroupForStage, RRUGC_WORKFLOW_GROUPS } from "../realistic-review-ugc/workflowRouting";
 
@@ -10,7 +11,7 @@ const ALL_MOBILE_DESTINATIONS: readonly MobileDestination[] = [
   { id: "assets", href: "/", title: "Asset Explorer", shortTitle: "Assets" },
   { id: "inventory", href: "/inventory", title: "Inventory", shortTitle: "Inventory" },
   { id: "operations", href: "/ai-operations", title: "AI Operations", shortTitle: "AI Ops" },
-  { id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "GatorHats", shortTitle: "GatorHats" },
+  { id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "Shopify", shortTitle: "Shopify" },
   { id: "tiktokshop", href: "/tiktokshop/scout-ugc", title: "Tiktokshop · Scout & UGC", shortTitle: "TikTok" },
   { id: "etsy-spy", href: "/etsy-spy", title: "Etsy Spy", shortTitle: "Etsy" },
   { id: "branding-dna", href: "/branding-dna", title: "Branding DNA", shortTitle: "Brand" },
@@ -175,7 +176,7 @@ export function ResponsiveWorkspaceNav({ active }: { active: WorkspaceRoute }) {
           type="button"
           ref={ugcButton}
           className={"mobile-workspace-tab" + (active === item.id || ugcOpen ? " active" : "")}
-          aria-label="Choose GatorHats Products or Reviews"
+          aria-label="Choose Shopify shop and module"
           aria-haspopup="dialog"
           aria-expanded={ugcOpen}
           aria-controls="mobile-rrugc-workflow-dialog"
@@ -237,23 +238,16 @@ export function ResponsiveWorkspaceNav({ active }: { active: WorkspaceRoute }) {
       >{group.title}</a>)}
     </nav>}
     {ugcOpen && <div className="mobile-workspace-more-layer">
-      <button className="mobile-workspace-more-scrim" type="button" aria-label="Close GatorHats menu" onClick={() => {setUgcOpen(false);ugcButton.current?.focus();}} />
-      <section id="mobile-rrugc-workflow-dialog" className="mobile-workspace-more-panel" role="dialog" aria-modal="true" aria-label="GatorHats workspaces">
+      <button className="mobile-workspace-more-scrim" type="button" aria-label="Close Shopify menu" onClick={() => {setUgcOpen(false);ugcButton.current?.focus();}} />
+      <section id="mobile-rrugc-workflow-dialog" className="mobile-workspace-more-panel" role="dialog" aria-modal="true" aria-label="Shopify workspaces">
         <header className="mobile-workspace-more-heading">
-          <div><strong>GatorHats</strong><small>Choose your GatorHats workflow</small></div>
-          <button type="button" aria-label="Close GatorHats menu" onClick={() => {setUgcOpen(false);ugcButton.current?.focus();}}>
+          <div><strong>Shopify</strong><small>Choose a shop and module</small></div>
+          <button type="button" aria-label="Close Shopify menu" onClick={() => {setUgcOpen(false);ugcButton.current?.focus();}}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </header>
-        <div className="mobile-workspace-more-items">
-          {RRUGC_WORKFLOW_GROUPS.map((group, index) => <a
-            key={group.id} ref={index === 0 ? firstUgcLink : undefined}
-            href={rrugcWorkflowHref(group.id)}
-            className={active === "realistic-review-ugc" && activeUgcGroup === group.id ? "active" : undefined}
-            aria-current={active === "realistic-review-ugc" && activeUgcGroup === group.id ? "location" : undefined}
-          ><span>{group.title}<small className="mobile-rrugc-workflow-subtitle">{group.subtitle}</small></span>
-            <svg className="mobile-workspace-more-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-          </a>)}
+        <div className="workspace-navigation mobile-shopify-tree">
+          <ShopifyNavigation idPrefix="mobile-shopify" firstLinkRef={firstUgcLink} selected={active === "realistic-review-ugc" ? activeUgcGroup : undefined} />
         </div>
       </section>
     </div>}
@@ -270,7 +264,9 @@ export function ResponsiveWorkspaceNav({ active }: { active: WorkspaceRoute }) {
           </button>
         </header>
         <div className="mobile-workspace-more-items">
-          {more.map((item, index) => <a
+          {more.map((item, index) => item.id === "realistic-review-ugc" ? <div key={item.id} className="workspace-navigation mobile-shopify-tree">
+            <ShopifyNavigation idPrefix="more-shopify" firstLinkRef={index === 0 ? firstMoreLink : undefined} selected={active === item.id ? activeUgcGroup : undefined} />
+          </div> : <a
             key={item.id}
             ref={index === 0 ? firstMoreLink : undefined}
             href={item.href}

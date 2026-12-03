@@ -7,14 +7,13 @@ import inventoryIcon from "../../assets/navigation/inventory-daily.svg";
 import assetExplorerIcon from "../../assets/navigation/asset-explorer.svg";
 import jobQueueIcon from "../../assets/navigation/job-queue.svg";
 import reviewBoardIcon from "../../assets/navigation/review-board.svg";
-import realisticReviewUgcIcon from "../../assets/navigation/realistic-review-ugc.svg";
+import shopifyIcon from "../../assets/navigation/shopify.svg";
 import videoGenerationIcon from "../../assets/navigation/video-generation.svg";
 import tiktokshopIcon from "../../assets/navigation/tiktokshop.svg";
 import etsySpyIcon from "../../assets/navigation/etsy-spy.svg";
-import gatorhatsProductsIcon from "../../assets/navigation/gatorhats-products.svg";
-import gatorhatsReviewsIcon from "../../assets/navigation/gatorhats-reviews.svg";
+import { ShopifyNavigation } from "./ShopifyNavigation";
 import scoutUgcIcon from "../../assets/navigation/scout-ugc.svg";
-import { currentRrugcStage, rrugcWorkflowHref, workflowGroupForStage, RRUGC_WORKFLOW_GROUPS, type RrugcStageTab } from "../realistic-review-ugc/workflowRouting";
+import { currentRrugcStage, rrugcWorkflowHref, workflowGroupForStage, type RrugcStageTab } from "../realistic-review-ugc/workflowRouting";
 import {
   AI_OPERATIONS_TABS,
   aiOperationsTabHref,
@@ -56,7 +55,7 @@ const navigationIconSources: Record<WorkspaceRoute, string> = {
   "branding-dna": brandingDnaIcon,
   queue: jobQueueIcon,
   generation: videoGenerationIcon,
-  "realistic-review-ugc": realisticReviewUgcIcon,
+  "realistic-review-ugc": shopifyIcon,
   tiktokshop: tiktokshopIcon,
   "etsy-spy": etsySpyIcon,
   "review-board": reviewBoardIcon,
@@ -91,7 +90,6 @@ export function WorkspaceNavigation({
   // Show every authorized group on first render, regardless of the active route.
   // Keep each disclosure independent so users can still collapse a group.
   const [operationsOpen, setOperationsOpen] = useState(true);
-  const [rrugcOpen, setRrugcOpen] = useState(true);
   const [tiktokOpen, setTiktokOpen] = useState(true);
   const selectedRrugcGroup = workflowGroupForStage(rrugcStage ?? currentRrugcStage());
 
@@ -117,7 +115,6 @@ export function WorkspaceNavigation({
 
   useEffect(() => {
     if (active === "operations") setOperationsOpen(true);
-    if (active === "realistic-review-ugc") setRrugcOpen(true);
     if (active === "tiktokshop") setTiktokOpen(true);
   }, [active]);
 
@@ -146,7 +143,7 @@ export function WorkspaceNavigation({
     ] : []),
     ...(canViewBranding ? [{ id: "branding-dna" as const, href: "/branding-dna", label: "Branding DNA" }] : []),
     ...(canViewRrugc ? [
-      { id: "realistic-review-ugc" as const, href: rrugcWorkflowHref("products"), label: "GatorHats" },
+      { id: "realistic-review-ugc" as const, href: rrugcWorkflowHref("products"), label: "Shopify" },
     ] : []),
     ...(canViewTiktokshop ? [
       { id: "tiktokshop" as const, href: "/tiktokshop/scout-ugc", label: "Tiktokshop" },
@@ -208,38 +205,7 @@ export function WorkspaceNavigation({
           </a>;
         })}
       </div> : null}
-    </div> : item.id === "realistic-review-ugc" ? <div key={item.id} className={"workspace-nav-group workspace-nav-group-rrugc" + (active === item.id ? " active" : "")}>
-      <div className="workspace-nav-group-row">
-        <a href={item.href} className={active === item.id ? "active" : undefined} aria-current={active === item.id ? "page" : undefined}>
-          <WorkspaceNavigationIcon name={item.id} />
-          <span>{item.label}</span>
-        </a>
-        <button
-          type="button"
-          className="workspace-nav-expander"
-          aria-label={(rrugcOpen ? "Collapse" : "Expand") + " GatorHats navigation"}
-          aria-expanded={rrugcOpen}
-          aria-controls="workspace-rrugc-submenu"
-          onClick={() => setRrugcOpen(value => !value)}
-        >
-          <svg className="workspace-nav-expander-icon" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="m5.5 7.5 4.5 4.5 4.5-4.5" />
-          </svg>
-        </button>
-      </div>
-      {rrugcOpen ? <div id="workspace-rrugc-submenu" className="workspace-nav-submenu workspace-nav-rrugc-submenu" aria-label="GatorHats sections">
-        {RRUGC_WORKFLOW_GROUPS.map(group => {
-          const selected = active === "realistic-review-ugc" && selectedRrugcGroup === group.id;
-          return <a key={group.id} href={rrugcWorkflowHref(group.id)}
-            className={selected ? "active" : undefined}
-            aria-current={selected ? "location" : undefined}
-            data-rrugc-workflow={group.id}>
-            <img className="workspace-nav-submenu-icon" src={group.id === "products" ? gatorhatsProductsIcon : gatorhatsReviewsIcon} alt="" aria-hidden="true" />
-            <span>{group.title}</span>
-          </a>;
-        })}
-      </div> : null}
-    </div> : item.id === "tiktokshop" ? <div key={item.id} className={"workspace-nav-group" + (active === item.id ? " active" : "")}>
+    </div> : item.id === "realistic-review-ugc" ? <ShopifyNavigation selected={active === item.id ? selectedRrugcGroup : undefined} /> : item.id === "tiktokshop" ? <div key={item.id} className={"workspace-nav-group" + (active === item.id ? " active" : "")}>
       <div className="workspace-nav-group-row">
         <a href={item.href} className={active === item.id ? "active" : undefined}
           aria-current={active === item.id ? "page" : undefined}>
