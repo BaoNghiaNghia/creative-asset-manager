@@ -23,9 +23,14 @@ from .video_storage import validate_mp4
 
 POLICY = "CAM_MUSE_SHARED_DRIVE_CANARY_V1"
 PATH = "/api/v1/muse-bridge/workers/muse-02/renderer-canary"
-RUN_ID = "92d937d0-289b-48e0-bee8-49be1151ca3f"
-SHA256 = "1f774395399fe59e89535160218b03f80a7e0855cd79d8185eb40a1cb47e68fb"
-SIZE = 2735467
+RUN_ID = "f10bfa3d-87cb-4a94-b475-107b91dcd3d0"
+SHA256 = "972e92905270b29defaeb7a838a0b4c13c89f88bdc5c43839917c458067992b3"
+SIZE = 2192250
+# Operator-authorized immutable sample from the replacement account.
+ASPECT = "horizontal"
+WIDTH = 1280
+HEIGHT = 720
+DURATION_SECONDS = 10.0
 FOLDER_ID = "1XL5oEwEpCqFhaAfo5wR07YPOazi0AX1j"
 FOLDER_NAME = "muse_02_renderer_canary"
 _DRIVE = re.compile(r"[A-Za-z0-9_-]{10,128}\Z")
@@ -45,7 +50,8 @@ def canary_asset_id() -> str:
 def contract():
     return {"policyVersion": POLICY, "uploadPath": PATH, "method": "POST",
             "contentType": "video/mp4", "runId": RUN_ID, "sha256": SHA256,
-            "bytes": SIZE, "runIdHeader": "X-CAM-Canary-Run-Id",
+            "bytes": SIZE, "aspectRatio": "16:9", "width": WIDTH,
+            "height": HEIGHT, "durationSeconds": DURATION_SECONDS, "runIdHeader": "X-CAM-Canary-Run-Id",
             "sha256Header": "X-CAM-Canary-Sha256",
             "destinationRoot": ROOT_FOLDER_ID, "destinationFolder": FOLDER_NAME,
             "productionClaimAllowedByCanary": False, "nativeBytesPreserved": True}
@@ -71,11 +77,11 @@ async def read_native(request):
 def verify_bytes(raw):
     if len(raw) != SIZE or hashlib.sha256(raw).hexdigest() != SHA256:
         raise HTTPException(422, "Canary native bytes do not match approved SHA and size")
-    meta = validate_mp4(raw, "vertical")
+    meta = validate_mp4(raw, ASPECT)
     duration = meta.get("durationSeconds")
-    if (meta.get("width") != 720 or meta.get("height") != 1280 or duration is None
+    if (meta.get("width") != WIDTH or meta.get("height") != HEIGHT or duration is None
             or not LITE_DURATION_BOUNDS[0] <= duration <= LITE_DURATION_BOUNDS[1]
-            or abs(duration - 10.0) > 0.1):
+            or abs(duration - DURATION_SECONDS) > 0.1):
         raise HTTPException(422, "Canary native dimensions or duration not verified")
     return meta
 
