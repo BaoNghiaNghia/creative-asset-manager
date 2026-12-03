@@ -10,7 +10,7 @@ from app.modules.muse_bridge import renderer_canary as c
 def box(kind, payload):
     return (8+len(payload)).to_bytes(4,"big")+kind+payload
 
-def fixture(ticks=10000, width=1280, height=720):
+def fixture(ticks=10000, width=720, height=1280):
     mvhd=bytes(12)+(1000).to_bytes(4,"big")+ticks.to_bytes(4,"big")+bytes(80)
     matrix=(65536).to_bytes(4,"big")+bytes(12)+(65536).to_bytes(4,"big")+bytes(16)
     tkhd=bytes(40)+matrix+(width*65536).to_bytes(4,"big")+(height*65536).to_bytes(4,"big")
@@ -28,8 +28,8 @@ class GateTests(TestCase):
     def test_contract_root_and_scope(self):
         self.assertEqual(c.contract()["destinationRoot"],"1JdCzemUBcLhfro5IbOq5jPze7rdDIJMl")
         self.assertFalse(c.contract()["productionClaimAllowedByCanary"])
-        self.assertEqual(c.contract()["aspectRatio"], "16:9")
-        self.assertEqual((c.contract()["width"],c.contract()["height"],c.contract()["durationSeconds"]),(1280,720,10.0))
+        self.assertEqual(c.contract()["aspectRatio"], "9:16")
+        self.assertEqual((c.contract()["width"],c.contract()["height"],c.contract()["durationSeconds"]),(720,1280,10.0))
     def test_wrong_worker_run_sha_mime_and_length(self):
         good=("muse-02",c.RUN_ID,c.SHA256,"video/mp4",str(c.SIZE))
         c.validate_request(*good)
@@ -42,13 +42,17 @@ class GateTests(TestCase):
         with self.assertRaises(HTTPException) as caught:
             c.validate_request("muse-02", "92d937d0-289b-48e0-bee8-49be1151ca3f", "1f774395399fe59e89535160218b03f80a7e0855cd79d8185eb40a1cb47e68fb", "video/mp4", "2735467")
         self.assertEqual(caught.exception.status_code,409)
+    def test_previous_horizontal_sample_cannot_satisfy_scheduled_grant(self):
+        with self.assertRaises(HTTPException) as caught:
+            c.validate_request("muse-02", "f10bfa3d-87cb-4a94-b475-107b91dcd3d0", "972e92905270b29defaeb7a838a0b4c13c89f88bdc5c43839917c458067992b3", "video/mp4", "2192250")
+        self.assertEqual(caught.exception.status_code,409)
     def test_bytes_sha_duration_and_ratio(self):
         data=fixture()
         with patch.object(c,"SIZE",len(data)),patch.object(c,"SHA256",hashlib.sha256(data).hexdigest()):
             self.assertEqual(c.verify_bytes(data)["durationSeconds"],10.0)
             with self.assertRaises(HTTPException):
                 c.verify_bytes(data[:-1]+b"y")
-        for data in (fixture(3000),fixture(width=720,height=1280),b"x"*4096):
+        for data in (fixture(3000),fixture(width=1280,height=720),b"x"*4096):
             with patch.object(c,"SIZE",len(data)),patch.object(c,"SHA256",hashlib.sha256(data).hexdigest()):
                 with self.assertRaises(HTTPException):
                     c.verify_bytes(data)

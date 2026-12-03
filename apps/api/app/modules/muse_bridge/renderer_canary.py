@@ -23,13 +23,13 @@ from .video_storage import validate_mp4
 
 POLICY = "CAM_MUSE_SHARED_DRIVE_CANARY_V1"
 PATH = "/api/v1/muse-bridge/workers/muse-02/renderer-canary"
-RUN_ID = "f10bfa3d-87cb-4a94-b475-107b91dcd3d0"
-SHA256 = "972e92905270b29defaeb7a838a0b4c13c89f88bdc5c43839917c458067992b3"
-SIZE = 2192250
-# Operator-authorized immutable sample from the replacement account.
-ASPECT = "horizontal"
-WIDTH = 1280
-HEIGHT = 720
+RUN_ID = "34e05602-b975-48c1-ac39-3fe24ed535c7"
+SHA256 = "00dab986e3dbe9245d108e9211cedace11e8d9d2354ecceca42dc1f4c9688a1b"
+SIZE = 2208989
+# Operator-authorized immutable scheduled self-test from the replacement account.
+ASPECT = "vertical"
+WIDTH = 720
+HEIGHT = 1280
 DURATION_SECONDS = 10.0
 FOLDER_ID = "1XL5oEwEpCqFhaAfo5wR07YPOazi0AX1j"
 FOLDER_NAME = "muse_02_renderer_canary"
@@ -50,7 +50,7 @@ def canary_asset_id() -> str:
 def contract():
     return {"policyVersion": POLICY, "uploadPath": PATH, "method": "POST",
             "contentType": "video/mp4", "runId": RUN_ID, "sha256": SHA256,
-            "bytes": SIZE, "aspectRatio": "16:9", "width": WIDTH,
+            "bytes": SIZE, "aspectRatio": "9:16", "width": WIDTH,
             "height": HEIGHT, "durationSeconds": DURATION_SECONDS, "runIdHeader": "X-CAM-Canary-Run-Id",
             "sha256Header": "X-CAM-Canary-Sha256",
             "destinationRoot": ROOT_FOLDER_ID, "destinationFolder": FOLDER_NAME,
