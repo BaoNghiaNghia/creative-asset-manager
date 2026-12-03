@@ -3969,3 +3969,37 @@ def test_saved_image_gallery_recent_sort_includes_seasonal_later_without_unpick(
         params={"pick_state":"picked","image_gallery":"true",**extra}
         assert client.get(url,params=params).status_code==422
     assert client.get(url,params={"pick_state":"later"}).json()["items"][0]["listingKey"]==seasonal
+
+def test_shop_review_discovery_preserves_explicit_source_and_existing_demand_gate(scenario):
+    client, db, _ = scenario
+    agent, headers = pair(client, db)
+    rows = [
+        ("1234567890", {}, True),
+        ("2234567890", {"shopReviewStars": 3}, False),
+        ("3234567890", {"shopReviewPage": 0}, False),
+        ("4234567890", {"itemReviews": 3}, False),
+        ("5234567890", {"cartLowerBound": False}, False),
+        ("6234567890", {"sourceKind": "search", "sourceKinds": ["search"]}, False),
+        ("7234567890", {"sourceShopUrl": "https://www.etsy.com/listing/7234567890/shirt"}, False),
+        ("8234567890", {"shopReviewPage": 2, "shopReviewStars": 4}, True),
+    ]
+    for key, extra, _ in rows:
+        source = batch(batch_id="shop-review-discovery-" + key, title="Vintage Puppy Sweatshirt")
+        source["records"]["listings"][0].update({
+            "keyword": "Vintage Puppy Sweatshirt", "sourceKind": "shop", "sourceKinds": ["shop"],
+            "listingKey": key, "url": "https://www.etsy.com/listing/" + key + "/shirt",
+            "badge": None, "searchBadge": None, "views24h": None, "inCarts": 20,
+            "cartLowerBound": True, "itemReviews": 4, "shopPosition": None,
+            "shopReviewPage": 3, "shopReviewStars": 5,
+            "sourceShopUrl": "https://www.etsy.com/shop/PrintStudio",
+            **extra,
+        })
+        result = sync(client, agent, headers, source)
+        assert result.status_code == 200, result.text
+    result = client.get("/api/v1/etsy-spy/listings?pick_state=eligible")
+    assert result.status_code == 200, result.text
+    eligible = {row["listingKey"]: row for row in result.json()["items"]}
+    assert set(eligible) == {key for key, _, valid in rows if valid}
+    assert eligible["1234567890"]["shopPosition"] is None
+    assert eligible["1234567890"]["shopReviewDiscovery"] == {"version": 1, "page": 3, "stars": 5}
+    assert eligible["8234567890"]["shopReviewDiscovery"]["stars"] == 4

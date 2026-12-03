@@ -187,6 +187,11 @@ def _qualified_listing_condition():
         or_(Listing.views24h > 5, Listing.in_carts >= 20),
         or_(_valid_source_badge("search"), _valid_source_badge("shop")),
     )
+    discovery = Listing.metadata_json["shopReviewDiscovery"]
+    review_source = and_(Listing.shop_position.is_(None),
+                         discovery["version"].as_integer() == 1,
+                         discovery["page"].as_integer().between(1, 10000),
+                         discovery["stars"].as_integer().in_((4, 5)))
     shop_reviews = and_(
         Listing.source_kind == "shop",
         Listing.has_shop.is_(True),
@@ -194,7 +199,7 @@ def _qualified_listing_condition():
             Listing.source_shop_url.like("https://www.etsy.com/shop/%"),
             Listing.source_shop_url.like("https://etsy.com/shop/%"),
         ),
-        Listing.shop_position.between(1, 20),
+        or_(Listing.shop_position.between(1, 20), review_source),
         Listing.cart_lower_bound.is_(True),
         Listing.in_carts >= 20,
         Listing.item_reviews > 3,
@@ -821,6 +826,8 @@ def _listing_item(
         "views24h": row.views24h, "inCarts": row.in_carts,
         "itemReviews": row.item_reviews, "cartLowerBound": row.cart_lower_bound,
         "demandScore": row.demand_score, "shopPosition": row.shop_position,
+        "shopReviewDiscovery": metadata.get("shopReviewDiscovery")
+            if isinstance(metadata.get("shopReviewDiscovery"), dict) else None,
         "searchPosition": row.search_position, "sourceShopUrl": row.source_shop_url,
         "bestseller": row.bestseller, "observedAt": row.observed_at,
         "metadata": row.metadata_json,

@@ -308,6 +308,17 @@ def _payload_fields(section: str, row: dict, tenant: str, agent: str) -> tuple[t
                 } for item in (evidence if isinstance(evidence, list) else [])[:5]
                     if isinstance(item, dict)],
             }
+        # A reviewed shop link is discovery provenance, not demand or an
+        # item-review count. Do not invent a first-page product position.
+        shop_review = None
+        review_page, review_stars = row.get("shopReviewPage"), row.get("shopReviewStars")
+        shop_source_url = verified_url(row.get("sourceShopUrl"), {"etsy.com", "www.etsy.com"})
+        if (source_kind == "shop" and row.get("shopPosition") is None
+                and shop_source_url
+                and re.fullmatch(r"https://(?:www\.)?etsy\.com/shop/[A-Za-z0-9_-]{3,100}/?", shop_source_url)
+                and type(review_page) is int and 1 <= review_page <= 10000
+                and type(review_stars) is int and review_stars in (4, 5)):
+            shop_review = {"version": 1, "page": review_page, "stars": review_stars}
         metadata = {
             "thumbnailUrl": thumbnail_url or full_image_url,
             "fullImageUrl": full_image_url or thumbnail_url,
@@ -321,6 +332,7 @@ def _payload_fields(section: str, row: dict, tenant: str, agent: str) -> tuple[t
             "keywordSmsStatus": sms_status,
             "keywordSmsCheckedAt": text(row.get("keywordSmsCheckedAt"), 45),
             **({"reviewAssessment": review_audit} if review_audit else {}),
+            **({"shopReviewDiscovery": shop_review} if shop_review else {}),
         }
         values = {
             "is_current": True,
