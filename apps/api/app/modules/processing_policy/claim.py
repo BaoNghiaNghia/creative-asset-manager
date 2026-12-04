@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, case, exists, false, func, or_, select, true, tuple_, update
+from sqlalchemy import String, and_, any_, case, exists, false, func, or_, select, true, tuple_, update
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import Session, aliased
 
 from app.core.config import Settings, get_settings
@@ -725,6 +726,7 @@ class TenantAwareJobClaimer:
             ),
             ProcessingJobModel.job_type.in_(allowed_job_types),
             self._worker_role_available(worker_role),
+            self._image_borrow_prefilter(worker_role, allowed_job_types),
             self._runtime_control_available(),
             self._stage4_available(),
             # The capacity predicate is always true for non-asset_store jobs.
@@ -737,6 +739,44 @@ class TenantAwareJobClaimer:
             # EXISTS did before. Null provider keys/scopes also yield no match.
             or_(TenantProviderPolicyModel.id.is_(None), ~provider_blocked),
         )
+
+    def _image_borrow_prefilter(self, worker_role: str, allowed_job_types: tuple[str, ...]):
+        """Narrow the PostgreSQL job-type index scan when borrowing is impossible.
+
+        This is a redundant, same-statement necessary condition only. The
+        authoritative tenant-specific role, quota and claim checks still run.
+        A possible borrower in any tenant keeps the original complete allowlist.
+        """
+        if worker_role.strip().casefold() != "image":
+            return true()
+        normal = tuple(kind for kind in allowed_job_types if kind in IMAGE_WORKER_JOB_TYPES)
+        if not normal or normal == allowed_job_types:
+            return true()
+        if self.session.get_bind().dialect.name != "postgresql":
+            return true()
+        tenant = aliased(TenantProcessingPolicyModel, name="borrow_tenant")
+        video = aliased(TenantProviderPolicyModel, name="borrow_video")
+        blocked = and_(
+            video.id.is_not(None),
+            or_(video.processing_enabled.is_(False),
+                video.processing_paused.is_(True),
+                video.emergency_stop.is_(True)),
+        )
+        possible = (
+            select(tenant.tenant_id)
+            .select_from(tenant)
+            .outerjoin(video, and_(
+                video.tenant_id == tenant.tenant_id,
+                video.provider_key == "gemini",
+                video.provider_scope == "video",
+            ))
+            .where(tenant.ai_analysis_enabled.is_not(True), ~blocked)
+            .correlate(None)
+        )
+        return ProcessingJobModel.job_type == any_(case(
+            (exists(possible), array(allowed_job_types, type_=String(64))),
+            else_=array(normal, type_=String(64)),
+        ))
 
     @staticmethod
     def _worker_role_available(worker_role: str):
