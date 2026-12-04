@@ -314,3 +314,63 @@ ALTER TABLE public.processing_jobs SET (
   unchanged from previous checkpoint. Available RAM 3.8GiB, swap
   1.8/2GiB, disk 11GB free. Swap pressure and long-duration S3
   observation remain open; no claim of total optimization completion.
+
+### Checkpoint 2026-12-04 10:29–10:32 ICT — storage reservation covering index
+
+- Current production backend unchanged at 7bfc3fa5775a53dff4641ea7879594ae014c91ec.
+  No new database/environment, job mutation, service restart or deployment.
+- Read-only reservation join probe used the sole folder represented by
+  stored/uploading/retry staging records, via max(remote_folder_id) in
+  a scalar subquery; no folder identifier returned. 2913 storage rows,
+  5816 matching pipeline rows. Default plan hash join scanned 134128
+  pipelines and took 93.723 ms, 11366 read + 1023 hit blocks. Session-only
+  nested-loop diagnostic took 64.221 ms, 1888 read + 13625 hit blocks.
+  No global planner configuration changes. Separate staging sum probe
+  took 35.135 ms by hash join vs 36.777 ms nested loop; not changed.
+- Created operational index directly on production with concurrent DDL
+  under lock_timeout 10s, statement_timeout 45s, maintenance_work_mem 32MB,
+  max_parallel_maintenance_workers 0. No existing index removed:
+```sql
+CREATE INDEX CONCURRENTLY ix_asset_pipelines_storage_lookup_cover
+ON public.asset_pipelines (tenant_id, asset_id) INCLUDE (id);
+```
+- Valid/ready, 16 MB. Planner automatically selected nested loop with
+  index-only scan; same 5816 rows. Sample timings 39.350 ms
+  (2340 read + 9727 hit blocks) and 22.352 ms warm (12067 hits);
+  2317 heap fetches. These are reservation subquery probes, not full
+  claim timing, controlled P95, or overall CPU savings. Cache/load differ.
+- Ordinary VACUUM ANALYZE asset_pipelines completed at 10:30:54 ICT;
+  TRUNCATE FALSE, PARALLEL 0, 32MB maintenance memory, 4ms vacuum
+  cost delay, cost limit 150, lock_timeout 1s, statement_timeout 60s.
+  Dead item identifiers cleaned 3705, estimated dead tuples 3705 to zero,
+  all-visible pages 7855 to 11431/11431, estimated live rows 134128
+  unchanged. ~39.1MB WAL, no live row deletion or filesystem reclamation.
+  Post-vacuum probes 39.286 ms (1830 read + 7920 hit blocks) and
+  25.200 ms warm (9750 hits), both zero heap fetches and 5816 rows.
+- Rollback if write overhead or other regression warrants: after verifying
+  index identity and maintenance headroom, DROP INDEX CONCURRENTLY
+  public.ix_asset_pipelines_storage_lookup_cover. Keep all existing
+  indexes until a separate evidence-based review; covering index has
+  overlapping key columns with ix_asset_pipelines_asset.
+- ColorMatch cache-only prototype measured using current production Python,
+  Pillow 12.3.0, deterministic in-memory 512px artwork, no DB or new
+  dependencies, low-priority serial child processes, two runs per variant.
+  Four per-process bounded 8192-entry LRU wrappers for pure color
+  transforms; no production code edits. All result digests matched.
+  CPU median ms baseline/cache: text 362.85/315.58, mixed
+  1762.55/1401.70, complex 3278.81/2983.54. Process peak RSS MiB:
+  text 56.34/55.59, mixed 90.81/85.62, complex 94.26/93.20.
+  Wall median ms: 1039.36/419.65, 1804.98/1422.04,
+  3429.79/3120.55 respectively; variable load and tiny sample, not P95.
+  Cache-only gain not consistent across fixtures; do not activate.
+  Rust pilot not benchmarked on this release and remains off.
+- Final 10:32:18: three valid/ready operational indexes, scan counters
+  cover 90947, due_type 20074, exhausted 742 (include diagnostic scans;
+  nested-loop probes can produce many index scans per statement).
+  Seven workers ready, six listeners, zero lock waits, API/PG/Nginx
+  active, ES healthy, OpenVINO ready. Deadlock/temp counters unchanged.
+  Disk 11GB free, available RAM 4.0GiB, swap nearly exhausted
+  (13MiB free). Stop further heavy profiling/DDL at this checkpoint;
+  no swapoff, no service restarts. Observe paging, memory pressure and
+  full claim latency before further optimization. Keep staging backpressure,
+  retry/hold and provider policy unchanged. Long-duration evaluation open.
