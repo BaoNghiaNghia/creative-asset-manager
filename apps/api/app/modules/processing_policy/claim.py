@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import and_, case, exists, false, func, or_, select, true, update
+from sqlalchemy import and_, case, exists, false, func, or_, select, true, tuple_, update
 from sqlalchemy.orm import Session, aliased
 
 from app.core.config import Settings, get_settings
@@ -885,8 +885,12 @@ class TenantAwareJobClaimer:
             )
             .scalar_subquery()
         )
-        already_reserved = exists(
-            select(AssetStorageObjectModel.id)
+        # Both pipeline/job key columns are NOT NULL. A set membership
+        # predicate preserves the correlated EXISTS semantics while letting
+        # PostgreSQL build the reservation set once instead of probing per job.
+        reservation_keys = (
+            select(AssetPipelineModel.tenant_id, AssetPipelineModel.id)
+            .select_from(AssetStorageObjectModel)
             .join(
                 AssetPipelineModel,
                 and_(
@@ -897,14 +901,15 @@ class TenantAwareJobClaimer:
                 ),
             )
             .where(
-                AssetPipelineModel.tenant_id == ProcessingJobModel.tenant_id,
-                AssetPipelineModel.id == ProcessingJobModel.entity_id,
                 AssetStorageObjectModel.remote_folder_id == folder,
                 AssetStorageObjectModel.storage_class == "staging",
                 AssetStorageObjectModel.status.in_(("stored", "uploading", "retry")),
             )
-            .correlate(ProcessingJobModel)
+            .correlate(None)
         )
+        already_reserved = tuple_(
+            ProcessingJobModel.tenant_id, ProcessingJobModel.entity_id,
+        ).in_(reservation_keys)
         return or_(
             ProcessingJobModel.job_type != "asset_store",
             ProcessingJobModel.concurrency_accounted.is_(True),

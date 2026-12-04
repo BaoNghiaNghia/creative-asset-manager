@@ -39,6 +39,17 @@ class ClaimExplainSafetyTest(unittest.TestCase):
                 self.assertIn("tenant_processing_policies", query)
                 self.assertIn("tenant_provider_policies", query)
 
+    def test_storage_reservation_matches_tenant_and_pipeline_in_one_set(self):
+        query = " ".join(build_query("image", STAMP).split())
+        self.assertIn("(processing_jobs.tenant_id, processing_jobs.entity_id) IN (SELECT asset_pipelines.tenant_id, asset_pipelines.id FROM asset_storage_objects JOIN asset_pipelines", query)
+        self.assertIn("asset_pipelines.tenant_id = asset_storage_objects.tenant_id", query)
+        self.assertIn("asset_pipelines.asset_id = asset_storage_objects.asset_id", query)
+        self.assertNotIn("asset_pipelines.id = processing_jobs.entity_id", query)
+        self.assertIn("asset_storage_objects.status IN ('stored', 'uploading', 'retry')", query)
+        self.assertIn("asset_storage_objects.storage_class = 'staging'", query)
+        self.assertIn("coalesce(sum(assets.size_bytes), 0)", query)
+        self.assertIn("FOR UPDATE OF processing_jobs SKIP LOCKED", query)
+
     @patch("scripts.cam_pg_claim_plan_readonly.subprocess.run")
     def test_explain_has_no_analyze_or_write_and_readonly_env(self, run):
         run.return_value.returncode = 0
