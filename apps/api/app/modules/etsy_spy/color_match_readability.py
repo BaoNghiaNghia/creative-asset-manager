@@ -28,7 +28,7 @@ def _contrast(a: float, b: float) -> float:
     return (max(a, b) + .05) / (min(a, b) + .05)
 
 
-def _shapes(mask: bytearray, width: int, height: int) -> list[tuple[int, int, int, int, int]]:
+def _shapes_python(mask: bytearray, width: int, height: int) -> list[tuple[int, int, int, int, int]]:
     visited = bytearray(len(mask))
     shapes: list[tuple[int, int, int, int, int]] = []
     seen = 0
@@ -67,6 +67,12 @@ def _shapes(mask: bytearray, width: int, height: int) -> list[tuple[int, int, in
                 and sy >= 2 and area / (sx * sy) <= .73):
             shapes.append((x0, y0, x1, y1, area))
     return shapes
+
+
+def _shapes(mask: bytearray, width: int, height: int) -> list[tuple[int, int, int, int, int]]:
+    from .native_color import dispatch_shapes
+
+    return dispatch_shapes(mask, width, height, _shapes_python)
 
 
 def _text_line_boxes(

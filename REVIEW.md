@@ -3428,3 +3428,8 @@ cases until a genuinely different worker-side renderer path has evidence.
 
 ### Muse recovery continuity (2026-12-02)
 - Scoped image recovery: autonomous_pool.py, worker_driven.py and test_worker_driven.py. Existing tenant/worker identity, exact receipt SHA and source checks, immutable media, attempt budget and single-renderer contract retained. Never infer local idle or outbox resolution from heartbeat/lease expiry. CAM receipt completion is a durable ledger decision; original worker ACK is independently recorded. Rollback uses prior immutable backend release; completed receipts and fenced lease history remain valid. No migration, new dependency or credential change.
+
+### CAM Rust Core V1 pilot review (2026-12-04)
+- Scope: ColorMatch readability shape scan only; no data/queue or placement contract changes.
+- Rust unit 3/3, standalone parity 4/4 (48 masks, six designs), existing unit 30/30 shadow and 30/30 on. Broader integration environment incomplete.
+- Default CAM_NATIVE_COLOR_MODE=off. No migration. No production activation. See docs/operations/CAM_RUST_CORE_V1.md for audit and rollback.

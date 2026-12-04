@@ -773,3 +773,8 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 
 ### Muse recovery continuity (2026-12-02)
 - Recover proven-unused image grants after 600 seconds under the existing pool lock, including consecutive fenced epochs. Finalize isolated 13-role verified ledgers without rerender; separately require owner local reconciliation. No schema changes. Video source/placement and provider holds remain authoritative.
+
+### CAM Rust Core V1 pilot (2026-12-04)
+- Implemented bounded native connected components with Python fallback/shadow.
+- Targeted parity and V10/readability tests pass; full CI/release packaging and production shadow evidence pending.
+- PostgreSQL read-only performance audit recorded; query-level instrumentation and transaction tuning pending.
