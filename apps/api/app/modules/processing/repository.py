@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -185,6 +185,16 @@ class ProcessingRepository:
         lease_expires_at = claimed_at + timedelta(seconds=lease_seconds)
 
         if enforce_tenant_policy:
+            # Image claims are short, frequently empty OLTP queries. On
+            # PostgreSQL their estimated cost can trigger expensive LLVM JIT.
+            # Scope the measured optimization to this claim transaction only;
+            # COMMIT/ROLLBACK restores the connection's normal JIT setting.
+            if (
+                worker_role.strip().casefold() == "image"
+                and allowed_job_types
+                and self.session.get_bind().dialect.name == "postgresql"
+            ):
+                self.session.execute(text("SET LOCAL jit = off"))
             return TenantAwareJobClaimer(self.session, self.settings).claim(
                 worker_id=worker_id, lease_seconds=lease_seconds,
                 now=claimed_at, allowed_job_types=allowed_job_types,

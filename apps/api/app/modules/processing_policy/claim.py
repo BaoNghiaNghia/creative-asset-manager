@@ -175,20 +175,35 @@ class TenantAwareJobClaimer:
             return None
         excluded_ai_scopes: set[tuple[str, str | None]] = set()
         excluded_rrugc_scopes: set[tuple[str, str | None]] = set()
+        # A preferred pass may only claim jobs in the actual allowed set.
+        # Narrow eligibility before building its SQL so a download-only pass
+        # does not carry storage-capacity subqueries that it can never use.
+        preferred = set(preferred_job_types)
+        preferred_allowed = tuple(kind for kind in allowed_job_types if kind in preferred)
         while True:
-            eligibility = self._eligibility(
-                now,
-                allowed_job_types,
-                excluded_ai_scopes=excluded_ai_scopes,
-                excluded_rrugc_scopes=excluded_rrugc_scopes,
-                worker_role=worker_role,
-            )
-            candidate = self._next_candidate(
-                eligibility, now=now, preferred_job_types=preferred_job_types,
-                worker_role=worker_role,
-            )
-            if candidate is None and preferred_job_types:
-                candidate = self._next_candidate(eligibility, now=now, worker_role=worker_role)
+            candidate = None
+            if preferred_allowed:
+                preferred_eligibility = self._eligibility(
+                    now,
+                    preferred_allowed,
+                    excluded_ai_scopes=excluded_ai_scopes,
+                    excluded_rrugc_scopes=excluded_rrugc_scopes,
+                    worker_role=worker_role,
+                )
+                candidate = self._next_candidate(
+                    preferred_eligibility, now=now, worker_role=worker_role,
+                )
+            if candidate is None:
+                eligibility = self._eligibility(
+                    now,
+                    allowed_job_types,
+                    excluded_ai_scopes=excluded_ai_scopes,
+                    excluded_rrugc_scopes=excluded_rrugc_scopes,
+                    worker_role=worker_role,
+                )
+                candidate = self._next_candidate(
+                    eligibility, now=now, worker_role=worker_role,
+                )
             if candidate is None:
                 return None
 
