@@ -56,3 +56,43 @@ def test_unavailable_listener_does_not_raise_and_stops():
     time.sleep(0.06)
     assert listener.reconnections>=1
     listener.stop()
+
+
+def test_worker_runtime_notify_activation_and_startup_fallback():
+    """Exercise the real runtime entry path without creating a database."""
+    from unittest.mock import Mock, patch
+    from app.modules.processing import runtime as runtime_module
+
+    assert runtime_module.QueueWakeListener is QueueWakeListener
+
+    for fail in (False, True):
+        stopped = threading.Event()
+        stopped.set()
+        listener = Mock()
+        if fail:
+            listener.start.side_effect = RuntimeError("unavailable")
+        worker = SimpleNamespace(
+            start=Mock(), close=Mock(), _drain=Mock(), _log=Mock(),
+            config=SimpleNamespace(
+                notify_enabled=True, worker_id="notify-smoke",
+                allowed_job_types=("asset_store",), borrowed_job_types=(),
+            ),
+            dependencies=SimpleNamespace(
+                settings=SimpleNamespace(DATABASE_URL="postgresql://localhost/cam")
+            ),
+            _queue_wake=threading.Event(), _notify_listener=None,
+            logger=logging.getLogger("test.notify"), shutdown_requested=stopped,
+        )
+        with patch.object(runtime_module, "QueueWakeListener", return_value=listener):
+            runtime_module.WorkerRuntime.run_forever(worker)
+        listener.start.assert_called_once()
+        worker._drain.assert_called_once()
+        worker.close.assert_called_once()
+        if fail:
+            assert worker._notify_listener is None
+            worker._log.assert_called_once_with(
+                logging.WARNING, "worker_claim_notify_startup_fallback",
+                error_code="RuntimeError",
+            )
+        else:
+            assert worker._notify_listener is listener

@@ -25,6 +25,7 @@ from app.modules.processing.heavy_video import (
     VIDEO_GENERATION_OWNER_TYPE,
 )
 from app.modules.processing.model import ProcessingJobModel
+from app.modules.processing.queue_notify import QueueWakeListener
 from app.modules.processing.registry import HandlerRegistry
 from app.modules.processing.repository import JobOwnershipError, ProcessingRepository
 from app.modules.processing.service import ProcessingJobService
@@ -201,13 +202,20 @@ class WorkerRuntime:
             settings = self.dependencies.settings
             database_url = getattr(settings, 'DATABASE_URL', None) if settings else None
             if database_url and database_url.startswith('postgresql'):
-                self._notify_listener = QueueWakeListener(
-                    database_url,
-                    accepted_job_types=tuple(dict.fromkeys(
-                        self.config.allowed_job_types + self.config.borrowed_job_types)),
-                    wake_event=self._queue_wake, logger=self.logger,
-                )
-                self._notify_listener.start()
+                try:
+                    listener = QueueWakeListener(
+                        database_url,
+                        accepted_job_types=tuple(dict.fromkeys(
+                            self.config.allowed_job_types + self.config.borrowed_job_types)),
+                        wake_event=self._queue_wake, logger=self.logger,
+                    )
+                    listener.start()
+                    self._notify_listener = listener
+                except Exception as exc:
+                    # Notifications are an optimization, never a startup gate.
+                    self._notify_listener = None
+                    self._log(logging.WARNING, "worker_claim_notify_startup_fallback",
+                              error_code=type(exc).__name__)
         idle_streak = 0
         # Stable per-worker skew avoids all workers waking on the same second
         # and concurrently repeating an expensive empty policy claim scan.
