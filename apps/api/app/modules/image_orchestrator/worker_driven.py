@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import stat
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -192,7 +193,8 @@ def read_roster():
                   and not (s.st_mode & 0o037) and 0<s.st_size<=32768,
                   "image_worker_registry_invalid",503)
             raw=json.loads(f.read(32769))
-        check(isinstance(raw,dict) and set(raw)=={"protocol","tenantId","enabled","workers"}
+        check(isinstance(raw,dict) and set(raw) in ({"protocol","tenantId","enabled","workers"},
+                  {"protocol","tenantId","enabled","workers","retiredJobs"})
               and raw["protocol"]==PROTOCOL and raw["tenantId"]==os.getenv("CAM_MUSE_TENANT_ID")
               and bool(raw["tenantId"]) and type(raw["enabled"]) is bool
               and isinstance(raw["workers"],dict) and 0<len(raw["workers"])<=64,
@@ -211,6 +213,12 @@ def read_roster():
                   "image_worker_registry_invalid",503)
             hashes.append(fp)
         check(len(set(hashes))==len(hashes),"image_worker_registry_invalid",503)
+        retired=raw.get("retiredJobs",{})
+        check(isinstance(retired,dict) and set(retired)<=set(raw["workers"]),
+              "image_worker_registry_invalid",503)
+        for ids in retired.values():
+            check(isinstance(ids,list) and len(ids)<=700 and all(isinstance(j,str) and str(UUID(j))==j for j in ids)
+                  and len(set(ids))==len(ids),"image_worker_registry_invalid",503)
         return raw
     except (OSError,ValueError,TypeError,KeyError,WorkerAccountConfigError):
         raise HTTPException(503,"image_worker_registry_invalid") from None
@@ -219,6 +227,12 @@ def read_roster():
 def enabled(tenant=None):
     raw=read_roster()
     return bool(raw and raw["enabled"] and tenant in (None,raw["tenantId"]))
+
+
+@dataclass(frozen=True)
+class RegisteredImageIdentity(ImageIdentity):
+    # Bind the authenticated request to the exact credential generation.
+    fingerprint: str = field(repr=False)
 
 
 def identity(authorization:str|None=Header(default=None),
@@ -233,17 +247,32 @@ def identity(authorization:str|None=Header(default=None),
         if hmac.compare_digest(fp,expected):
             found=worker
     check(found is not None,"image_worker_authentication_required",401)
-    return ImageIdentity(raw["tenantId"],found,"muse")
+    return RegisteredImageIdentity(raw["tenantId"],found,"muse",fp)
 
 
 Identity=Annotated[ImageIdentity,Depends(identity)]
 Operator=Annotated[str,Depends(_operator)]
 
 
-def policy_state(who):
+def current_registration(who):
     roster=read_roster()
     check(roster is not None and roster["tenantId"]==who.tenant
           and who.worker in roster["workers"],"image_worker_authentication_required",401)
+    if isinstance(who,RegisteredImageIdentity):
+        check(hmac.compare_digest(who.fingerprint,roster["workers"][who.worker]),
+              "image_worker_authentication_required",401)
+    return roster
+
+
+def retired_job_ids(who):
+    # Internal operator/sweeper identities do not represent a remote session.
+    if not isinstance(who,RegisteredImageIdentity):
+        return ()
+    return tuple(current_registration(who).get("retiredJobs",{}).get(who.worker,()))
+
+
+def policy_state(who):
+    roster=current_registration(who)
     return sp.registry(who.tenant),roster["workers"]
 
 
@@ -318,6 +347,7 @@ def reserved_ids(db,tenant):
 
 
 def get_job(db,who,jid,*,lock=False,status=False):
+    check(jid not in retired_job_ids(who),"image_job_not_found",404)
     try:
         check(str(UUID(jid))==jid,"image_job_not_found",404)
     except (ValueError,TypeError):
@@ -585,6 +615,8 @@ def view(db,job):
 
 
 def claim_enabled(db,who,*,lock=False):
+    if isinstance(who,RegisteredImageIdentity):
+        current_registration(who)
     if not enabled(who.tenant):
         return False
     q=select(ImageFlowControl).where(ImageFlowControl.tenant_id==who.tenant)
@@ -675,6 +707,7 @@ def replay_claim(db,who,request):
     if not rows:return None
     check(len(rows)==1,"image_claim_request_conflict")
     job=rows[0];d=job.payload_json
+    check(job.id not in retired_job_ids(who),"image_claim_request_consumed")
     check(hmac.compare_digest(d["claimRequests"][key],fingerprint),
           "image_claim_request_changed")
     check(d.get("activeClaimRequest")==key and job.claimed_by==who.worker
@@ -785,6 +818,7 @@ def candidate_keys(db,tenant,after):
 
 
 def bind(db,job,who,request=None,*,final_infographic=False):
+    check(job.id not in retired_job_ids(who),"image_job_not_found",404)
     limit=MAX_CLAIMS+(1 if final_infographic else 0)
     check(job.attempt_count<limit,"image_job_attempt_limit")
     epoch=job.payload_json.get("epoch",0)+1
@@ -875,10 +909,11 @@ def config(response:Response,who:Identity,db:Db):
 @router.get("")
 def work(response:Response,who:Identity,db:Db):
     private(response);lock_tenant(db,who.tenant)
-    rows=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
+    retired=retired_job_ids(who)
+    rows=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(
             (Job.status=="processing").desc(),Job.created_at).limit(20)))
-    isolated=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
+    isolated=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.claimed_by==who.worker,
         or_(
             (Job.status=="failed") & (Job.last_error_code=="image_reconciliation_required"),
             (Job.status=="completed") &
@@ -899,11 +934,13 @@ def work(response:Response,who:Identity,db:Db):
 def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     private(response);lock_tenant(db,who.tenant)
     check(claim_enabled(db,who,lock=True),"image_claims_stopped")
+    retired=retired_job_ids(who)
+    check(body.resumeJobId not in retired,"image_job_not_found",404)
     request=claim_request(who,body)
     replay=replay_claim(db,who,request)
     if replay is not None:return replay
     now=utc()
-    owned=list(db.scalars(jobs(who.tenant).where(Job.claimed_by==who.worker,
+    owned=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(Job.created_at)
         .with_for_update().execution_options(populate_existing=True)))
     if body.repairFinalInfographic:
@@ -1009,7 +1046,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     # The exact active snapshot is selected once; no config/read-only ACK.
     state,_=policy_state(who)
     check(sp.synchronized(state,who.worker),"image_policy_sync_required")
-    retry=list(db.scalars(jobs(who.tenant).where(Job.status=="retry",
+    retry=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
         .order_by(Job.next_attempt_at,Job.id).limit(20).with_for_update()))

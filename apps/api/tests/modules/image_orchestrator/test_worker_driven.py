@@ -67,10 +67,11 @@ def env(tmp_path,monkeypatch):
     monkeypatch.setattr(wd,"read_registration",lambda env:None)
     roster=tmp_path/wd.ROSTER
     monkeypatch.setenv("CAM_MUSE_IMAGE_WORKER_ROSTER_FILE",str(roster))
-    def write_roster(enabled=True,workers=None):
+    def write_roster(enabled=True,workers=None,retired=None):
         roster.write_text(json.dumps({"protocol":wd.PROTOCOL,"tenantId":TENANT,
             "enabled":enabled,"workers":workers or {"muse-image-01":wd.digest(T1),
-                                                      "muse-image-02":wd.digest(T2)}}))
+                                                      "muse-image-02":wd.digest(T2)},
+            **({"retiredJobs":retired} if retired is not None else {})}))
         roster.chmod(0o600)
     write_roster()
     async def store(d,role,sha,data):
@@ -1868,3 +1869,53 @@ def test_pool_finalizes_isolated_complete_without_inventing_local_ack(env,change
     assert not ack.json()["job"]["localReconciliationRequired"]
     assert c.post(url,headers=auth(),json=payload).json()["replayed"]
     assert remote.await_count==13
+
+def test_replacement_credential_preserves_worker_id_but_fences_old_jobs(env):
+    c,eng,remote,art,write=env
+    old,lease=grant(c,T2)
+    old_identity=wd.identity("Bearer "+T2,None)
+    new_token="fixture_replacement02_"+"z"*48
+    with Session(eng) as db,db.begin():
+        j=db.get(Job,old["jobId"])
+        j.status="failed";j.lease_expires_at=None
+        j.last_error_code="image_reconciliation_required"
+        wd.set_data(j,leaseHash=None,activeClaimRequest=None,
+                    poolStaleReservation={"workerId":"muse-image-02","epoch":old["epoch"],"completedRoles":[]})
+    # Operator clears the old generation ACK before publishing its replacement.
+    previous=wd.sp.registry(TENANT)
+    wd.sp.mutate(TENANT,previous["active"]["revision"],
+                 lambda state: state["acks"].pop("muse-image-02",None))
+    write(workers={"muse-image-01":wd.digest(T1),"muse-image-02":wd.digest(new_token)},
+          retired={"muse-image-02":[old["jobId"]]})
+    assert c.get(wd.PREFIX+"/config",headers=auth(T2)).status_code==401
+    with pytest.raises(wd.HTTPException) as stale:
+        wd.current_registration(old_identity)
+    assert stale.value.status_code==401
+    cfg=c.get(wd.PREFIX+"/config",headers=auth(new_token))
+    assert cfg.status_code==200 and cfg.json()["workerId"]=="muse-image-02"
+    assert c.get(wd.PREFIX,headers=auth(new_token)).json()["reconciliationItems"]==[]
+    assert read(c,old,new_token).status_code==404
+    assert claim(c,new_token,resumeJobId=old["jobId"],priorWorkReconciled=True).status_code==404
+    assert upload(c,old,lease,1,token=new_token).status_code==404
+    assert cfg.json()["claimAllowed"] is False
+    assert claim(c,new_token).status_code==409
+    active=c.get(wd.sp.BASE,headers=auth(new_token)).json()
+    ack=c.post(wd.sp.BASE+"/ack",headers=auth(new_token),json={
+        "revision":active["revision"],"sha256":active["sha256"],
+        "runnerVersion":"fixture-replacement-v2"})
+    assert ack.status_code==200
+    assert c.get(wd.PREFIX+"/config",headers=auth(new_token)).json()["claimAllowed"]
+    fresh,_=grant(c,new_token)
+    assert fresh["jobId"]!=old["jobId"] and fresh["listingId"]!=old["listingId"]
+    assert c.get(wd.PREFIX+"/config",headers=auth(T1)).status_code==200
+    with Session(eng) as db:
+        j=db.get(Job,old["jobId"])
+        assert j.status=="failed" and j.last_error_code=="image_reconciliation_required"
+        assert j.claimed_by=="muse-image-02" and j.payload_json["receipts"]=={}
+    remote.assert_not_called()
+
+
+def test_malformed_retirement_fence_fails_closed(env):
+    c,eng,remote,art,write=env
+    write(retired={"muse-image-02":["not-a-uuid"]})
+    assert c.get(wd.PREFIX+"/config",headers=auth(T2)).status_code==503
