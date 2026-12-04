@@ -73,7 +73,7 @@ from . import latest_artwork
 from . import renderer_canary
 from . import shared_video_policy
 from . import banked_video_repair
-from . import execution_policy, production_recovery, native_contract_recovery
+from . import execution_policy, production_recovery, native_contract_recovery, multi_placement
 
 
 class MuseObservedRoute(APIRoute):
@@ -425,9 +425,20 @@ def _review_native_asset(db: Session, tenant: str, job: CamMuseJob):
 
 
 def _stored_native_asset(db: Session, tenant: str, listing_id: str, digest: str):
-    """Keep the original front path; unknown needs bound, accepted visual QA."""
+    """Keep the original front path; custom adaptation binds exact reviewed ink."""
     job = db.get(CamMuseJob, (tenant, listing_id))
     if job is not None and job.artwork_sha256 == digest:
+        if (job.output_receipts or {}).get(multi_placement.CUSTOM_KEY):
+            binding = multi_placement.custom_binding(job)
+            if not binding:
+                return None
+            selected = latest_artwork.load(db, tenant, [listing_id]).get(listing_id)
+            if (selected is None or selected.state != "saved"
+                    or selected.digest != digest or selected.job_id != binding["nativeJobId"]
+                    or selected.asset_id != binding["nativeAssetId"]
+                    or selected.source_url != job.product_image_url):
+                return None
+            return selected.job_id, selected.asset_id
         pinned, is_pinned = latest_artwork.pinned_match(db, tenant, job)
         if is_pinned:
             if pinned and (pinned.position == "front" or placement_review.approved_unknown(
@@ -2062,6 +2073,7 @@ def muse_worker_shared_config(
     config["observability"] = obs.contract()
     config["videoProgressPolicy"] = progress_watch.contract()
     config["latestArtworkPolicy"] = latest_artwork.contract()
+    config["multiPlacementPolicy"] = multi_placement.contract()
     config["nativeVideoPolicy"] = {"version": "CAM_MUSE_NATIVE_VIDEO_DIRECT_V1",
         "enabled": True, "processing": "none", "preserveProviderBytes": True,
         "storage": "verified_drive_original", "cache": "byte_identical_playback",
@@ -2814,6 +2826,46 @@ def read_artwork_qa(
             "claimStillRequired": True}
 
 
+@router.get("/multi-placement/plans")
+def multi_placement_plans(
+    response: Response,
+    listing_id: str | None = Query(default=None, pattern=r"^[0-9]{5,20}$"),
+    limit: int = Query(default=30, ge=1, le=100),
+    tenant: str = Depends(_muse), db: Session = Depends(get_db),
+):
+    """Review-only compatibility plans; never issue, claim or release a job."""
+    response.headers["Cache-Control"] = "private, no-store"
+    query = select(CamMuseJob).where(CamMuseJob.tenant_id == tenant,
+                                     CamMuseJob.status == "qa_hold")
+    if listing_id:
+        query = query.where(CamMuseJob.listing_key == listing_id)
+    rows = db.scalars(query.order_by(CamMuseJob.listing_key).limit(limit)).all()
+    items = [multi_placement.prepare(db, tenant, row) for row in rows]
+    return {"ok": True, "policy": multi_placement.contract(),
+            "count": len(items), "items": items, "renderAuthorized": False}
+
+
+@router.get("/multi-placement/plans/{listing_id}/artwork")
+async def multi_placement_artwork(
+    listing_id: str,
+    contract_sha256: str = Query(pattern=r"^[0-9a-f]{64}$"),
+    tenant: str = Depends(_muse), db: Session = Depends(get_db),
+):
+    """Exact current Original for V2 comparative review only."""
+    if not LISTING_ID.fullmatch(listing_id):
+        raise HTTPException(404)
+    job = db.get(CamMuseJob, (tenant, listing_id))
+    if job is None or job.status != "qa_hold":
+        raise HTTPException(404, "V2 review candidate unavailable")
+    view = multi_placement.prepare(db, tenant, job)
+    binding = view.get("binding")
+    if (not binding or view.get("state") != "fresh_comparative_review_required"
+            or not hmac.compare_digest(view["contractSha256"], contract_sha256)):
+        raise HTTPException(409, "V2 review plan changed; refresh plans")
+    return await _read_original_artwork(db, tenant, binding["nativeJobId"],
+        binding["nativeAssetId"], binding["artworkSha256"], "muse-v2-review-original.png")
+
+
 @router.get("/reviews")
 def visual_review_queue(
     listing_id: str | None = Query(default=None, pattern=r"^[0-9]{5,20}$"),
@@ -3081,6 +3133,11 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
     except HTTPException:
         db.rollback()
         raise
+    if (row.output_receipts or {}).get(multi_placement.CUSTOM_KEY):
+        if not workflow.source_dispatch_allowed(row) or not _stored_native_asset(
+                db, tenant, listing_id, row.artwork_sha256):
+            db.rollback()
+            raise HTTPException(409, "Custom placement approval or exact source changed")
     if existing is None:
         required = _unleased_job_required_aspects(row)
     if not (set(required) - _verified_video_ratios(row)):

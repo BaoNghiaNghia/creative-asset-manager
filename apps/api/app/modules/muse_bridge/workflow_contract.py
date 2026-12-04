@@ -55,6 +55,9 @@ def advisory_admitted(job):
     receipts = getattr(job,"output_receipts",None) or {}
     review = receipts.get("visual_qa")
     marker = receipts.get(ADVISORY_KEY)
+    from . import multi_placement
+    if multi_placement.custom_binding(job) is not None:
+        return True
     return bool(advisory_enabled() and isinstance(review,dict) and isinstance(marker,dict)
         and marker.get("policy")==ADVISORY_POLICY
         and marker.get("artworkSha256")==job.artwork_sha256==review.get("artwork_sha256")
@@ -90,12 +93,17 @@ def artwork_qa(job):
     else:
         status = "invalid"
     scope_recheck = receipts.get("sourceQaScopeRecheck")
+    from . import multi_placement
+    adapted = multi_placement.custom_binding(job)
     return {
         "authority": "CAM",
         "status": status,
         "sourceVerdict": review.get("verdict") if matches else None,
         "dispatchAuthorized": source_dispatch_allowed(job),
-        "sourceAdvisoryPolicy": ADVISORY_POLICY if status=="advisory" else None,
+        "sourceAdvisoryPolicy": (multi_placement.VERSION if adapted else ADVISORY_POLICY) if status=="advisory" else None,
+        **({"placementAdaptation": {"sourcePlacement": adapted["sourcePlacement"],
+             "outputPlacement": adapted["placement"], "sourceVerdictPreserved": True,
+             "operatorAuthorized": True, "omitSleeveArtwork": True}} if adapted else {}),
         "sourceScopeRecheckState": scope_recheck.get("state") if isinstance(scope_recheck, dict) else None,
         "artworkSha256": job.artwork_sha256,
         "reviewRecordMatchesCurrentSha": bool(matches),
@@ -124,7 +132,7 @@ def execution(job, phase, headers):
         "creativeWarningIsNotSourceOrIntegrityApproval": True,
         "instruction": (
             "Follow the returned phase. For create_video, use the existing CAM "
-            "QA record; advisory with dispatchAuthorized=true is an explicit CAM source-scope waiver, not a QA pass. Missing local QA cache is not a blocker. For review_artwork "
+            "QA record; advisory with dispatchAuthorized=true is an explicit CAM source-scope or operator-approved custom-to-front adaptation disposition, not a QA pass. When placementAdaptation is present, preserve the exact Native Master but render its approved front-center output, never sleeve artwork. Missing local QA cache is not a blocker. For review_artwork "
             "read the artwork review contract; source garment is not an output QA gate. "
             "Use the exact videoJobClaim body and current headers. Do not infer "
             "additional proof requirements from legacy configuration. Claim is "

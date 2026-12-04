@@ -319,6 +319,11 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     admitted=source_qa_advisory.sweep(db,tenant,jobs,now,sys.modules[__name__],muse,cap=cap)
     stats["sourceQaAdvisoryAdmitted"]=len(admitted)
     db.flush()
+    from . import multi_placement
+    adapted=multi_placement.sweep_custom_front(db,tenant,jobs,now,sys.modules[__name__])
+    stats["customFrontAdaptationsAdmitted"]=len(adapted)
+    stats["customFrontAdaptationListings"]=adapted
+    db.flush()
     # Historical partial uploads predate the first-aspect QA metadata. Only
     # backfill missing pending states, never manufacture a review verdict.
     for candidate in jobs:
