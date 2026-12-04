@@ -374,3 +374,62 @@ ON public.asset_pipelines (tenant_id, asset_id) INCLUDE (id);
   no swapoff, no service restarts. Observe paging, memory pressure and
   full claim latency before further optimization. Keep staging backpressure,
   retry/hold and provider policy unchanged. Long-duration evaluation open.
+
+### Checkpoint 2026-12-04 10:34–10:36 ICT — memory observation and entity lookup
+
+- Production backend unchanged, 7bfc3fa5775a53dff4641ea7879594ae014c91ec.
+  No new database/environment, deploy, restart, business data mutation,
+  or Rust activation.
+- 10:34 snapshot: available RAM 3.9GiB, swap 2GiB almost full,
+  swappiness 60. Visual Encoder MemorySwapCurrent 965734400 bytes
+  (~921MiB). PostgreSQL cgroup MemoryCurrent 3059101696 bytes
+  includes charged cache; individual process RSS overlaps shared
+  pages. Do not sum RSS or infer anonymous memory solely from that
+  cgroup figure. vmstat interval samples mostly zero swap in/out;
+  no evidence of sustained swap thrashing in these short samples.
+  Direct pressure file access blocked by workspace policy. Leave
+  swap and global memory settings unchanged; no swapoff.
+- Managed cleanup _has_active_jobs uses tenant_id + entity_id IN
+  (asset, analysis, incomplete pipeline identities) and active status,
+  without entity_type. Existing ix_processing_jobs_entity key order
+  (tenant_id, entity_type, entity_id) makes lookup expensive. First
+  read-only single-asset probe sampled oldest updated staging stored
+  row: 98.861 ms, 965 hit + 8786 read blocks, zero active jobs.
+  Stable sample chosen by smallest storage id: 51.361 ms, 8793 hit
+  + 8 read blocks, one active job and two rows removed by status.
+  These are single-identity SELECT probes, not full cleanup latency.
+- Created a full nonpartial lookup index (no status predicate so
+  parameterized status filters are not excluded by a partial-index
+  predicate). Prior to build: 11GB disk free, 3.9GiB available RAM,
+  no lock waits, long transactions, concurrent vacuum/index builds.
+  Swap almost full but no sustained paging in short sample. Bounded
+  concurrent DDL: lock_timeout 8s, statement_timeout 60s,
+  maintenance_work_mem 16MB, max_parallel_maintenance_workers 0.
+```sql
+CREATE INDEX CONCURRENTLY ix_processing_jobs_tenant_entity_lookup
+ON public.processing_jobs (tenant_id, entity_id);
+```
+- Build succeeded, valid/ready, 42 MB. No index removed. Repeated
+  smallest-id sample: 0.259 ms (14 hit + 6 read blocks) and
+  0.068 ms warm (20 hits), one active job, two rows removed
+  by status, planner uses new index. Generic prepared plan not
+  separately measured. Sample results vary with cache/load; do not
+  claim whole-system speedup. Keep entity-type index for existing
+  users. Monitor update/write overhead of extra full index.
+- Rollback if necessary after identity and maintenance preflight:
+  DROP INDEX CONCURRENTLY public.ix_processing_jobs_tenant_entity_lookup.
+  Maintain operational index inventory; later schema reconciliation
+  is separate from this live change.
+- Final 10:36:05: four indexes valid/ready, scan counters exhausted
+  924, due_type 26842, pipeline cover 270112, entity lookup 978
+  (includes diagnostic queries). Seven workers ready, six LISTEN
+  connections, zero lock waits, API/PG/Nginx active, ES healthy,
+  OpenVINO ready. Deadlocks unchanged at 386; temp files +2 and
+  cumulative temp bytes +86269952 (~82.3MiB) across checkpoint,
+  consistent with possible index-build sorting but not attributed
+  without statement-level evidence. Available RAM 3.9GiB,
+  disk ~10GB free, swap free 2.8MiB. Interval vmstat CPU idle
+  56–99%, swap out 0, swap in 0–8 KiB/s. No sustained observation,
+  no global memory change, no claim of full roadmap completion.
+  Stop additional heavy work until fresh resource check. Preserve
+  staging backpressure, job protection, retry/hold and tenant policy.
