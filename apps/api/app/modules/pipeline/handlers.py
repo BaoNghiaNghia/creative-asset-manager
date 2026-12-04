@@ -717,7 +717,7 @@ class AssetIndexJobHandler(_PipelineHandler):
 
     @staticmethod
     def _document(session, analysis: AssetAiAnalysisModel) -> SearchIndexDocument:
-        source = SearchSourceIndexResolver(session).for_asset(
+        source = SearchSourceIndexResolver(session, point_lookup=True).for_asset(
             tenant_id=analysis.tenant_id,
             asset_id=analysis.asset_id,
         )

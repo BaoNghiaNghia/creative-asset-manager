@@ -25,6 +25,78 @@ class SearchSourceIndexResolverTest(unittest.TestCase):
             source_modified_at=datetime(2026, 8, 2, tzinfo=timezone.utc),
         )
 
+    def test_point_lookup_preserves_breadth_first_order_and_missing_parents(self):
+        from unittest.mock import Mock
+
+        metadata = {
+            "file-a": {"parents": ["folder-a", "folder-b"]},
+            "folder-a": {"parents": ["root", "missing"]},
+            "folder-b": {"parents": ["root", "file-a"]},
+            "root": {},
+        }
+        session = Mock()
+        looked_up = []
+
+        def execute(statement):
+            from sqlalchemy.dialects import postgresql
+            query = statement.compile(dialect=postgresql.dialect())
+            params = query.params
+            self.assertEqual(params["tenant_id_1"], "tenant-a")
+            self.assertEqual(params["external_source_id_1"], "source-a")
+            self.assertIn("source_assets.deleted_at IS NULL", str(query))
+            external_id = params["external_asset_id_1"]
+            if isinstance(external_id, (list, tuple)):
+                return SimpleNamespace(all=lambda: [(key, metadata[key]) for key in external_id if key in metadata])
+            looked_up.append(external_id)
+            return SimpleNamespace(one_or_none=lambda: (metadata[external_id],) if external_id in metadata else None)
+
+        session.execute.side_effect = execute
+        resolver = SearchSourceIndexResolver(session, point_lookup=True)
+        source = self._source("file-a", metadata["file-a"])
+        expected = self._resolver({
+            k: resolver._parent_ids(v) for k, v in metadata.items()
+        }).for_source(source)
+        self.assertEqual(resolver.for_source(source), expected)
+        self.assertEqual(expected.ancestor_ids, ("file-a", "folder-a", "folder-b", "root", "missing"))
+        self.assertEqual(looked_up, list(expected.ancestor_ids))
+        self.assertEqual(resolver._parent_maps, {})
+
+    def test_point_lookup_preserves_legacy_parent_normalization_and_128_limit(self):
+        from unittest.mock import Mock
+        session = Mock()
+        def metadata_for(external_id):
+            if external_id == "file":
+                return {"drive_id": "drive", "parent_item_id": "folder"}
+            if external_id == make_item_id("drive", "folder"):
+                return {"parents": ["node0"]}
+            return {"parents": [f"node{int(external_id[4:])+1}"]}
+
+        def execute(statement):
+            external_id = statement.compile().params["external_asset_id_1"]
+            if isinstance(external_id, (list, tuple)):
+                return SimpleNamespace(all=lambda: [(key, metadata_for(key)) for key in external_id])
+            return SimpleNamespace(one_or_none=lambda: (metadata_for(external_id),))
+        session.execute.side_effect = execute
+        resolver = SearchSourceIndexResolver(session, point_lookup=True)
+        actual = resolver.for_source(self._source("file", {"drive_id": "drive", "parent_item_id": "folder"}))
+        self.assertEqual(actual.ancestor_ids[:3], ("file", make_item_id("drive", "folder"), "node0"))
+        self.assertEqual(len(actual.ancestor_ids), 128)
+        self.assertEqual(session.execute.call_count, 128)
+
+    def test_point_lookup_falls_back_on_concurrent_parent_change(self):
+        from unittest.mock import Mock
+        session = Mock()
+        session.execute.side_effect = [
+            SimpleNamespace(one_or_none=lambda: ({"parents": ["old-root"]},)),
+            SimpleNamespace(one_or_none=lambda: ({},)),
+            SimpleNamespace(all=lambda: [("file", {"parents": ["new-root"]}), ("old-root", {})]),
+            SimpleNamespace(all=lambda: [("file", {"parents": ["new-root"]}), ("new-root", {})]),
+        ]
+        resolver = SearchSourceIndexResolver(session, point_lookup=True)
+        actual = resolver.for_source(self._source("file", {"parents": ["old-root"]}))
+        self.assertEqual(actual.ancestor_ids, ("file", "new-root"))
+        self.assertEqual(session.execute.call_count, 4)
+
     def test_ancestor_ids_include_self_and_every_parent(self):
         resolver = self._resolver({"file-a": ("folder-a",), "folder-a": ("root-a",), "root-a": ()})
         details = resolver.for_source(self._source("file-a", {"parents": ["folder-a"]}))

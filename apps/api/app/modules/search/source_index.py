@@ -37,8 +37,9 @@ class SearchSourceIndexDetails:
 class SearchSourceIndexResolver:
     """Resolves source hierarchy and typed source fields once at index time."""
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, point_lookup: bool = False):
         self.session = session
+        self._point_lookup = point_lookup
         self._parent_maps: dict[
             tuple[str, str], dict[str, tuple[str, ...]]
         ] = {}
@@ -170,19 +171,58 @@ class SearchSourceIndexResolver:
         own_id = str(source.external_asset_id or "").strip()
         if not own_id:
             return ()
-        parents = self._parent_map(
-            source.tenant_id, source.external_source_id
+        # Single-document handlers need only a bounded ancestor chain.
+        # Keep the shared full-map strategy for bulk reindexing, where its
+        # one-time load is amortized across many assets.
+        if not self._point_lookup:
+            parents = self._parent_map(source.tenant_id, source.external_source_id)
+            return self._walk_ancestors(own_id, lambda key: parents.get(key, ()))
+
+        discovered: dict[str, tuple[str, ...]] = {}
+        scope = (
+            SourceAssetModel.tenant_id == source.tenant_id,
+            SourceAssetModel.external_source_id == source.external_source_id,
+            SourceAssetModel.deleted_at.is_(None),
         )
+
+        def parents_for(external_id: str) -> tuple[str, ...]:
+            row = self.session.execute(select(
+                SourceAssetModel.source_metadata,
+            ).where(*scope, SourceAssetModel.external_asset_id == external_id)).one_or_none()
+            values = self._parent_ids(row[0]) if row is not None and isinstance(row[0], Mapping) else ()
+            discovered[external_id] = values
+            return values
+
+        result = self._walk_ancestors(own_id, parents_for)
+        # READ COMMITTED point lookups can observe concurrent folder moves.
+        # Recheck all expanded nodes in one statement; if the chain changed,
+        # use the original coherent full-map algorithm instead.
+        rows = self.session.execute(select(
+            SourceAssetModel.external_asset_id,
+            SourceAssetModel.source_metadata,
+        ).where(*scope, SourceAssetModel.external_asset_id.in_(tuple(discovered)))).all()
+        verified = {
+            str(key): self._parent_ids(value if isinstance(value, Mapping) else {})
+            for key, value in rows
+        }
+        if any(verified.get(key, ()) != value for key, value in discovered.items()):
+            parents = self._parent_map(source.tenant_id, source.external_source_id)
+            return self._walk_ancestors(own_id, lambda key: parents.get(key, ()))
+        return result
+
+    @staticmethod
+    def _walk_ancestors(own_id: str, parents_for) -> tuple[str, ...]:
         result: list[str] = [own_id]
         seen = {own_id}
-        frontier = list(parents.get(own_id, ()))
+        frontier = list(parents_for(own_id))
         while frontier and len(result) < 128:
             item = str(frontier.pop(0)).strip()
             if not item or item in seen:
                 continue
             seen.add(item)
             result.append(item)
-            frontier.extend(parents.get(item, ()))
+            if len(result) < 128:
+                frontier.extend(parents_for(item))
         return tuple(result)
 
     def _parent_map(
