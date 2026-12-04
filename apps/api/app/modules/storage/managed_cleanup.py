@@ -221,16 +221,17 @@ class ManagedStorageCleanupService:
             return "skipped_not_ready"
         # Later idempotent staging uploads may follow a completed AI analysis.
         # Only a fully completed pipeline permits reclaiming that binary.
-        complete = session.scalar(select(AssetPipelineModel.id).where(
+        # Both existence checks use one statement and the same DB snapshot.
+        # Preserve the rule that any incomplete pipeline prevents reuse of an
+        # older completion, without reading pipeline payloads or locking rows.
+        pipeline = select(AssetPipelineModel.id).where(
             AssetPipelineModel.tenant_id == record.tenant_id,
             AssetPipelineModel.asset_id == record.asset_id,
-            AssetPipelineModel.state == PipelineState.COMPLETED.value,
-        ).limit(1)) is not None
-        incomplete = session.scalar(select(AssetPipelineModel.id).where(
-            AssetPipelineModel.tenant_id == record.tenant_id,
-            AssetPipelineModel.asset_id == record.asset_id,
-            AssetPipelineModel.state != PipelineState.COMPLETED.value,
-        ).limit(1)) is not None
+        )
+        complete, incomplete = session.execute(select(
+            pipeline.where(AssetPipelineModel.state == PipelineState.COMPLETED.value).exists(),
+            pipeline.where(AssetPipelineModel.state != PipelineState.COMPLETED.value).exists(),
+        )).one()
         prior_completion_safe = complete and not incomplete
         relevant = tuple(
             analysis for analysis in analyses

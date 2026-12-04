@@ -88,19 +88,46 @@ class AnalysisProjectionTest(unittest.TestCase):
         for status, retryable, completed_at, expected in cases:
             with self.subTest(status=status, retryable=retryable, completed_at=completed_at):
                 session = Mock()
-                session.execute.return_value = (SimpleNamespace(id="analysis-a", status=status, failure_retryable=retryable, completed_at=completed_at),)
-                session.scalar.side_effect = ("completed-pipeline", None)
+                pipeline_state = Mock()
+                pipeline_state.one.return_value = (True, False)
+                session.execute.side_effect = ((SimpleNamespace(id="analysis-a", status=status, failure_retryable=retryable, completed_at=completed_at),), pipeline_state)
                 self.assertEqual(service._eligibility(session, record, now), expected)
-                statement = session.execute.call_args.args[0]
+                statement = session.execute.call_args_list[0].args[0]
                 self.assertEqual([col.key for col in statement.selected_columns], ["id", "status", "failure_retryable", "completed_at"])
                 query = sql(statement)
                 self.assertIn("'tenant-a'", query)
                 self.assertIn("'asset-a'", query)
                 self.assertIn("'content-a'", query)
         session = Mock()
-        session.execute.return_value = ()
-        session.scalar.side_effect = (None, None)
+        pipeline_state = Mock()
+        pipeline_state.one.return_value = (False, False)
+        session.execute.side_effect = ((), pipeline_state)
         self.assertEqual(service._eligibility(session, record, now), "skipped_not_ready")
+
+    def test_old_completion_requires_completed_and_no_incomplete_pipeline(self):
+        now = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        record = SimpleNamespace(tenant_id="tenant-a", asset_id="asset-a", content_hash="content-a", stored_at=now)
+        service = ManagedStorageCleanupService(None, SimpleNamespace(
+            MANAGED_STORAGE_COMPLETED_RETENTION_HOURS=24,
+            MANAGED_STORAGE_FAILED_RETENTION_HOURS=24,
+        ), None)
+        service._has_active_jobs = Mock(return_value=False)
+        service._has_active_batch = Mock(return_value=False)
+        older = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        for complete, incomplete in ((True, False), (True, True), (False, True), (False, False)):
+            with self.subTest(complete=complete, incomplete=incomplete):
+                session = Mock()
+                state = Mock()
+                state.one.return_value = (complete, incomplete)
+                session.execute.side_effect = ((SimpleNamespace(id="analysis-a", status="completed", failure_retryable=False, completed_at=older),), state)
+                expected = "eligible_completed" if complete and not incomplete else "skipped_not_ready"
+                self.assertEqual(service._eligibility(session, record, now, force_completed_cleanup=True), expected)
+                self.assertEqual(session.execute.call_count, 2)
+                session.scalar.assert_not_called()
+                query = sql(session.execute.call_args.args[0])
+                self.assertEqual(query.count("EXISTS"), 2)
+                self.assertIn("asset_pipelines.tenant_id = 'tenant-a'", query)
+                self.assertIn("asset_pipelines.asset_id = 'asset-a'", query)
 
 
 class SchedulerPressureTest(unittest.TestCase):
