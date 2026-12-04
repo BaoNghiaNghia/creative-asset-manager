@@ -264,3 +264,53 @@ WHERE status IN ('pending','retry') AND cancellation_requested IS FALSE
   add duplicates or force planner settings; future declarative schema
   reconciliation requires reviewed migration. Longer observation,
   storage gate analysis and generic-plan optimization remain pending.
+
+### Checkpoint 2026-12-04 10:24–10:26 ICT — scoped autovacuum and maintenance
+
+- Production backend remains `7bfc3fa5775a53dff4641ea7879594ae014c91ec`.
+  Database creative_asset_manager only. No new database/test environment,
+  application deployment, worker restart, job/policy mutation or Rust activation.
+- processing_jobs: ~984098 live rows, 62555 dead tuples (6.36%),
+  last autovacuum Dec 1, no table reloptions. Global vacuum scale 0.2,
+  analyze scale 0.1, both thresholds 50. Applied one reversible table-local
+  change with lock_timeout 1s and statement_timeout 5s:
+```sql
+ALTER TABLE public.processing_jobs SET (
+  autovacuum_vacuum_scale_factor=0.08,
+  autovacuum_analyze_scale_factor=0.03
+);
+```
+- Verified reloptions. Estimated vacuum threshold 78778 vs ~196870;
+  analyze threshold 29573 vs ~98460. This is preventive tuning, not
+  measured CPU/latency improvement. Current dead count still below new
+  threshold; no large processing_jobs vacuum forced.
+- Rollback if maintenance frequency or performance regresses:
+  `ALTER TABLE public.processing_jobs RESET (autovacuum_vacuum_scale_factor, autovacuum_analyze_scale_factor);`
+  using bounded lock/statement timeouts. Original table reloptions empty.
+- Ordinary VACUUM ANALYZE assets, separately, with TRUNCATE FALSE,
+  PARALLEL 0, maintenance_work_mem 32MB, vacuum_cost_delay 4ms,
+  vacuum_cost_limit 150, lock_timeout 1s, statement_timeout 45s.
+  Completed at 10:25:49. Estimated dead tuples 9145 to 0,
+  live rows 78380 unchanged; verbose reports 1355 tuples and 7790
+  dead item identifiers cleaned, 3067 pages remain, ~38.5MB WAL.
+  No live row deletion or filesystem space reclamation claimed.
+- Ordinary VACUUM ANALYZE tenant_provider_policies with TRUNCATE FALSE,
+  PARALLEL 0, 16MB maintenance memory, 4ms cost delay, bounded timeouts.
+  Completed 10:26:15; 18 dead tuples to zero, two live rows preserved.
+- Storage observation only: 2586 pending + 6 retry asset_store jobs due;
+  2913 stored staging objects associated with 9224 MB of asset data,
+  3044 failed staging objects associated with 33 GB (not confirmed
+  remote physical usage). Existing critical staging admission gate
+  must remain unchanged. Cleanup scheduler already runs critical
+  checks every 60s; skipped records rotate updated_at. The storage
+  table has very high cumulative updates (~12.46M), a candidate for
+  later profiling, not authorization to suppress cleanup or remove data.
+  58910 search and 58116 visual pending jobs have no due rows;
+  leave hold schedules unchanged.
+- 10:26:46 final snapshot: both operational indexes valid/ready
+  (11218 due_type scans, 510 exhausted_repair scans); 7/7 local
+  workers ready, six LISTEN connections, no lock waits, API/PG/Nginx
+  active, ES healthy, OpenVINO ready. Deadlock and temp counters
+  unchanged from previous checkpoint. Available RAM 3.8GiB, swap
+  1.8/2GiB, disk 11GB free. Swap pressure and long-duration S3
+  observation remain open; no claim of total optimization completion.
