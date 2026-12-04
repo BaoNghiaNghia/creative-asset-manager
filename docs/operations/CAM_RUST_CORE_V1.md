@@ -85,3 +85,50 @@ kernel-only benchmark.
   environment lacks full API dependencies (FastAPI). Full CI not run.
 - Compiled stripped shared library: approximately 347 KiB, libc/libgcc only.
 - No production deployment, no service restart and no database mutation.
+
+## Evidence-driven migration gate (2026-12-04)
+
+Production 9fa7aacd4 has no Rust activation. The ColorMatch-related source
+under the Etsy Spy, image orchestration and processing modules was unchanged
+relative to the pilot base. Re-evaluate on every release rather than assuming
+all Python code benefits from native migration.
+
+The ingestion path in imagegen_drive._thumbnail uses Pillow and generates a
+512px analysis image and 192px thumbnail. The worker/jobs thumbnail.py,
+duplicate.py and exif.py files are empty placeholders, not migration targets.
+Existing Pillow bounds/resize, OpenVINO, OpenCV, FFmpeg, hashlib and streaming
+secure_image downloader must remain as-is unless a measured bottleneck
+justifies change. Preserve secure downloader validation and tenant boundaries.
+
+Synthetic full recommendation CPU median, three calls per mode, system Pillow
+10.2.0, native ABI 1 (not a production-pinned benchmark):
+
+| 512px fixture | Python ms | Rust kernel ms | Python cached ms | Rust + cache ms |
+|---|---:|---:|---:|---:|
+| Text | 308.68 | 228.43 | 270.04 | 198.14 |
+| Mixed | 1659.29 | 1133.91 | 1345.90 | 840.38 |
+| Complex | 3221.22 | 2106.70 | 2967.24 | 1673.02 |
+
+All returned complete recommendation dictionaries matched. Cache prototype
+uses per-call bounded 8192-entry LRU wrappers for four pure color transforms;
+it is not deployed application code. Reproducible harness saved as
+packages/cam-native/benchmark_colormatch.py (syntax verified; exact inline
+experiment completed). Earlier 192/384/768px A/B samples demonstrated
+16-31% lower CPU time; the extended 768px complex run timed out before a
+result. No peak RSS or tail latency measured. Never use kernel-only 27.27x
+as whole-pipeline acceleration. Do not run large benchmark matrices on VPS.
+
+Suggested release gate: compare against optimized Python/native libraries,
+production-pinned dependencies, representative real approved fixtures,
+serial and normal concurrency, end-to-end p50/p95 and peak RSS. Require
+identical business decisions and output, no regressions in alpha/placement,
+at least 20% lower CPU or latency on the relevant workload (or material RAM
+saving), no p95 degradation, bounded resources, full regression and rollback.
+Keep feature flag off until gate and current-release integration pass.
+
+DB observation: 23 sessions snapshot included active processing_jobs work;
+claim_next_job calls recovery and terminalization routines every claim.
+Review execution plans, claim/recovery frequency, indexes and locks first.
+Existing queue_notify.py has a LISTEN/NOTIFY hint with bounded polling; verify
+configuration before proposing a new dispatcher. No DB changes authorized
+by these measurements. No new Rust module or runtime deployed in this review.
