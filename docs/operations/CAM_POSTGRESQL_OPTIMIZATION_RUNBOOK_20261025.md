@@ -433,3 +433,58 @@ ON public.processing_jobs (tenant_id, entity_id);
   no global memory change, no claim of full roadmap completion.
   Stop additional heavy work until fresh resource check. Preserve
   staging backpressure, job protection, retry/hold and tenant policy.
+
+### Checkpoint 2026-12-04 10:38–10:40 ICT — measured cleanup throughput and staging maintenance
+
+- Production backend unchanged at 7bfc3fa5775a53dff4641ea7879594ae014c91ec.
+  No new database/environment, service restart, deploy or business row
+  mutation. Existing cleanup continues with unchanged protection rules.
+- Observed asset_storage_objects 5957 live rows, 12467397 cumulative
+  updates, 12401661 HOT updates (~99.47%). Cleanup rotates updated_at
+  on ineligible rows. Do not index this mutable ordering column simply
+  to improve the small candidate sort; doing so can prevent HOT updates.
+  Existing candidate SELECT (limit 300) sampled 9.209 ms before and
+  14.965 ms after maintenance, 964 shared hits in both. No speedup
+  claimed for this query.
+- With bounded lock and statement timeouts, applied:
+```sql
+ALTER TABLE public.asset_storage_objects SET (autovacuum_vacuum_scale_factor=0.10);
+```
+  Prior reloptions empty; default scale 0.20. Estimated threshold
+  ~1241 to 646. Ordinary VACUUM ANALYZE with TRUNCATE FALSE, PARALLEL 0,
+  16MB maintenance_work_mem, 4ms cost delay, cost limit 150,
+  statement_timeout 20s, lock_timeout 1s. Succeeded at 10:38:50.
+  Vacuum main table elapsed 0.47s; 466 obsolete tuple versions removed,
+  308 dead item identifiers cleaned; estimated dead tuples 773 to 0;
+  all-visible pages 127 to 479/479; estimated live rows unchanged
+  5957; WAL ~1.2MB. Rollback tuning with bounded timeouts:
+  ALTER TABLE public.asset_storage_objects RESET (autovacuum_vacuum_scale_factor).
+  No filesystem space reclamation claimed. Asset AI analyses has
+  9462 estimated dead tuples of 67150 live, 575MB total; no heavy vacuum
+  forced here. Preserve existing index definitions.
+- Actual completed cleanup jobs: same job type, batch limit 500,
+  reason critical_capacity, attempt_count=1. From processing_duration_ms,
+  before entity lookup creation: 80880, 96396, 88097 ms (completed
+  10:28:47, 10:31:30, 10:33:59); median 88097 ms. Transition job
+  completed 10:35:43 took 37121 ms, excluded. After index:
+  7761, 8274, 7764 ms (completed 10:36:53, 10:38:03, 10:39:20);
+  median 7764 ms. Claimed_at cleared on completion, so group by
+  completed_at and estimated processing start using recorded duration.
+  All six jobs had one attempt. Observed 91.19% lower median (~11.35x)
+  on three samples each, not controlled P95, not a whole-system
+  speedup, not proof that equal numbers of assets were removed.
+  No cleanup policy or capacity gate changes.
+- At 10:39:53: all four indexes valid/ready, scan counts exhausted
+  1118, due_type 34564, storage_cover 476328, entity_lookup 5475.
+  All seven workers ready, six LISTEN connections, zero lock waits,
+  API/PG/Nginx active, ES healthy, OpenVINO ready. Deadlocks 386,
+  temp_files 56574, temp_bytes 345913788700 unchanged since prior
+  checkpoint. Storage dead tuples 274 after continuing normal writes.
+  RAM available 4.0GiB, swap free 133MiB, disk 10GB free, load
+  average 1.14/1.72/2.24 on 3 vCPU. Short vmstat interval
+  swap in 0–32 KiB/s, swap out 0; earlier transient swap-in burst
+  ~9940 KiB/s. Do not infer long-term memory stability. No swapoff
+  or global kernel tuning. No additional Rust or new index activated.
+  Cleanup runtime target of <15s achieved on these samples; longer
+  observation, staging capacity recovery, full claim P95, remaining
+  Rust/media evaluation still open.
