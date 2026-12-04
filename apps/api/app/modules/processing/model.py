@@ -66,6 +66,11 @@ class ProcessingJobModel(Base):
         Index("ix_processing_jobs_policy_claim", "tenant_id", "job_type", "provider_key", "provider_scope", "status", "next_attempt_at"),
         Index("ix_processing_jobs_tenant_created", "tenant_id", "created_at"),
         Index("ix_processing_jobs_tenant_status_created", "tenant_id", "status", "created_at"),
+        Index(
+            "ix_processing_jobs_deferred_error_lookup",
+            "tenant_id", "status", "last_error_code",
+            postgresql_where=text("last_error_code IS NOT NULL"),
+        ).ddl_if(dialect="postgresql"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
