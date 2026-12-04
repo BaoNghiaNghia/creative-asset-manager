@@ -163,4 +163,51 @@ ORDER BY pg_relation_size(indexrelid) DESC;
 - **25/10/2026, v1.1:** Loại hai giai đoạn cũ theo yêu cầu, điều chỉnh điều kiện của P2/P3/P5/P6 và cổng an toàn. Các công cụ chẩn đoán hiện có không bị xóa khỏi repository. Không thay đổi DB, API, worker hoặc production.
 - **Việc xử lý kế tiếp:** P2 — làm mới thống kê autovacuum và xác định reloptions riêng cho `processing_jobs`, sau đó P3 — tối ưu lọc policy theo bằng chứng và test tính đúng đắn. P5/P6/P7 xử lý sau theo cổng tương ứng.
 
-**Trạng thái:** Tài liệu được cập nhật; các thay đổi PostgreSQL theo v1.1 **chưa kích hoạt**.
+**Trạng thái:** Cập nhật từng checkpoint theo bằng chứng production bên dưới.
+
+### Checkpoint 2026-12-04 — exhausted retry lookup, production only
+
+- Current backend: `7bfc3fa5775a53dff4641ea7879594ae014c91ec`.
+- PostgreSQL 16, approximately 984k processing_jobs rows. No new database,
+  test environment, claim-policy code change, provider enablement or job
+  state change.
+- Baseline read-only SELECT equivalent to repository
+  `_repair_exhausted_queued_jobs`: custom plan 64.026 ms, 6,596 blocks read,
+  zero rows; forced generic plan 509.710 ms, 70,380 shared buffers, zero rows.
+- Operational index applied directly to the persistent production database
+  (Alembic revision unchanged). The partial predicate intentionally uses
+  only the column comparison and fixed cancellation condition so parameterized
+  status/due filters can use it even with a generic prepared plan.
+- First concurrent creation timed out and left an invalid index; removed only
+  that new index concurrently and verified absence. Second attempt during
+  lower CPU load succeeded with bounded lock/statement timeouts.
+- Definition:
+
+```sql
+CREATE INDEX CONCURRENTLY ix_processing_jobs_exhausted_repair
+ON public.processing_jobs (status, next_attempt_at)
+WHERE cancellation_requested IS FALSE AND attempt_count >= max_attempts;
+```
+
+- Both indisvalid and indisready true; size 224 kB. Do not rerun creation
+  if an index of that name already exists: inspect its actual definition and
+  validity first. For maintenance, separate SET statements from concurrent
+  DDL transactions; use lock_timeout 10s, statement_timeout 45s,
+  maintenance_work_mem 32MB, max_parallel_maintenance_workers 0. Do not
+  rebuild/drop other indexes under this checkpoint.
+- Post-change same SELECT predicates: custom 0.078 ms, 7 shared buffer hits;
+  forced generic 0.049 ms, 4 hits; both returned zero rows. These are sampled
+  execution times, not end-to-end worker speedup. At 10:16:29 ICT the index
+  scan counter was 28 (includes verification queries), size 224 kB.
+- Rollback if required: `DROP INDEX CONCURRENTLY public.ix_processing_jobs_exhausted_repair;`
+  after verifying its identity and bounded lock conditions. No job mutation.
+- ANALYZE asset_pipelines completed at 10:17:10 ICT. Read-only synthetic
+  settings claim-plan estimates did not materially improve. Main policy claim
+  still needs exact-plan analysis; do not weaken storage, fairness, tenant
+  policy, retry or lease guards.
+- All seven worker health endpoints ready, six notification listeners,
+  API/PostgreSQL/Nginx active, OpenVINO ready, zero lock waits at 10:16:16 ICT.
+  Long-duration S3 observation remains pending. No Rust activation.
+- Keep this operational index in future PostgreSQL maintenance/rebuild
+  inventory; reconcile declarative schema through a reviewed future release
+  if needed. No additional backend deploy is required for this live index.
