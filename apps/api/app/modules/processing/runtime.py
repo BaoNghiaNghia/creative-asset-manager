@@ -301,6 +301,7 @@ class WorkerRuntime:
     def _claim_and_start(self) -> bool:
         if self.shutdown_requested.is_set():
             return False
+        poll_started = time.monotonic()
         try:
             with self.dependencies.session_factory() as session:
                 service = ProcessingJobService(ProcessingRepository(session, self.dependencies.settings))
@@ -325,6 +326,7 @@ class WorkerRuntime:
                 )
             self.health.set_database_available(True)
         except Exception as exc:
+            self.health.record_poll_error(duration_ms=(time.monotonic() - poll_started) * 1000)
             self.health.set_database_available(False)
             # Preserve the database SQLSTATE and primary diagnostic only.
             # Never log SQL parameters, connection strings or job payloads.
@@ -339,7 +341,10 @@ class WorkerRuntime:
             )
             return False
 
-        self.health.record_poll(claimed=model is not None)
+        self.health.record_poll(
+            claimed=model is not None,
+            duration_ms=(time.monotonic() - poll_started) * 1000,
+        )
         if model is None:
             self._log(logging.DEBUG, "worker_poll_empty")
             return False

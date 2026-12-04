@@ -1,11 +1,28 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+
+
+POLL_LATENCY_WINDOW = 256
+
+
+def _latency_summary(samples: deque[float], total: int) -> dict[str, int | float | None]:
+    ordered = sorted(samples)
+    n = len(ordered)
+    return {
+        "total": total,
+        "samples": n,
+        "p50_ms": round(ordered[math.ceil(n * 0.50) - 1], 2) if n else None,
+        "p95_ms": round(ordered[math.ceil(n * 0.95) - 1], 2) if n else None,
+        "max_ms": round(ordered[-1], 2) if n else None,
+    }
 
 
 def _utc_iso() -> str:
@@ -22,6 +39,7 @@ class WorkerHealthSnapshot:
     database_available: bool
     last_poll_at: str | None
     last_successful_claim_at: str | None
+    poll_latency: dict[str, Any]
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -33,6 +51,7 @@ class WorkerHealthSnapshot:
             "database_available": self.database_available,
             "last_poll_at": self.last_poll_at,
             "last_successful_claim_at": self.last_successful_claim_at,
+            "poll_latency": self.poll_latency,
         }
 
 
@@ -48,6 +67,8 @@ class WorkerHealthState:
         self._active_jobs = 0
         self._last_poll_at: str | None = None
         self._last_successful_claim_at: str | None = None
+        self._poll_latency = {key: deque(maxlen=POLL_LATENCY_WINDOW) for key in ("claimed", "empty", "error")}
+        self._poll_totals = dict.fromkeys(self._poll_latency, 0)
 
     def startup_complete(self, *, enabled: bool, database_available: bool = True) -> None:
         with self._lock:
@@ -59,12 +80,24 @@ class WorkerHealthState:
         with self._lock:
             self._database_available = available
 
-    def record_poll(self, *, claimed: bool) -> None:
+    def record_poll(self, *, claimed: bool, duration_ms: float | None = None) -> None:
         now = _utc_iso()
         with self._lock:
             self._last_poll_at = now
             if claimed:
                 self._last_successful_claim_at = now
+            self._record_poll_latency("claimed" if claimed else "empty", duration_ms)
+
+    def record_poll_error(self, *, duration_ms: float) -> None:
+        with self._lock:
+            self._record_poll_latency("error", duration_ms)
+
+    def _record_poll_latency(self, outcome: str, duration_ms: float | None) -> None:
+        # Called under _lock; no SQL, job identifiers or payloads are retained.
+        if duration_ms is None or not math.isfinite(duration_ms) or duration_ms < 0:
+            return
+        self._poll_totals[outcome] += 1
+        self._poll_latency[outcome].append(duration_ms)
 
     def set_active_jobs(self, count: int) -> None:
         with self._lock:
@@ -97,6 +130,11 @@ class WorkerHealthState:
                 database_available=self._database_available,
                 last_poll_at=self._last_poll_at,
                 last_successful_claim_at=self._last_successful_claim_at,
+                poll_latency={
+                    "window_per_outcome": POLL_LATENCY_WINDOW,
+                    **{key: _latency_summary(samples, self._poll_totals[key])
+                       for key, samples in self._poll_latency.items()},
+                },
             )
 
 
