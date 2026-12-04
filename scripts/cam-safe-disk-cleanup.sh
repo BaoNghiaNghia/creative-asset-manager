@@ -44,8 +44,21 @@ done
 if [[ "$MODE" == apply && "$(id -u)" != 0 ]]; then
   echo "Apply requires sudo/root." >&2; exit 1
 fi
+if [[ "$MODE" == apply ]]; then
+  # Serialize standalone cleanup with the existing backend deployment lock.
+  # Never delete a release while a deployment is building or activating one.
+  command -v flock >/dev/null 2>&1 || { echo "Missing flock; cleanup refused." >&2; exit 1; }
+  exec 9>"${CAM_BACKEND_DEPLOY_LOCK_FILE:-/run/lock/creative-asset-manager-backend-deploy.lock}"
+  flock -n 9 || { echo "Backend deployment in progress; cleanup refused." >&2; exit 1; }
+fi
 human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 bytes"; }
 bytes() { du -sxB1 -- "$1" 2>/dev/null | awk 'NR==1 {print $1}' || true; }
+# pgrep alone misses services launched via current symlinks whose cwd,
+# loaded libraries or open file descriptors still point to an old release.
+# Fail closed when the process audit cannot be completed.
+release_unused() {
+  python3 "$SCRIPT_DIR/cam-release-reference-audit.py" "$1"
+}
 release_ok() {
   local path="$1" name
   [[ "$path" == "$RELEASE_ROOT/"* ]] || return 1
@@ -132,8 +145,7 @@ if ((safe)); then
     if [[ ! "$ts" =~ ^[0-9]+$ ]] || ((now-ts<MIN_AGE*3600)); then
       echo "SKIP recent: $target"; continue
     fi
-    if ! command -v pgrep >/dev/null 2>&1 ||
-       pgrep -af -- "$target" >/dev/null 2>&1; then
+    if ! release_unused "$target"; then
       echo "SKIP in-use or cannot check processes: $target"; continue
     fi
     potential=$((potential+size))
@@ -150,7 +162,7 @@ if ((safe)); then
       if [[ "$a" != "$active" || "$b" != "$rollback" ||
             "$target" == "$a" || "$target" == "$b" || "$target" == "$pinned_backup" ]] ||
          ! release_ok "$target" ||
-         pgrep -af -- "$target" >/dev/null 2>&1; then
+         ! release_unused "$target"; then
         echo "SKIP changed release state: $target"
         continue
       fi
