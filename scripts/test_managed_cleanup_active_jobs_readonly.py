@@ -67,5 +67,85 @@ class ActiveJobProtectionTest(unittest.TestCase):
                 self.assertIn("processing_jobs.tenant_id = 'tenant-a'", query)
 
 
+class AnalysisProjectionTest(unittest.TestCase):
+    def test_four_field_projection_preserves_cleanup_decisions(self):
+        now = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        stored = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        record = SimpleNamespace(tenant_id="tenant-a", asset_id="asset-a", content_hash="content-a", stored_at=stored)
+        service = ManagedStorageCleanupService(None, SimpleNamespace(
+            MANAGED_STORAGE_COMPLETED_RETENTION_HOURS=24,
+            MANAGED_STORAGE_FAILED_RETENTION_HOURS=24,
+        ), None)
+        service._has_active_jobs = Mock(return_value=False)
+        service._has_active_batch = Mock(return_value=False)
+        cases = (
+            ("pending", False, None, "skipped_active"),
+            ("failed", True, stored, "skipped_active"),
+            ("completed", False, stored, "eligible_completed"),
+            ("failed", False, stored, "eligible_failed"),
+            ("completed", False, now, "skipped_not_ready"),
+        )
+        for status, retryable, completed_at, expected in cases:
+            with self.subTest(status=status, retryable=retryable, completed_at=completed_at):
+                session = Mock()
+                session.execute.return_value = (SimpleNamespace(id="analysis-a", status=status, failure_retryable=retryable, completed_at=completed_at),)
+                session.scalar.side_effect = ("completed-pipeline", None)
+                self.assertEqual(service._eligibility(session, record, now), expected)
+                statement = session.execute.call_args.args[0]
+                self.assertEqual([col.key for col in statement.selected_columns], ["id", "status", "failure_retryable", "completed_at"])
+                query = sql(statement)
+                self.assertIn("'tenant-a'", query)
+                self.assertIn("'asset-a'", query)
+                self.assertIn("'content-a'", query)
+        session = Mock()
+        session.execute.return_value = ()
+        session.scalar.side_effect = (None, None)
+        self.assertEqual(service._eligibility(session, record, now), "skipped_not_ready")
+
+
+class SchedulerPressureTest(unittest.TestCase):
+    def test_pressure_skips_only_unneeded_backlog_lookup(self):
+        from unittest.mock import patch
+        from app.modules.storage.managed_cleanup_scheduler import (
+            ManagedStorageCleanupScheduler, ManagedStorageCleanupPolicy,
+        )
+        from datetime import datetime
+        settings = SimpleNamespace(
+            MANAGED_STORAGE_CLEANUP_PEAK_START_HOUR=8,
+            MANAGED_STORAGE_CLEANUP_PEAK_END_HOUR=20,
+            MANAGED_STORAGE_STAGING_MAX_BYTES=1000,
+            GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID="folder-a",
+            MANAGED_STORAGE_CLEANUP_PRESSURE_PERCENT=80,
+            MANAGED_STORAGE_CLEANUP_CRITICAL_PERCENT=90,
+            MANAGED_STORAGE_CLEANUP_OFFPEAK_BATCH_SIZE=500,
+            MANAGED_STORAGE_CLEANUP_PEAK_BATCH_SIZE=50,
+            MANAGED_STORAGE_CLEANUP_INTERVAL_SECONDS=3600,
+            MANAGED_STORAGE_CLEANUP_PEAK_INTERVAL_SECONDS=300,
+        )
+        scheduler = ManagedStorageCleanupScheduler(None, settings)
+        for used, backlog, hour, priority, interval, batch, reason in (
+            (900, True, 12, 95, 60, 500, "critical_capacity"),
+            (800, False, 12, 80, 60, 500, "capacity_pressure"),
+            (799, True, 12, 10, 300, 50, "peak_with_image_backlog"),
+            (799, False, 12, 30, 300, 50, "peak_idle"),
+            (799, True, 0, 50, 3600, 500, "offpeak_with_image_backlog"),
+            (799, False, 0, 80, 3600, 500, "offpeak_idle"),
+        ):
+            with self.subTest(used=used, backlog=backlog, hour=hour):
+                session = Mock()
+                session.scalar.return_value = "job" if backlog else None
+                now = datetime(2026, 12, 4, hour).astimezone()
+                with patch("app.modules.storage.managed_cleanup_scheduler.ManagedStorageRepository") as repository:
+                    repository.return_value.staging_bytes_used.return_value = used
+                    actual = scheduler._policy(session, "tenant-a", now)
+                    self.assertEqual(actual, ManagedStorageCleanupPolicy(priority, interval, batch, reason))
+                    repository.return_value.staging_bytes_used.assert_called_once_with(remote_folder_id="folder-a")
+                if used >= 800:
+                    session.scalar.assert_not_called()
+                else:
+                    session.scalar.assert_called_once()
+                    self.assertIn("tenant-a", sql(session.scalar.call_args.args[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

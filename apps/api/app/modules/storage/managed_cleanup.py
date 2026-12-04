@@ -194,7 +194,14 @@ class ManagedStorageCleanupService:
         *,
         force_completed_cleanup: bool = False,
     ) -> str:
-        analyses = tuple(session.scalars(select(AssetAiAnalysisModel).where(
+        # Cleanup only needs lifecycle metadata. Avoid materializing analysis JSON
+        # and search projections for each candidate in the bounded cleanup sweep.
+        analyses = tuple(session.execute(select(
+            AssetAiAnalysisModel.id,
+            AssetAiAnalysisModel.status,
+            AssetAiAnalysisModel.failure_retryable,
+            AssetAiAnalysisModel.completed_at,
+        ).where(
             AssetAiAnalysisModel.tenant_id == record.tenant_id,
             AssetAiAnalysisModel.asset_id == record.asset_id,
             AssetAiAnalysisModel.content_hash == record.content_hash,

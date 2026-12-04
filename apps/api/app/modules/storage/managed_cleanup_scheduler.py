@@ -43,11 +43,6 @@ class ManagedStorageCleanupScheduler:
         hour = now.astimezone().hour
         start, end = self.settings.MANAGED_STORAGE_CLEANUP_PEAK_START_HOUR, self.settings.MANAGED_STORAGE_CLEANUP_PEAK_END_HOUR
         peak = start <= hour < end if start < end else hour >= start or hour < end
-        image_backlog = session.scalar(select(ProcessingJobModel.id).where(
-            ProcessingJobModel.tenant_id == tenant_id,
-            ProcessingJobModel.job_type.in_(_IMAGE_PIPELINE_JOB_TYPES),
-            ProcessingJobModel.status.in_(_ACTIVE),
-        ).limit(1)) is not None
         pressure = False
         maximum = self.settings.MANAGED_STORAGE_STAGING_MAX_BYTES
         folder = str(self.settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID or "").strip()
@@ -59,6 +54,13 @@ class ManagedStorageCleanupScheduler:
                 return ManagedStorageCleanupPolicy(95, 60, self.settings.MANAGED_STORAGE_CLEANUP_OFFPEAK_BATCH_SIZE, "critical_capacity")
         if pressure:
             return ManagedStorageCleanupPolicy(80, 60, self.settings.MANAGED_STORAGE_CLEANUP_OFFPEAK_BATCH_SIZE, "capacity_pressure")
+        # Capacity pressure always takes precedence; only normal scheduling
+        # depends on the image backlog. Keep the same priorities and intervals.
+        image_backlog = session.scalar(select(ProcessingJobModel.id).where(
+            ProcessingJobModel.tenant_id == tenant_id,
+            ProcessingJobModel.job_type.in_(_IMAGE_PIPELINE_JOB_TYPES),
+            ProcessingJobModel.status.in_(_ACTIVE),
+        ).limit(1)) is not None
         if peak:
             return ManagedStorageCleanupPolicy(
                 10 if image_backlog else 30,
