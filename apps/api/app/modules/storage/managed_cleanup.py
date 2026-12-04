@@ -267,16 +267,31 @@ class ManagedStorageCleanupService:
         # retain the temporary object indefinitely. Direct asset and analysis
         # jobs remain protective regardless of pipeline completion.
         identities = (record.asset_id, *analysis_ids, *active_pipeline_ids)
-        jobs = tuple(session.scalars(select(ProcessingJobModel).where(
+        job_filters = (
             ProcessingJobModel.tenant_id == record.tenant_id,
             ProcessingJobModel.entity_id.in_(identities),
             ProcessingJobModel.status.in_(ACTIVE_JOB_STATES),
-        )))
+        )
+        # Any matching active job protects an incomplete pipeline. Fetch at
+        # most one scalar, rather than loading every job and its JSON payload.
+        if active_pipeline_ids:
+            return session.scalar(
+                select(ProcessingJobModel.id).where(*job_filters).limit(1)
+            ) is not None
+
+        # For assets without incomplete pipelines, inspect only the metadata
+        # needed for the existing completed-pipeline indexing exceptions.
+        jobs = tuple(session.execute(select(
+            ProcessingJobModel.entity_id,
+            ProcessingJobModel.entity_type,
+            ProcessingJobModel.job_type,
+            ProcessingJobModel.status,
+            ProcessingJobModel.next_attempt_at,
+        ).where(*job_filters)))
         if not jobs:
             return False
         completed_pipeline_exists = (
-            not active_pipeline_ids
-            and session.scalar(select(AssetPipelineModel.id).where(
+            session.scalar(select(AssetPipelineModel.id).where(
                 AssetPipelineModel.tenant_id == record.tenant_id,
                 AssetPipelineModel.asset_id == record.asset_id,
                 AssetPipelineModel.state == PipelineState.COMPLETED.value,
