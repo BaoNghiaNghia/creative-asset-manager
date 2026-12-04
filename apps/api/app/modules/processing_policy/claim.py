@@ -712,7 +712,11 @@ class TenantAwareJobClaimer:
             self._worker_role_available(worker_role),
             self._runtime_control_available(),
             self._stage4_available(),
-            self._managed_storage_capacity_available(),
+            # The capacity predicate is always true for non-asset_store jobs.
+            # Omit its correlated storage scans only when the actual allowlist
+            # excludes asset_store (including any borrowed job types).
+            self._managed_storage_capacity_available()
+            if "asset_store" in allowed_job_types else true(),
             *policy_conditions,
             # A missing provider policy remains permissive, exactly as NOT
             # EXISTS did before. Null provider keys/scopes also yield no match.

@@ -488,3 +488,60 @@ ALTER TABLE public.asset_storage_objects SET (autovacuum_vacuum_scale_factor=0.1
   Cleanup runtime target of <15s achieved on these samples; longer
   observation, staging capacity recovery, full claim P95, remaining
   Rust/media evaluation still open.
+
+### Checkpoint 2026-12-04 10:50–10:56 ICT — bounded AI table maintenance
+
+- Live backend remains 7bfc3fa5775a53dff4641ea7879594ae014c91ec; no new DB, environment, restart or business data writes. At 10:50 applied per-table settings to `public.asset_ai_analyses`: vacuum scale factor 0.10, cost delay 5 ms, cost limit 100, with lock timeout 1 s and statement timeout 5 s. Prior reloptions empty. Autovacuum completed at 10:51:30; estimated dead tuples 9462 to 0. Storage autovacuum completed at 10:53:20. At 10:55, 16 completed single-attempt cleanup jobs (limit 500, critical_capacity) since 10:36:05: median 7944.5 ms, P95 8715.8 ms, max 8763 ms. Observational, not whole-queue claim P95.
+- `ai_budget_reservations` statistics were stale: reltuples 76875 versus n_live_tup 2032; no recorded vacuum/analyze since stats reset. Bounded ANALYZE completed 10:55:31, refreshed estimates to 82634 live and 13175 dead, total size 69 MB. At 10:55:50 committed table-only settings (lock timeout 1 s, statement timeout 5 s):
+```sql
+ALTER TABLE public.ai_budget_reservations SET (
+  autovacuum_vacuum_scale_factor=0.10,
+  autovacuum_analyze_scale_factor=0.05,
+  autovacuum_vacuum_cost_delay=5,
+  autovacuum_vacuum_cost_limit=100
+);
+```
+  Prior reloptions empty; estimated vacuum threshold 8313 and analyze threshold 4182. Autovacuum completed at 10:56:28; estimated dead tuples 13175 to 0. At 10:56:36 all seven workers ready, encoder OpenVINO ready, API/PG/Nginx active, six listeners, zero lock waits, counters unchanged; 3.9 GiB RAM available, 31 MiB swap free. No forced vacuum, index drop or business data change. Rollback if necessary with bounded lock/statement timeouts:
+```sql
+ALTER TABLE public.ai_budget_reservations RESET (
+  autovacuum_vacuum_scale_factor, autovacuum_analyze_scale_factor,
+  autovacuum_vacuum_cost_delay, autovacuum_vacuum_cost_limit
+);
+ALTER TABLE public.asset_ai_analyses RESET (
+  autovacuum_vacuum_scale_factor, autovacuum_vacuum_cost_delay,
+  autovacuum_vacuum_cost_limit
+);
+```
+- Observed ~3.9 GiB RAM available, 10 GB disk free, swap nearly full (30 MiB free). Visual encoder accounted for 1131069440 bytes (~1.05 GiB) swapped, 54992896 bytes current memory; CodeLocal service ~1.74 GiB current, ~34 MiB swap; PostgreSQL cgroup current ~2.86 GiB including cache, ~25 MiB swap. Three one-second samples had no swap-in/out, but this does not establish long-term stability. No global swappiness changes, swapoff, encoder restart or memory limits; cold swapped pages do not alone prove a memory leak. Zero lock waits, six queue listeners, counters unchanged at pre-change checks. Remaining: verify budget autovacuum and ongoing health, measure claim P95, evaluate staging capacity and native Rust/media work; avoid concurrent heavy maintenance under memory pressure.
+
+### Checkpoint 2026-12-04 11:01–11:03 ICT — source asset autovacuum and queue audit
+
+- Live `source_assets`: estimated 156404 live and 30952 dead tuples, 278 MB total, ~5.34% cumulative HOT update ratio. Prior reloptions empty. At 11:01:38 applied table-only vacuum scale factor 0.12, cost delay 5 ms, cost limit 100 with lock timeout 1 s and statement timeout 5 s; estimated vacuum threshold 31331 to 18818. Rollback with bounded timeouts:
+```sql
+ALTER TABLE public.source_assets RESET (
+  autovacuum_vacuum_scale_factor, autovacuum_vacuum_cost_delay,
+  autovacuum_vacuum_cost_limit
+);
+```
+- Verified exact hold counts: 58910 search_index_sync + 58116 visual_index_sync, all next_attempt_at 2099-01-01, matching P0 baseline. Do not release. Due (pending/retry) video_analyze 6170, asset_store 2592. Preserve existing provider and staging admission rules. Staging stored 2913 records associated with 9224 MB asset data; failed 3044 records associated with 33 GB asset data, not remote physical usage. No row writes or hold changes.
+- Five read-only claim activity samples at 2 s intervals 11:02:34–42: observed concurrent claims 0–2, longest observed in-progress query age 1.63 s, not a completed-claim latency or P95. No lock waits in these samples, cumulative deadlocks 386/temp_files 56574/temp_bytes 345913788700 unchanged. Separate earlier sample had one transient transaction-id lock wait. At 11:02:56, 23 completed single-attempt storage cleanup jobs (limit 500, critical_capacity) since 10:36:05: median 7952 ms, P95 8756.7 ms, max 9805 ms. Source autovacuum in heap vacuuming phase (13789/23421 heap blocks vacuumed), completed at 11:03:00. At 11:03:25 estimated dead tuples 30952 to 0, estimated live tuples 137740 (vacuum statistics refresh, not evidence of business row deletion); no active vacuum, no lock waits, six listeners. Other AI tables still zero estimated dead tuples. RAM available 3.9 GiB; swap free only 132 KiB.
+- API/PG/Nginx active; 7 workers ready at 11:01:45 and encoder OpenVINO ready at 11:02:56; six queue listeners. RAM available ~3.9 GiB, swap nearly exhausted (44 KiB free), disk free 10 GB earlier. No forced restart, swapoff, global memory tuning, additional Rust activation or test environment/database. Continue bounded read-only checks; avoid parallel heavy maintenance until memory pressure is assessed.
+
+### Checkpoint 2026-12-04 11:05–11:07 ICT — multi-column planner statistics
+
+- `processing_jobs` had no extended statistics. Due date, status and job type are correlated: 117026 held indexing jobs have the same 2099 date. At 11:06:25 applied a reversible catalog-only change with lock timeout 1 s and statement timeout 5 s; then bounded column ANALYZE (15 s timeout) completed successfully:
+```sql
+CREATE STATISTICS public.st_processing_jobs_type_status_due (mcv)
+  ON job_type,status,next_attempt_at FROM public.processing_jobs;
+ANALYZE public.processing_jobs (job_type,status,next_attempt_at);
+```
+  Verified 13 MCV entries; rollback with bounded timeouts: `DROP STATISTICS public.st_processing_jobs_type_status_due;`. ANALYZE refreshes estimates only; no job rows changed. No new index, database, environment, release or restart.
+- Existing read-only claim plan script with synthetic settings, EXPLAIN without ANALYZE: estimated total costs image 1308172.34 to 1288909.32, video-heavy 1269.13 to 1221.52, visual 301908.31 to 297488.13. SKIP LOCKED preserved. Different time/fairness slots and refreshed stats make these observations non-controlled; not measured claim latency or attributable speedup. No actual production claim executed by diagnostic script.
+- Five activity samples 11:06:49–57: concurrent observed claims 0–1; max observed in-progress age 0.44 s, not completed-claim P95. No lock waits, cumulative deadlocks 386/temp_files 56574/temp_bytes 345913788700 unchanged. Exact hold counts 58910+58116 unchanged; 7/7 workers ready, API/Postgres/Nginx active, six listeners at 11:06:58. Cleanup P95 9544.5 ms (26 single-attempt critical_capacity limit-500 completed jobs since 10:36:05); still observational and below 15 s. Prior 23-sample P95 8756.7 ms, not a monotonic improvement.
+- RAM available 3.8–4.0 GiB; swap almost full (376 KiB free at final check). `sar -W` five one-second samples zero swap-in/out; `sar -B` three one-second samples zero major faults and zero page scans. Visual encoder ~1.06 GiB swap, ~41 MiB current. No evidence of sustained swap thrashing from these short samples; retain swappiness 60, no swapoff/restart or memory limits. Continue measurement; actual completed-claim P95, staging capacity recovery and Rust/media evaluation remain open.
+
+### Checkpoint 2026-12-04 11:09–11:12 ICT — eliminate irrelevant storage predicates
+
+- Fixed-timestamp read-only EXPLAIN (04:10:38 UTC) with synthetic settings, same production statistics and actual canonical role allowlists: temporarily replaced only the storage capacity expression in the diagnostic process for roles without asset_store. Estimated total costs visual 297488.13 to 188032.37, video-heavy 1221.52 to 419.68, video-delivery 984.79 to 284.30. No actual claim executed. These are planner estimates, not completed latency or controlled production throughput.
+- Implemented allowlist guard in TenantAwareJobClaimer._eligibility: omit the managed-storage predicate only if asset_store is absent from the actual allowed_job_types (which incorporates borrowed job types). Original predicate is always true for a non-asset_store job. No changes to fairness, SKIP LOCKED, policy, quotas, lease or storage admission for eligible asset_store jobs. Three capture-only unit tests passed, using existing interpreter dependencies; no test database or new environment. Deployment pending at this checkpoint.
+- At 11:09:37: 28 cleanup samples P95 9886.3 ms, six listeners, no lock waits, deadlock/temp counters unchanged; 2913 stored staging objects associated with 9224 MB, unchanged. Existing health snapshot contains last_poll_at, not individual claim durations. Do not enable broad SQL logging of production payloads. Actual claim P95 and staging recovery still open.

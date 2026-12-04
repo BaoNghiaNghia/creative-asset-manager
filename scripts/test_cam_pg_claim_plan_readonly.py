@@ -24,6 +24,21 @@ class ClaimExplainSafetyTest(unittest.TestCase):
                 self.assertNotIn("DELETE FROM", query)
                 self.assertNotIn("UPDATE processing_jobs SET", query)
 
+    def test_storage_capacity_predicate_only_for_asset_store_allowlists(self):
+        for role in ("image", "all"):
+            with self.subTest(role=role):
+                query = build_query(role, STAMP)
+                self.assertIn("asset_storage_objects", query)
+                self.assertIn("__plan_only_placeholder__", query)
+        for role in ("visual", "video-heavy", "video-delivery", "video"):
+            with self.subTest(role=role):
+                query = build_query(role, STAMP)
+                self.assertNotIn("asset_storage_objects", query)
+                self.assertNotIn("__plan_only_placeholder__", query)
+                self.assertIn("FOR UPDATE OF processing_jobs SKIP LOCKED", query)
+                self.assertIn("tenant_processing_policies", query)
+                self.assertIn("tenant_provider_policies", query)
+
     @patch("scripts.cam_pg_claim_plan_readonly.subprocess.run")
     def test_explain_has_no_analyze_or_write_and_readonly_env(self, run):
         run.return_value.returncode = 0
