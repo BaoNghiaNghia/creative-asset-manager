@@ -1783,6 +1783,9 @@ if [[ ! -e "$TARGET" ]]; then
     --exclude=/apps/rrugc_scout/ \
     --exclude=/apps/scout-manager-desktop/ \
     --exclude=/apps/branding-dna-worker/ \
+    --exclude=/.build-rust-toolchain/ \
+    --exclude=/packages/cam-native/target/ \
+    --exclude=/apps/api/app/modules/etsy_spy/_cam_native.so \
     --exclude=/releases/branding-dna/ \
     "$SOURCE_DIR/" \
     "$STAGE/"
@@ -1832,6 +1835,22 @@ if [[ ! -e "$TARGET" ]]; then
       || warn "Could not purge pip cache automatically"
   fi
 
+
+  # The optional Rust ColorMatch kernel is built from this exact release's
+  # reviewed sources, never copied from a workstation or prior release.
+  # A host without rustc may still deploy the default Python-only path.
+  if [[ -f "$STAGE/packages/cam-native/build.sh" ]]; then
+    if command -v rustc >/dev/null 2>&1; then
+      info "Building and checking optional CAM Rust ColorMatch kernel"
+      nice -n 10 bash "$STAGE/packages/cam-native/build.sh"
+      runuser -u creative-assets -- env PYTHONPATH="$STAGE/apps/api" \
+        CAM_NATIVE_COLOR_MODE=off nice -n 10 "$STAGE/apps/api/.venv/bin/python" \
+        -B "$STAGE/packages/cam-native/test_parity.py"
+      info "Native kernel parity verified (activation remains configuration-controlled)"
+    else
+      warn "rustc unavailable; optional native ColorMatch library omitted"
+    fi
+  fi
 
   progress 55 \
     "Preparing persistent isolated visual encoder runtime"

@@ -71,3 +71,8 @@ apps/client/.ui-qa/
 .pi/
 
 .codelocal/worktrees/
+
+# CAM native build artifacts
+/.build-rust-toolchain/
+/apps/api/app/modules/etsy_spy/_cam_native.so
+/packages/cam-native/target/

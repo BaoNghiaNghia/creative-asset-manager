@@ -100,5 +100,69 @@ class SearchFailedRecoveryTest(unittest.TestCase):
         self.session.get.assert_not_called()
 
 
+class RecoveryCliTest(unittest.TestCase):
+    def setUp(self):
+        from app.modules.pipeline.search_failed_recovery import RecoveryReceipt
+        self.receipt = RecoveryReceipt
+        self.session = Mock()
+        self.session.get_bind.return_value = NS(dialect=NS(name="postgresql"))
+        self.session.scalar.return_value = True
+        self.queue = Mock()
+        self.preview = (self.receipt("a", "eligible"), self.receipt("b", "eligible"))
+        self.queued = (self.receipt("a", "queued", "job-a"), self.receipt("b", "queued", "job-b"))
+
+    def invoke(self, apply=False):
+        from app.operations.search_failed_recovery_cli import run_recovery
+        return run_recovery(self.session, NS(), tenant_id="tenant",
+                            pipeline_ids=("a", "b"), apply=apply, queue=self.queue)
+
+    def test_preview_uses_read_only_transaction_and_no_writes(self):
+        self.queue.return_value = self.preview
+        report, code = self.invoke()
+        self.assertEqual((report["outcome"], code), ("preview", 0))
+        self.assertEqual(str(self.session.execute.call_args_list[0].args[0]), "SET TRANSACTION READ ONLY")
+        self.assertFalse(self.queue.call_args.kwargs["apply"])
+        self.session.rollback.assert_called_once()
+        self.session.commit.assert_not_called()
+
+    def test_all_eligible_apply_commits_once(self):
+        self.queue.side_effect = [self.preview, self.queued]
+        report, code = self.invoke(True)
+        self.assertEqual((report["outcome"], code), ("queued", 0))
+        self.assertEqual([c.kwargs["apply"] for c in self.queue.call_args_list], [False, True])
+        self.session.commit.assert_called_once()
+        self.session.rollback.assert_not_called()
+
+    def test_partial_apply_rolls_back_without_phantom_job_ids(self):
+        self.queue.side_effect = [self.preview, (self.queued[0], self.receipt("b", "active_related_job"))]
+        report, code = self.invoke(True)
+        self.assertEqual((report["outcome"], code), ("rolled_back", 2))
+        self.assertTrue(all("job_id" not in r for r in report["receipts"]))
+        self.session.rollback.assert_called_once()
+        self.session.commit.assert_not_called()
+
+    def test_ineligible_batch_never_applies(self):
+        self.queue.return_value = (self.preview[0], self.receipt("b", "already_attempted"))
+        report, code = self.invoke(True)
+        self.assertEqual((report["outcome"], code), ("blocked", 2))
+        self.queue.assert_called_once()
+        self.assertFalse(self.queue.call_args.kwargs["apply"])
+        self.session.commit.assert_not_called()
+
+    def test_parallel_operator_busy_never_calls_recovery(self):
+        self.session.scalar.return_value = False
+        report, code = self.invoke(True)
+        self.assertEqual((report["outcome"], code), ("busy", 2))
+        self.queue.assert_not_called()
+        self.session.commit.assert_not_called()
+
+    def test_other_dialect_rejected(self):
+        self.session.get_bind.return_value = NS(dialect=NS(name="sqlite"))
+        with self.assertRaises(RuntimeError):
+            self.invoke(True)
+        self.session.execute.assert_not_called()
+        self.queue.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
