@@ -108,6 +108,37 @@ class ElasticsearchV3HttpIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("visible_text", body)
         self.assertNotIn("search_suggest", body)
 
+    async def test_bulk_error_reports_only_safe_categories(self) -> None:
+        from app.infrastructure.search.elasticsearch_v2 import ElasticsearchV3RequestError
+        def handler(request):
+            return httpx.Response(200, json={"errors": True, "items": [
+                {"update": {"status": 400, "_id": "private-asset", "error": {
+                    "type": "document_parsing_exception", "reason": "private-document",
+                    "caused_by": {"type": "illegal_argument_exception", "reason": "private-value"}}}},
+                {"update": {"status": 409, "error": {"type": "version_conflict_engine_exception"}}},
+                {"update": {"status": 400, "error": {"type": "private-unrecognized-type"}}},
+            ]})
+        async with httpx.AsyncClient(base_url="http://elastic.test", transport=httpx.MockTransport(handler)) as client:
+            index = ElasticsearchV3Index(ElasticsearchV3Config("http://elastic.test", bulk_batch_size=3), client=client)
+            with self.assertRaises(ElasticsearchV3RequestError) as caught:
+                await index.bulk_upsert([self.document("1"), self.document("2"), self.document("3")])
+        message = str(caught.exception)
+        self.assertIn("3 item(s)", message)
+        self.assertIn("400:document_parsing_exception/illegal_argument_exception", message)
+        self.assertIn("409:version_conflict_engine_exception", message)
+        self.assertIn("400:unknown_error", message)
+        self.assertNotIn("private", message)
+        self.assertIsNone(caught.exception.status_code)
+
+    async def test_malformed_bulk_error_is_not_reported_as_zero_failures(self) -> None:
+        from app.infrastructure.search.elasticsearch_v2 import ElasticsearchV3RequestError
+        def handler(request):
+            return httpx.Response(200, json={"errors": True, "items": [None, {}, {"update": "invalid"}]})
+        async with httpx.AsyncClient(base_url="http://elastic.test", transport=httpx.MockTransport(handler)) as client:
+            index = ElasticsearchV3Index(ElasticsearchV3Config("http://elastic.test"), client=client)
+            with self.assertRaisesRegex(ElasticsearchV3RequestError, "item diagnostics unavailable"):
+                await index.bulk_upsert([self.document()])
+
     async def test_single_asset_upsert_waits_for_refresh(self) -> None:
         await self.index.bulk_upsert([self.document()])
         request = [item for item in self.requests if item.url.path == "/_bulk"][-1]

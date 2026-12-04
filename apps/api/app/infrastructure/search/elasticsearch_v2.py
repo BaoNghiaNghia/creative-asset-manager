@@ -13,6 +13,69 @@ from app.modules.search.index_types import AliasSwitchResult, SearchIndexDocumen
 
 _VERSION_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 
+# Keep provider diagnostics actionable without storing document values,
+# arbitrary error reasons, index names, credentials, or raw response bodies.
+_BULK_ERROR_TYPES = frozenset({
+    "action_request_validation_exception",
+    "circuit_breaking_exception",
+    "cluster_block_exception",
+    "document_missing_exception",
+    "document_parsing_exception",
+    "es_rejected_execution_exception",
+    "illegal_argument_exception",
+    "illegal_state_exception",
+    "index_not_found_exception",
+    "mapper_parsing_exception",
+    "resource_not_found_exception",
+    "security_exception",
+    "strict_dynamic_mapping_exception",
+    "too_many_requests_exception",
+    "unavailable_shards_exception",
+    "validation_exception",
+    "version_conflict_engine_exception",
+    "x_content_parse_exception",
+})
+
+
+def _bulk_failure_summary(response: Mapping[str, Any]) -> str:
+    items = response.get("items")
+    failures = 0
+    categories: dict[str, int] = {}
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            result = item.get("update")
+            if not isinstance(result, Mapping):
+                continue
+            error = result.get("error")
+            status = result.get("status")
+            failed_status = type(status) is int and 400 <= status <= 599
+            if not error and not failed_status:
+                continue
+            failures += 1
+            types = []
+            current = error
+            for _ in range(3):
+                if not isinstance(current, Mapping):
+                    break
+                kind = current.get("type")
+                if isinstance(kind, str) and kind in _BULK_ERROR_TYPES:
+                    if kind not in types:
+                        types.append(kind)
+                current = current.get("caused_by")
+            label = (str(status) if failed_status else "unknown_status")
+            label += ":" + ("/".join(types) if types else "unknown_error")
+            categories[label] = categories.get(label, 0) + 1
+    if not failures:
+        return "bulk indexing failed; item diagnostics unavailable"
+    # Cap the number and length of categories in persisted job errors.
+    ranked = sorted(categories.items(), key=lambda pair: (-pair[1], pair[0]))
+    details = ", ".join(f"{key} x{count}" for key, count in ranked[:3])
+    if len(ranked) > 3:
+        details += f", +{len(ranked)-3} other categories"
+    return f"bulk indexing failed for {failures} item(s): {details}"
+
 
 class ElasticsearchV3RequestError(RuntimeError):
     def __init__(self, message: str, *, status_code: int | None = None):
@@ -238,14 +301,7 @@ class ElasticsearchV3Index:
                 headers={"Content-Type": "application/x-ndjson"},
             )
             if response.get("errors"):
-                failures = [
-                    item
-                    for item in response.get("items", [])
-                    if next(iter(item.values())).get("error")
-                ]
-                raise ElasticsearchV3RequestError(
-                    f"bulk indexing failed for {len(failures)} item(s)"
-                )
+                raise ElasticsearchV3RequestError(_bulk_failure_summary(response))
             count += len(batch)
         return count
 
