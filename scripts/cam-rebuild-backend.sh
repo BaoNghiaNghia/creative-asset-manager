@@ -640,6 +640,16 @@ validate_release_runtime() {
   [[ -x "$python" ]] \
     || return 1
 
+  # Legacy releases (no provenance recorder) and Python-only releases remain valid.
+  # A newly built native artifact must retain its exact receipt across promotion.
+  if [[ -f "$release/packages/cam-native/provenance.py" ]] &&
+     { [[ -e "$release/apps/api/app/modules/etsy_spy/_cam_native.so" ]] ||
+       [[ -e "$release/.cam-native-provenance.json" ]]; }; then
+    "$python" -B "$release/packages/cam-native/provenance.py" \
+      verify --release-root "$release" --commit "$expected_commit" \
+      || return 1
+  fi
+
   "$python" -c \
     'from pydantic_settings import BaseSettings; import alembic, fastapi, httpx' \
     >/dev/null 2>&1 \
@@ -1840,12 +1850,23 @@ if [[ ! -e "$TARGET" ]]; then
   # reviewed sources, never copied from a workstation or prior release.
   # A host without rustc may still deploy the default Python-only path.
   if [[ -f "$STAGE/packages/cam-native/build.sh" ]]; then
-    if command -v rustc >/dev/null 2>&1; then
+    if native_compiler="$(command -v "${RUSTC:-rustc}")"; then
       info "Building and checking optional CAM Rust ColorMatch kernel"
-      nice -n 10 bash "$STAGE/packages/cam-native/build.sh"
+      case "$native_compiler" in
+        /*) ;;
+        *) native_compiler="$PWD/$native_compiler" ;;
+      esac
+      RUSTC="$native_compiler" nice -n 10 bash "$STAGE/packages/cam-native/build.sh"
       runuser -u creative-assets -- env PYTHONPATH="$STAGE/apps/api" \
         CAM_NATIVE_COLOR_MODE=off nice -n 10 "$STAGE/apps/api/.venv/bin/python" \
         -B "$STAGE/packages/cam-native/test_parity.py"
+      if [[ -f "$STAGE/packages/cam-native/provenance.py" ]]; then
+        "$STAGE/apps/api/.venv/bin/python" -B "$STAGE/packages/cam-native/provenance.py" \
+          record --release-root "$STAGE" --commit "$COMMIT" --compiler "$native_compiler"
+        info "Native kernel artifact provenance recorded"
+      else
+        warn "Legacy release without native artifact provenance recorder"
+      fi
       info "Native kernel parity verified (activation remains configuration-controlled)"
     else
       warn "rustc unavailable; optional native ColorMatch library omitted"
