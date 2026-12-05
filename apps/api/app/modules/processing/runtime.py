@@ -19,6 +19,7 @@ from app.domain.processing.handlers import (
     WorkerDependencies,
 )
 from app.modules.processing.health import WorkerHealthState
+from app.modules.processing.idle_wake import wait_after_empty_claim
 from app.modules.processing.heavy_video import (
     HeavyVideoResource,
     VIDEO_ANALYSIS_OWNER_TYPE,
@@ -252,9 +253,14 @@ class WorkerRuntime:
                         )
                         delay = (max_idle if idle_streak >= 3 else delay)
                         delay = min(max_idle, max(delay, self.config.idle_poll_seconds))
-                        # Coalesce bursts and avoid retry storms after a policy-blocked wake.
-                        self._queue_wake.wait(delay + idle_skew)
-                        self._queue_wake.clear()
+                        # Keep the configured idle floor even when notifications
+                        # arrive continuously during a policy-blocked claim.
+                        # Busy work never passes through this wait.
+                        wait_after_empty_claim(
+                            self.shutdown_requested, self._queue_wake,
+                            delay_seconds=delay + idle_skew,
+                            minimum_seconds=self.config.idle_poll_seconds,
+                        )
                     else:
                         self.shutdown_requested.wait(delay + idle_skew)
             self._drain()
