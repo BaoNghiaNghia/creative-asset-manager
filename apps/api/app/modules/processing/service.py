@@ -93,6 +93,15 @@ class ProcessingJobService:
             error_code=error_code,
             error_message=error_message,
         )
+        # The repository flushed the owned job's terminal transition. Project
+        # only an independently persisted, identity-matched invalid-image
+        # failure before committing that same transaction.
+        if job.job_type == "asset_analyze" and job.last_error_code == "analysis_image_invalid":
+            from app.modules.pipeline.terminal_analysis import (
+                reconcile_terminal_invalid_image_pipeline,
+            )
+
+            reconcile_terminal_invalid_image_pipeline(self.repository.session, job)
         self.repository.session.commit()
         return job
 

@@ -129,11 +129,61 @@ class AiModelRateLimitRepository:
                 AiModelRateLimitStateModel.model == model,
             )
         )
+        return self._read_decision(state, now, delay_seconds)
+
+    def next_start_many(
+        self,
+        *,
+        tenant_id: str,
+        providers: tuple[str, ...],
+        model: str,
+        rpm: int,
+        minimum_interval_seconds: float,
+        now: datetime | None = None,
+    ) -> dict[str, tuple[ModelRateLimitDecision, datetime | None]]:
+        """Read one advisory snapshot for availability and LRU ordering.
+
+        The claim path still uses reserve_start's atomic conditional upsert.
+        Never cache these rows across claims, workers, tenants or models.
+        """
+        if rpm <= 0:
+            raise ValueError("rpm must be positive")
+        if minimum_interval_seconds <= 0:
+            raise ValueError("minimum_interval_seconds must be positive")
+        providers = tuple(dict.fromkeys(providers))
+        if not providers:
+            return {}
+        now = self._utc(now)
+        delay_seconds = max(float(minimum_interval_seconds), 60.0 / rpm)
+        states = {
+            row.provider: row
+            for row in self.session.scalars(
+                select(AiModelRateLimitStateModel).where(
+                    AiModelRateLimitStateModel.tenant_id == tenant_id,
+                    AiModelRateLimitStateModel.model == model,
+                    AiModelRateLimitStateModel.provider.in_(providers),
+                ).execution_options(populate_existing=True)
+            )
+        }
+        result = {}
+        for provider in providers:
+            state = states.get(provider)
+            result[provider] = (
+                self._read_decision(state, now, delay_seconds),
+                state.last_started_at if state is not None else None,
+            )
+        return result
+
+    @classmethod
+    def _read_decision(
+        cls, state: AiModelRateLimitStateModel | None,
+        now: datetime, delay_seconds: float,
+    ) -> ModelRateLimitDecision:
         if state is None:
             return ModelRateLimitDecision(True, now, delay_seconds)
         retry_at = max(
-            self._utc(state.next_eligible_at),
-            self._utc(state.blocked_until) if state.blocked_until else now,
+            cls._utc(state.next_eligible_at),
+            cls._utc(state.blocked_until) if state.blocked_until else now,
         )
         return ModelRateLimitDecision(retry_at <= now, retry_at, delay_seconds)
 

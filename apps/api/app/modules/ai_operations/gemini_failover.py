@@ -103,41 +103,69 @@ def rate_limit_provider_key(
     def state_provider(candidate: str) -> str:
         return state_provider_prefix + candidate
 
-    decisions = {
-        candidate: limiter.next_start(
+    last_starts = {}
+    if require_available:
+        # One advisory snapshot replaces N individual start-gate queries
+        # and the later ranking query. The claimant still reserves atomically.
+        readings = limiter.next_start_many(
             tenant_id=tenant_id,
-            provider=state_provider(candidate),
+            providers=tuple(state_provider(candidate) for candidate in candidates),
             model=model,
             rpm=rpm,
             minimum_interval_seconds=minimum_interval_seconds,
             now=now,
         )
-        for candidate in candidates
-    }
-    if require_available:
-        # Avoid quota/state reads for locally unavailable credentials. Atomic
-        # reserve_start still runs in the claimant after this read-only gate.
+        decisions = {
+            candidate: readings[state_provider(candidate)][0]
+            for candidate in candidates
+        }
+        last_starts = {
+            candidate: readings[state_provider(candidate)][1]
+            for candidate in candidates
+        }
         candidates = tuple(candidate for candidate in candidates if decisions[candidate].allowed)
         if not candidates:
             return None
+    else:
+        decisions = {
+            candidate: limiter.next_start(
+                tenant_id=tenant_id,
+                provider=state_provider(candidate),
+                model=model,
+                rpm=rpm,
+                minimum_interval_seconds=minimum_interval_seconds,
+                now=now,
+            )
+            for candidate in candidates
+        }
     model_limit = settings.gemini_model_limits.get(model)
     quota_repository = GeminiProjectQuotaRepository(session)
     quota_decisions = {}
     if model_limit is not None:
-        for candidate in candidates:
-            fingerprint = fingerprints.get(candidate)
-            if not fingerprint:
-                continue
-            quota_decisions[candidate] = quota_repository.check_request_availability(
-                quota_scope=(
-                    f"{settings.GEMINI_PROJECT_QUOTA_SCOPE}:"
-                    f"{tenant_id}:{fingerprint}"
-                ),
+        scopes = {
+            candidate: f"{settings.GEMINI_PROJECT_QUOTA_SCOPE}:{tenant_id}:{fingerprints[candidate]}"
+            for candidate in candidates if fingerprints.get(candidate)
+        }
+        if require_available and scopes:
+            snapshot = quota_repository.check_request_availability_many(
+                quota_scopes=tuple(scopes.values()),
                 model=model,
                 rpd=model_limit.rpd,
                 project_rpd=settings.gemini_project_daily_request_limit,
                 now=now,
             )
+            quota_decisions = {
+                candidate: snapshot[scope] for candidate, scope in scopes.items()
+            }
+        elif not require_available:
+            for candidate, scope in scopes.items():
+                quota_decisions[candidate] = quota_repository.check_request_availability(
+                    quota_scope=scope,
+                    model=model,
+                    rpd=model_limit.rpd,
+                    project_rpd=settings.gemini_project_daily_request_limit,
+                    now=now,
+                )
     if require_available:
         candidates = tuple(
             candidate for candidate in candidates
@@ -145,25 +173,26 @@ def rate_limit_provider_key(
         )
         if not candidates:
             return None
-    state_providers = tuple(state_provider(candidate) for candidate in candidates)
-    states = {
-        state.provider: state
-        for state in session.scalars(
-            select(AiModelRateLimitStateModel).where(
-                AiModelRateLimitStateModel.tenant_id == tenant_id,
-                AiModelRateLimitStateModel.model == model,
-                AiModelRateLimitStateModel.provider.in_(state_providers),
+    if not require_available:
+        state_providers = tuple(state_provider(candidate) for candidate in candidates)
+        states = {
+            state.provider: state
+            for state in session.scalars(
+                select(AiModelRateLimitStateModel).where(
+                    AiModelRateLimitStateModel.tenant_id == tenant_id,
+                    AiModelRateLimitStateModel.model == model,
+                    AiModelRateLimitStateModel.provider.in_(state_providers),
+                )
             )
-        )
-    }
+        }
+        last_starts = {
+            candidate: states[state_provider(candidate)].last_started_at
+            if state_provider(candidate) in states else None
+            for candidate in candidates
+        }
 
     def rank(candidate: str) -> tuple[bool, bool, datetime, bool]:
-        state = states.get(state_provider(candidate))
-        last_started = (
-            state.last_started_at
-            if state is not None and state.last_started_at is not None
-            else datetime.min.replace(tzinfo=timezone.utc)
-        )
+        last_started = last_starts.get(candidate) or datetime.min.replace(tzinfo=timezone.utc)
         if last_started.tzinfo is None or last_started.utcoffset() is None:
             last_started = last_started.replace(tzinfo=timezone.utc)
         quota_decision = quota_decisions.get(candidate)

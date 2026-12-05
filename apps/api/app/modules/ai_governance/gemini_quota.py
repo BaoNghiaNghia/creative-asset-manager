@@ -47,6 +47,70 @@ class GeminiProjectQuotaRepository:
             if used >= project_rpd: return GeminiQuotaDecision(False, "project_rpd_exhausted", self._next_reset(now), used)
         return decision
 
+    def check_request_availability_many(
+        self, *, quota_scopes: tuple[str, ...], model: str, rpd: int,
+        project_rpd: int | None = None, now: datetime | None = None,
+    ) -> dict[str, GeminiQuotaDecision]:
+        """Bounded advisory read for one model across distinct credentials.
+
+        Preserve individual model/project decisions and the legacy fallback
+        for missing or stale daily totals. Atomic reservations remain the
+        authority; no quota state is mutated or cached by this read.
+        """
+        scopes = tuple(dict.fromkeys(quota_scopes))
+        if not model.strip() or rpd < 1 or any(not scope.strip() for scope in scopes):
+            raise ValueError("Gemini project quota scope, model and RPD are required")
+        if project_rpd is not None and project_rpd < 1:
+            raise ValueError("Gemini project daily request limit must be positive")
+        if not scopes:
+            return {}
+        now = self._utc(now)
+        day = now.astimezone(_PACIFIC_TIME).date()
+        models = (model,) if project_rpd is None else (model, _PROJECT_TOTAL_MODEL)
+        states = {
+            (row.quota_scope, row.model): row
+            for row in self.session.scalars(
+                select(GeminiProjectQuotaStateModel).where(
+                    GeminiProjectQuotaStateModel.quota_scope.in_(scopes),
+                    GeminiProjectQuotaStateModel.model.in_(models),
+                ).execution_options(populate_existing=True)
+            )
+        }
+        decisions = {}
+        missing_totals = []
+        for scope in scopes:
+            decision = self._availability(states.get((scope, model)), day, rpd, now)
+            if decision.allowed and project_rpd is not None:
+                total = states.get((scope, _PROJECT_TOTAL_MODEL))
+                if total is not None:
+                    project = self._availability(total, day, project_rpd, now)
+                    if not project.allowed:
+                        decision = GeminiQuotaDecision(
+                            False, "project_rpd_exhausted",
+                            project.available_at, project.reserved_requests,
+                        )
+                if decision.allowed and (total is None or total.quota_day != day):
+                    missing_totals.append(scope)
+            decisions[scope] = decision
+        if missing_totals and project_rpd is not None:
+            table = GeminiProjectQuotaStateModel.__table__
+            totals = dict(self.session.execute(
+                select(table.c.quota_scope, func.coalesce(func.sum(table.c.reserved_requests), 0))
+                .where(
+                    table.c.quota_scope.in_(missing_totals),
+                    table.c.quota_day == day,
+                    table.c.model != _PROJECT_TOTAL_MODEL,
+                )
+                .group_by(table.c.quota_scope)
+            ).all())
+            for scope in missing_totals:
+                used = int(totals.get(scope, 0))
+                if used >= project_rpd:
+                    decisions[scope] = GeminiQuotaDecision(
+                        False, "project_rpd_exhausted", self._next_reset(now), used
+                    )
+        return decisions
+
     def _availability(self, state, day, rpd, now):
         if state is None:
             return GeminiQuotaDecision(True, reserved_requests=0)

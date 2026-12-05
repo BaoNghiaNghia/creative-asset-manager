@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 if os.environ.get("DATABASE_URL") != "postgresql+psycopg://offline@127.0.0.1:1/offline_no_database":
     raise RuntimeError("Standalone contract requires explicitly offline DATABASE_URL")
@@ -14,6 +15,8 @@ with patch.object(Engine, "connect", side_effect=AssertionError("DB I/O forbidde
      patch.object(Engine, "raw_connection", side_effect=AssertionError("DB I/O forbidden")):
     from app.modules.ai_metadata.service import AiAnalysisService
     from app.modules.ai_operations.gemini_failover import rate_limit_provider_key
+    from app.modules.ai_governance.rate_limit import AiModelRateLimitRepository
+    from app.modules.ai_governance.gemini_quota import GeminiProjectQuotaRepository
     from app.providers.ai.gemini import GeminiModelUnavailable, GeminiPoolTemporarilyUnavailable
 
 
@@ -178,6 +181,24 @@ class StrictCredentialGateContract(unittest.TestCase):
             gemini_model_limits={"gemini-a": SimpleNamespace(rpd=100)},
             gemini_project_daily_request_limit=200,
         )
+        self.allowed = {"gemini": True, "gemini_backup_1": True}
+        self.last_started = {}
+        self.quota_allowed = True
+        self.limiter.next_start.side_effect = lambda **kwargs: SimpleNamespace(
+            allowed=self.allowed[kwargs["provider"]]
+        )
+        self.limiter.next_start_many.side_effect = lambda **kwargs: {
+            provider: (SimpleNamespace(allowed=self.allowed[provider]),
+                       self.last_started.get(provider))
+            for provider in kwargs["providers"]
+        }
+        self.quota.check_request_availability.side_effect = lambda **kwargs: SimpleNamespace(
+            allowed=self.quota_allowed
+        )
+        self.quota.check_request_availability_many.side_effect = lambda **kwargs: {
+            scope: SimpleNamespace(allowed=self.quota_allowed)
+            for scope in kwargs["quota_scopes"]
+        }
 
     def tearDown(self):
         self.connect.assert_not_called()
@@ -192,53 +213,188 @@ class StrictCredentialGateContract(unittest.TestCase):
         )
 
     def test_all_local_slots_blocked_skips_quota_reads(self):
-        self.limiter.next_start.return_value = SimpleNamespace(allowed=False)
+        self.allowed = dict.fromkeys(self.allowed, False)
         self.assertIsNone(self.choose())
+        self.limiter.next_start_many.assert_called_once()
+        self.limiter.next_start.assert_not_called()
+        self.quota.check_request_availability_many.assert_not_called()
         self.quota.check_request_availability.assert_not_called()
         self.session.scalars.assert_not_called()
 
     def test_all_shared_quota_slots_blocked_returns_none_but_legacy_selects(self):
-        self.limiter.next_start.return_value = SimpleNamespace(allowed=True)
-        self.quota.check_request_availability.return_value = SimpleNamespace(allowed=False)
+        self.quota_allowed = False
         self.assertIsNone(self.choose())
-        self.assertEqual(self.quota.check_request_availability.call_count, 2)
+        self.quota.check_request_availability_many.assert_called_once()
+        self.assertEqual(len(self.quota.check_request_availability_many.call_args.kwargs["quota_scopes"]), 2)
+        self.quota.check_request_availability.assert_not_called()
         self.session.scalars.assert_not_called()
         self.assertEqual(self.choose(strict=False), "gemini")
+        self.assertEqual(self.quota.check_request_availability.call_count, 2)
 
     def test_healthy_backup_selected_and_local_skip_not_probed(self):
-        self.limiter.next_start.side_effect = lambda **kwargs: SimpleNamespace(
-            allowed=kwargs["provider"] == "gemini_backup_1"
-        )
-        self.quota.check_request_availability.return_value = SimpleNamespace(allowed=True)
+        self.allowed["gemini"] = False
         self.assertEqual(self.choose(), "gemini_backup_1")
-        self.quota.check_request_availability.assert_called_once_with(
-            quota_scope="synthetic:tenant-a:backup-fingerprint",
+        self.quota.check_request_availability_many.assert_called_once_with(
+            quota_scopes=("synthetic:tenant-a:backup-fingerprint",),
             model="gemini-a", rpd=100, project_rpd=200, now=self.now,
         )
+        self.session.scalars.assert_not_called()
 
     def test_primary_only_respects_quota(self):
         self.credentials.list_active_backup_providers.return_value = ()
         self.credentials.list_backup_metadata.return_value = []
-        self.limiter.next_start.return_value = SimpleNamespace(allowed=True)
-        self.quota.check_request_availability.return_value = SimpleNamespace(allowed=False)
+        self.quota_allowed = False
         self.assertIsNone(self.choose())
-        self.quota.check_request_availability.assert_called_once_with(
-            quota_scope="synthetic:tenant-a:primary-fingerprint",
+        self.quota.check_request_availability_many.assert_called_once_with(
+            quota_scopes=("synthetic:tenant-a:primary-fingerprint",),
             model="gemini-a", rpd=100, project_rpd=200, now=self.now,
         )
         self.assertEqual(self.choose(strict=False), "gemini")
 
     def test_duplicate_secret_does_not_bypass_primary_local_gate(self):
         self.credentials.list_backup_metadata.return_value[0].secret_fingerprint = "primary-fingerprint"
-        self.limiter.next_start.return_value = SimpleNamespace(allowed=False)
+        self.allowed["gemini"] = False
         self.assertIsNone(self.choose())
-        self.limiter.next_start.assert_called_once()
-        self.quota.check_request_availability.assert_not_called()
+        self.limiter.next_start_many.assert_called_once()
+        self.assertEqual(self.limiter.next_start_many.call_args.kwargs["providers"], ("gemini",))
+        self.quota.check_request_availability_many.assert_not_called()
 
     def test_non_gemini_is_unchanged(self):
         self.assertEqual(self.choose(provider="openai"), "openai")
         self.limiter.next_start.assert_not_called()
+        self.limiter.next_start_many.assert_not_called()
         self.quota.check_request_availability.assert_not_called()
+        self.quota.check_request_availability_many.assert_not_called()
+
+    def test_batch_ranking_preserves_lru_and_primary_tie_break(self):
+        self.last_started = {"gemini": self.now, "gemini_backup_1": self.now - timedelta(seconds=1)}
+        self.assertEqual(self.choose(), "gemini_backup_1")
+        self.last_started["gemini_backup_1"] = self.now
+        self.assertEqual(self.choose(), "gemini")
+        self.session.scalars.assert_not_called()
+
+
+class BatchAvailabilityContract(unittest.TestCase):
+    def setUp(self):
+        self.connect = self.enterContext(patch.object(
+            Engine, "connect", side_effect=AssertionError("DB I/O forbidden")
+        ))
+        self.raw_connection = self.enterContext(patch.object(
+            Engine, "raw_connection", side_effect=AssertionError("DB I/O forbidden")
+        ))
+        self.now = datetime(2040, 1, 1, 12, tzinfo=timezone.utc)
+        self.day = self.now.astimezone(ZoneInfo("America/Los_Angeles")).date()
+
+    def tearDown(self):
+        self.connect.assert_not_called()
+        self.raw_connection.assert_not_called()
+
+    def test_rate_snapshot_matches_all_13_individual_decisions(self):
+        providers = ("gemini",) + tuple(f"gemini_backup_{i}" for i in range(1, 13))
+        states = {}
+        for i, provider in enumerate(providers):
+            if i % 4 == 0:
+                continue
+            states[provider] = SimpleNamespace(
+                provider=provider,
+                next_eligible_at=self.now + timedelta(seconds=(15 if i % 4 == 1 else -5)),
+                blocked_until=self.now + timedelta(seconds=30) if i % 4 == 2 else None,
+                last_started_at=self.now - timedelta(seconds=i),
+            )
+        batch_session = MagicMock()
+        batch_session.scalars.return_value = list(states.values())
+        batch = AiModelRateLimitRepository(batch_session).next_start_many(
+            tenant_id="tenant-a", providers=providers, model="gemini-a",
+            rpm=12, minimum_interval_seconds=1, now=self.now,
+        )
+        batch_session.scalars.assert_called_once()
+        batch_session.scalar.assert_not_called()
+        batch_session.execute.assert_not_called()
+        batch_session.commit.assert_not_called()
+        legacy_session = MagicMock()
+        legacy = AiModelRateLimitRepository(legacy_session)
+        for provider in providers:
+            with self.subTest(provider=provider):
+                state = states.get(provider)
+                legacy_session.scalar.return_value = state
+                expected = legacy.next_start(
+                    tenant_id="tenant-a", provider=provider, model="gemini-a",
+                    rpm=12, minimum_interval_seconds=1, now=self.now,
+                )
+                self.assertEqual(batch[provider], (
+                    expected, state.last_started_at if state is not None else None
+                ))
+        self.assertEqual(legacy_session.scalar.call_count, 13)
+
+    def test_quota_snapshot_matches_all_13_individual_decisions(self):
+        scopes = tuple(f"synthetic:tenant-a:fingerprint-{i}" for i in range(13))
+        model = "gemini-a"
+        total = "__project_total__"
+        old = self.day - timedelta(days=1)
+        future = self.now + timedelta(seconds=40)
+        expired = self.now - timedelta(seconds=1)
+        rows = {}
+        def put(i, m, used, block=None, day=None):
+            scope = scopes[i]
+            rows[(scope, m)] = SimpleNamespace(
+                quota_scope=scope, model=m, quota_day=day or self.day,
+                reserved_requests=used, blocked_until=block,
+            )
+        put(1, model, 2); put(1, total, 5)
+        put(2, model, 10); put(2, total, 11)
+        put(3, model, 2, future)
+        put(4, model, 99, future, old)
+        put(5, model, 99, expired, old); put(5, total, 5)
+        put(6, model, 2); put(6, total, 20)
+        put(7, model, 2); put(7, total, 2, future, old)
+        put(8, model, 2)
+        put(9, model, 2); put(9, total, 99, expired, old)
+        put(10, model, 2); put(10, total, 99, expired, old)
+        put(11, model, 2); put(11, total, 19)
+        put(12, model, 2); put(12, total, 4)
+        fallback_totals = {scopes[8]: 20, scopes[9]: 21, scopes[10]: 7}
+        batch_session = MagicMock()
+        batch_session.scalars.return_value = list(rows.values())
+        batch_session.execute.return_value.all.return_value = list(fallback_totals.items())
+        actual = GeminiProjectQuotaRepository(batch_session).check_request_availability_many(
+            quota_scopes=scopes, model=model, rpd=10, project_rpd=20, now=self.now
+        )
+        batch_session.scalars.assert_called_once()
+        batch_session.execute.assert_called_once()
+        batch_session.get.assert_not_called()
+        batch_session.commit.assert_not_called()
+        batch_session.rollback.assert_not_called()
+        legacy_session = MagicMock()
+        legacy_session.get.side_effect = lambda _, key: rows.get((key["quota_scope"], key["model"]))
+        legacy = GeminiProjectQuotaRepository(legacy_session)
+        for scope in scopes:
+            with self.subTest(scope=scope):
+                legacy_session.scalar.return_value = fallback_totals.get(scope, 0)
+                expected = legacy.check_request_availability(
+                    quota_scope=scope, model=model, rpd=10, project_rpd=20, now=self.now
+                )
+                self.assertEqual(actual[scope], expected)
+
+    def test_empty_snapshots_do_not_query_and_duplicates_are_deduplicated(self):
+        session = MagicMock()
+        limiter = AiModelRateLimitRepository(session)
+        quota = GeminiProjectQuotaRepository(session)
+        self.assertEqual(limiter.next_start_many(
+            tenant_id="tenant-a", providers=(), model="gemini-a",
+            rpm=12, minimum_interval_seconds=1, now=self.now), {})
+        self.assertEqual(quota.check_request_availability_many(
+            quota_scopes=(), model="gemini-a", rpd=10, project_rpd=20, now=self.now), {})
+        session.scalars.assert_not_called()
+        session.execute.assert_not_called()
+        session.scalars.return_value = []
+        result = quota.check_request_availability_many(
+            quota_scopes=("scope-a", "scope-a"), model="gemini-a", rpd=10,
+            project_rpd=None, now=self.now,
+        )
+        self.assertEqual(list(result), ["scope-a"])
+        self.assertTrue(result["scope-a"].allowed)
+        session.scalars.assert_called_once()
+        session.execute.assert_not_called()
 
 
 if __name__ == "__main__":
