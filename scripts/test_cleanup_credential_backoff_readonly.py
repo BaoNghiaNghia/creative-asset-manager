@@ -3,6 +3,7 @@
 Use an existing Python runtime with application dependencies. Never create a
 database or start a worker. All cleanup, scheduling and provider I/O are mocked.
 """
+import logging
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -144,6 +145,44 @@ class CleanupCredentialBackoffTest(unittest.TestCase):
         result = self.invoke(object())
         self.assertEqual(result.outcome, JobOutcome.COMPLETED)
         self.execute.assert_awaited_once()
+
+    def test_cleanup_counts_survive_python_logger_adapter(self):
+        logger = logging.getLogger("cam.test.cleanup_counts")
+        self.context.logger = logging.LoggerAdapter(
+            logger, {"job_id": "job-1", "worker_id": "worker-a", "tenant_id": "tenant-a"}
+        )
+        counts = {"selected": 25, "deleted": 20, "already_missing": 2,
+                  "skipped_active": 1, "skipped_not_ready": 1, "failed": 1}
+        self.execute.return_value = SimpleNamespace(document=lambda: counts)
+        with self.assertLogs(logger, level="INFO") as captured:
+            result = self.invoke(self.google())
+        self.assertEqual(result.outcome, JobOutcome.COMPLETED)
+        record, = captured.records
+        self.assertEqual(record.getMessage(), "managed_storage_cleanup_completed")
+        self.assertEqual(record.counts, counts)
+        self.assertEqual((record.job_id, record.worker_id, record.tenant_id),
+                         ("job-1", "worker-a", "tenant-a"))
+
+    def test_deferred_cleanup_counts_survive_python_logger_adapter(self):
+        logger = logging.getLogger("cam.test.cleanup_counts")
+        self.context.logger = logging.LoggerAdapter(
+            logger, {"job_id": "job-1", "tenant_id": "tenant-a"}
+        )
+        provider = self.google()
+        counts = {"selected": 25, "deleted": 4, "failed": 21}
+
+        async def reject(**kwargs):
+            provider._credentials_invalid = True
+            return SimpleNamespace(document=lambda: counts)
+
+        self.execute.side_effect = reject
+        before = datetime.now(timezone.utc)
+        with self.assertLogs(logger, level="WARNING") as captured:
+            self.assert_deferred(self.invoke(provider), before)
+        record, = captured.records
+        self.assertEqual(record.getMessage(), "managed_storage_cleanup_deferred_credentials")
+        self.assertEqual(record.counts, counts)
+        self.assertEqual(record.job_id, "job-1")
 
     def test_other_error_preserves_retryable_outcome(self):
         self.execute.side_effect = ValueError("synthetic failure")

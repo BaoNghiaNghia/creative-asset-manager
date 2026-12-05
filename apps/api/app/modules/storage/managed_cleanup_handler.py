@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 
 from app.core.config import Settings
 from app.domain.processing.handlers import DeferredJobOutcome, JobHandlerContext, JobHandlerResult
-from app.modules.storage.managed_cleanup import ManagedStorageCleanupService
+from app.modules.storage.managed_cleanup import ManagedStorageCleanupResult, ManagedStorageCleanupService
 from app.modules.storage.managed_cleanup_scheduler import ManagedStorageCleanupScheduler
 from app.modules.storage.provider_factory import build_managed_storage_provider
 from app.providers.google.storage import GoogleDriveAssetStorage
@@ -29,6 +30,21 @@ def _defer_credentials() -> DeferredJobOutcome:
         reason_message="Managed storage is unavailable; reconnect credentials before cleanup.",
         retry_at=datetime.now(timezone.utc) + _CREDENTIAL_BACKOFF,
     )
+
+
+def _log_cleanup_counts(context: JobHandlerContext, event: str, result: ManagedStorageCleanupResult, *, warning: bool = False) -> None:
+    # Python 3.12 LoggerAdapter replaces per-call extra with adapter.extra.
+    # Merge only this handler's fixed, integer-only result document with the
+    # existing job context. Do not change logging behavior for other jobs.
+    logger = context.logger
+    extra = {"tenant_id": context.job.tenant_id, "counts": result.document()}
+    if isinstance(logger, logging.LoggerAdapter):
+        extra = {**(logger.extra or {}), **extra}
+        logger = logger.logger
+    if warning:
+        logger.warning(event, extra=extra)
+    else:
+        logger.info(event, extra=extra)
 
 
 class ManagedStorageCleanupJobHandler:
@@ -67,15 +83,11 @@ class ManagedStorageCleanupJobHandler:
             # instance. Preserve the job and its attempt budget rather than
             # manufacturing a completed job and scheduling another sweep.
             if _provider_unavailable(provider):
-                context.logger.warning(
-                    "managed_storage_cleanup_deferred_credentials",
-                    extra={"tenant_id": context.job.tenant_id, "counts": result.document()},
+                _log_cleanup_counts(
+                    context, "managed_storage_cleanup_deferred_credentials", result, warning=True,
                 )
                 return _defer_credentials()
-            context.logger.info(
-                "managed_storage_cleanup_completed",
-                extra={"tenant_id": context.job.tenant_id, "counts": result.document()},
-            )
+            _log_cleanup_counts(context, "managed_storage_cleanup_completed", result)
             interval_seconds = max(
                 60,
                 int(context.job.payload.get(

@@ -6,7 +6,7 @@ from typing import Callable
 import logging
 import threading
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -54,12 +54,21 @@ class ManagedStorageCleanupScheduler:
                 return ManagedStorageCleanupPolicy(95, 60, self.settings.MANAGED_STORAGE_CLEANUP_OFFPEAK_BATCH_SIZE, "critical_capacity")
         if pressure:
             return ManagedStorageCleanupPolicy(80, 60, self.settings.MANAGED_STORAGE_CLEANUP_OFFPEAK_BATCH_SIZE, "capacity_pressure")
-        # Capacity pressure always takes precedence; only normal scheduling
-        # depends on the image backlog. Keep the same priorities and intervals.
+        # Capacity pressure always takes precedence. Count running jobs and
+        # waiting jobs due by the scheduled cleanup time, not parked legacy
+        # indexing jobs or future backoff. Keep running jobs protective even
+        # if their last attempt is already accounted for.
         image_backlog = session.scalar(select(ProcessingJobModel.id).where(
             ProcessingJobModel.tenant_id == tenant_id,
             ProcessingJobModel.job_type.in_(_IMAGE_PIPELINE_JOB_TYPES),
-            ProcessingJobModel.status.in_(_ACTIVE),
+            or_(
+                ProcessingJobModel.status == JobStatus.PROCESSING.value,
+                and_(
+                    ProcessingJobModel.status.in_(_WAITING),
+                    ProcessingJobModel.next_attempt_at <= now,
+                    ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
+                ),
+            ),
         ).limit(1)) is not None
         if peak:
             return ManagedStorageCleanupPolicy(
