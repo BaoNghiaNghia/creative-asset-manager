@@ -1,15 +1,23 @@
 """Database-free contract for the conservative staging cleanup prefilter."""
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 from itertools import product
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+if os.environ.get("DATABASE_URL") != "postgresql+psycopg://offline@127.0.0.1:1/offline_no_database":
+    raise RuntimeError("Standalone contract requires the explicitly offline DATABASE_URL")
+
+from sqlalchemy.engine import Engine
 from sqlalchemy.dialects import postgresql, sqlite
-from app.modules.processing.model import ProcessingJobModel  # noqa: F401
-from app.modules.storage.repository import ManagedStorageRepository
-from app.modules.storage.managed_cleanup import ManagedStorageCleanupService
+with patch.object(Engine, "connect", side_effect=AssertionError("DB I/O forbidden")), \
+     patch.object(Engine, "raw_connection", side_effect=AssertionError("DB I/O forbidden")):
+    from app.modules.processing.model import ProcessingJobModel  # noqa: F401
+    from app.modules.storage.repository import ManagedStorageRepository
+    from app.modules.storage.managed_cleanup import ManagedStorageCleanupService, _CleanupItemResult
+    from app.domain.providers.contracts import StorageProviderError
 
 NOW = datetime(2026, 12, 4, tzinfo=timezone.utc)
 STORED = NOW - timedelta(days=2)
@@ -35,6 +43,18 @@ def settings():
 
 
 class StagingPrefilterContractTest(unittest.TestCase):
+    def setUp(self):
+        self.connect = self.enterContext(patch.object(
+            Engine, "connect", side_effect=AssertionError("DB I/O forbidden")
+        ))
+        self.raw_connection = self.enterContext(patch.object(
+            Engine, "raw_connection", side_effect=AssertionError("DB I/O forbidden")
+        ))
+
+    def tearDown(self):
+        self.connect.assert_not_called()
+        self.raw_connection.assert_not_called()
+
     def selection(self, dialect, flag, tenant="tenant-a"):
         session = Mock()
         session.get_bind.return_value.dialect = dialect
@@ -97,7 +117,7 @@ class StagingPrefilterContractTest(unittest.TestCase):
         repository.list_cleanup_candidate_ids.return_value = ("storage-a",)
         repository.staging_bytes_used.return_value = 950
         service = ManagedStorageCleanupService(lambda: cm, settings(), None)
-        service._process_one = AsyncMock(return_value="skipped_active")
+        service._process_one = AsyncMock(return_value=_CleanupItemResult(outcome="skipped_active"))
         with patch.dict(service.execute.__func__.__globals__, {"ManagedStorageRepository": lambda s: repository}):
             result = asyncio.run(service.execute(tenant_id="tenant-a", limit=700, dry_run=True, now=NOW))
         repository.list_cleanup_candidate_ids.assert_called_once_with(
@@ -154,12 +174,80 @@ class StagingPrefilterContractTest(unittest.TestCase):
         with patch.dict(service._process_one.__func__.__globals__, {"ManagedStorageRepository": lambda s: repository}):
             result = asyncio.run(service._process_one(
                 "storage-a", dry_run=False, now=NOW, force_completed_cleanup=True))
-        self.assertEqual(result, "skipped_active")
+        self.assertEqual(result, _CleanupItemResult(outcome="skipped_active"))
         repository.get_for_cleanup.assert_called_once_with("storage-a")
         service._eligibility.assert_called_once()
         provider.delete_asset.assert_not_awaited()
         repository.delete_record.assert_not_called()
         session.commit.assert_called_once()
+
+
+    def test_execution_counters_preserve_locked_eligibility(self):
+        cases = (
+            ("eligible_completed", None, False, "deleted"),
+            ("eligible_failed", None, False, "deleted"),
+            ("eligible_completed", StorageProviderError(
+                "synthetic missing", retryable=False, status_code=404), False, "already_missing"),
+            ("eligible_failed", StorageProviderError(
+                "synthetic failure", retryable=True, status_code=503), False, "failed"),
+            ("eligible_completed", None, True, None),
+            ("eligible_failed", None, True, None),
+            ("skipped_active", None, False, "skipped_active"),
+            ("skipped_not_ready", None, True, "skipped_not_ready"),
+        )
+        for decision, error, dry_run, outcome in cases:
+            with self.subTest(decision=decision, dry_run=dry_run, outcome=outcome):
+                cm = MagicMock()
+                session = cm.__enter__.return_value
+                provider = Mock()
+                provider.delete_asset = AsyncMock(side_effect=error)
+                repository = Mock()
+                repository.list_cleanup_candidate_ids.return_value = ("storage-a",)
+                repository.staging_bytes_used.return_value = 1
+                record = SimpleNamespace(
+                    tenant_id="tenant-a", asset_id="asset-a", status="stored",
+                    remote_file_id="file-a", remote_folder_id="folder-a",
+                    storage_provider="synthetic", updated_at=STORED,
+                )
+                repository.get_for_cleanup.return_value = record
+                service = ManagedStorageCleanupService(lambda: cm, settings(), provider)
+                service._eligibility = Mock(return_value=decision)
+                with patch.dict(service.execute.__func__.__globals__, {"ManagedStorageRepository": lambda s: repository}):
+                    result = asyncio.run(service.execute(tenant_id="tenant-a", limit=1, dry_run=dry_run, now=NOW))
+                eligible = decision.startswith("eligible_")
+                expected = dict.fromkeys(result.document(), 0)
+                expected["selected"] = 1
+                if eligible:
+                    expected["eligible"] = 1
+                    expected[decision] = 1
+                if outcome:
+                    expected[outcome] = 1
+                self.assertEqual(result.document(), expected)
+                if eligible and not dry_run:
+                    provider.delete_asset.assert_awaited_once()
+                else:
+                    provider.delete_asset.assert_not_awaited()
+                if outcome in ("deleted", "already_missing"):
+                    repository.delete_record.assert_called_once_with(record)
+                    session.commit.assert_called_once()
+                else:
+                    repository.delete_record.assert_not_called()
+
+    def test_failure_before_eligibility_does_not_inflate_counts(self):
+        cm = MagicMock()
+        repository = Mock()
+        repository.list_cleanup_candidate_ids.return_value = ("storage-a",)
+        repository.staging_bytes_used.return_value = 1
+        repository.get_for_cleanup.side_effect = RuntimeError("synthetic lookup error")
+        provider = Mock()
+        provider.delete_asset = AsyncMock()
+        service = ManagedStorageCleanupService(lambda: cm, settings(), provider)
+        with patch.dict(service.execute.__func__.__globals__, {"ManagedStorageRepository": lambda s: repository}):
+            result = asyncio.run(service.execute(tenant_id="tenant-a", limit=1, now=NOW))
+        self.assertEqual((result.selected, result.eligible, result.failed), (1, 0, 1))
+        provider.delete_asset.assert_not_awaited()
+        repository.delete_record.assert_not_called()
+        cm.__enter__.return_value.rollback.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -46,6 +46,14 @@ class ManagedStorageCleanupResult:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True)
+class _CleanupItemResult:
+    # The locked eligibility decision and the execution outcome are distinct.
+    # Dry runs have an eligibility decision but no deletion outcome.
+    eligibility: str | None = None
+    outcome: str | None = None
+
+
 class ManagedStorageCleanupService:
     """Safely removes only expired Creative AI managed-storage binaries."""
 
@@ -105,9 +113,11 @@ class ManagedStorageCleanupService:
                 force_completed_cleanup=capacity_pressure,
             )
             values = result.document()
-            values[outcome] += 1
-            if outcome in {"eligible_completed", "eligible_failed"}:
+            if outcome.eligibility is not None:
+                values[outcome.eligibility] += 1
                 values["eligible"] += 1
+            if outcome.outcome is not None:
+                values[outcome.outcome] += 1
             result = ManagedStorageCleanupResult(**values)
         return result
 
@@ -118,7 +128,8 @@ class ManagedStorageCleanupService:
         dry_run: bool,
         now: datetime,
         force_completed_cleanup: bool,
-    ) -> str:
+    ) -> _CleanupItemResult:
+        eligibility = None
         with self.session_factory() as session:
             try:
                 record = ManagedStorageRepository(session).get_for_cleanup(storage_id)
@@ -129,7 +140,7 @@ class ManagedStorageCleanupService:
                         or not record.remote_file_id
                         or record.remote_folder_id != active_folder_id):
                     session.rollback()
-                    return "skipped_not_ready"
+                    return _CleanupItemResult(outcome="skipped_not_ready")
                 decision = self._eligibility(
                     session, record, now, force_completed_cleanup=force_completed_cleanup
                 )
@@ -140,10 +151,11 @@ class ManagedStorageCleanupService:
                         # Rotate checked rows so they cannot starve eligible backlog.
                         record.updated_at = now
                         session.commit()
-                    return decision
+                    return _CleanupItemResult(outcome=decision)
+                eligibility = decision
                 if dry_run:
                     session.rollback()
-                    return decision
+                    return _CleanupItemResult(eligibility=eligibility)
                 try:
                     await self.provider.delete_asset(
                         DeleteStoredAssetInput(
@@ -168,7 +180,7 @@ class ManagedStorageCleanupService:
                                 "retryable": exc.retryable,
                             },
                         )
-                        return "failed"
+                        return _CleanupItemResult(eligibility=eligibility, outcome="failed")
                 # The record is still locked; eligibility was checked directly before remote delete.
                 ManagedStorageRepository(session).delete_record(record)
                 session.commit()
@@ -181,11 +193,14 @@ class ManagedStorageCleanupService:
                         "reason": decision,
                     },
                 )
-                return "already_missing" if remote_missing else "deleted"
+                return _CleanupItemResult(
+                    eligibility=eligibility,
+                    outcome="already_missing" if remote_missing else "deleted",
+                )
             except Exception:
                 session.rollback()
                 logger.exception("managed_storage_cleanup_failed", extra={"storage_id": storage_id})
-                return "failed"
+                return _CleanupItemResult(eligibility=eligibility, outcome="failed")
 
     def _eligibility(
         self,
