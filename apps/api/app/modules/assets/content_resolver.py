@@ -124,6 +124,13 @@ class SourceAssetContentResolver:
                         external_asset_id=external_asset_id,
                     ))
                 except Exception as exc:
+                    # A deleted marker may describe a moved/restorable source.
+                    # Failed metadata refreshes must not turn provider outages
+                    # into permanent pipeline failures.
+                    if self._is_transient_provider_error(exc):
+                        raise SourceAssetContentTransient(
+                            "source metadata is temporarily unavailable"
+                        ) from exc
                     raise SourceAssetContentUnavailable("source asset is unavailable") from exc
                 if candidate.external_asset_id != external_asset_id:
                     raise SourceAssetContentUnavailable("source asset identity changed")
@@ -197,13 +204,15 @@ class SourceAssetContentResolver:
     @staticmethod
     def _is_transient_provider_error(exc: Exception) -> bool:
         status_code = getattr(exc, "status_code", None)
+        try:
+            import httpx
+            if isinstance(exc, httpx.HTTPStatusError):
+                status_code = exc.response.status_code
+            httpx_transient = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+        except ImportError:
+            httpx_transient = ()
         if isinstance(status_code, int) and (
             status_code == 408 or status_code == 429 or 500 <= status_code <= 599
         ):
             return True
-        try:
-            import httpx
-            httpx_transient = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
-        except ImportError:
-            httpx_transient = ()
         return isinstance(exc, (TimeoutError, ConnectionError, OSError, *httpx_transient))
