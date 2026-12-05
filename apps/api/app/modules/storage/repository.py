@@ -180,8 +180,46 @@ class ManagedStorageRepository:
         self.session.flush()
 
 
+    @staticmethod
+    def _relevant_terminal_analysis():
+        # Necessary condition only; the locked cleanup eligibility check still
+        # decides retention, active jobs/batches, and every remote deletion.
+        # Local imports avoid changing model initialization order.
+        from sqlalchemy import or_
+        from app.modules.ai_metadata.model import AssetAiAnalysisModel as Analysis
+        from app.modules.pipeline.model import AssetPipelineModel as Pipeline
+        from app.modules.pipeline.state import PipelineState
+
+        storage = AssetStorageObjectModel
+        pipeline = select(Pipeline.id).where(
+            Pipeline.tenant_id == storage.tenant_id,
+            Pipeline.asset_id == storage.asset_id,
+        )
+        completed = pipeline.where(
+            Pipeline.state == PipelineState.COMPLETED.value
+        ).exists().correlate(storage)
+        incomplete = pipeline.where(
+            Pipeline.state != PipelineState.COMPLETED.value
+        ).exists().correlate(storage)
+        relevant = select(Analysis.id).where(
+            Analysis.tenant_id == storage.tenant_id,
+            Analysis.asset_id == storage.asset_id,
+            Analysis.content_hash == storage.content_hash,
+            Analysis.completed_at.is_not(None),
+            or_(
+                Analysis.status == "completed",
+                and_(Analysis.status == "failed", Analysis.failure_retryable.is_not(True)),
+            ),
+            or_(
+                Analysis.completed_at >= storage.stored_at,
+                and_(completed, ~incomplete),
+            ),
+        ).exists().correlate(storage)
+        return and_(storage.stored_at.is_not(None), relevant)
+
     def list_cleanup_candidate_ids(
-        self, *, tenant_id: str | None, remote_folder_id: str, limit: int
+        self, *, tenant_id: str | None, remote_folder_id: str, limit: int,
+        prefilter_terminal_analysis: bool = False,
     ) -> tuple[str, ...]:
         statement = select(AssetStorageObjectModel.id).where(
             AssetStorageObjectModel.status == "stored",
@@ -191,6 +229,8 @@ class ManagedStorageRepository:
         )
         if tenant_id is not None:
             statement = statement.where(AssetStorageObjectModel.tenant_id == tenant_id)
+        if prefilter_terminal_analysis and self.session.get_bind().dialect.name == "postgresql":
+            statement = statement.where(self._relevant_terminal_analysis())
         return tuple(self.session.scalars(
             statement.order_by(
                 AssetStorageObjectModel.updated_at,

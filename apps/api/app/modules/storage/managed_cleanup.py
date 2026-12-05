@@ -80,7 +80,8 @@ class ManagedStorageCleanupService:
         with self.session_factory() as session:
             repository = ManagedStorageRepository(session)
             candidate_ids = repository.list_cleanup_candidate_ids(
-                tenant_id=tenant_id, remote_folder_id=active_folder_id, limit=bounded
+                tenant_id=tenant_id, remote_folder_id=active_folder_id, limit=bounded,
+                prefilter_terminal_analysis=True,
             )
             maximum = self.settings.MANAGED_STORAGE_STAGING_MAX_BYTES
             used = repository.staging_bytes_used(remote_folder_id=active_folder_id)

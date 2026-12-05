@@ -65,6 +65,11 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         self._credentials_rejected = credentials_rejected
         self._credentials_invalid = False
 
+    @property
+    def credentials_invalid(self) -> bool:
+        """Expose only the permanent rejection latch, never credential material."""
+        return self._credentials_invalid
+
     async def open_asset(self, input: OpenStoredAssetInput) -> StoredAssetReadStream:
         access_token = await self._get_access_token()
         client = httpx.AsyncClient(

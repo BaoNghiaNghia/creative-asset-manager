@@ -4,25 +4,56 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 from app.core.config import Settings
-from app.domain.processing.handlers import JobHandlerContext, JobHandlerResult
+from app.domain.processing.handlers import DeferredJobOutcome, JobHandlerContext, JobHandlerResult
 from app.modules.storage.managed_cleanup import ManagedStorageCleanupService
 from app.modules.storage.managed_cleanup_scheduler import ManagedStorageCleanupScheduler
+from app.modules.storage.provider_factory import build_managed_storage_provider
+from app.providers.google.storage import GoogleDriveAssetStorage
+from app.providers.storage.unconfigured import UnconfiguredAssetStorageProvider
+
+
+_CREDENTIAL_BACKOFF = timedelta(minutes=15)
+
+
+def _provider_unavailable(provider: object) -> bool:
+    return (
+        provider is None
+        or isinstance(provider, UnconfiguredAssetStorageProvider)
+        or (isinstance(provider, GoogleDriveAssetStorage) and provider.credentials_invalid)
+    )
+
+
+def _defer_credentials() -> DeferredJobOutcome:
+    return DeferredJobOutcome(
+        reason_code="managed_storage_reconnect_required",
+        reason_message="Managed storage is unavailable; reconnect credentials before cleanup.",
+        retry_at=datetime.now(timezone.utc) + _CREDENTIAL_BACKOFF,
+    )
 
 
 class ManagedStorageCleanupJobHandler:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    def __call__(self, context: JobHandlerContext) -> JobHandlerResult:
+    def __call__(self, context: JobHandlerContext) -> JobHandlerResult | DeferredJobOutcome:
         if not self.settings.MANAGED_STORAGE_AUTO_CLEANUP_ENABLED:
             return JobHandlerResult.non_retryable(
                 "managed_storage_cleanup_disabled", "Managed storage cleanup is disabled."
             )
+        provider = context.dependencies.storage_provider
         try:
+            if _provider_unavailable(provider):
+                # Worker dependencies were built at startup. Re-resolve only this
+                # cleanup invocation through the existing credential factory.
+                # Never reset a rejected provider or mutate shared dependencies.
+                provider = build_managed_storage_provider(self.settings)
+                if _provider_unavailable(provider):
+                    return _defer_credentials()
+                context.logger.info("managed_storage_cleanup_provider_reloaded")
             result = asyncio.run(ManagedStorageCleanupService(
                 context.dependencies.session_factory,
                 self.settings,
-                context.dependencies.storage_provider,
+                provider,
             ).execute(
                 tenant_id=context.job.tenant_id,
                 limit=min(
@@ -32,6 +63,15 @@ class ManagedStorageCleanupJobHandler:
                     ))),
                 ),
             ))
+            # A refresh rejection during this sweep is permanent for this provider
+            # instance. Preserve the job and its attempt budget rather than
+            # manufacturing a completed job and scheduling another sweep.
+            if _provider_unavailable(provider):
+                context.logger.warning(
+                    "managed_storage_cleanup_deferred_credentials",
+                    extra={"tenant_id": context.job.tenant_id, "counts": result.document()},
+                )
+                return _defer_credentials()
             context.logger.info(
                 "managed_storage_cleanup_completed",
                 extra={"tenant_id": context.job.tenant_id, "counts": result.document()},
