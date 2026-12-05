@@ -13,6 +13,7 @@ from app.domain.processing.types import JobStatus
 from app.domain.providers.contracts import AssetStorageProvider, DeleteStoredAssetInput, StorageProviderError
 from app.modules.ai_batch.model import AiBatchItemModel, AiBatchJobModel, BATCH_TERMINAL_STATUSES, ITEM_TERMINAL_STATUSES
 from app.modules.ai_metadata.model import AssetAiAnalysisModel
+from app.modules.image_generation.model import ImageGenerationRunModel
 from app.modules.pipeline.model import AssetPipelineModel
 from app.modules.pipeline.state import PipelineState
 from app.modules.processing.model import ProcessingJobModel
@@ -237,17 +238,27 @@ class ManagedStorageCleanupService:
             return "skipped_not_ready"
         # Later idempotent staging uploads may follow a completed AI analysis.
         # Only a fully completed pipeline permits reclaiming that binary.
-        # Both existence checks use one statement and the same DB snapshot.
-        # Preserve the rule that any incomplete pipeline prevents reuse of an
-        # older completion, without reading pipeline payloads or locking rows.
+        # Keep pipeline and generation-output reference checks in one statement
+        # and snapshot, without reading payloads or introducing another query.
         pipeline = select(AssetPipelineModel.id).where(
             AssetPipelineModel.tenant_id == record.tenant_id,
             AssetPipelineModel.asset_id == record.asset_id,
         )
-        complete, incomplete = session.execute(select(
+        generation_output = select(ImageGenerationRunModel.id).where(
+            ImageGenerationRunModel.tenant_id == record.tenant_id,
+            ImageGenerationRunModel.output_asset_id == record.asset_id,
+        )
+        complete, incomplete, generated_output = session.execute(select(
             pipeline.where(AssetPipelineModel.state == PipelineState.COMPLETED.value).exists(),
             pipeline.where(AssetPipelineModel.state != PipelineState.COMPLETED.value).exists(),
+            generation_output.exists(),
         )).one()
+        # Image generation may reuse an asset by content hash. A committed
+        # output reference protects its only stored binary, even when an
+        # independent AI analysis of that asset has completed. Never override
+        # this protection under capacity pressure. Do not migrate storage here.
+        if generated_output:
+            return "skipped_not_ready"
         prior_completion_safe = complete and not incomplete
         relevant = tuple(
             analysis for analysis in analyses

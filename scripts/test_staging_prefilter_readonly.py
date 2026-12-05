@@ -141,7 +141,7 @@ class StagingPrefilterContractTest(unittest.TestCase):
         ):
             row = SimpleNamespace(id="analysis-a", status=status, failure_retryable=retry, completed_at=finished)
             record = SimpleNamespace(tenant_id="tenant-a", asset_id="asset-a", content_hash="hash-a", stored_at=stored)
-            results = iter(((row,), SimpleNamespace(one=lambda: flags)))
+            results = iter(((row,), SimpleNamespace(one=lambda: (*flags, False))))
             session = SimpleNamespace(execute=lambda stmt: next(results))
             decision = service._eligibility(session, record, NOW, force_completed_cleanup=force)
             # Independent predicate equivalent to the compiled SQL's necessary
@@ -158,6 +158,49 @@ class StagingPrefilterContractTest(unittest.TestCase):
         self.assertEqual(total, 1152)
         self.assertGreater(eligible, 0)
         print(f"necessary_condition_matrix={total} eligible_preserved={eligible}")
+
+    def test_generation_output_is_protected_under_pressure_and_terminal_analysis(self):
+        for analysis_status, force, dry_run in product(
+            ("completed", "failed"), (False, True), (False, True),
+        ):
+            with self.subTest(status=analysis_status, force=force, dry_run=dry_run):
+                cm = MagicMock()
+                session = cm.__enter__.return_value
+                provider = Mock()
+                provider.delete_asset = AsyncMock()
+                repository = Mock()
+                record = SimpleNamespace(
+                    tenant_id="tenant-a", asset_id="asset-a", content_hash="hash-a",
+                    status="stored", remote_file_id="file-a", remote_folder_id="folder-a",
+                    stored_at=STORED, updated_at=STORED,
+                )
+                repository.get_for_cleanup.return_value = record
+                analysis = SimpleNamespace(
+                    id="analysis-a", status=analysis_status, failure_retryable=False,
+                    completed_at=STORED,
+                )
+                session.execute.side_effect = [
+                    (analysis,), SimpleNamespace(one=lambda: (True, False, True)),
+                ]
+                service = ManagedStorageCleanupService(lambda: cm, settings(), provider)
+                service._has_active_jobs = Mock(return_value=False)
+                service._has_active_batch = Mock(return_value=False)
+                with patch.dict(service._process_one.__func__.__globals__, {"ManagedStorageRepository": lambda s: repository}):
+                    result = asyncio.run(service._process_one(
+                        "storage-a", dry_run=dry_run, now=NOW,
+                        force_completed_cleanup=force))
+                self.assertEqual(result, _CleanupItemResult(outcome="skipped_not_ready"))
+                self.assertEqual(session.execute.call_count, 2)
+                statement = sql(session.execute.call_args.args[0])
+                self.assertIn("image_generation_runs.tenant_id = 'tenant-a'", statement)
+                self.assertIn("image_generation_runs.output_asset_id = 'asset-a'", statement)
+                provider.delete_asset.assert_not_awaited()
+                repository.delete_record.assert_not_called()
+                if dry_run:
+                    session.rollback.assert_called_once()
+                    session.commit.assert_not_called()
+                else:
+                    session.commit.assert_called_once()
 
     def test_candidate_cannot_delete_when_locked_recheck_disagrees(self):
         cm = MagicMock()
