@@ -30,7 +30,7 @@ from app.modules.ai_metadata.repository import AiMetadataRepository
 from app.modules.ai_metadata.result_importer import AiAnalysisResultImporter
 from app.modules.ai_metadata.validator import MetadataDocumentValidator
 from app.modules.ai_governance.metrics import AI_METRICS
-from app.modules.ai_governance.rate_limit import AiModelRateLimitRepository
+from app.modules.ai_governance.rate_limit import AiModelRateLimitRepository, configured_model_rates
 from app.modules.ai_operations.gemini_failover import rate_limit_provider_key
 from app.modules.ai_governance.repository import AiGovernanceRepository, MissingCostRateError, ProviderGovernanceBlocked
 from app.modules.ai_governance.service import AiBudgetService, usage_units
@@ -470,13 +470,11 @@ class AiAnalysisService:
                 else "ai_model_rate_limited"
             )
             if provider_attempted:
-                self._defer_model_until(
+                self._defer_gemini_pool_until(
                     tenant_id=tenant_id,
-                    provider=credential_provider,
-                    model=exc.attempted_models[-1],
-                    retry_at=exc.earliest_retry_at,
+                    credential_provider=credential_provider,
+                    error=exc,
                     retry_count=max(0, attempt_count - 1),
-                    reason_code=reason_code,
                 )
             self._release_budget_reservation(reservation_id, reason=reason_code)
             reservation_finalized = reservation_id is not None
@@ -720,6 +718,33 @@ class AiAnalysisService:
             retry_at = retry_at.astimezone(timezone.utc)
         return max(retry_at + safety, datetime.now(timezone.utc) + safety)
 
+    def _defer_gemini_pool_until(
+        self,
+        *,
+        tenant_id: str,
+        credential_provider: str,
+        error: GeminiPoolTemporarilyUnavailable,
+        retry_count: int,
+    ) -> None:
+        # Only models which actually reached the provider can establish a
+        # shared provider cooldown. A locally skipped model is not evidence.
+        retry_by_model = {}
+        for model in error.attempted_models:
+            unavailable = error.reasons_by_model.get(model)
+            if (
+                unavailable is not None
+                and unavailable.model == model
+                and unavailable.reason in {"cooldown", "rpm_exhausted", "tpm_exhausted", "rpd_exhausted"}
+            ):
+                retry_by_model[model] = unavailable.available_at
+        self._defer_models_until(
+            tenant_id=tenant_id,
+            provider=credential_provider,
+            retry_by_model=retry_by_model,
+            retry_count=retry_count,
+            reason_code="gemini_model_pool_temporarily_unavailable",
+        )
+
     def _defer_model_until(
         self,
         *,
@@ -733,38 +758,85 @@ class AiAnalysisService:
         retry_after_seconds: object | None = None,
         provider_request_id: object | None = None,
     ) -> None:
-        rpm = self.settings.ai_model_rpm(provider, model)
-        if rpm is None:
-            return
-        with self.session_factory() as session:
-            AiModelRateLimitRepository(session).block_until(
-                tenant_id=tenant_id,
-                provider=provider,
-                model=model,
-                retry_at=retry_at,
-            )
-            session.commit()
-        self._log_rate_limit(
+        self._defer_models_until(
             tenant_id=tenant_id,
             provider=provider,
-            model=model,
-            rpm=rpm,
-            delay_seconds=max(
-                self.settings.AI_JOB_MIN_INTERVAL_SECONDS, 60.0 / rpm
-            ),
+            retry_by_model={model: retry_at},
             retry_count=retry_count,
-            next_execution_at=retry_at,
-            event=(
-                "provider_rate_limited"
-                if reason_code == "ai_provider_rate_limited"
-                else "gemini_model_pool_temporarily_unavailable"
-            ),
-            reason="provider_response",
+            reason_code=reason_code,
             provider_http_status=provider_http_status,
             retry_after_seconds=retry_after_seconds,
             provider_request_id=provider_request_id,
-            state_was_mutated=True,
         )
+
+    def _defer_models_until(
+        self,
+        *,
+        tenant_id: str,
+        provider: str,
+        retry_by_model: Mapping[str, datetime],
+        retry_count: int,
+        reason_code: str,
+        provider_http_status: int | None = None,
+        retry_after_seconds: object | None = None,
+        provider_request_id: object | None = None,
+    ) -> None:
+        # Claim uses the logical Gemini provider's explicit RPM or pool
+        # defaults, even when its reservation key names a backup credential.
+        # Match those rates here while retaining the exact credential key for
+        # persistence. Otherwise backup cooldowns silently disappear.
+        gemini = provider == "gemini" or provider.startswith("gemini_backup_")
+        rates = dict(configured_model_rates(self.settings, "gemini", None)) if gemini else {}
+        cooldowns = []
+        now = datetime.now(timezone.utc)
+        for model, retry_at in sorted(retry_by_model.items()):
+            rpm = rates.get(model) if gemini else self.settings.ai_model_rpm(provider, model)
+            if (
+                rpm is None
+                or retry_at.tzinfo is None
+                or retry_at.utcoffset() is None
+                or retry_at <= now
+            ):
+                continue
+            cooldowns.append((model, rpm, retry_at))
+        if not cooldowns:
+            return
+        # Stable model order and one transaction for a failed pool, rather
+        # than one transaction per model. The repository never shortens an
+        # existing block and retains the credential's existing start state.
+        with self.session_factory() as session:
+            limiter = AiModelRateLimitRepository(session)
+            for model, _, retry_at in cooldowns:
+                limiter.block_until(
+                    tenant_id=tenant_id,
+                    provider=provider,
+                    model=model,
+                    retry_at=retry_at,
+                    now=now,
+                )
+            session.commit()
+        for model, rpm, retry_at in cooldowns:
+            self._log_rate_limit(
+                tenant_id=tenant_id,
+                provider=provider,
+                model=model,
+                rpm=rpm,
+                delay_seconds=max(
+                    self.settings.AI_JOB_MIN_INTERVAL_SECONDS, 60.0 / rpm
+                ),
+                retry_count=retry_count,
+                next_execution_at=retry_at,
+                event=(
+                    "provider_rate_limited"
+                    if reason_code == "ai_provider_rate_limited"
+                    else "gemini_model_pool_temporarily_unavailable"
+                ),
+                reason="provider_response",
+                provider_http_status=provider_http_status,
+                retry_after_seconds=retry_after_seconds,
+                provider_request_id=provider_request_id,
+                state_was_mutated=True,
+            )
 
     def _retry_at_after_429(
         self, exc: AiProviderError, attempt_count: int

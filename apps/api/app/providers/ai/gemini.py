@@ -479,6 +479,14 @@ class GeminiAiMetadataProvider:
             cooldown_until = now + timedelta(seconds=seconds)
             if runtime.cooldown_until is None or cooldown_until > runtime.cooldown_until:
                 runtime.cooldown_until = cooldown_until
+            # This method is reached only after a provider-confirmed failure,
+            # not after a process-local scheduling skip. Persist the short
+            # cooldown under the same credential quota scope so fallback
+            # attempts in other workers cannot immediately repeat it.
+            if self._quota_coordinator is not None and runtime.cooldown_until > now:
+                self._quota_coordinator.block_until(
+                    model=model, retry_at=runtime.cooldown_until
+                )
             return self._unavailable(model, "cooldown", runtime.cooldown_until, now)
 
     async def _mark_quota_unavailable(

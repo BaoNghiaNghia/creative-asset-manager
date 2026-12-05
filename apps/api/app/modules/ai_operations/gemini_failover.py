@@ -68,20 +68,22 @@ def rate_limit_provider_key(
     model: str | None = None, rpm: int | None = None,
     minimum_interval_seconds: float | None = None, now: datetime | None = None,
     state_provider_prefix: str = "",
-) -> str:
-    """Select primary/backup by availability, keeping primary as tie-breaker."""
-    if provider != "gemini" or not _backup_is_configured(session, tenant_id):
+    require_available: bool = False,
+) -> str | None:
+    """Select a credential; strict claims never choose a known blocked slot."""
+    if provider != "gemini":
         return provider
     repository = CreativeAiCredentialRepository(session, None)
+    backups = repository.list_active_backup_providers(tenant_id)
+    if not backups and not require_available:
+        return provider
     if not model or not rpm or not minimum_interval_seconds:
-        return (
-            repository.list_active_backup_providers(tenant_id)[0]
-            if backup_is_active(session, settings, tenant_id, now)
-            else provider
-        )
+        if require_available:
+            raise ValueError("Strict Gemini selection requires model and RPM")
+        return backups[0] if backups and backup_is_active(session, settings, tenant_id, now) else provider
     from app.modules.ai_governance.rate_limit import AiModelRateLimitRepository
     limiter = AiModelRateLimitRepository(session)
-    all_candidates = ("gemini",) + repository.list_active_backup_providers(tenant_id)
+    all_candidates = ("gemini",) + backups
     fingerprints = _credential_fingerprints(
         repository, settings, tenant_id, all_candidates,
     )
@@ -112,6 +114,12 @@ def rate_limit_provider_key(
         )
         for candidate in candidates
     }
+    if require_available:
+        # Avoid quota/state reads for locally unavailable credentials. Atomic
+        # reserve_start still runs in the claimant after this read-only gate.
+        candidates = tuple(candidate for candidate in candidates if decisions[candidate].allowed)
+        if not candidates:
+            return None
     model_limit = settings.gemini_model_limits.get(model)
     quota_repository = GeminiProjectQuotaRepository(session)
     quota_decisions = {}
@@ -130,6 +138,13 @@ def rate_limit_provider_key(
                 project_rpd=settings.gemini_project_daily_request_limit,
                 now=now,
             )
+    if require_available:
+        candidates = tuple(
+            candidate for candidate in candidates
+            if candidate not in quota_decisions or quota_decisions[candidate].allowed
+        )
+        if not candidates:
+            return None
     state_providers = tuple(state_provider(candidate) for candidate in candidates)
     states = {
         state.provider: state

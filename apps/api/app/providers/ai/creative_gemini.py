@@ -88,7 +88,7 @@ class RuntimeCreativeGeminiProvider:
         self.default_model = settings.GEMINI_MODEL
         self._resolver = CreativeGeminiCredentialResolver(session_factory, settings)
         self._provider_factory, self._cache_ttl, self._cache_size = provider_factory, cache_ttl_seconds, cache_size
-        self._providers: OrderedDict[str, _CachedProvider] = OrderedDict()
+        self._providers: OrderedDict[tuple[str, str], _CachedProvider] = OrderedDict()
 
     def _credential(self, tenant_id: str, *, preferred_provider: str | None = None) -> CreativeGeminiCredential:
         try:
@@ -120,14 +120,17 @@ class RuntimeCreativeGeminiProvider:
 
     def _delegate_for(self, tenant_id: str, credential: CreativeGeminiCredential) -> GeminiAiMetadataProvider:
         now = time.monotonic()
-        cached = self._providers.pop(credential.fingerprint, None)
+        # The delegate includes tenant-specific quota coordination. A key
+        # reused in another tenant must not inherit the first tenant's scope.
+        cache_key = (tenant_id, credential.fingerprint)
+        cached = self._providers.pop(cache_key, None)
         if cached is not None and cached.expires_at > now:
-            self._providers[credential.fingerprint] = cached
+            self._providers[cache_key] = cached
             return cached.provider
         scope = f"{self.settings.GEMINI_PROJECT_QUOTA_SCOPE}:{tenant_id}:{credential.fingerprint}"
         coordinator = _CredentialQuotaCoordinator(self.session_factory, scope, self.settings.gemini_project_daily_request_limit)
         provider = self._provider_factory(credential.secret, model=self.settings.GEMINI_MODEL, timeout_seconds=self.settings.GEMINI_TIMEOUT_SECONDS, model_pool=self.settings.gemini_model_pool, model_limits=self.settings.gemini_model_limits, cooldown_seconds=self.settings.GEMINI_MODEL_COOLDOWN_SECONDS, quota_coordinator=coordinator)
-        self._providers[credential.fingerprint] = _CachedProvider(provider, now + self._cache_ttl)
+        self._providers[cache_key] = _CachedProvider(provider, now + self._cache_ttl)
         while len(self._providers) > self._cache_size:
             self._providers.popitem(last=False)
         return provider

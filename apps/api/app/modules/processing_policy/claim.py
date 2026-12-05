@@ -30,7 +30,7 @@ from app.modules.processing.worker_roles import (
 
 def rate_limit_provider_key(
     session: Session, settings: Settings, tenant_id: str, provider: str, **kwargs: object,
-) -> str:
+) -> str | None:
     """Resolve the active Gemini quota bucket without package-init cycles."""
     from app.modules.ai_operations.gemini_failover import rate_limit_provider_key as resolve_provider_key
 
@@ -1149,7 +1149,12 @@ class TenantAwareJobClaimer:
                 model=model, rpm=rpm,
                 minimum_interval_seconds=self.settings.AI_JOB_MIN_INTERVAL_SECONDS,
                 now=now,
+                require_available=(provider == "gemini"),
             )
+            if limiter_provider is None:
+                # All known credential/model slots are unavailable. Do not
+                # claim a job just to download/decode and immediately defer.
+                continue
             decision = limiter.reserve_start(
                 tenant_id=job.tenant_id,
                 provider=limiter_provider,

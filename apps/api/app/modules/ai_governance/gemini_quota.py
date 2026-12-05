@@ -38,20 +38,30 @@ class GeminiProjectQuotaRepository:
         decision = self._availability(state, day, rpd, now)
         if not decision.allowed or project_rpd is None: return decision
         total = self.session.get(GeminiProjectQuotaStateModel, {"quota_scope": quota_scope, "model": _PROJECT_TOTAL_MODEL})
-        if total is not None and total.quota_day == day:
+        if total is not None:
             project = self._availability(total, day, project_rpd, now)
             if not project.allowed: return GeminiQuotaDecision(False, "project_rpd_exhausted", project.available_at, project.reserved_requests)
-        else:
+        if total is None or total.quota_day != day:
             table = GeminiProjectQuotaStateModel.__table__
             used = int(self.session.scalar(select(func.coalesce(func.sum(table.c.reserved_requests), 0)).where(table.c.quota_scope == quota_scope, table.c.quota_day == day, table.c.model != _PROJECT_TOTAL_MODEL)) or 0)
             if used >= project_rpd: return GeminiQuotaDecision(False, "project_rpd_exhausted", self._next_reset(now), used)
         return decision
 
     def _availability(self, state, day, rpd, now):
-        if state is None or state.quota_day != day: return GeminiQuotaDecision(True, reserved_requests=0)
-        if state.blocked_until is not None and self._utc(state.blocked_until) > now: return GeminiQuotaDecision(False, "blocked", self._utc(state.blocked_until), state.reserved_requests)
-        if state.reserved_requests >= rpd: return GeminiQuotaDecision(False, "rpd_exhausted", self._next_reset(now), state.reserved_requests)
-        return GeminiQuotaDecision(True, reserved_requests=state.reserved_requests)
+        if state is None:
+            return GeminiQuotaDecision(True, reserved_requests=0)
+        used = state.reserved_requests if state.quota_day == day else 0
+        blocked_until = self._utc(state.blocked_until) if state.blocked_until is not None else None
+        # A real daily cap still waits for the next quota day. An independent
+        # provider cooldown may last longer, including across midnight.
+        if used >= rpd:
+            available_at = self._next_reset(now)
+            if blocked_until is not None:
+                available_at = max(available_at, blocked_until)
+            return GeminiQuotaDecision(False, "rpd_exhausted", available_at, used)
+        if blocked_until is not None and blocked_until > now:
+            return GeminiQuotaDecision(False, "blocked", blocked_until, used)
+        return GeminiQuotaDecision(True, reserved_requests=used)
 
     def reserve_request(
         self,
@@ -96,20 +106,17 @@ class GeminiProjectQuotaRepository:
             GeminiProjectQuotaStateModel,
             {"quota_scope": quota_scope, "model": _PROJECT_TOTAL_MODEL},
         )
-        if project_state is not None and project_state.quota_day == quota_day:
-            if project_state.reserved_requests >= project_rpd:
-                return GeminiQuotaDecision(
-                    False,
-                    "rpd_exhausted",
-                    self._next_reset(now),
-                    project_state.reserved_requests,
+        if project_state is not None:
+            availability = self._availability(project_state, quota_day, project_rpd, now)
+            if not availability.allowed:
+                return availability
+            if project_state.quota_day == quota_day:
+                return self._reserve_capacity(
+                    quota_scope=quota_scope,
+                    model=_PROJECT_TOTAL_MODEL,
+                    rpd=project_rpd,
+                    now=now,
                 )
-            return self._reserve_capacity(
-                quota_scope=quota_scope,
-                model=_PROJECT_TOTAL_MODEL,
-                rpd=project_rpd,
-                now=now,
-            )
 
         # A newly deployed cap inherits reservations already made this quota day.
         table = GeminiProjectQuotaStateModel.__table__
@@ -180,17 +187,21 @@ class GeminiProjectQuotaRepository:
             select(GeminiProjectQuotaStateModel).where(
                 GeminiProjectQuotaStateModel.quota_scope == quota_scope,
                 GeminiProjectQuotaStateModel.model == model,
-            )
+            ).execution_options(populate_existing=True)
         )
-        blocked_until = state.blocked_until if state is not None else None
-        available_at = (
-            max(self._utc(blocked_until), reset_at) if blocked_until else reset_at
-        )
+        decision = self._availability(state, quota_day, rpd, now)
+        if not decision.allowed:
+            # Preserve the legacy daily-exhaustion classification for blocks
+            # reaching the reset boundary (including provider-confirmed RPD
+            # exhaustion below our configured cap). A shorter block returns
+            # its actual deadline, not the next day's reset.
+            if decision.reason == "blocked" and decision.available_at is not None and decision.available_at >= reset_at:
+                return GeminiQuotaDecision(False, "rpd_exhausted", decision.available_at, decision.reserved_requests)
+            return decision
+        # An unsuccessful atomic reservation is never permission to call
+        # the provider, even if the follow-up state cannot explain it.
         return GeminiQuotaDecision(
-            False,
-            "rpd_exhausted",
-            available_at,
-            state.reserved_requests if state is not None else None,
+            False, "rpd_exhausted", reset_at, decision.reserved_requests
         )
 
     def block_until(self, *, quota_scope: str, model: str, retry_at: datetime, now: datetime | None = None) -> None:
