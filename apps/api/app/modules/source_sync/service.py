@@ -294,6 +294,9 @@ class SourceSyncService:
                         provider_version=candidate.provider_version,
                         source_metadata=sanitize_sensitive_urls(candidate_metadata),
                         existing_source_asset=existing,
+                        # Include incremental discoveries in an active full run
+                        # before flushing so its sweep cannot lose a new item.
+                        seen_generation=active_generation,
                     )
                     existing_by_external_id[candidate.external_asset_id] = source_asset
                     current_search_projection = _search_projection(
@@ -319,10 +322,6 @@ class SourceSyncService:
                                     source_asset, current_search_projection
                                 ),
                             )
-                    # Incremental discoveries during a full traversal join its generation,
-                    # preventing a later successful sweep from deleting the new item.
-                    if active_generation is not None:
-                        self.repository.mark_seen(source_asset, active_generation)
                     is_folder = bool(candidate.source_metadata.get("is_folder"))
                     is_video = not is_folder and is_eligible_video_source_asset(source_asset)
                     is_download_supported = (

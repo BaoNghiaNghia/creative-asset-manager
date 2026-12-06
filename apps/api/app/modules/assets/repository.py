@@ -73,6 +73,7 @@ class AssetRegistryRepository:
         provider_version: str | None = None,
         source_metadata: Mapping[str, Any] | None = None,
         existing_source_asset: SourceAssetModel | None | object = _UNSET_SOURCE_ASSET,
+        seen_generation: int | None = None,
     ) -> SourceAssetModel:
         source_asset = existing_source_asset
         if source_asset is _UNSET_SOURCE_ASSET:
@@ -99,6 +100,12 @@ class AssetRegistryRepository:
         source_asset.provider_version = provider_version
         source_asset.source_metadata = dict(source_metadata or {})
         source_asset.deleted_at = None
+        # During reconciliation, persist metadata and its seen marker in the
+        # same flush. The owning page still commits the cursor atomically.
+        # None must preserve any existing generation on ordinary callers.
+        if seen_generation is not None:
+            source_asset.last_seen_generation = seen_generation
+            source_asset.last_seen_at = datetime.now(timezone.utc)
         self.session.flush()
         return source_asset
 
