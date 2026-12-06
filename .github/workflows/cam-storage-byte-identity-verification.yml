@@ -1,0 +1,46 @@
+name: CAM managed storage byte identity verification
+on:
+  push:
+    branches:
+      - verify/cam-storage-byte-identity-20261206
+permissions:
+  contents: read
+jobs:
+  source-sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      PYTHONPATH: apps/api
+      DATABASE_URL: postgresql+psycopg://offline@127.0.0.1:1/offline_no_database
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/requirements.txt
+      - run: python -m pip install -r apps/api/requirements.txt
+      - name: DB-free watermark, source sync, Muse, and source integrity contracts
+        run: |
+          python -B - <<'PY'
+          import pytest
+          from sqlalchemy.engine import Engine
+          from unittest.mock import patch
+          with patch.object(Engine, "connect", side_effect=AssertionError("DB I/O forbidden")), patch.object(Engine, "raw_connection", side_effect=AssertionError("DB I/O forbidden")):
+              raise SystemExit(pytest.main(["-q", "--noconftest", "-p", "no:cacheprovider",
+                  "scripts/test_managed_storage_byte_identity_readonly.py",
+                  "scripts/test_download_temp_cleanup_readonly.py",
+                  "scripts/test_source_revision_guard_readonly.py",
+                  "scripts/test_watermark_source_review_readonly.py",
+                  "scripts/test_watermark_source_review_routes_readonly.py",
+                  "scripts/test_source_sync_seen_flush_readonly.py",
+                  "scripts/test_muse_terminal_retry_receipts_readonly.py",
+                  "apps/api/tests/modules/ai_metadata/test_analysis_image.py",
+                  "apps/api/tests/modules/ai_metadata/test_source_storage.py",
+                  "scripts/test_terminal_invalid_image_pipelines_readonly.py"]))
+          PY
+      - name: Retained cleanup policy
+        run: |
+          bash -n scripts/cam-safe-disk-cleanup.sh
+          grep -Fx 'MIN_AGE=1' scripts/cam-safe-disk-cleanup.sh
