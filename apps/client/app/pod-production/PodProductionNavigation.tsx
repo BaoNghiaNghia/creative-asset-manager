@@ -1,6 +1,27 @@
 import { useId, useState, type RefObject } from "react";
 import podIcon from "../../assets/navigation/pod-production.svg";
-import { POD_SECTIONS, podHref, podSectionForPath } from "./navigation";
+import { POD_SECTIONS, podHref, podSectionForPath, type PodSection } from "./navigation";
+import podSectionIcon0 from "../../assets/navigation/pod-overview.svg";
+import podSectionIcon1 from "../../assets/navigation/pod-orders.svg";
+import podSectionIcon2 from "../../assets/navigation/pod-extract.svg";
+import podSectionIcon3 from "../../assets/navigation/pod-restore.svg";
+import podSectionIcon4 from "../../assets/navigation/pod-upscale.svg";
+import podSectionIcon5 from "../../assets/navigation/pod-personalization.svg";
+import podSectionIcon6 from "../../assets/navigation/pod-print-ready.svg";
+import podSectionIcon7 from "../../assets/navigation/pod-library.svg";
+import podSectionIcon8 from "../../assets/navigation/configuration.svg";
+
+const podSectionIcons: Record<PodSection, string> = {
+  "overview": podSectionIcon0,
+  "orders": podSectionIcon1,
+  "extract": podSectionIcon2,
+  "restore": podSectionIcon3,
+  "upscale": podSectionIcon4,
+  "personalization": podSectionIcon5,
+  "print-ready": podSectionIcon6,
+  "library": podSectionIcon7,
+  "configuration": podSectionIcon8,
+};
 
 export function PodProductionNavigation({ active, idPrefix, firstLinkRef }: {
   active: boolean; idPrefix?: string; firstLinkRef?: RefObject<HTMLAnchorElement>;
@@ -23,7 +44,7 @@ export function PodProductionNavigation({ active, idPrefix, firstLinkRef }: {
     {open && <div id={id} className="workspace-nav-submenu workspace-nav-rrugc-submenu" aria-label="POD Production sections">
       {POD_SECTIONS.map(section => <a key={section.id} href={podHref(section.id)}
         className={current === section.id ? "active" : undefined} aria-current={current === section.id ? "page" : undefined}>
-        <svg className="workspace-nav-submenu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={section.icon}/></svg>
+        <img className="workspace-nav-submenu-icon" src={podSectionIcons[section.id]} alt="" aria-hidden="true" />
         <span>{section.label}</span>
       </a>)}
     </div>}

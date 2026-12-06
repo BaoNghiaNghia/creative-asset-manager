@@ -27,11 +27,11 @@
   "pixelThreshold": 0.1,
   "maxDiffRatio": 0.001,
   "governance": {
-    "lastAcceptedProposalId": "20261206-job-queue-id-search-review",
-    "task": "Review existing Job Queue visual drift alongside verified Job ID search fix",
-    "acceptanceReason": "User explicitly approved this proposal, current navbar and compact KPI; preserve reviewed Job Queue ID search and layout.",
-    "sourceHead": "b4715f8c7c40b3a2c722a873abe8af5d8794a964",
-    "workspaceFingerprint": "0b0a195fd00dcc6e8ff0ffa9b07fe4557c608cf756580ec9c5132803d0806a38",
-    "acceptedAt": "2026-12-06T05:28:35.338496+00:00"
+    "lastAcceptedProposalId": "20261206-cam-rounded-icons-v2-reviewed-lineage",
+    "task": "Apply 35 rounded color SVG icons to the shared CAM sidebar, preserve all routes and menu states",
+    "acceptanceReason": "User explicitly approved CAM Rounded Color Icon V2 proposal 20261206-cam-rounded-icons-v2-reviewed-lineage",
+    "sourceHead": "fcec5fc0cd07ac42c74e91b213bcf140a3c3cee0",
+    "workspaceFingerprint": "dd7f43aac435ae96100afe8eb5c9fc606ca94d5203842f9c20e048aebe5c0b59",
+    "acceptedAt": "2026-12-06T06:23:07.998115+00:00"
   }
 }

@@ -6,7 +6,7 @@ import platformIcon from "../../assets/navigation/shopify.svg";
 import "./ShopifyNavigation.css";
 import productsIcon from "../../assets/navigation/gatorhats-products.svg";
 import reviewsIcon from "../../assets/navigation/gatorhats-reviews.svg";
-import videoIcon from "../../assets/navigation/video-generation.svg";
+import videoIcon from "../../assets/navigation/videos.svg";
 import { rrugcWorkflowHref, RRUGC_WORKFLOW_GROUPS } from "../realistic-review-ugc/workflowRouting";
 
 const SHOPS = ["nowzent", "GatorHats", "Embroly"] as const;
