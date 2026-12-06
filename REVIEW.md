@@ -1,3 +1,15 @@
+## 2026-12-06 — Stitch source-only preparation (no runtime change)
+
+- Inspected pinned source-mode extract-design-md and enhance-prompt guidance/reference files, listed the upstream script surface and excluded live URL extraction and automated export from the pilot. MCP discovery/authentication and full install review remain pending.
+- Prepared source-derived design context and entirely synthetic Job Queue prompt; actual route is square image generation, not worker control. Main and candidate font token order differ; resolve before implementation. No visual test or external export performed.
+- Added docs/design/stitch/DESIGN.md, JOB_QUEUE_PILOT.md and UPSTREAM_REVIEW.md; no UI code, credentials, runtime, dependencies, database, or production deployment changed.
+
+## 2026-12-06 — Stitch design-time integration roadmap (planning only)
+
+- Reviewed upstream README, Apache-2.0 license and relevant skill instructions at pin `7a82e1be1659aa5c1f3d99fdb5b4b34f4664e71a`; mapped to existing React/TypeScript/Vite, DESIGN.md and CAM UI Auto-Fix controls.
+- Added P1 CAM-STITCH-00 through 05 and P2 CAM-STITCH-06. Only upstream feasibility is complete; install, MCP authentication, outbound export, UI pilot, tests and release are pending. The user-requested integration remains design-time, with explicit export approval, synthetic fixture data and existing production safety gates.
+- No runtime code, dependency, schema, credentials, provider settings, worker state, or production release changed. No upstream script executed or external CAM data sent. See `docs/plans/CAM_STITCH_INTEGRATION_20261206.md`.
+
 ## 2026-11-19 — Agent Harness V2 executor session fence (backend-only)
 
 - Only newly claimed opt-in `orchestrator_v1` jobs bind a device-generated UUIDv4 digest to the existing PostgreSQL processing row and attempt. No new schema, queue, backup or provider call.

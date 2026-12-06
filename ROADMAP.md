@@ -1,5 +1,16 @@
 # Implementation Roadmap
 
+## 2026-12-06 — CAM Stitch Design & UI Engineering (P1/P2)
+
+- [x] CAM-STITCH-00 (P1): inspect the upstream Stitch Skills repository, license, MCP prerequisites and CAM frontend/QA architecture. Record the reviewed upstream commit and integration boundaries.
+- [ ] CAM-STITCH-01 (P1): review and pin selected upstream skills and their dependencies; configure project-scoped coding-agent access to Stitch MCP with user-managed credentials and bounded requests. Verify tool discovery; no global or production-worker install. [Initial source-only upstream review](docs/design/stitch/UPSTREAM_REVIEW.md) completed; installation/authentication pending.
+- [ ] CAM-STITCH-02 (P1): derive a sanitized Stitch-compatible design context from the existing CAM design system, foundation tokens and components, without replacing the authoritative CAM styles or introducing another UI runtime. **Draft prepared:** [design context](docs/design/stitch/DESIGN.md), [synthetic pilot](docs/design/stitch/JOB_QUEUE_PILOT.md); source review and target-release font reconciliation pending.
+- [ ] CAM-STITCH-03 (P1): run a private, synthetic-fixture Job Queue design pilot on phone, tablet and desktop after explicit outbound-export approval. Review variants and preserve all workflow/status semantics.
+- [ ] CAM-STITCH-04 (P1): convert the selected design to a minimal, reviewed React/TypeScript/CSS change; preserve existing API, state, authorization, polling, and actions. Run CAM UI Auto-Fix and responsive/functional/security gates.
+- [ ] CAM-STITCH-05 (P1): deploy the approved frontend-only release using the normal current/rollback workflow; verify live build and read-only UI smoke. Do not change visual baselines without the existing explicit approval process.
+- [ ] CAM-STITCH-06 (P2): expand route by route to Etsy Spy Picked, Asset Explorer, GatorHats, TikTokShop and AI Operations after pilot evidence. Public Review requires its own approved security phase.
+- Scope: design-time only; no production data export, new VPS test environment/database, backend migration, live renderer changes, or bypass of existing P0 release/recovery gates. Plan: [CAM Stitch integration](docs/plans/CAM_STITCH_INTEGRATION_20261206.md).
+
 ## 2026-11-19 — CAM Agent Harness V2 Phase 4C.2B session fence
 
 - [x] Add a default-OFF, per-attempt, tenant-bound executor-session digest to existing Image Agent processing claims; reuse current PostgreSQL rows and fencing token.
