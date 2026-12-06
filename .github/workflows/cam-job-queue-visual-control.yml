@@ -1,0 +1,57 @@
+name: CAM Job Queue visual control comparison
+on:
+  push:
+    branches:
+      - verify/cam-job-queue-visual-control-20261206
+permissions:
+  contents: read
+jobs:
+  visual-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: control
+            source: 4ac82e339fae30789be851d5207980afec1d4e43
+          - label: candidate
+            source: 5728a88527890be32672f235760c4e423a2cf09b
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install locked dependencies
+        working-directory: apps/client
+        run: npm ci
+      - name: Build exact source
+        working-directory: apps/client
+        run: npm run build
+      - name: Verify Chrome channel
+        run: google-chrome --version
+      - name: Strict existing Job Queue fixture and baseline
+        env:
+          CAM_UI_QA_BROWSER: chrome
+          CAM_UI_QA_BROWSER_PREINSTALLED: "1"
+          CAM_UI_QA_PROFILES: job-queue
+          CAM_UI_VIEWPORTS: desktop,tabletPortrait,mobile
+        run: bash scripts/cam-ui-profile-matrix.sh
+      - name: Report matrix detail
+        if: always()
+        run: |
+          if [ -f apps/client/.ui-qa/matrix-summary.json ]; then
+            node -e 'const j=require("./apps/client/.ui-qa/matrix-summary.json"); console.log(JSON.stringify(j.profiles,null,2));'
+          fi
+      - name: Retain synthetic fixture evidence for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: job-queue-${{ matrix.label }}-chrome-qa
+          path: apps/client/.ui-qa/
+          if-no-files-found: ignore
+          retention-days: 3
