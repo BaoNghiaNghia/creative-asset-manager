@@ -12,7 +12,7 @@ from typing import AsyncContextManager, Protocol
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
-from app.domain.providers.contracts import AssetDownloadStream, AssetStorageProvider, StoreAssetInput
+from app.domain.providers.contracts import AssetDownloadStream, AssetStorageProvider, StorageProviderError, StoreAssetInput
 from app.modules.assets.content_dedup_service import ContentDeduplicationService
 from app.modules.assets.repository import AssetRegistryRepository
 from app.modules.pipeline.handlers import DownloadStageResult
@@ -235,6 +235,18 @@ class ProviderDownloadStage:
                 yield chunk
 
 
+async def _complete_storage_body(stream: AssetDownloadStream) -> AsyncIterator[bytes]:
+    # Checked only if the service actually needs to read source bytes.
+    # Stored database receipts retain their existing idempotent fast path.
+    if stream.status_code != 200:
+        raise StorageProviderError(
+            "complete source response required for managed storage",
+            retryable=False, code="managed_storage_source_response_incomplete",
+        )
+    async for chunk in stream.body:
+        yield chunk
+
+
 class ProviderStorageStage:
     """Reopens authoritative source bytes and delegates idempotent storage."""
 
@@ -257,10 +269,11 @@ class ProviderStorageStage:
                         AssetRegistryRepository(session), ManagedStorageRepository(session), enabled=True,
                         staging_folder_id=self.staging_folder_id,
                         staging_max_bytes=self.staging_max_bytes,
+                        verify_pipeline_bytes=True,
                     ).store(
                         StoreAssetInput(
                             tenant_id=tenant_id, asset_id=pipeline.asset_id,
-                            content_hash=pipeline.content_hash, body=stream.body,
+                            content_hash=pipeline.content_hash, body=_complete_storage_body(stream),
                             content_type=stream.content_type,
                         ),
                         self.provider,

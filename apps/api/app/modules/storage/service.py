@@ -9,6 +9,7 @@ from app.domain.providers.contracts import (
 from app.modules.assets.model import AssetModel
 from app.modules.assets.repository import AssetRegistryRepository
 from app.modules.storage.repository import ManagedStorageRepository
+from app.modules.storage.verified_upload import verified_upload_input
 
 
 class ManagedAssetStorageService:
@@ -22,6 +23,7 @@ class ManagedAssetStorageService:
         staging_folder_id: str | None = None,
         staging_max_bytes: int = 0,
         storage_class: str = "staging",
+        verify_pipeline_bytes: bool = False,
     ):
         if assets.session is not storage.session:
             raise ValueError("asset and storage repositories must share one session")
@@ -32,6 +34,7 @@ class ManagedAssetStorageService:
         self.staging_folder_id = str(staging_folder_id or "").strip() or None
         self.staging_max_bytes = max(0, int(staging_max_bytes))
         self.storage_class = storage_class
+        self.verify_pipeline_bytes = verify_pipeline_bytes
 
     async def store(
         self, input: StoreAssetInput, provider: AssetStorageProvider
@@ -69,9 +72,21 @@ class ManagedAssetStorageService:
             )
         else:
             self.storage.mark_uploading(record)
+        expected_size = asset.size_bytes
         self.storage.session.commit()
         try:
-            result = await provider.store_asset(input)
+            if self.verify_pipeline_bytes:
+                async with verified_upload_input(input, expected_size=expected_size) as verified:
+                    result = await provider.store_asset(verified)
+                if result.content_hash != input.content_hash or (
+                    result.size_bytes is not None and result.size_bytes != expected_size
+                ):
+                    raise StorageProviderError(
+                        "storage receipt conflicts with verified upload identity",
+                        retryable=False, code="managed_storage_receipt_identity_mismatch",
+                    )
+            else:
+                result = await provider.store_asset(input)
             if not result.remote_file_id or not result.remote_folder_id:
                 raise StorageProviderError("storage provider returned incomplete identity", retryable=True)
             self.storage.mark_stored(
