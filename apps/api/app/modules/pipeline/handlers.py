@@ -28,6 +28,7 @@ from app.modules.pipeline.model import AssetPipelineModel
 from app.modules.pipeline.repository import AssetPipelineRepository
 from app.modules.pipeline.service import AssetPipelineService
 from app.modules.pipeline.state import PipelineState
+from app.modules.pipeline.source_revision_guard import legacy_download_revision_required
 from app.modules.processing.repository import ProcessingRepository
 from app.providers.microsoft.onedrive import OneDriveDownloadError
 from app.modules.search.index_types import SearchIndexDocument, SearchIndexProvider, build_search_index_document
@@ -144,6 +145,13 @@ class SourceAssetDownloadJobHandler(_PipelineHandler):
                     PipelineState.DOWNLOAD_FAILED.value,
                     PipelineState.DOWNLOADING.value,
                 }:
+                    # A changed source marker must not inherit a completed
+                    # download receipt from the old immutable asset identity.
+                    if legacy_download_revision_required(session, context.job, pipeline):
+                        return JobHandlerResult.non_retryable(
+                            "source_revision_ingestion_required",
+                            "Changed source requires a separately verified revision ingestion.",
+                        )
                     return JobHandlerResult.completed()
                 self._require_supported_google_drive_image(
                     session,
