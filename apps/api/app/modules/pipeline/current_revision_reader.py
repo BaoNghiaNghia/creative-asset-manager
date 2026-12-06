@@ -1,7 +1,8 @@
 """Read-only current-revision verification using existing CAM provider access.
 
 This server-only integration is deliberately not a worker or public route.
-It does not retain bytes, enqueue work, or mutate asset/link/pipeline state.
+It can stage a bounded immutable JPEG in memory. It does not enqueue work
+or mutate asset/link/pipeline state.
 TenantSourceResolver may refresh an existing OAuth credential as usual.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from app.modules.pipeline.revision_evidence import (
     RevisionReceipt, RevisionSnapshot, require_same_active_snapshot,
     verify_revision_stream,
 )
+from app.modules.pipeline.revision_staging import MAX_STAGE_BYTES, MAX_STAGE_PIXELS, VerifiedRevisionBytes, bounded_capture
 from app.providers.microsoft.onedrive_mapper import make_item_id, parse_item_id
 from app.providers.source_factory import create_source_provider
 
@@ -166,6 +168,43 @@ class CurrentRevisionReader:
                      approved_digest: ApprovedDigestEvidence | None = None,
                      max_bytes: int = 25_000_000,
                      timeout_seconds: float = 120.0) -> RevisionReceipt:
+        return await self._verify(
+            expected, approved_digest=approved_digest, max_bytes=max_bytes,
+            timeout_seconds=timeout_seconds,
+        )
+
+    async def stage_jpeg(self, expected: RevisionSnapshot, *,
+                         approved_digest: ApprovedDigestEvidence | None = None,
+                         max_bytes: int = MAX_STAGE_BYTES,
+                         max_pixels: int = MAX_STAGE_PIXELS,
+                         timeout_seconds: float = 120.0) -> VerifiedRevisionBytes:
+        """Stage exact bytes from this verified read, never a second URL read.
+
+        Bounded in-process draft, not durable storage or a handoff grant.
+        Only a server-owned, admitted caller may retain the returned bytes.
+        """
+        if type(max_bytes) is not int or not 0 < max_bytes <= MAX_STAGE_BYTES:
+            raise RevisionEvidenceError("invalid staging byte limit")
+        if type(max_pixels) is not int or not 0 < max_pixels <= MAX_STAGE_PIXELS:
+            raise RevisionEvidenceError("invalid staging pixel limit")
+        captured = bytearray()
+        try:
+            receipt = await self._verify(
+                expected, approved_digest=approved_digest, max_bytes=max_bytes,
+                timeout_seconds=timeout_seconds, captured=captured,
+            )
+            # The immutable copy remains identical to the receipt. Clear the
+            # mutable buffer before image decoding to reduce peak memory.
+            data = bytes(captured)
+            captured.clear()
+            return VerifiedRevisionBytes.from_jpeg(receipt, data, max_pixels=max_pixels)
+        finally:
+            captured.clear()
+
+    async def _verify(self, expected: RevisionSnapshot, *,
+                      approved_digest: ApprovedDigestEvidence | None,
+                      max_bytes: int, timeout_seconds: float,
+                      captured: bytearray | None = None) -> RevisionReceipt:
         if not isinstance(expected, RevisionSnapshot) or not expected.active:
             raise RevisionEvidenceError("active source snapshot required")
         identity = expected.identity
@@ -227,8 +266,11 @@ class CurrentRevisionReader:
                             raise RevisionEvidenceError("source verification binding changed")
                         return observed
 
+                    chunks = stream.body if captured is None else bounded_capture(
+                        stream.body, captured, min(expected.size_bytes, max_bytes)
+                    )
                     return await verify_revision_stream(
-                        expected=expected, before=before, chunks=stream.body,
+                        expected=expected, before=before, chunks=chunks,
                         read_after=after, authority=authority, max_bytes=max_bytes,
                         status_code=stream.status_code,
                     )
