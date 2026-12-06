@@ -1,3 +1,9 @@
+## 2026-12-06 — Stitch source-only preparation (no runtime change)
+
+- Inspected pinned source-mode extract-design-md and enhance-prompt guidance/reference files, listed the upstream script surface and excluded live URL extraction and automated export from the pilot. MCP discovery/authentication and full install review remain pending.
+- Prepared source-derived design context and entirely synthetic Job Queue prompt; actual route is square image generation, not worker control. Main and candidate font token order differ; resolve before implementation. No visual test or external export performed.
+- Added docs/design/stitch/DESIGN.md, JOB_QUEUE_PILOT.md and UPSTREAM_REVIEW.md; no UI code, credentials, runtime, dependencies, database, or production deployment changed.
+
 ## 2026-12-06 — Stitch design-time integration roadmap (planning only)
 
 - Reviewed upstream README, Apache-2.0 license and relevant skill instructions at pin `7a82e1be1659aa5c1f3d99fdb5b4b34f4664e71a`; mapped to existing React/TypeScript/Vite, DESIGN.md and CAM UI Auto-Fix controls.
