@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -21,6 +22,19 @@ from app.modules.pipeline.mime_types import SourceContentTooLarge, TemporaryDown
 from app.modules.pipeline.model import AssetPipelineModel
 from app.modules.storage.repository import ManagedStorageRepository
 from app.modules.storage.service import ManagedAssetStorageService
+
+
+logger = logging.getLogger(__name__)
+
+
+def _remove_owned_temp_file(path: Path) -> None:
+    """Best-effort cleanup of this attempt's own temporary file only."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        # Do not hide cancellation or turn a committed download into a
+        # failed job because local cleanup failed. Avoid logging paths.
+        logger.warning("Pipeline temporary file cleanup failed (%s)", type(exc).__name__)
 
 
 class PipelineContentResolver(Protocol):
@@ -77,13 +91,24 @@ class ProviderDownloadStage:
                     duplicate=result.reused_asset and (before is None or before.id != result.asset.id),
                 )
 
+        completed = False
         try:
-            return await asyncio.wait_for(download(), timeout=self.download_timeout_seconds)
+            result = await asyncio.wait_for(download(), timeout=self.download_timeout_seconds)
+            completed = True
+            return result
         finally:
-            if stream is not None:
-                await stream.close()
-            if path is not None:
-                path.unlink(missing_ok=True)
+            try:
+                if stream is not None:
+                    await stream.close()
+            except Exception as exc:
+                # Keep the original validation/provider/timeout failure.
+                # On success, preserve the existing close-failure behavior.
+                if completed:
+                    raise
+                logger.warning("Pipeline stream cleanup failed (%s)", type(exc).__name__)
+            finally:
+                if path is not None:
+                    _remove_owned_temp_file(path)
 
     async def _bounded_copy(self, body: AsyncIterator[bytes]) -> tuple[Path, int]:
         if self.google_drive_temp_folder_id and self.google_drive_file_counter:
@@ -110,10 +135,10 @@ class ProviderDownloadStage:
 
     async def _copy_to_local_temp_file(self, body: AsyncIterator[bytes]) -> tuple[Path, int]:
         descriptor, name = tempfile.mkstemp(prefix="cam-pipeline-", suffix=".asset", dir=self.temp_directory)
-        os.close(descriptor)
         path = Path(name)
         size = 0
         try:
+            os.close(descriptor)
             with path.open("wb") as output:
                 async for chunk in body:
                     size += len(chunk)
@@ -123,8 +148,10 @@ class ProviderDownloadStage:
             if size == 0:
                 raise InvalidPipelineContent("source content is empty")
             return path, size
-        except Exception:
-            path.unlink(missing_ok=True)
+        except BaseException:
+            # asyncio.CancelledError is not an Exception. The caller does
+            # not own this path until the complete copy returns.
+            _remove_owned_temp_file(path)
             raise
 
     def _source_asset_mime_type(self, tenant_id: str, source_asset_id: str | None) -> str:
