@@ -162,3 +162,14 @@ def test_deadline_closes_reader_on_staging_timeout():
     with pytest.raises(TimeoutError):
         stage(f, timeout_seconds=0.01)
     f.close.assert_awaited_once()
+
+
+def test_direct_constructor_cannot_bypass_decode_or_fabricate_dimensions():
+    data = b"not a JPEG"
+    with pytest.raises(RevisionEvidenceError, match="strict JPEG"):
+        VerifiedRevisionBytes(receipt_for(data), data)
+    data = jpeg()
+    with pytest.raises(TypeError):
+        VerifiedRevisionBytes(receipt_for(data), data, width=1, height=1)
+    result = VerifiedRevisionBytes(receipt_for(data), data)
+    assert (result.width, result.height) == (24, 18)

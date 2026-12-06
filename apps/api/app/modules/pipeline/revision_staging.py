@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from io import BytesIO
 
 from PIL import Image, ImageFile, UnidentifiedImageError
@@ -39,26 +39,12 @@ class VerifiedRevisionBytes:
     """Immutable same-read bytes; not an authorization or durable receipt."""
     receipt: RevisionReceipt
     content: bytes = field(repr=False)
-    width: int
-    height: int
+    width: int = field(init=False)
+    height: int = field(init=False)
+    max_pixels: InitVar[int] = MAX_STAGE_PIXELS
 
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.receipt, RevisionReceipt)
-            or type(self.content) is not bytes
-            or not 0 < len(self.content) <= MAX_STAGE_BYTES
-            or len(self.content) != self.receipt.size_bytes
-            or len(self.content) != self.receipt.snapshot.size_bytes
-            or hashlib.sha256(self.content).hexdigest() != self.receipt.content_sha256
-            or type(self.width) is not int or type(self.height) is not int
-            or self.width <= 0 or self.height <= 0
-            or self.width * self.height > MAX_STAGE_PIXELS
-        ):
-            raise RevisionEvidenceError("staged byte identity or dimensions invalid")
-
-    @classmethod
-    def from_jpeg(cls, receipt: RevisionReceipt, content: bytes, *,
-                  max_pixels: int = MAX_STAGE_PIXELS) -> VerifiedRevisionBytes:
+    def __post_init__(self, max_pixels: int) -> None:
+        receipt, content = self.receipt, self.content
         if type(max_pixels) is not int or not 0 < max_pixels <= MAX_STAGE_PIXELS:
             raise RevisionEvidenceError("invalid staging pixel limit")
         if (
@@ -90,7 +76,15 @@ class VerifiedRevisionBytes:
                 decoded.load()
         except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError) as exc:
             raise RevisionEvidenceError("strict JPEG decode failed") from exc
-        return cls(receipt, content, width, height)
+        object.__setattr__(self, "width", width)
+        object.__setattr__(self, "height", height)
+
+    @classmethod
+    def from_jpeg(cls, receipt: RevisionReceipt, content: bytes, *,
+                  max_pixels: int = MAX_STAGE_PIXELS) -> VerifiedRevisionBytes:
+        # The constructor itself enforces decode and pixel validation, so a
+        # direct call cannot fabricate dimensions or bypass JPEG checks.
+        return cls(receipt, content, max_pixels=max_pixels)
 
     @property
     def mime_type(self) -> str:
