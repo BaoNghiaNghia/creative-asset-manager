@@ -30,6 +30,7 @@ from app.modules.processing.queue_notify import QueueWakeListener
 from app.modules.processing.registry import HandlerRegistry
 from app.modules.processing.repository import JobOwnershipError, ProcessingRepository
 from app.modules.processing.service import ProcessingJobService
+from app.modules.processing.storage_claim import fence_storage_claim, is_storage_claim
 from app.modules.processing.worker_roles import WORKER_ROLES
 
 
@@ -480,6 +481,8 @@ class WorkerRuntime:
         while not active.stop_heartbeat.wait(self.config.heartbeat_seconds):
             try:
                 with self.dependencies.session_factory() as session:
+                    if is_storage_claim(job):
+                        fence_storage_claim(session, job, allow_cancelled=True)
                     renewed = ProcessingJobService(ProcessingRepository(session, self.dependencies.settings)).renew_lease(
                         job_id=job.id,
                         worker_id=self.config.worker_id,
@@ -509,6 +512,8 @@ class WorkerRuntime:
         self, job: ClaimedJob, result: JobHandlerResult | DeferredJobOutcome
     ) -> None:
         with self.dependencies.session_factory() as session:
+            if is_storage_claim(job):
+                fence_storage_claim(session, job, allow_cancelled=True)
             service = ProcessingJobService(ProcessingRepository(session, self.dependencies.settings))
             if isinstance(result, DeferredJobOutcome):
                 service.defer(

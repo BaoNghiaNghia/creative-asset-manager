@@ -21,7 +21,10 @@ from app.modules.pipeline.errors import InvalidPipelineContent
 from app.modules.ai_metadata.image_codecs import register_heif_decoder
 from app.modules.pipeline.mime_types import SourceContentTooLarge, TemporaryDownloadCapacityReached, normalize_source_mime_type
 from app.modules.pipeline.model import AssetPipelineModel
-from app.modules.storage.repository import ManagedStorageRepository, require_verified_upload_candidate
+from app.domain.processing.handlers import ClaimedJob
+from app.modules.processing.repository import JobOwnershipError
+from app.modules.storage.repository import ManagedStorageRepository, require_verified_upload_candidate, VERIFIED_UPLOAD_INFLIGHT
+from app.modules.storage.positive_recovery import reconcile_claimed_reservation
 from app.modules.storage.service import ManagedAssetStorageService
 from app.modules.storage.byte_identity import validate_expected_identity, verify_remote_content
 
@@ -261,12 +264,18 @@ class ProviderStorageStage:
         self.staging_folder_id = staging_folder_id
         self.staging_max_bytes = staging_max_bytes
 
-    async def execute(self, *, tenant_id: str, pipeline: AssetPipelineModel) -> None:
+    async def execute_claimed(self, *, tenant_id: str, pipeline: AssetPipelineModel, claim: ClaimedJob) -> None:
+        if claim.tenant_id != tenant_id or claim.entity_id != pipeline.id:
+            raise JobOwnershipError("Storage pipeline claim identity changed.")
+        await self.execute(tenant_id=tenant_id, pipeline=pipeline, claim=claim)
+
+    async def execute(self, *, tenant_id: str, pipeline: AssetPipelineModel, claim: ClaimedJob | None = None) -> None:
         if pipeline.tenant_id != tenant_id or not pipeline.asset_id or not pipeline.content_hash:
             raise InvalidPipelineContent("pipeline asset identity is incomplete")
         # A valid stored object remains reusable after the mutable source changes.
         # Release the short read transaction before any provider request.
         existing = None
+        recover = False
         with self.session_factory() as session:
             asset = session.get(AssetModel, pipeline.asset_id)
             if (asset is None or asset.tenant_id != tenant_id
@@ -289,8 +298,19 @@ class ProviderStorageStage:
                     web_url=record.web_url,
                 )
             elif record is not None:
-                # Do not open a mutable source on an ambiguous prior attempt.
-                require_verified_upload_candidate(record)
+                # Only tagged verified reservations may use the positive-only
+                # path; historic generic failures never create new writes.
+                if claim is not None and record.status == "uploading" and record.last_error_code == VERIFIED_UPLOAD_INFLIGHT:
+                    recover = True
+                else:
+                    require_verified_upload_candidate(record)
+        if recover:
+            await reconcile_claimed_reservation(
+                self.session_factory, self.provider, claim=claim,
+                asset_id=pipeline.asset_id, content_hash=pipeline.content_hash,
+                folder_id=self.staging_folder_id,
+            )
+            return
         if existing is not None:
             async def no_upload():
                 raise AssertionError("existing storage verification must not upload")
@@ -309,7 +329,7 @@ class ProviderStorageStage:
                         AssetRegistryRepository(session), ManagedStorageRepository(session), enabled=True,
                         staging_folder_id=self.staging_folder_id,
                         staging_max_bytes=self.staging_max_bytes,
-                        verify_pipeline_bytes=True,
+                        verify_pipeline_bytes=True, claim=claim,
                     ).store(
                         StoreAssetInput(
                             tenant_id=tenant_id, asset_id=pipeline.asset_id,

@@ -21,6 +21,7 @@ def utcnow() -> datetime:
 
 
 PREUPLOAD_RETRY = "managed_storage_preupload_retry"
+VERIFIED_UPLOAD_INFLIGHT = "managed_storage_verified_upload_inflight"
 RECONCILIATION_REQUIRED = "managed_storage_reconciliation_required"
 
 
@@ -80,6 +81,8 @@ class ManagedStorageRepository:
             existing = self.get(tenant_id, asset_id, storage_provider)
             if existing is None:
                 raise
+            if existing.content_hash != content_hash or existing.storage_class != storage_class:
+                raise ValueError("concurrent managed storage identity conflicts with asset")
             return existing
 
     def get(
@@ -104,6 +107,35 @@ class ManagedStorageRepository:
             })
         self.session.refresh(record, with_for_update=True)
         require_verified_upload_candidate(record)
+
+    def fence_legacy_candidate(
+        self, record: AssetStorageObjectModel, *,
+        remote_folder_id: str | None, maximum_bytes: int,
+    ) -> None:
+        # Legacy generation output must not overwrite a verified reservation.
+        # Match verified capacity -> row lock ordering.
+        if remote_folder_id and maximum_bytes > 0 and self.session.get_bind().dialect.name == "postgresql":
+            self.session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {
+                "key": f"managed-storage-staging:{remote_folder_id}",
+            })
+        self.session.refresh(record, with_for_update=True)
+        if record.status == "stored":
+            raise StorageProviderError(
+                "Managed storage receipt changed; reload it before retrying.",
+                retryable=True, code="managed_storage_reservation_changed",
+            )
+        if record.last_error_code in {VERIFIED_UPLOAD_INFLIGHT, PREUPLOAD_RETRY}:
+            raise StorageProviderError(
+                "Managed storage reservation belongs to the verified source path.",
+                retryable=False, code=RECONCILIATION_REQUIRED,
+            )
+
+    def mark_verified_inflight(self, record: AssetStorageObjectModel) -> None:
+        # Same transaction as the reservation; durable provenance survives
+        # cancellation/ambiguous provider completion. Successful receipt clears it.
+        record.last_error_code = VERIFIED_UPLOAD_INFLIGHT
+        record.last_error_message = None
+        self.session.flush()
 
     def fence_verified_attempt(self, record: AssetStorageObjectModel, *, attempt: int) -> None:
         # Row-level generation fence; no locks held over provider I/O.

@@ -11,7 +11,7 @@ from typing import Protocol
 from sqlalchemy import select
 
 from app.core.config import Settings, get_settings
-from app.domain.processing.handlers import DeferredJobOutcome, JobHandlerContext, JobHandlerResult
+from app.domain.processing.handlers import ClaimedJob, DeferredJobOutcome, JobHandlerContext, JobHandlerResult
 from app.domain.providers.contracts import StorageProviderError
 from app.modules.ai_metadata.model import AssetAiAnalysisModel, MetadataProfileModel
 from app.modules.ai_metadata.projection import SearchProjectionBuilder
@@ -29,7 +29,8 @@ from app.modules.pipeline.repository import AssetPipelineRepository
 from app.modules.pipeline.service import AssetPipelineService
 from app.modules.pipeline.state import PipelineState
 from app.modules.pipeline.source_revision_guard import legacy_download_revision_required
-from app.modules.processing.repository import ProcessingRepository
+from app.modules.processing.repository import JobOwnershipError, ProcessingRepository
+from app.modules.processing.storage_claim import fence_storage_claim
 from app.providers.microsoft.onedrive import OneDriveDownloadError
 from app.modules.search.index_types import SearchIndexDocument, SearchIndexProvider, build_search_index_document
 from app.modules.visual_search.lifecycle import enqueue_visual_index_sync
@@ -299,6 +300,23 @@ class AssetStoreJobHandler(_PipelineHandler):
     def __init__(self, settings: Settings | None = None):
         self.settings = settings
 
+    @staticmethod
+    def _uses_claimed_stage(context: JobHandlerContext) -> bool:
+        stage = context.dependencies.resources.get("pipeline_storage_stage")
+        return isinstance(context.job, ClaimedJob) and callable(getattr(stage, "execute_claimed", None))
+
+    def _load(self, context: JobHandlerContext):
+        session, repository, pipeline = super()._load(context)
+        if self._uses_claimed_stage(context):
+            try:
+                if pipeline.id != context.job.entity_id:
+                    raise JobOwnershipError("Storage pipeline identity changed.")
+                fence_storage_claim(session, context.job)
+            except BaseException:
+                session.close()
+                raise
+        return session, repository, pipeline
+
     def __call__(self, context: JobHandlerContext) -> JobHandlerResult:
         settings = self.settings or get_settings()
         if not settings.MANAGED_ASSET_STORAGE_ENABLED:
@@ -318,13 +336,18 @@ class AssetStoreJobHandler(_PipelineHandler):
                 session.close()
                 return JobHandlerResult.completed()
 
+            claimed = self._uses_claimed_stage(context)
+            identity = (pipeline.id, pipeline.asset_id, pipeline.content_hash) if claimed else None
             session.close()
-            _run_worker_async(
-                context,
-                stage.execute(tenant_id=context.job.tenant_id, pipeline=pipeline),
+            awaitable = (
+                stage.execute_claimed(tenant_id=context.job.tenant_id, pipeline=pipeline, claim=context.job)
+                if claimed else stage.execute(tenant_id=context.job.tenant_id, pipeline=pipeline)
             )
+            _run_worker_async(context, awaitable)
             session, repository, pipeline = self._load(context)
             try:
+                if claimed and identity != (pipeline.id, pipeline.asset_id, pipeline.content_hash):
+                    raise JobOwnershipError("Storage pipeline asset identity changed.")
                 if pipeline.state == PipelineState.STORAGE_FAILED.value:
                     repository.transition(pipeline, PipelineState.STORAGE_PENDING)
                 if pipeline.state == PipelineState.STORAGE_PENDING.value:
@@ -341,6 +364,8 @@ class AssetStoreJobHandler(_PipelineHandler):
             finally:
                 session.close()
             return JobHandlerResult.completed()
+        except JobOwnershipError:
+            return JobHandlerResult.cancelled("Storage job claim or pipeline identity changed.")
         except StorageProviderError as exc:
             if (
                 not exc.retryable
