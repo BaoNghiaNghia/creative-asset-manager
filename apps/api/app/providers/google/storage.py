@@ -367,6 +367,85 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                 retryable=False, code="managed_storage_remote_identity_mismatch",
             )
 
+    async def probe_existing_asset(
+        self, input: StoreAssetInput, *, expected_remote_file_id: str | None = None,
+    ) -> StoredAsset:
+        """Return positive remote identity evidence without creating or deleting a file.
+
+        For source-pipeline reconciliation only. The caller must supply the
+        recorded/authorized managed folder and independently known asset bytes.
+        An empty lookup is NOT evidence of absence and never permits upload.
+        No source body, provider upload, remote deletion or DB receipt is used.
+        A verified result is observational, not permission to change a reservation.
+        """
+        folder = input.destination_folder_id
+        if (
+            not isinstance(folder, str) or folder != self._root_folder_id
+            or not folder.strip()
+            or not isinstance(input.tenant_id, str) or not input.tenant_id.strip()
+            or not isinstance(input.asset_id, str) or not input.asset_id.strip()
+            or not isinstance(input.content_hash, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", input.content_hash)
+            or type(input.size_bytes) is not int or not 0 < input.size_bytes <= 25_000_000
+            or (expected_remote_file_id is not None and (
+                not isinstance(expected_remote_file_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}", expected_remote_file_id)
+            ))
+        ):
+            raise StorageProviderError(
+                "Managed storage reconciliation requires explicit bounded identity.",
+                retryable=False, code="managed_storage_reconciliation_identity_unverified",
+            )
+
+        async def probe() -> StoredAsset:
+            access_token = await self._get_access_token()
+            async with httpx.AsyncClient(
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=httpx.Timeout(60, connect=10, read=60),
+                transport=self._transport,
+            ) as client:
+                found = await self._find_existing(client, input)
+            if found is None:
+                raise StorageProviderError(
+                    "No positive managed storage receipt; retain reservation.",
+                    retryable=False, code="managed_storage_reconciliation_required",
+                )
+            file_id = found.get("id")
+            if (
+                not isinstance(file_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}", file_id)
+                or (expected_remote_file_id is not None and file_id != expected_remote_file_id)
+            ):
+                raise StorageProviderError(
+                    "Managed storage reconciliation returned a conflicting file identity.",
+                    retryable=False, code="managed_storage_remote_identity_mismatch",
+                )
+            # Only the independently verified GET, not list metadata or echoed
+            # hash, establishes positive evidence. Avoid copying unverified URLs.
+            receipt = StoredAsset(
+                storage_key=f"{self.provider_name}:{file_id}",
+                content_hash=input.content_hash,
+                size_bytes=input.size_bytes,
+                storage_provider=self.provider_name,
+                remote_file_id=file_id,
+                remote_folder_id=folder,
+            )
+            await self.verify_stored_content(input, receipt)
+            return receipt
+
+        try:
+            return await asyncio.wait_for(probe(), timeout=120)
+        except (TimeoutError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise StorageProviderError(
+                "Managed storage reconciliation temporarily unavailable.",
+                retryable=True, code="managed_storage_reconciliation_unavailable",
+            ) from exc
+        except ValueError as exc:
+            raise StorageProviderError(
+                "Managed storage reconciliation response invalid.",
+                retryable=True, code="managed_storage_reconciliation_unavailable",
+            ) from exc
+
     async def store_asset(self, input: StoreAssetInput) -> StoredAsset:
         try:
             return await self._store_asset_impl(input)
