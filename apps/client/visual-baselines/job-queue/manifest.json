@@ -27,11 +27,11 @@
   "pixelThreshold": 0.1,
   "maxDiffRatio": 0.001,
   "governance": {
-    "lastAcceptedProposalId": "20261002T090335Z-11d5af33-job-queue",
-    "task": "Bootstrap fixture-backed visual regression coverage for Job Queue as the next requested UI automation phase",
-    "acceptanceReason": "User requested continuation of deterministic UI QA rollout; bootstrap the current verified Job Queue fixture states as governed baselines.",
-    "sourceHead": "11d5af33cd7577b572b350129d31b8f8f3e47358",
-    "workspaceFingerprint": "0d908638f9733476f4df52d602606ba4dd6202bcb27911100d179425ace36bdb",
-    "acceptedAt": "2026-10-02T09:04:08.186343+00:00"
+    "lastAcceptedProposalId": "20261206-job-queue-id-search-review",
+    "task": "Review existing Job Queue visual drift alongside verified Job ID search fix",
+    "acceptanceReason": "User explicitly approved this proposal, current navbar and compact KPI; preserve reviewed Job Queue ID search and layout.",
+    "sourceHead": "b4715f8c7c40b3a2c722a873abe8af5d8794a964",
+    "workspaceFingerprint": "0b0a195fd00dcc6e8ff0ffa9b07fe4557c608cf756580ec9c5132803d0806a38",
+    "acceptedAt": "2026-12-06T05:28:35.338496+00:00"
   }
 }

@@ -51,6 +51,40 @@ afterEach(async () => {
 });
 
 describe("Job Queue refresh and live duration isolation", () => {
+  it("searches the actual job ID independently of filename and asset ID", async () => {
+    const target = { ...makeJob("QUEUE-ID-123"), filename: "portrait.png", entity_id: "asset-other", asset_id: "asset-other" };
+    const other = { ...makeJob("different-job"), filename: "landscape.png", entity_id: "other-asset", asset_id: "other-asset" };
+    const response = queueResponse(target);
+    response.jobs.items = [target, other];
+    response.jobs.total = 2;
+    const fetchQueue = vi.mocked(fetchAiOperationsJobQueue);
+    fetchQueue.mockResolvedValueOnce(response);
+    await mount(<JobQueuePage />);
+    const input = host!.querySelector<HTMLInputElement>(".job-queue-filter-fields input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const search = async (value: string) => {
+      await act(async () => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const rows = () => host!.querySelector(".job-queue-table tbody")!.textContent;
+    expect(rows()).toContain("portrait.png");
+    expect(rows()).toContain("landscape.png");
+    await search("  queue-id-123  ");
+    expect(rows()).toContain("portrait.png");
+    expect(rows()).not.toContain("landscape.png");
+    await search("unmatched-id");
+    expect(rows()).toContain("No jobs match the filters");
+    await search("landscape.png");
+    expect(rows()).toContain("landscape.png");
+    expect(rows()).not.toContain("portrait.png");
+    await search("");
+    expect(rows()).toContain("portrait.png");
+    expect(rows()).toContain("landscape.png");
+    expect(fetchQueue).toHaveBeenCalledTimes(1);
+  });
+
   it("does not overwrite a newer filter result with a stale in-flight response", async () => {
     const old = deferred<QueueResponse>();
     const latest = deferred<QueueResponse>();
