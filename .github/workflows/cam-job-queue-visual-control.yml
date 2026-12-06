@@ -52,6 +52,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: job-queue-${{ matrix.label }}-chrome-qa
-          path: apps/client/.ui-qa/
-          if-no-files-found: ignore
+          path: |
+            apps/client/.ui-qa/matrix-summary.json
+            apps/client/.ui-qa/**/report.json
+            apps/client/.ui-qa/**/visual-analysis.json
+            apps/client/.ui-qa/**/visual-analysis.md
+            apps/client/.ui-qa/**/*.png
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 3
