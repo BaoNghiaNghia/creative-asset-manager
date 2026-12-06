@@ -1475,12 +1475,62 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     return rec
 
 
+def _verified_terminal_retry_completion(db, job, body, saved):
+    """Only a live owner's ordinary final retry can acknowledge a full pack.
+
+    A historical failed row or a payload receipt count is not an attestation.
+    Retain the existing source/gallery/receipt checks and attempt ceiling.
+    """
+    d = job.payload_json
+    if not (pool_enabled() and body.outcome == "retry"
+            and body.errorCode == "worker_retry" and body.rendererIdle
+            and body.outboxResolved and not body.providerCooldown
+            and job.status == "processing" and job.attempt_count == MAX_CLAIMS
+            and not job.cancellation_requested and not d.get("providerHold")
+            and d.get("providerCooldown") is not True
+            and not d.get("poolStaleReservation") and not d.get("deletedReceipts")
+            and set(saved) == {str(role) for role in ROLE_IDS}):
+        return False
+    intents = d.get("intents", {})
+    if set(intents) != set(saved):
+        return False
+    for key, receipt in saved.items():
+        intent = intents[key]
+        sha = receipt.get("imageSha256")
+        if not (isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{64}", sha)
+                and receipt.get("role") == int(key)
+                and receipt.get("storageVerified") is True
+                and intent.get("imageSha256") == sha
+                and intent.get("busyUntil") == 0):
+            return False
+    try:
+        source(db, job)
+        verified, retired, tombstones = receipt_state(db, job)
+    except HTTPException as exc:
+        if exc.status_code not in (404, 409):
+            raise
+        return False
+    return not retired and not tombstones and verified == saved
+
+
+def _terminal_retry_completion_replay(job, body, who):
+    mark = job.payload_json.get("retryReceiptCompletion")
+    return bool(isinstance(mark, dict)
+                and body.outcome == "retry" and body.errorCode == "worker_retry"
+                and body.rendererIdle and body.outboxResolved and not body.providerCooldown
+                and mark.get("workerId") == who.worker
+                and mark.get("epoch") == body.epoch == job.payload_json.get("epoch")
+                and mark.get("completedRoles") == sorted(ROLE_IDS)
+                and mark.get("attempts") == job.attempt_count == MAX_CLAIMS)
+
+
 @router.post("/{jid}/complete")
 def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
     private(response);lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
     own(job,who,body.epoch,body.token(),completed=True)
     if job.status=="completed":
-        check(body.outcome=="success","image_job_already_completed")
+        check(body.outcome=="success" or _terminal_retry_completion_replay(job,body,who),
+              "image_job_already_completed")
         result=view(db,job)
         check(not result["reconciliationRequired"] and len(result["completedRoles"])==13,
               "image_pack_incomplete_after_deletion")
@@ -1516,12 +1566,23 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
     elif body.outcome=="retry":
         check(body.outboxResolved and not pending and not body.providerCooldown,
               "image_outbox_reconciliation_required")
-        job.status="retry" if job.attempt_count<MAX_CLAIMS else "failed"
-        job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
-        job.last_error_code=body.errorCode
-        if job.status=="retry":job.claimed_by=None
-        else:job.completed_at=now
-        set_data(job,leaseHash=None,progress=job.status)
+        if _verified_terminal_retry_completion(db,job,body,saved):
+            # Retain the same hashed lease for an authenticated completion
+            # replay, as with the normal success branch. No new grant.
+            job.status="completed";job.completed_at=now;job.last_error_code=None
+            set_data(job,progress="complete",activeClaimRequest=None,
+                providerCooldown=False,retryReceiptCompletion={
+                    "at":now.isoformat(),"epoch":d.get("epoch"),"workerId":who.worker,
+                    "priorError":body.errorCode,"attempts":job.attempt_count,
+                    "completedRoles":sorted(ROLE_IDS)})
+            health_event(job,who.worker,"success",now)
+        else:
+            job.status="retry" if job.attempt_count<MAX_CLAIMS else "failed"
+            job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
+            job.last_error_code=body.errorCode
+            if job.status=="retry":job.claimed_by=None
+            else:job.completed_at=now
+            set_data(job,leaseHash=None,progress=job.status)
     elif body.outcome=="deferred":
         job.status="retry";job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
         job.last_error_code=body.errorCode
