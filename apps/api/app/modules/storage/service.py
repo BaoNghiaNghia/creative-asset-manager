@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from app.domain.providers.contracts import (
     AssetStorageProvider,
     StorageProviderError,
@@ -10,6 +12,7 @@ from app.modules.assets.model import AssetModel
 from app.modules.assets.repository import AssetRegistryRepository
 from app.modules.storage.repository import ManagedStorageRepository
 from app.modules.storage.verified_upload import verified_upload_input
+from app.modules.storage.byte_identity import validate_expected_identity, verify_remote_content
 
 
 class ManagedAssetStorageService:
@@ -55,7 +58,7 @@ class ManagedAssetStorageService:
             storage_class=self.storage_class,
         )
         if record.status == "stored":
-            return StoredAsset(
+            existing = StoredAsset(
                 storage_key=f"google-drive:{record.remote_file_id}",
                 content_hash=record.content_hash,
                 storage_provider=record.storage_provider,
@@ -63,6 +66,20 @@ class ManagedAssetStorageService:
                 remote_folder_id=record.remote_folder_id,
                 web_url=record.web_url,
             )
+            if self.verify_pipeline_bytes:
+                size = asset.size_bytes
+                validate_expected_identity(input.content_hash, size)
+                if input.size_bytes is not None and (
+                    type(input.size_bytes) is not int or input.size_bytes != size
+                ):
+                    raise StorageProviderError(
+                        "Stored object size conflicts with asset identity.",
+                        retryable=False, code="managed_storage_source_identity_mismatch",
+                    )
+                # Existing receipt is not byte evidence; do not read source.
+                self.storage.session.commit()
+                await verify_remote_content(provider, replace(input, size_bytes=size), existing)
+            return existing
         if self.staging_folder_id:
             self.storage.reserve_staging_upload(
                 record,
@@ -89,6 +106,8 @@ class ManagedAssetStorageService:
                 result = await provider.store_asset(input)
             if not result.remote_file_id or not result.remote_folder_id:
                 raise StorageProviderError("storage provider returned incomplete identity", retryable=True)
+            if self.verify_pipeline_bytes:
+                await verify_remote_content(provider, replace(input, size_bytes=expected_size), result)
             self.storage.mark_stored(
                 record,
                 remote_file_id=result.remote_file_id,

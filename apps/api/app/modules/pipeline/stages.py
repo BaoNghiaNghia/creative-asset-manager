@@ -12,8 +12,9 @@ from typing import AsyncContextManager, Protocol
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
-from app.domain.providers.contracts import AssetDownloadStream, AssetStorageProvider, StorageProviderError, StoreAssetInput
+from app.domain.providers.contracts import AssetDownloadStream, AssetStorageProvider, StorageProviderError, StoreAssetInput, StoredAsset
 from app.modules.assets.content_dedup_service import ContentDeduplicationService
+from app.modules.assets.model import AssetModel
 from app.modules.assets.repository import AssetRegistryRepository
 from app.modules.pipeline.handlers import DownloadStageResult
 from app.modules.pipeline.errors import InvalidPipelineContent
@@ -22,6 +23,7 @@ from app.modules.pipeline.mime_types import SourceContentTooLarge, TemporaryDown
 from app.modules.pipeline.model import AssetPipelineModel
 from app.modules.storage.repository import ManagedStorageRepository
 from app.modules.storage.service import ManagedAssetStorageService
+from app.modules.storage.byte_identity import validate_expected_identity, verify_remote_content
 
 
 logger = logging.getLogger(__name__)
@@ -248,7 +250,7 @@ async def _complete_storage_body(stream: AssetDownloadStream) -> AsyncIterator[b
 
 
 class ProviderStorageStage:
-    """Reopens authoritative source bytes and delegates idempotent storage."""
+    """Verify existing remote identity or stage a new bounded source upload."""
 
     def __init__(self, session_factory: Callable[[], Session], resolver: PipelineContentResolver,
                  provider: AssetStorageProvider, *, staging_folder_id: str | None = None,
@@ -260,8 +262,43 @@ class ProviderStorageStage:
         self.staging_max_bytes = staging_max_bytes
 
     async def execute(self, *, tenant_id: str, pipeline: AssetPipelineModel) -> None:
-        if not pipeline.asset_id or not pipeline.content_hash:
+        if pipeline.tenant_id != tenant_id or not pipeline.asset_id or not pipeline.content_hash:
             raise InvalidPipelineContent("pipeline asset identity is incomplete")
+        # A valid stored object remains reusable after the mutable source changes.
+        # Release the short read transaction before any provider request.
+        existing = None
+        with self.session_factory() as session:
+            asset = session.get(AssetModel, pipeline.asset_id)
+            if (asset is None or asset.tenant_id != tenant_id
+                or asset.content_hash != pipeline.content_hash):
+                raise InvalidPipelineContent("pipeline asset identity changed")
+            size, mime_type = asset.size_bytes, asset.mime_type
+            validate_expected_identity(pipeline.content_hash, size)
+            provider_name = getattr(self.provider, "provider_name", self.provider.__class__.__name__)
+            record = ManagedStorageRepository(session).get(tenant_id, pipeline.asset_id, provider_name)
+            if record is not None and record.status == "stored":
+                if record.content_hash != pipeline.content_hash or record.storage_class != "staging":
+                    raise StorageProviderError(
+                        "Existing managed storage record identity mismatch.",
+                        retryable=False, code="managed_storage_remote_identity_mismatch",
+                    )
+                existing = StoredAsset(
+                    storage_key=f"{record.storage_provider}:{record.remote_file_id}",
+                    content_hash=record.content_hash, storage_provider=record.storage_provider,
+                    remote_file_id=record.remote_file_id, remote_folder_id=record.remote_folder_id,
+                    web_url=record.web_url,
+                )
+        if existing is not None:
+            async def no_upload():
+                raise AssertionError("existing storage verification must not upload")
+                yield b""
+            await verify_remote_content(self.provider, StoreAssetInput(
+                tenant_id=tenant_id, asset_id=pipeline.asset_id,
+                content_hash=pipeline.content_hash, body=no_upload(),
+                content_type=mime_type, size_bytes=size,
+            ), existing)
+            return
+
         async with self.resolver.open(tenant_id=tenant_id, pipeline=pipeline) as stream:
             try:
                 with self.session_factory() as session:

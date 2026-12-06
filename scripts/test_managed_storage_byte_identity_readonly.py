@@ -101,6 +101,7 @@ def fixture(*, stored=False, enabled=True, verify=True):
         return StoredAsset("key", SHA, size_bytes=len(DATA), remote_file_id="new",
                            remote_folder_id="folder-a")
     provider.store_asset = AsyncMock(side_effect=store)
+    provider.verify_stored_content = AsyncMock()
     service = ManagedAssetStorageService(assets, storage, enabled=enabled,
         staging_folder_id="folder-a", staging_max_bytes=1000, verify_pipeline_bytes=verify)
     return NS(service=service, session=session, storage=storage, record=record,
@@ -115,6 +116,7 @@ def test_pipeline_upload_verifies_before_provider_and_preserves_capacity_reserva
     f.storage.reserve_staging_upload.assert_called_once_with(
         f.record, remote_folder_id="folder-a", bytes_required=len(DATA), maximum_bytes=1000)
     f.storage.mark_stored.assert_called_once()
+    f.provider.verify_stored_content.assert_awaited_once()
     assert f.session.commit.call_count == 2
 
 
@@ -150,7 +152,8 @@ def test_existing_stored_receipt_fast_path_does_not_consume_source():
     assert result.remote_file_id == "old"
     f.provider.store_asset.assert_not_awaited()
     f.storage.reserve_staging_upload.assert_not_called()
-    f.session.commit.assert_not_called()
+    f.session.commit.assert_called_once()
+    f.provider.verify_stored_content.assert_awaited_once()
 
 
 def test_legacy_non_pipeline_storage_remains_unchanged():
@@ -158,6 +161,7 @@ def test_legacy_non_pipeline_storage_remains_unchanged():
     result = asyncio.run(f.service.store(input_for(DATA), f.provider))
     assert result.remote_file_id == "new"
     f.storage.mark_stored.assert_called_once()
+    f.provider.verify_stored_content.assert_not_awaited()
 
 
 def test_cross_tenant_rejected_before_provider():
