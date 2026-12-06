@@ -35,7 +35,19 @@ jobs:
           from PIL import Image, ImageChops
           def files(folder):
               root = Path(folder)
-              return {str(p.relative_to(root)): p for p in root.rglob("*.png")}
+              found = {}
+              # Raw screenshots are direct children of one timestamped run directory.
+              # Exclude diagnostic annotations and baseline diff overlays.
+              for p in root.glob("*/*.png"):
+                  if p.name in found:
+                      raise SystemExit("Duplicate raw screenshot: " + p.name)
+                  found[p.name] = p
+              expected = {v + "--" + s + ".png" for v in ("desktop", "tabletPortrait", "mobile")
+                          for s in ("default", "queue-completed-tab", "queue-result-modal",
+                                    "queue-row-hover", "queue-search-focus")}
+              if set(found) != expected:
+                  raise SystemExit("Unexpected raw screenshot inventory: " + str(sorted(found)))
+              return found
           a, b = files("control"), files("candidate")
           print("control PNGs", len(a), "candidate PNGs", len(b))
           if not a or set(a) != set(b):
