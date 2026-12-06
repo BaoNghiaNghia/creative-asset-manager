@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
 from pathlib import PurePath
@@ -310,6 +311,61 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                 code="managed_storage_network_error",
                 retryable=True,
             ) from exc
+
+    async def verify_stored_content(self, input: StoreAssetInput, stored: StoredAsset) -> None:
+        """Verify exact managed file metadata, not the echoed input hash."""
+        file_id = stored.remote_file_id
+        folder = str(input.destination_folder_id or "").strip() or self._root_folder_id
+        if (not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}", file_id)
+            or stored.remote_folder_id != folder):
+            raise StorageProviderError(
+                "Managed storage file or folder identity invalid.",
+                retryable=False, code="managed_storage_remote_identity_mismatch",
+            )
+        access_token = await self._get_access_token()
+        try:
+            async with httpx.AsyncClient(
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=httpx.Timeout(60, connect=10, read=60),
+                transport=self._transport,
+            ) as client:
+                response = await client.get(
+                    f"https://www.googleapis.com/drive/v3/files/{file_id}",
+                    params={"fields": "id,parents,trashed,size,sha256Checksum,appProperties",
+                            "supportsAllDrives": "true"},
+                )
+                self._raise_for_status(response)
+                data = response.json()
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise StorageProviderError(
+                "Managed storage content verification unavailable.",
+                retryable=True, code="managed_storage_verification_network_error",
+            ) from exc
+        props = data.get("appProperties") if isinstance(data, dict) else None
+        if (not isinstance(data, dict) or data.get("id") != file_id
+            or data.get("parents") != [folder] or data.get("trashed") is not False
+            or not isinstance(props, dict)
+            or props.get("cam_tenant_id") != input.tenant_id
+            or props.get("cam_asset_id") != input.asset_id
+            or props.get("cam_content_hash") != input.content_hash):
+            raise StorageProviderError(
+                "Managed storage remote identity does not match expected asset.",
+                retryable=False, code="managed_storage_remote_identity_mismatch",
+            )
+        checksum = data.get("sha256Checksum")
+        if not isinstance(checksum, str) or not re.fullmatch(r"[0-9A-Fa-f]{64}", checksum):
+            raise StorageProviderError(
+                "Managed storage SHA-256 evidence unavailable.",
+                retryable=True, code="managed_storage_checksum_unavailable",
+            )
+        size = data.get("size")
+        if isinstance(size, str) and re.fullmatch(r"[0-9]{1,19}", size):
+            size = int(size)
+        if type(size) is not int or size != input.size_bytes or checksum.lower() != input.content_hash:
+            raise StorageProviderError(
+                "Managed storage bytes do not match expected asset.",
+                retryable=False, code="managed_storage_remote_identity_mismatch",
+            )
 
     async def store_asset(self, input: StoreAssetInput) -> StoredAsset:
         try:

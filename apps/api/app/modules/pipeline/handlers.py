@@ -345,6 +345,12 @@ class AssetStoreJobHandler(_PipelineHandler):
             if (
                 not exc.retryable
                 and settings.AI_ANALYSIS_SOURCE_FALLBACK_ENABLED
+                # Confirmed byte or ownership mismatch needs reconciliation,
+                # not downstream analysis of an ambiguous storage identity.
+                and exc.code not in {
+                    "managed_storage_source_identity_mismatch",
+                    "managed_storage_remote_identity_mismatch",
+                }
             ):
                 return self._continue_from_source(context, settings, exc)
             return self._failed(
