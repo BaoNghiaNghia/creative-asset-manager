@@ -636,24 +636,51 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             f"appProperties has {{ key='cam_tenant_id' and value='{_escape_query(input.tenant_id)}' }} and "
             f"appProperties has {{ key='cam_asset_id' and value='{_escape_query(input.asset_id)}' }}"
         )
-        response = await client.get(
-            "https://www.googleapis.com/drive/v3/files",
-            params={
-                "q": query,
-                "spaces": "drive",
-                "pageSize": "2",
-                "fields": "files(id,name,parents,webViewLink,size,appProperties)",
-                "supportsAllDrives": "true",
-                "includeItemsFromAllDrives": "true",
-            },
-        )
-        self._raise_for_status(response)
-        files = response.json().get("files") or []
-        if len(files) > 1:
-            raise StorageProviderError(
-                "Multiple managed files exist for one internal asset", retryable=False
+        # An empty or single-result page is not proof of uniqueness. Drive
+        # may return partial pages, including an empty page with a token.
+        # Never begin an upload when the lookup was incomplete or ambiguous.
+        params = {
+            "q": query,
+            "spaces": "drive",
+            "pageSize": "2",
+            "fields": "nextPageToken,incompleteSearch,files(id,name,parents,webViewLink,size,appProperties)",
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        }
+        matches = []
+        seen_tokens = set()
+        for _ in range(5):
+            response = await client.get(
+                "https://www.googleapis.com/drive/v3/files", params=params
             )
-        return files[0] if files else None
+            self._raise_for_status(response)
+            data = response.json()
+            if (
+                not isinstance(data, dict)
+                or data.get("incompleteSearch", False) is not False
+                or not isinstance(data.get("files", []), list)
+            ):
+                break
+            files = data.get("files", [])
+            if any(not isinstance(item, dict) or not item.get("id") for item in files):
+                break
+            matches.extend(files)
+            if len(matches) > 1:
+                raise StorageProviderError(
+                    "Multiple managed files exist for one internal asset",
+                    retryable=False, code="managed_storage_remote_identity_mismatch",
+                )
+            token = data.get("nextPageToken")
+            if token is None or token == "":
+                return matches[0] if matches else None
+            if not isinstance(token, str) or token in seen_tokens:
+                break
+            seen_tokens.add(token)
+            params = {**params, "pageToken": token}
+        raise StorageProviderError(
+            "Managed storage lookup did not establish a complete unique result.",
+            retryable=True, code="managed_storage_lookup_incomplete",
+        )
 
     def _stored(self, input: StoreAssetInput, data: dict) -> StoredAsset:
         return StoredAsset(

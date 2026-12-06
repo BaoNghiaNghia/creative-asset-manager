@@ -260,3 +260,53 @@ def test_confirmed_identity_mismatch_is_not_ordinary_source_fallback(code):
     else:
         assert result == "fallback"
         failed.assert_not_called()
+
+# Reconciliation gate: an incomplete lookup must not produce a second upload.
+def drive_lookup(pages):
+    calls = []
+    async def handler(request):
+        calls.append(request)
+        assert request.method == "GET", "no upload may start on an uncertain lookup"
+        assert request.url.path == "/drive/v3/files"
+        fields = request.url.params["fields"]
+        assert "nextPageToken" in fields and "incompleteSearch" in fields
+        index = len(calls) - 1
+        assert index < len(pages)
+        if index:
+            assert request.url.params["pageToken"] == pages[index - 1]["nextPageToken"]
+        return httpx.Response(200, json=pages[index])
+    return GoogleDriveAssetStorage("synthetic-token", root_folder_id="root-a",
+                                   transport=httpx.MockTransport(handler)), calls
+
+
+def test_drive_lookup_follows_empty_page_and_reuses_unique_remote():
+    provider, calls = drive_lookup([
+        {"files": [], "nextPageToken": "next"},
+        {"files": [drive_metadata()]},
+    ])
+    result = asyncio.run(provider.store_asset(input_for()))
+    assert result.remote_file_id == "file-a"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("pages,code,retryable", [
+    ([{"files": [], "incompleteSearch": True}], "managed_storage_lookup_incomplete", True),
+    ([{"files": [drive_metadata()], "incompleteSearch": True}], "managed_storage_lookup_incomplete", True),
+    ([{"files": [drive_metadata()], "nextPageToken": "next"},
+      {"files": [drive_metadata(id="file-b")]}], "managed_storage_remote_identity_mismatch", False),
+    ([{"files": [drive_metadata(), drive_metadata(id="file-b")]}],
+     "managed_storage_remote_identity_mismatch", False),
+    ([{"files": [], "nextPageToken": "repeat"},
+      {"files": [], "nextPageToken": "repeat"}], "managed_storage_lookup_incomplete", True),
+    ([{"files": [], "nextPageToken": str(i)} for i in range(5)], "managed_storage_lookup_incomplete", True),
+    ([{"files": None}], "managed_storage_lookup_incomplete", True),
+    ([{"files": [{"name": "missing-id"}]}], "managed_storage_lookup_incomplete", True),
+    ([{"files": [], "nextPageToken": 123}], "managed_storage_lookup_incomplete", True),
+])
+def test_uncertain_drive_lookup_never_posts_upload(pages, code, retryable):
+    provider, calls = drive_lookup(pages)
+    with pytest.raises(StorageProviderError) as err:
+        asyncio.run(provider.store_asset(input_for()))
+    assert err.value.code == code
+    assert err.value.retryable is retryable
+    assert len(calls) == len(pages)
