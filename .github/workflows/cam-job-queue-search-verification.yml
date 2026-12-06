@@ -1,0 +1,40 @@
+name: CAM Job Queue search verification
+on:
+  push:
+    branches:
+      - verify/cam-job-queue-search-20261206
+permissions:
+  contents: read
+jobs:
+  queue-search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - name: Install locked dependencies
+        working-directory: apps/client
+        run: npm ci
+      - name: Job Queue functional regression
+        working-directory: apps/client
+        run: npm run test -- app/job-queue/JobQueuePage.test.tsx app/job-queue/JobQueuePage.refresh.test.tsx
+      - name: Typecheck
+        working-directory: apps/client
+        run: npm run typecheck
+      - name: Build
+        working-directory: apps/client
+        run: npm run build
+      - name: Install locked Firefox runtime
+        working-directory: apps/client
+        run: npx playwright install --with-deps firefox
+      - name: Existing Job Queue fixture profile
+        env:
+          CAM_UI_QA_BROWSER: firefox
+          CAM_UI_QA_BROWSER_PREINSTALLED: "1"
+          CAM_UI_QA_PROFILES: job-queue
+          CAM_UI_VIEWPORTS: desktop,tabletPortrait,mobile
+        run: bash scripts/cam-ui-profile-matrix.sh
