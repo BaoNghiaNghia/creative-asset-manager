@@ -14,6 +14,7 @@ import {
   type VisualSearchCoverage, type VisualSearchDiagnostics, type VisualSearchSourceCoverageResponse,
 } from "../../features/ai_operations";
 import { AccessibleChart } from "./AccessibleChart";
+import { deferredJobLabel, deferredRetryTime } from "../../features/ai_operations/deferredJob";
 import { fetchAccessIdentity, type AccessIdentity } from "../../features/access_management";
 import { ConfigurationTab, ProvidersTab } from "./ProvidersConfiguration";
 import { CreativePipelineTab } from "./CreativePipelineTab";
@@ -1564,7 +1565,7 @@ function Processing({ data, filters, permissions, onFilters, onActionAccepted, o
         const assetId = job.asset_id || usage?.asset_id || (job.entity_type === "asset" ? job.entity_id : null);
         const assetTitle = job.filename || assetId || job.entity_id;
         return <tr key={job.id}>
-          <td><StatusText status={job.status} isDeferred={job.is_deferred} nextAttemptAt={job.next_attempt_at} /></td>
+          <td><StatusText status={job.status} isDeferred={job.is_deferred} waitingReason={job.waiting_reason} nextAttemptAt={job.next_attempt_at} /></td>
           <td className="processing-job-asset-cell"><div className="pipeline-asset processing-job-asset">
             <PipelineAssetThumbnail filename={assetTitle} thumbnailUrl={job.thumbnail_url} />
             <div>
@@ -1770,10 +1771,12 @@ function CostUsage({ data, filters, onFilters }: { data: AiOpsDashboardData; fil
   </div>;
 }
 
-export function StatusText({ status, isDeferred = false, nextAttemptAt = null }: { status: string; isDeferred?: boolean; nextAttemptAt?: string | null }) {
+export function StatusText({ status, isDeferred = false, waitingReason = null, nextAttemptAt = null }: { status: string; isDeferred?: boolean; waitingReason?: string | null; nextAttemptAt?: string | null }) {
   if (isDeferred) {
-    const retry = nextAttemptAt ? ` Tiếp retry ${new Date(nextAttemptAt).toLocaleString()}.` : "";
-    return <span className="ops-status waiting" aria-label={`Status: Đang chờ for Gemini quota.${retry}`}><i aria-hidden="true" />Đang chờ for Gemini quota{nextAttemptAt && <small> - {new Date(nextAttemptAt).toLocaleString()}</small>}</span>;
+    const label = deferredJobLabel(waitingReason, "vi");
+    const time = deferredRetryTime(nextAttemptAt);
+    const retry = time ? ` Lần thử tiếp theo: ${time}.` : "";
+    return <span className="ops-status waiting" aria-label={`Status: ${label}.${retry}`}><i aria-hidden="true" />{label}{time && <small> - {time}</small>}</span>;
   }
   const label = status === "pending" ? "Đã xếp hàng" : status.replaceAll("_", " ").replace(/\b\w/g, value => value.toUpperCase());
   return <span className={`ops-status ${status}`} aria-label={`Status: ${label}`}><i aria-hidden="true" />{label}</span>;

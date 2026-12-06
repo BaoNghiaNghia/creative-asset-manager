@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { fetchAiOperationsJobQueue, type AiOpsJob } from "../../features/ai_operations";
 import { BrandIcon } from "../components/Icons";
+import { deferredJobLabel, deferredRetryTime } from "../../features/ai_operations/deferredJob";
 import { WorkspaceFeedbackState, WorkspaceSkeletonRows } from "../components/WorkspaceFeedbackState";
 import { WorkspaceNavigation } from "../components/WorkspaceNavigation";
 import { WorkspaceBackToAssets, WorkspacePageHeader } from "../components/WorkspacePageHeader";
@@ -78,8 +79,7 @@ export function JobDurationCell({ job }: { job: AiOpsJob }) {
 }
 
 export function jobStatusLabel(job: Pick<AiOpsJob, "status" | "is_deferred"> & { waiting_reason?: string | null }) {
-  if (job.waiting_reason === "gemini_image_quota_deferred") return "Waiting for Gemini quota";
-  if (job.is_deferred) return "Waiting";
+  if (job.is_deferred) return deferredJobLabel(job.waiting_reason, "en");
   const labels: Record<string, string> = {
     pending: "Queued",
     retry: "Retrying",
@@ -274,6 +274,8 @@ export function JobQueuePage() {
       job.provider,
       job.entity_id,
       job.error?.code,
+      job.waiting_reason,
+      jobStatusLabel(job),
     ].some(value => String(value || "").toLowerCase().includes(normalized)));
   }, [jobs, query]);
 
@@ -370,10 +372,10 @@ export function JobQueuePage() {
                     </div>
                   </td>
                   <td><div className="job-image-preview">{job.source_thumbnail_url ? <img src={job.source_thumbnail_url} alt="Source image" loading="lazy" /> : <span>No preview</span>}</div></td>
-                  <td><div className={"job-image-preview generated" + (job.generated_image_url ? " available" : "")}>{job.generated_image_url ? <img src={job.generated_image_url} alt="Generated image" loading="lazy" /> : <span>{job.is_deferred ? "Waiting for quota" : job.status === "failed" ? "Unavailable" : "Generating"}</span>}</div></td>
+                  <td><div className={"job-image-preview generated" + (job.generated_image_url ? " available" : "")}>{job.generated_image_url ? <img src={job.generated_image_url} alt="Generated image" loading="lazy" /> : <span>{job.is_deferred ? "Waiting" : job.status === "failed" ? "Unavailable" : "Generating"}</span>}</div></td>
                   <td><span className="job-provider"><JobProviderIcon provider={job.provider} /><span>{job.provider ? formatJobType(job.provider) : "Local"}</span></span></td>
                   <td><span className="job-ai-model">{job.ai_model || "Default"}</span></td>
-                  <td><span className={`job-status ${job.is_deferred ? "waiting" : job.status}`}><i />{jobStatusLabel(job)}</span>{job.waiting_reason && <small className="job-waiting-reason">{job.waiting_reason === "gemini_image_quota_deferred" ? ("Next attempt " + formatJobTime(job.next_attempt_at)) : formatJobType(job.waiting_reason)}</small>}</td>
+                  <td><span className={`job-status ${job.is_deferred ? "waiting" : job.status}`}><i />{jobStatusLabel(job)}</span>{job.is_deferred && deferredRetryTime(job.next_attempt_at) && <small className="job-waiting-reason">Next attempt {deferredRetryTime(job.next_attempt_at)}</small>}</td>
                   <td><b>{job.attempt_count}</b><span className="job-attempt-limit"> / {job.max_attempts}</span></td>
                   <td><JobDurationCell job={job} /></td>
                   <td><time dateTime={job.updated_at}>{formatJobTime(job.updated_at)}</time></td>

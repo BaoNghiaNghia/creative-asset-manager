@@ -980,7 +980,12 @@ describe("AI Operations interactions", () => {
 
   it("renders deferred Gemini jobs as waiting and keeps normal pending jobs queued", () => {
     const waiting = { ...data.jobs.items[0], status: "pending", is_deferred: true, waiting_reason: "gemini_quota_deferred", next_attempt_at: "2099-01-01T10:00:00Z" };
-    expect(renderToStaticMarkup(<StatusText status={waiting.status} isDeferred={waiting.is_deferred} nextAttemptAt={waiting.next_attempt_at} />)).toContain("Đang chờ for Gemini quota");
+    expect(renderToStaticMarkup(<StatusText status={waiting.status} isDeferred={waiting.is_deferred} waitingReason={waiting.waiting_reason} nextAttemptAt={waiting.next_attempt_at} />)).toContain("Chờ hạn mức Gemini");
+    expect(renderToStaticMarkup(<StatusText status="pending" isDeferred waitingReason="gemini_model_pool_temporarily_unavailable" nextAttemptAt="2099-01-01T10:00:00Z" />)).toContain("Chờ pool model Gemini");
+    expect(renderToStaticMarkup(<StatusText status="pending" isDeferred waitingReason="ai_model_rate_limited" nextAttemptAt="invalid" />)).not.toContain("Invalid Date");
+    expect(renderToStaticMarkup(<StatusText status="pending" isDeferred waitingReason="ai_provider_rate_limited" />)).toContain("Chờ giới hạn nhà cung cấp");
+    expect(renderToStaticMarkup(<StatusText status="pending" isDeferred waitingReason="future_code" />)).toContain("Đang chờ");
+    expect(renderToStaticMarkup(<StatusText status="pending" waitingReason="gemini_quota_deferred" />)).toContain("Đã xếp hàng");
     expect(renderToStaticMarkup(<StatusText status="failed" />)).toContain("Failed");
     expect(renderToStaticMarkup(<StatusText status="pending" />)).toContain("Đã xếp hàng");
     expect(eligibleProcessingAction(waiting)).toBe("force_retry");
