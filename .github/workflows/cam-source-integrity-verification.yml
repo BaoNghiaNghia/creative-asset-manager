@@ -54,7 +54,7 @@ jobs:
               Image.new("RGB", (20, 10), "blue").save(img, format="PNG")
               payload = img.getvalue()
               actual = hashlib.sha256(payload).hexdigest()
-              settings = Settings(DYNAMIC_AI_METADATA_ENABLED=True, AI_SINGLE_ANALYSIS_ENABLED=True)
+              settings = Settings(DYNAMIC_AI_METADATA_ENABLED=True, AI_SINGLE_ANALYSIS_ENABLED=True, GEMINI_API_KEY="test-only", GEMINI_MODEL="gemini-2.5-flash")
 
               async def check(expected, fallback, code):
                   session = MagicMock()
