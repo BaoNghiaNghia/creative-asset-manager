@@ -229,8 +229,19 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
     setHovered(index);
   };
 
-  // No job, QA or waiting-state text belongs in the Picked Design cell.
+  const watermarkHold = item.extraction?.status === "watermark_hold" ||
+    item.extraction?.reason === "watermark_protected_source";
+  const watermarkBadge = watermarkHold ? <span className="etsy-muted"
+    role="status" data-source-review="watermark_hold"
+    title="ChatGPT báo ảnh nguồn có watermark bảo vệ. Cần ảnh gốc hợp lệ hoặc được cấp phép. Không tự tách lại nguồn này."
+    style={{display:"inline-block", fontSize:"11px", fontWeight:600,
+      color:"#b45309", border:"1px solid currentColor", borderRadius:"5px",
+      padding:"3px 6px", margin:"2px 0"}}>
+    Watermark · Cần thay nguồn
+  </span> : null;
+  // Picked still hides ordinary pending/QA text; a source HOLD is actionable.
   if (designs.length === 0) {
+    if (watermarkBadge) return watermarkBadge;
     if (!item.picked) {
       const status = item.extraction?.status;
       const label = status === "processing" ? "Đang tách design"
@@ -373,6 +384,7 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   };
 
   return <>
+    {watermarkBadge}
     <div className="etsy-design-thumbnails"
       aria-label={`Ảnh thiết kế sản phẩm ${item.listingKey}`}>
       {designs.slice(0, 3).map((design, index) => (
