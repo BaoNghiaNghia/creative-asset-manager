@@ -52,6 +52,7 @@ from .extraction import (
     eligible_available_count, eligible_extraction_enabled,
 )
 from .model import EtsySpyAgent, EtsySpyPicked, utcnow
+from .source_review import HOLD_ERROR, parse_source_review, prepare_source_review_payload, watermark_source_hold
 from .service import (
     IMAGE_AGENT_NAME_PREFIX, authenticate_agent, create_agent, text,
 )
@@ -1157,6 +1158,8 @@ async def submit_review_candidate(
         job.cancellation_requested or
         not extraction_job_allowed(db, agent.tenant_id, job)):
         raise HTTPException(409, "Original needs_ai job is not available for review")
+    if watermark_source_hold(payload):
+        raise HTTPException(409, HOLD_ERROR)
     if data.get("method") != CANDIDATE_METHOD:
         raise HTTPException(422, "Unsupported local review candidate method")
     source_sha = str(data.get("source_sha256") or "")
@@ -1278,6 +1281,44 @@ def _checked_design_media(
     return source, digest
 
 
+@image_router.post("/{agent_id}/source-review")
+async def report_extraction_source_review(
+    agent_id: str, request: Request, authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Record a source-bound provider HOLD without replacing the original receipt."""
+    agent = _authenticate(db, agent_id, authorization)
+    data = await _bounded_json(request, 8192)
+    try:
+        job_id, listing_key, evidence = parse_source_review(data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    job = db.scalar(select(ProcessingJobModel).where(
+        ProcessingJobModel.id == job_id,
+        ProcessingJobModel.tenant_id == agent.tenant_id,
+        ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+        ProcessingJobModel.entity_type == "etsy_listing",
+        ProcessingJobModel.entity_id == listing_key,
+    ).with_for_update())
+    if job is None:
+        raise HTTPException(404, "Extraction job not found")
+    payload = job.payload_json if isinstance(job.payload_json, dict) else {}
+    if (job.status != "completed" or job.cancellation_requested
+        or job.claimed_by != "etsy-image:" + agent.id
+        or not extraction_job_allowed(db, agent.tenant_id, job)):
+        raise HTTPException(409, "Source review does not match original extraction")
+    try:
+        updated = prepare_source_review_payload(payload, evidence, utcnow().isoformat())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if updated is not None:
+        job.payload_json = updated
+        agent.last_seen_at = utcnow()
+        db.commit()
+    return {"ok": True, "job_id": job.id, "listing_key": listing_key,
+            "source_sha256": evidence["source_sha256"], "reason": evidence["reason"]}
+
+
 @image_router.post("/{agent_id}/designs")
 async def upload_design_mapping(
     agent_id: str, request: Request, authorization: str | None = Header(None),
@@ -1308,6 +1349,8 @@ async def upload_design_mapping(
     result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
     if result.get("status") not in {"needs_review", "needs_ai"}:
         raise HTTPException(409, "Only completed extraction jobs accept design mappings")
+    if watermark_source_hold(payload):
+        raise HTTPException(409, HOLD_ERROR)
     source_sha = str(data.get("source_sha256") or "")
     if not re.fullmatch(r"[0-9a-f]{64}", source_sha) or source_sha != result.get("source_sha256"):
         raise HTTPException(422, "Design source hash mismatch")

@@ -46,6 +46,7 @@ from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY
                      category_rank_expression)
 from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
+from .source_review import HOLD_ERROR, REASON as WATERMARK_HOLD_REASON, watermark_source_hold
 from .tiktok_skill import (
     JOB_TYPE as TIKTOK_LISTING_JOB_TYPE,
     PROFILE_VERSION as TIKTOK_LISTING_PROFILE_VERSION,
@@ -1094,13 +1095,15 @@ def listings(
             result = detail.get("result") if isinstance(detail.get("result"), dict) else {}
             qa = result.get("qa") if isinstance(result.get("qa"), dict) else {}
             candidate = detail.get("review_candidate") if isinstance(detail.get("review_candidate"), dict) else {}
+            watermark_hold = watermark_source_hold(detail)
             extraction_by_key[job.entity_id] = {
                 "job_id": job.id, "source_scope": detail.get("source_scope", "picked"),
-                "status": result.get("status") or
+                "status": "watermark_hold" if watermark_hold else result.get("status") or
                     ("cancelled" if job.cancellation_requested else job.status),
                 "engine": result.get("engine") or "fast_then_ai",
                 "manual_qa_required": True,
-                "reason": result.get("reason") if isinstance(result.get("reason"), str) else None,
+                "reason": WATERMARK_HOLD_REASON if watermark_hold else (
+                    result.get("reason") if isinstance(result.get("reason"), str) else None),
                 "review_flags": qa.get("review_flags", []),
                 "upscale_factor": qa.get("upscale_factor"),
                 "print_ready": False,
@@ -1541,9 +1544,11 @@ async def retry_picked_design_extraction(
         ProcessingJobModel.entity_id == listing_key,
         ProcessingJobModel.status == "completed",
         ProcessingJobModel.cancellation_requested.is_(False),
-    ).limit(1))
+    ).with_for_update().limit(1))
     if old is None:
         raise HTTPException(404, "Saved Design source job not found")
+    if watermark_source_hold(old.payload_json):
+        raise HTTPException(409, HOLD_ERROR)
     selected = next((asset for asset in project_design_assets(old)
                      if asset["id"] == body["asset_id"] and
                      asset["output_sha256"] == body["output_sha256"]), None)
@@ -1609,13 +1614,15 @@ def listing_extraction_status(
     result = detail.get("result") if isinstance(detail.get("result"), dict) else {}
     qa = result.get("qa") if isinstance(result.get("qa"), dict) else {}
     candidate = detail.get("review_candidate") if isinstance(detail.get("review_candidate"), dict) else {}
+    watermark_hold = watermark_source_hold(detail)
     return {
         "listingKey": listing_key, "job_id": job.id,
-        "status": result.get("status") or job.status,
+        "status": "watermark_hold" if watermark_hold else result.get("status") or job.status,
         "job_status": job.status,
         "cancellation_requested": job.cancellation_requested,
         "engine": result.get("engine") or "fast_then_ai", "manual_qa_required": True,
-        "reason": result.get("reason") if isinstance(result.get("reason"), str) else None,
+        "reason": WATERMARK_HOLD_REASON if watermark_hold else (
+            result.get("reason") if isinstance(result.get("reason"), str) else None),
         "review_flags": qa.get("review_flags", []),
         "upscale_factor": qa.get("upscale_factor"),
         "candidate_ready": candidate.get("status") == "review_candidate",
