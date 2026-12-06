@@ -268,6 +268,7 @@ export function JobQueuePage() {
     const normalized = query.trim().toLowerCase();
     if (!normalized) return jobs;
     return jobs.filter(job => [
+      job.id,
       job.filename,
       job.job_type,
       job.provider,
