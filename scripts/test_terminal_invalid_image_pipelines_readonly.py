@@ -12,7 +12,9 @@ from sqlalchemy.engine import Engine
 
 with patch.object(Engine, "connect", side_effect=AssertionError("DB I/O forbidden")), \
      patch.object(Engine, "raw_connection", side_effect=AssertionError("DB I/O forbidden")):
-    from app.modules.pipeline.terminal_analysis import reconcile_terminal_invalid_image_pipeline
+    from app.modules.pipeline.terminal_analysis import (
+        reconcile_terminal_invalid_image_pipeline, reconcile_terminal_analysis_pipeline, TERMINAL_SOURCE_CODES,
+    )
     from app.modules.processing.service import ProcessingJobService
 
 
@@ -148,6 +150,48 @@ class TerminalImageContract(unittest.TestCase):
         self.session.scalar.side_effect = [self.pipeline, self.analysis, "new-job"]
         self.assertFalse(reconcile_terminal_invalid_image_pipeline(self.session, self.job))
         self.repo.record_failure.assert_not_called()
+
+    def test_source_terminal_codes_require_exact_matching_failure(self):
+        for code in TERMINAL_SOURCE_CODES:
+            with self.subTest(code=code):
+                self.fixture()
+                self.job.last_error_code = code
+                self.assertFalse(reconcile_terminal_invalid_image_pipeline(self.session, self.job))
+                self.session.scalar.assert_not_called()
+                self.assertFalse(reconcile_terminal_analysis_pipeline(self.session, self.job))
+                self.repo.record_failure.assert_not_called()
+                self.fixture()
+                self.job.last_error_code = code
+                self.analysis.last_error_code = code
+                self.assertTrue(reconcile_terminal_analysis_pipeline(self.session, self.job))
+                self.repo.record_failure.assert_called_once_with(
+                    self.pipeline, "analysis", error_code=code,
+                    error_message="invalid image", retryable=False,
+                )
+                self.session.commit.assert_not_called()
+
+    def test_transient_source_error_is_not_terminal_projection(self):
+        self.fixture()
+        self.job.last_error_code = "analysis_source_temporarily_unavailable"
+        self.analysis.last_error_code = self.job.last_error_code
+        self.assertFalse(reconcile_terminal_analysis_pipeline(self.session, self.job))
+        self.session.scalar.assert_not_called()
+
+    def test_service_projects_source_failure_before_commit(self):
+        self.fixture()
+        self.job.last_error_code = "analysis_source_identity_mismatch"
+        repository = MagicMock()
+        repository.fail_job_non_retryable.return_value = self.job
+        trace = Mock()
+        trace.attach_mock(repository.fail_job_non_retryable, "finalize")
+        trace.attach_mock(repository.session.commit, "commit")
+        with patch("app.modules.pipeline.terminal_analysis.reconcile_terminal_analysis_pipeline") as project:
+            trace.attach_mock(project, "project")
+            ProcessingJobService(repository).fail_non_retryable(
+                job_id="job-a", worker_id="worker-a",
+                error_code=self.job.last_error_code, error_message="safe failure",
+            )
+            self.assertEqual([c[0] for c in trace.mock_calls], ["finalize", "project", "commit"])
 
     def test_service_projects_before_commit_only_for_invalid_image(self):
         self.fixture()

@@ -200,6 +200,7 @@ class AiAnalysisService:
                     content_type=asset.mime_type,
                     size_bytes=asset.size_bytes,
                 )
+                expected_source_sha256 = (claimed.content_hash or "") if self.allow_unstored_source else None
                 prompt = profile.prompt_template.replace("{{ asset }}", asset.id)
                 prompt_version = claimed.prompt_version
                 asset_id = asset.id
@@ -250,7 +251,9 @@ class AiAnalysisService:
                     jpeg_quality=self.settings.AI_ANALYSIS_JPEG_QUALITY,
                 ),
             )
-            prepared = await preparer.prepare(open_input)
+            prepared = await preparer.prepare(
+                open_input, expected_source_sha256=expected_source_sha256,
+            )
             with self.session_factory() as session:
                 repository = AiMetadataRepository(session, self.validator)
                 current = repository.get_analysis(analysis_id)

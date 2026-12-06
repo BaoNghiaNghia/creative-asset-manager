@@ -97,7 +97,20 @@ class AnalysisImagePreparer:
         self.limits = limits or AnalysisImageLimits()
         self.temp_dir = temp_dir
 
-    async def prepare(self, input: OpenStoredAssetInput) -> PreparedAnalysisImage:
+    async def prepare(
+        self, input: OpenStoredAssetInput, *, expected_source_sha256: str | None = None
+    ) -> PreparedAnalysisImage:
+        # Only source-fallback callers provide the authoritative raw asset hash.
+        # Managed storage can contain a different normalized representation.
+        if expected_source_sha256 is not None and (
+            len(expected_source_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in expected_source_sha256)
+        ):
+            raise AnalysisImageError(
+                "Source content identity could not be verified.",
+                code="analysis_source_identity_unverified", retryable=False,
+            )
+        source_hasher = hashlib.sha256() if expected_source_sha256 is not None else None
         stream = None
         source_path: str | None = None
         output_path: str | None = None
@@ -106,20 +119,34 @@ class AnalysisImagePreparer:
         source_format = "unknown"
         source_size = 0
         source_pixels = 0
+        failure_stage = "source_open"
         try:
             stream = await self.storage_provider.open_asset(input)
+            failure_stage = "source_temp_create"
             with tempfile.NamedTemporaryFile(prefix="cam-analysis-source-", dir=self.temp_dir, delete=False) as source:
                 source_path = source.name
+                failure_stage = "source_stream"
                 async for chunk in stream.body:
                     source_size += len(chunk)
                     if source_size > self.limits.max_source_bytes:
                         raise AnalysisImageError("Analysis source exceeds the byte limit.", code="analysis_image_too_large", retryable=False)
+                    failure_stage = "source_temp_write"
                     source.write(chunk)
+                    if source_hasher is not None:
+                        source_hasher.update(chunk)
+                    failure_stage = "source_stream"
+            failure_stage = "source_close"
             await stream.close()
             stream = None
+            if source_hasher is not None and source_hasher.hexdigest() != expected_source_sha256:
+                raise AnalysisImageError(
+                    "Source bytes do not match the persisted asset identity.",
+                    code="analysis_source_identity_mismatch", retryable=False,
+                )
 
             # Register the HEIF Pillow opener exactly once before probing bytes.
             # It is a bundled Python wheel dependency, not a system-libvips requirement.
+            failure_stage = "image_probe"
             heif_decoder_available = register_heif_decoder()
             if not heif_decoder_available and _looks_like_heif(source_path):
                 raise AnalysisImageError("No safe HEIF decoder is available.", code="analysis_heif_decoder_unavailable", retryable=False)
@@ -138,6 +165,7 @@ class AnalysisImagePreparer:
                 if source_pixels > self.limits.max_decode_pixels:
                     raise AnalysisImageError("Analysis source exceeds the safe decode limit.", code="analysis_image_dimensions", retryable=False)
 
+                failure_stage = "image_decode"
                 use_vips = source_format not in {"JPEG", "MPO"} and max(source_width, source_height) > max(self.limits.max_width, self.limits.max_height)
                 vips = _load_vips() if use_vips else None
                 if use_vips and vips is not None:
@@ -151,6 +179,7 @@ class AnalysisImagePreparer:
                         width, height = vips_image.width, vips_image.height
                         with tempfile.NamedTemporaryFile(prefix="cam-analysis-ready-", suffix=".jpg", dir=self.temp_dir, delete=False) as output:
                             output_path = output.name
+                        failure_stage = "image_encode"
                         vips_image.write_to_file(output_path, Q=self.limits.jpeg_quality, optimize_coding=True, interlace=True)
                         reduced_decode = True
                         decoder = "libvips"
@@ -164,6 +193,7 @@ class AnalysisImagePreparer:
                 if not (use_vips and vips is not None):
                     if use_vips and source_pixels > self.limits.max_decode_pixels // 2:
                         raise AnalysisImageError("Safe native decoder is unavailable for this image.", code="analysis_image_decoder_unavailable", retryable=False)
+                    failure_stage = "image_decode"
                     decoder = "pillow"
                     image = opened
                     if source_format in {"JPEG", "MPO"} and max(source_width, source_height) > max(self.limits.max_width, self.limits.max_height):
@@ -185,11 +215,13 @@ class AnalysisImagePreparer:
                     width, height = image.size
                     with tempfile.NamedTemporaryFile(prefix="cam-analysis-ready-", suffix=".jpg", dir=self.temp_dir, delete=False) as output:
                         output_path = output.name
+                    failure_stage = "image_encode"
                     image.save(output_path, format="JPEG", quality=self.limits.jpeg_quality, optimize=True, progressive=True, exif=b"")
 
                 if width <= 0 or height <= 0 or width > self.limits.max_width or height > self.limits.max_height or width * height > self.limits.max_pixels:
                     raise AnalysisImageError("Prepared image exceeds image dimension limits.", code="analysis_image_dimensions", retryable=False)
 
+            failure_stage = "output_read"
             with open(output_path, "rb") as prepared:
                 content = prepared.read(self.limits.max_output_bytes + 1)
             if len(content) > self.limits.max_output_bytes:
@@ -199,15 +231,32 @@ class AnalysisImagePreparer:
         except AnalysisImageError:
             raise
         except StorageProviderError as exc:
+            if exc.code in {"analysis_source_unavailable", "analysis_source_temporarily_unavailable"}:
+                raise AnalysisImageError(
+                    "Source asset could not be read.", code=exc.code, retryable=exc.retryable,
+                ) from exc
             error_map = {"managed_storage_object_missing": "analysis_storage_object_missing", "managed_storage_unauthorized": "analysis_storage_access_denied", "managed_storage_forbidden": "analysis_storage_access_denied", "managed_storage_temporarily_unavailable": "analysis_storage_temporarily_unavailable", "managed_storage_network_error": "analysis_storage_temporarily_unavailable"}
             raise AnalysisImageError("Managed asset could not be read.", code=error_map.get(exc.code, "analysis_storage_read_failed"), retryable=exc.retryable) from exc
         except Image.DecompressionBombError as exc:
             raise AnalysisImageError("Analysis source exceeds the safe decode limit.", code="analysis_image_dimensions", retryable=False) from exc
         except (UnidentifiedImageError, OSError, ValueError) as exc:
+            # Keep the existing persisted error and retry contract until the
+            # terminal pipeline reconciliation path supports new source codes.
+            # Log only bounded diagnostic categories, never paths, provider
+            # messages, credentials, asset IDs or document contents.
+            logger.warning(
+                "analysis_image_invalid stage=%s exception_type=%s source_bytes=%s source_pixels=%s",
+                failure_stage, type(exc).__name__, source_size, source_pixels,
+            )
             raise AnalysisImageError("Managed asset is not a valid supported image.", code="analysis_image_invalid", retryable=False) from exc
         finally:
             if stream is not None:
-                await stream.close()
+                try:
+                    await stream.close()
+                except Exception as exc:
+                    # A cleanup error must not replace the primary failure or
+                    # prevent the temporary files from being unlinked.
+                    logger.warning("analysis_image_close_failed exception_type=%s", type(exc).__name__)
             for path in (source_path, output_path):
                 if path is not None:
                     try:

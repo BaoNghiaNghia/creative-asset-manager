@@ -1,7 +1,9 @@
 import unittest
 from contextlib import asynccontextmanager
 
-from app.domain.providers.contracts import AssetDownloadStream, OpenStoredAssetInput
+from app.domain.providers.contracts import AssetDownloadStream, OpenStoredAssetInput, StorageProviderError
+from app.modules.assets.content_resolver import SourceAssetContentTransient, SourceAssetContentUnavailable
+from app.modules.pipeline.errors import InvalidPipelineContent, TransientPipelineContent
 from app.modules.ai_metadata.source_storage import PipelineSourceAssetStorage
 from app.modules.pipeline.model import AssetPipelineModel
 
@@ -59,6 +61,49 @@ class SourceStorageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolver.tenant_id, "tenant-a")
         self.assertIs(resolver.pipeline, pipeline)
         self.assertTrue(closed)
+
+    async def test_source_open_and_body_failures_are_classified(self):
+        cases = (
+            (InvalidPipelineContent, False),
+            (TransientPipelineContent, True),
+            (SourceAssetContentUnavailable, False),
+            (SourceAssetContentTransient, True),
+        )
+        for error_type, retryable in cases:
+            for stage in ("open", "body"):
+                with self.subTest(error_type=error_type.__name__, stage=stage):
+                    closed = False
+                    class Resolver:
+                        @asynccontextmanager
+                        async def open(self, **kwargs):
+                            if stage == "open":
+                                raise error_type("private provider detail")
+                            async def body():
+                                yield b"partial"
+                                raise error_type("private provider detail")
+                            async def close():
+                                nonlocal closed
+                                closed = True
+                            try:
+                                yield AssetDownloadStream(body=body(), close=close)
+                            finally:
+                                await close()
+
+                    pipeline = AssetPipelineModel(
+                        tenant_id="tenant-a", source_asset_id="source-a", asset_id="asset-a",
+                    )
+                    provider = PipelineSourceAssetStorage(Resolver(), tenant_id="tenant-a", pipeline=pipeline)
+                    with self.assertRaises(StorageProviderError) as raised:
+                        stream = await provider.open_asset(OpenStoredAssetInput("tenant-a", "asset-a", "source-asset"))
+                        try:
+                            async for _ in stream.body:
+                                pass
+                        finally:
+                            await stream.close()
+                    self.assertEqual(raised.exception.retryable, retryable)
+                    self.assertEqual(raised.exception.code, "analysis_source_temporarily_unavailable" if retryable else "analysis_source_unavailable")
+                    self.assertNotIn("private", str(raised.exception))
+                    self.assertEqual(closed, stage == "body")
 
     async def test_wrong_asset_is_rejected(self):
         pipeline = AssetPipelineModel(

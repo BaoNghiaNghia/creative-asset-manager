@@ -16,12 +16,26 @@ from app.modules.processing.model import ProcessingJobModel
 
 
 INVALID_IMAGE_CODE = "analysis_image_invalid"
+TERMINAL_SOURCE_CODES = frozenset({
+    "analysis_source_unavailable",
+    "analysis_source_identity_mismatch",
+    "analysis_source_identity_unverified",
+})
 
 
 def reconcile_terminal_invalid_image_pipeline(
     session: Session, job: ProcessingJobModel, *, apply: bool = True,
 ) -> bool:
-    """Project only a matching, released, terminal-invalid-image job.
+    # Preserve the original operator CLI's exact invalid-image-only scope.
+    if job.last_error_code != INVALID_IMAGE_CODE:
+        return False
+    return reconcile_terminal_analysis_pipeline(session, job, apply=apply)
+
+
+def reconcile_terminal_analysis_pipeline(
+    session: Session, job: ProcessingJobModel, *, apply: bool = True,
+) -> bool:
+    """Project only an allowlisted, matching, released terminal analysis job.
 
     Apply requires the caller to hold the job row lock (or have just flushed
     its final transition). Skip locked pipeline/analysis rows: competing work
@@ -33,7 +47,7 @@ def reconcile_terminal_invalid_image_pipeline(
         job.job_type != "asset_analyze"
         or job.entity_type != "asset_pipeline"
         or job.status != "failed"
-        or job.last_error_code != INVALID_IMAGE_CODE
+        or job.last_error_code not in (TERMINAL_SOURCE_CODES | {INVALID_IMAGE_CODE})
         or job.cancellation_requested
         or job.concurrency_accounted
         or job.claimed_by is not None
@@ -84,7 +98,7 @@ def reconcile_terminal_invalid_image_pipeline(
         or analysis.content_hash != pipeline.content_hash
         or analysis.status != "failed"
         or analysis.failure_retryable is not False
-        or analysis.last_error_code != INVALID_IMAGE_CODE
+        or analysis.last_error_code != job.last_error_code
         or analysis.claimed_by is not None
         or analysis.lease_expires_at is not None
         or analysis.completed_at is None
@@ -113,9 +127,9 @@ def reconcile_terminal_invalid_image_pipeline(
 
     if apply:
         AssetPipelineRepository(session).record_failure(
-            pipeline, "analysis", error_code=INVALID_IMAGE_CODE,
+            pipeline, "analysis", error_code=job.last_error_code,
             error_message=analysis.last_error_message or job.last_error_message
-            or "Asset image could not be decoded.",
+            or "Asset analysis input could not be verified.",
             retryable=False,
         )
     return True

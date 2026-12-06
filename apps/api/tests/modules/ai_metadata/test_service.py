@@ -1,3 +1,4 @@
+import hashlib
 import io
 import unittest
 
@@ -133,7 +134,7 @@ class AiAnalysisServiceTest(unittest.IsolatedAsyncioTestCase):
         self.storage = FakeStorage(image.getvalue())
         with self.factory() as session:
             asset = AssetModel(
-                tenant_id="tenant-a", content_hash="a" * 64,
+                tenant_id="tenant-a", content_hash=hashlib.sha256(image.getvalue()).hexdigest(),
                 mime_type="image/png", size_bytes=len(image.getvalue()),
             )
             session.add(asset)
@@ -229,6 +230,26 @@ class AiAnalysisServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome.status, "completed")
         self.assertEqual(ai.calls, 1)
         self.assertEqual(ai.last_input.image_mime_type, "image/jpeg")
+
+    async def test_source_identity_mismatch_never_calls_ai(self):
+        with self.factory() as session:
+            session.query(AssetStorageObjectModel).delete()
+            session.commit()
+        changed = io.BytesIO()
+        Image.new("RGB", (20, 10), "blue").save(changed, format="PNG")
+        ai = FakeAi({"subject": "cat"})
+        outcome = await AiAnalysisService(
+            session_factory=self.factory,
+            storage_provider=FakeStorage(changed.getvalue()),
+            ai_provider=ai,
+            settings=self.settings,
+            allow_unstored_source=True,
+        ).analyze(
+            tenant_id="tenant-a", analysis_id=self.analysis_id, worker_id="worker-a",
+        )
+        self.assertEqual(outcome.status, "non_retryable_failure")
+        self.assertEqual(outcome.error_code, "analysis_source_identity_mismatch")
+        self.assertEqual(ai.calls, 0)
 
     async def test_temporary_gemini_pool_exhaustion_defers_without_failure_or_usage(self):
         from app.modules.ai_governance.model import AiUsageRecordModel

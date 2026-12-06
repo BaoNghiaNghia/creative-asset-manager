@@ -8,7 +8,7 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/cam-backup-override-guard.sh"
 MODE=dry-run
 VACUUM=0
-MIN_AGE=8
+MIN_AGE=1
 RELEASE_ROOT=/opt/creative-asset-manager/releases
 CURRENT=/opt/creative-asset-manager/current
 PREVIOUS=/opt/creative-asset-manager/previous
@@ -24,7 +24,7 @@ Options:
   --dry-run           report only (DEFAULT)
   --apply             delete verified obsolete releases, purge CAM pip cache
   --vacuum-journal    optionally trim archived systemd journal to 250 MB
-  --min-age-hours N   protect releases younger than N hours (default 8)
+  --min-age-hours N   protect releases younger than N hours (default 1)
 NEVER removes current/previous releases, databases, Elasticsearch, Docker
 volumes, Codex session state, models, swap, logs, browsers or user assets.
 HELP

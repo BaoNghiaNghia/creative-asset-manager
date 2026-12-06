@@ -1,4 +1,7 @@
+import hashlib
 import io
+import os
+from unittest.mock import patch
 import tempfile
 import unittest
 
@@ -68,6 +71,71 @@ class AnalysisImagePreparerTest(unittest.IsolatedAsyncioTestCase):
         with Image.open(io.BytesIO(result.content)) as prepared:
             self.assertEqual(prepared.size, (30, 20))
             self.assertFalse(prepared.getexif())
+
+    async def test_source_hash_matches_before_decode(self):
+        source = io.BytesIO()
+        Image.new("RGB", (12, 8), "red").save(source, format="PNG")
+        raw = source.getvalue()
+        storage = FakeStorage(raw)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = await AnalysisImagePreparer(storage, temp_dir=temp_dir).prepare(
+                OpenStoredAssetInput("tenant-a", "asset-a", "source-asset"),
+                expected_source_sha256=hashlib.sha256(raw).hexdigest(),
+            )
+            self.assertEqual(os.listdir(temp_dir), [])
+        self.assertTrue(storage.closed)
+        self.assertEqual((result.width, result.height), (12, 8))
+
+    async def test_changed_source_rejected_before_decode_and_cleaned(self):
+        source = io.BytesIO()
+        Image.new("RGB", (12, 8), "red").save(source, format="PNG")
+        storage = FakeStorage(source.getvalue())
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("app.modules.ai_metadata.analysis_image.Image.open") as decode:
+                with self.assertRaises(AnalysisImageError) as raised:
+                    await AnalysisImagePreparer(storage, temp_dir=temp_dir).prepare(
+                        OpenStoredAssetInput("tenant-a", "asset-a", "source-asset"),
+                        expected_source_sha256="a" * 64,
+                    )
+                decode.assert_not_called()
+            self.assertEqual(os.listdir(temp_dir), [])
+        self.assertTrue(storage.closed)
+        self.assertEqual(raised.exception.code, "analysis_source_identity_mismatch")
+        self.assertFalse(raised.exception.retryable)
+
+    async def test_missing_or_invalid_hash_rejected_before_open(self):
+        for expected in ("", "abc", "G" * 64):
+            storage = ErrorStorage(AssertionError("must not open source"))
+            with self.assertRaises(AnalysisImageError) as raised:
+                await AnalysisImagePreparer(storage).prepare(
+                    OpenStoredAssetInput("tenant-a", "asset-a", "source-asset"),
+                    expected_source_sha256=expected,
+                )
+            self.assertEqual(raised.exception.code, "analysis_source_identity_unverified")
+
+    async def test_stream_failure_keeps_primary_error_when_close_fails(self):
+        class BrokenStorage(FakeStorage):
+            async def open_asset(self, _input):
+                async def body():
+                    yield b"partial"
+                    raise StorageProviderError("private message", code="analysis_source_temporarily_unavailable", retryable=True)
+                async def close():
+                    self.closed = True
+                    raise RuntimeError("private close message")
+                return StoredAssetReadStream(body=body(), close=close)
+
+        storage = BrokenStorage(b"")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(AnalysisImageError) as raised:
+                await AnalysisImagePreparer(storage, temp_dir=temp_dir).prepare(
+                    OpenStoredAssetInput("tenant-a", "asset-a", "source-asset"),
+                    expected_source_sha256="a" * 64,
+                )
+            self.assertEqual(os.listdir(temp_dir), [])
+        self.assertTrue(storage.closed)
+        self.assertTrue(raised.exception.retryable)
+        self.assertEqual(raised.exception.code, "analysis_source_temporarily_unavailable")
+        self.assertNotIn("private", str(raised.exception))
 
     async def test_large_source_is_resized_before_final_pixel_validation(self):
         source = io.BytesIO()
@@ -177,4 +245,3 @@ class AnalysisImagePreparerTest(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertEqual(raised.exception.code, expected_code)
                 self.assertEqual(raised.exception.retryable, retryable)
-
