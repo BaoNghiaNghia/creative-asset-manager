@@ -88,7 +88,8 @@ def fixture(*, stored=False, enabled=True, verify=True):
     assets = NS(session=session)
     storage = MagicMock()
     storage.session = session
-    record = NS(status="stored" if stored else "pending", remote_file_id="old",
+    record = NS(status="stored" if stored else "pending", remote_file_id="old" if stored else None,
+                attempt_count=0, last_error_code=None,
                 remote_folder_id="folder-a", content_hash=SHA,
                 storage_provider="google_drive_managed", web_url=None)
     storage.get_or_create.return_value = record
@@ -140,7 +141,8 @@ def test_conflicting_provider_receipt_does_not_mark_stored(changes):
     with pytest.raises(StorageProviderError, match="receipt conflicts"):
         asyncio.run(f.service.store(input_for(DATA), f.provider))
     f.storage.mark_stored.assert_not_called()
-    f.storage.mark_failure.assert_called_once()
+    f.storage.mark_failure.assert_not_called()
+    f.session.rollback.assert_called_once()
 
 
 def test_existing_stored_receipt_fast_path_does_not_consume_source():

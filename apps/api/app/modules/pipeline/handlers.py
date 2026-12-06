@@ -351,6 +351,7 @@ class AssetStoreJobHandler(_PipelineHandler):
                     "managed_storage_source_identity_mismatch",
                     "managed_storage_remote_identity_mismatch",
                     "managed_storage_receipt_identity_mismatch",
+                    "managed_storage_reconciliation_required",
                 }
             ):
                 return self._continue_from_source(context, settings, exc)

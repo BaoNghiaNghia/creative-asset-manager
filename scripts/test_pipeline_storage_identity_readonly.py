@@ -178,7 +178,8 @@ def service_fixture(status="pending", fail=False, strict=True):
     db = MagicMock()
     db.get.return_value = NS(tenant_id="tenant-a", content_hash=SHA, size_bytes=len(DATA))
     record = NS(status=status, content_hash=SHA, storage_provider="google_drive_managed",
-                remote_file_id="file-a", remote_folder_id="root-a", web_url=None)
+                remote_file_id="file-a" if status == "stored" else None, remote_folder_id="root-a", web_url=None,
+                attempt_count=0, last_error_code=None)
     assets = NS(session=db)
     storage = MagicMock(session=db)
     storage.get_or_create.return_value = record
@@ -209,7 +210,8 @@ def test_bad_remote_result_never_marked_stored():
     with pytest.raises(StorageProviderError):
         asyncio.run(f.svc.store(input_for(), f.provider))
     f.storage.mark_stored.assert_not_called()
-    f.storage.mark_failure.assert_called_once()
+    f.storage.mark_failure.assert_not_called()
+    f.db.rollback.assert_called_once()
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -235,7 +237,7 @@ def test_other_storage_flows_keep_existing_contract():
 
 @pytest.mark.parametrize("code", [
     "managed_storage_source_identity_mismatch", "managed_storage_remote_identity_mismatch",
-    "managed_storage_receipt_identity_mismatch",
+    "managed_storage_receipt_identity_mismatch", "managed_storage_reconciliation_required",
     "managed_storage_source_identity_unverified", "ordinary_storage_failure",
 ])
 def test_confirmed_identity_mismatch_is_not_ordinary_source_fallback(code):
@@ -252,7 +254,7 @@ def test_confirmed_identity_mismatch_is_not_ordinary_source_fallback(code):
          patch.object(handler, "_failed", return_value="terminal") as failed, \
          patch.object(handler, "_continue_from_source", return_value="fallback") as fallback:
         result = handler(ctx)
-    if code.endswith("identity_mismatch"):
+    if code.endswith("identity_mismatch") or code == "managed_storage_reconciliation_required":
         assert result == "terminal"
         fallback.assert_not_called()
         assert failed.call_args.kwargs["retryable"] is False
@@ -310,3 +312,118 @@ def test_uncertain_drive_lookup_never_posts_upload(pages, code, retryable):
     assert err.value.code == code
     assert err.value.retryable is retryable
     assert len(calls) == len(pages)
+
+# Durable uploading reservations are fail-closed, not a signal to retry a write.
+from app.modules.storage.repository import (
+    ManagedStorageRepository, PREUPLOAD_RETRY, RECONCILIATION_REQUIRED,
+    require_verified_upload_candidate,
+)
+
+
+@pytest.mark.parametrize("status,attempt,code,remote_id,allowed", [
+    ("pending", 0, None, None, True),
+    ("retry", 1, PREUPLOAD_RETRY, None, True),
+    ("pending", 1, None, None, False),
+    ("uploading", 1, None, None, False),
+    ("uploading", 2, PREUPLOAD_RETRY, None, False),
+    ("retry", 1, "StorageProviderError", None, False),
+    ("failed", 7, "StorageProviderError", None, False),
+    ("failed", 5, PREUPLOAD_RETRY, None, False),
+    ("pending", 0, None, "remote-a", False),
+    ("retry", 1, PREUPLOAD_RETRY, "remote-a", False),
+])
+def test_new_write_requires_proven_preprovider_state(status, attempt, code, remote_id, allowed):
+    row = NS(status=status, attempt_count=attempt, last_error_code=code, remote_file_id=remote_id)
+    if allowed:
+        require_verified_upload_candidate(row)
+    else:
+        with pytest.raises(StorageProviderError) as err:
+            require_verified_upload_candidate(row)
+        assert err.value.code == RECONCILIATION_REQUIRED
+        assert not err.value.retryable
+
+
+def test_candidate_lock_refreshes_before_deciding():
+    db = MagicMock()
+    row = NS(status="pending", attempt_count=0, last_error_code=None, remote_file_id=None)
+    db.get_bind.return_value.dialect.name = "postgresql"
+    def refresh(*args, **kwargs):
+        row.status = "uploading"
+        row.attempt_count = 1
+    db.refresh.side_effect = refresh
+    with pytest.raises(StorageProviderError):
+        ManagedStorageRepository(db).fence_verified_candidate(row, remote_folder_id="root-a", maximum_bytes=1)
+    assert db.method_calls[-2][0] == "execute"
+    db.refresh.assert_called_once_with(row, with_for_update=True)
+
+
+@pytest.mark.parametrize("status,attempt,allowed", [
+    ("uploading", 2, True), ("uploading", 3, False),
+    ("stored", 2, False), ("retry", 2, False),
+])
+def test_attempt_generation_fence(status, attempt, allowed):
+    db = MagicMock()
+    row = NS(status=status, attempt_count=attempt)
+    repo = ManagedStorageRepository(db)
+    if allowed:
+        repo.fence_verified_attempt(row, attempt=2)
+    else:
+        with pytest.raises(StorageProviderError) as err:
+            repo.fence_verified_attempt(row, attempt=2)
+        assert err.value.code == RECONCILIATION_REQUIRED
+    db.refresh.assert_called_once_with(row, with_for_update=True)
+
+
+def test_ambiguous_reservation_never_opens_mutable_source():
+    f = source_stage(data=b"changed")
+    f.db.scalar.return_value = NS(status="uploading", attempt_count=1,
+                                  last_error_code=None, remote_file_id=None)
+    with pytest.raises(StorageProviderError) as err:
+        execute(f)
+    assert err.value.code == RECONCILIATION_REQUIRED
+    f.resolver.open.assert_not_called()
+
+
+def test_ambiguous_provider_timeout_preserves_reservation():
+    f = service_fixture()
+    f.provider.store_asset.side_effect = StorageProviderError("timeout", retryable=True)
+    with pytest.raises(StorageProviderError) as err:
+        asyncio.run(f.svc.store(input_for(), f.provider))
+    assert err.value.code == RECONCILIATION_REQUIRED
+    assert not err.value.retryable
+    f.storage.mark_failure.assert_not_called()
+    f.storage.mark_stored.assert_not_called()
+    f.db.rollback.assert_called_once()
+
+
+def test_stale_reservation_cannot_publish_receipt():
+    f = service_fixture()
+    f.storage.fence_verified_attempt.side_effect = StorageProviderError(
+        "generation changed", retryable=False, code=RECONCILIATION_REQUIRED)
+    with pytest.raises(StorageProviderError) as err:
+        asyncio.run(f.svc.store(input_for(), f.provider))
+    assert err.value.code == RECONCILIATION_REQUIRED
+    f.storage.mark_stored.assert_not_called()
+    f.storage.mark_failure.assert_not_called()
+
+
+@pytest.mark.parametrize("after_provider", [False, True])
+def test_cancel_preserves_uncertain_remote_but_releases_own_preupload_attempt(after_provider):
+    f = service_fixture()
+    async def cancel_before():
+        raise asyncio.CancelledError
+        yield b""
+    if after_provider:
+        f.provider.store_asset.side_effect = asyncio.CancelledError
+        value = input_for()
+    else:
+        value = replace(input_for(), body=cancel_before())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(f.svc.store(value, f.provider))
+    f.storage.mark_stored.assert_not_called()
+    if after_provider:
+        f.storage.mark_failure.assert_not_called()
+    else:
+        f.provider.store_asset.assert_not_awaited()
+        f.storage.fence_verified_attempt.assert_called_once()
+        assert f.storage.mark_failure.call_args.kwargs["error_code"] == PREUPLOAD_RETRY

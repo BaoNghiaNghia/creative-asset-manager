@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.redaction import redact_url_queries
+from app.domain.providers.contracts import StorageProviderError
 from app.modules.storage.model import AssetStorageObjectModel
 from app.modules.assets.model import AssetModel
 
@@ -17,6 +18,33 @@ class StagingCapacityExceeded(RuntimeError):
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+PREUPLOAD_RETRY = "managed_storage_preupload_retry"
+RECONCILIATION_REQUIRED = "managed_storage_reconciliation_required"
+
+
+def require_verified_upload_candidate(record: AssetStorageObjectModel) -> None:
+    """Only a never-started or provably pre-provider retry may create bytes.
+
+    Historical generic failures and durable uploading reservations are not
+    evidence of absence on the provider. They require a separate, read-only
+    remote reconciliation before any new upload.
+    """
+    if record.status == "stored":
+        raise StorageProviderError(
+            "Managed storage receipt changed; reload it before retrying.",
+            retryable=True, code="managed_storage_reservation_changed",
+        )
+    if not record.remote_file_id and (
+        (record.status == "pending" and record.attempt_count == 0)
+        or (record.status == "retry" and record.last_error_code == PREUPLOAD_RETRY)
+    ):
+        return
+    raise StorageProviderError(
+        "Managed storage reservation requires remote reconciliation.",
+        retryable=False, code=RECONCILIATION_REQUIRED,
+    )
 
 
 class ManagedStorageRepository:
@@ -64,6 +92,27 @@ class ManagedStorageRepository:
                 AssetStorageObjectModel.storage_provider == storage_provider,
             )
         )
+
+    def fence_verified_candidate(
+        self, record: AssetStorageObjectModel, *,
+        remote_folder_id: str | None, maximum_bytes: int,
+    ) -> None:
+        # Capacity lock first, matching reserve_staging_upload lock order.
+        if remote_folder_id and maximum_bytes > 0 and self.session.get_bind().dialect.name == "postgresql":
+            self.session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {
+                "key": f"managed-storage-staging:{remote_folder_id}",
+            })
+        self.session.refresh(record, with_for_update=True)
+        require_verified_upload_candidate(record)
+
+    def fence_verified_attempt(self, record: AssetStorageObjectModel, *, attempt: int) -> None:
+        # Row-level generation fence; no locks held over provider I/O.
+        self.session.refresh(record, with_for_update=True)
+        if record.status != "uploading" or record.attempt_count != attempt:
+            raise StorageProviderError(
+                "Managed storage upload reservation changed.",
+                retryable=False, code=RECONCILIATION_REQUIRED,
+            )
 
     def reserve_staging_upload(
         self, record: AssetStorageObjectModel, *, remote_folder_id: str,

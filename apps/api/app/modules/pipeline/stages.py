@@ -21,7 +21,7 @@ from app.modules.pipeline.errors import InvalidPipelineContent
 from app.modules.ai_metadata.image_codecs import register_heif_decoder
 from app.modules.pipeline.mime_types import SourceContentTooLarge, TemporaryDownloadCapacityReached, normalize_source_mime_type
 from app.modules.pipeline.model import AssetPipelineModel
-from app.modules.storage.repository import ManagedStorageRepository
+from app.modules.storage.repository import ManagedStorageRepository, require_verified_upload_candidate
 from app.modules.storage.service import ManagedAssetStorageService
 from app.modules.storage.byte_identity import validate_expected_identity, verify_remote_content
 
@@ -288,6 +288,9 @@ class ProviderStorageStage:
                     remote_file_id=record.remote_file_id, remote_folder_id=record.remote_folder_id,
                     web_url=record.web_url,
                 )
+            elif record is not None:
+                # Do not open a mutable source on an ambiguous prior attempt.
+                require_verified_upload_candidate(record)
         if existing is not None:
             async def no_upload():
                 raise AssertionError("existing storage verification must not upload")

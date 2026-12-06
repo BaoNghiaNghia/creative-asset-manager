@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 
 from app.domain.providers.contracts import (
@@ -10,7 +11,9 @@ from app.domain.providers.contracts import (
 )
 from app.modules.assets.model import AssetModel
 from app.modules.assets.repository import AssetRegistryRepository
-from app.modules.storage.repository import ManagedStorageRepository
+from app.modules.storage.repository import (
+    ManagedStorageRepository, PREUPLOAD_RETRY, RECONCILIATION_REQUIRED,
+)
 from app.modules.storage.verified_upload import verified_upload_input
 from app.modules.storage.byte_identity import validate_expected_identity, verify_remote_content
 
@@ -80,6 +83,11 @@ class ManagedAssetStorageService:
                 self.storage.session.commit()
                 await verify_remote_content(provider, replace(input, size_bytes=size), existing)
             return existing
+        if self.verify_pipeline_bytes:
+            self.storage.fence_verified_candidate(
+                record, remote_folder_id=self.staging_folder_id,
+                maximum_bytes=self.staging_max_bytes,
+            )
         if self.staging_folder_id:
             self.storage.reserve_staging_upload(
                 record,
@@ -90,10 +98,15 @@ class ManagedAssetStorageService:
         else:
             self.storage.mark_uploading(record)
         expected_size = asset.size_bytes
+        attempt = record.attempt_count if self.verify_pipeline_bytes else None
         self.storage.session.commit()
+        provider_started = False
         try:
             if self.verify_pipeline_bytes:
                 async with verified_upload_input(input, expected_size=expected_size) as verified:
+                    # Once the provider adapter is entered, a timeout, failure,
+                    # or cancellation cannot prove a remote file was not created.
+                    provider_started = True
                     result = await provider.store_asset(verified)
                 if result.content_hash != input.content_hash or (
                     result.size_bytes is not None and result.size_bytes != expected_size
@@ -108,6 +121,7 @@ class ManagedAssetStorageService:
                 raise StorageProviderError("storage provider returned incomplete identity", retryable=True)
             if self.verify_pipeline_bytes:
                 await verify_remote_content(provider, replace(input, size_bytes=expected_size), result)
+                self.storage.fence_verified_attempt(record, attempt=attempt)
             self.storage.mark_stored(
                 record,
                 remote_file_id=result.remote_file_id,
@@ -116,21 +130,59 @@ class ManagedAssetStorageService:
             )
             self.storage.session.commit()
             return result
+        except asyncio.CancelledError:
+            if self.verify_pipeline_bytes and not provider_started:
+                # Only release our own generation and only before provider entry.
+                try:
+                    self.storage.fence_verified_attempt(record, attempt=attempt)
+                    self.storage.mark_failure(
+                        record, retryable=True, error_code=PREUPLOAD_RETRY,
+                        error_message="Source capture interrupted before provider upload.",
+                        max_attempts=self.max_attempts,
+                    )
+                    self.storage.session.commit()
+                except Exception:
+                    self.storage.session.rollback()
+            # Once provider entry occurred, keep the durable reservation.
+            raise
         except StorageProviderError as exc:
+            if self.verify_pipeline_bytes and provider_started:
+                self.storage.session.rollback()
+                if exc.code in {
+                    "managed_storage_remote_identity_mismatch",
+                    "managed_storage_receipt_identity_mismatch",
+                    RECONCILIATION_REQUIRED,
+                }:
+                    raise
+                raise StorageProviderError(
+                    "Managed storage provider outcome requires reconciliation.",
+                    retryable=False, code=RECONCILIATION_REQUIRED,
+                ) from exc
+            if self.verify_pipeline_bytes:
+                self.storage.fence_verified_attempt(record, attempt=attempt)
             self.storage.mark_failure(
                 record,
                 retryable=exc.retryable,
-                error_code=type(exc).__name__,
+                error_code=(PREUPLOAD_RETRY if exc.retryable else exc.code)
+                    if self.verify_pipeline_bytes else type(exc).__name__,
                 error_message=str(exc),
                 max_attempts=self.max_attempts,
             )
             self.storage.session.commit()
             raise
         except Exception as exc:
+            if self.verify_pipeline_bytes and provider_started:
+                self.storage.session.rollback()
+                raise StorageProviderError(
+                    "Managed storage provider outcome requires reconciliation.",
+                    retryable=False, code=RECONCILIATION_REQUIRED,
+                ) from exc
+            if self.verify_pipeline_bytes:
+                self.storage.fence_verified_attempt(record, attempt=attempt)
             self.storage.mark_failure(
                 record,
                 retryable=True,
-                error_code=type(exc).__name__,
+                error_code=PREUPLOAD_RETRY if self.verify_pipeline_bytes else type(exc).__name__,
                 error_message=str(exc),
                 max_attempts=self.max_attempts,
             )
