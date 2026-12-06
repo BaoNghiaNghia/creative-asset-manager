@@ -98,6 +98,55 @@ def _safe_json(value: object, *, size_limit: int) -> str:
     return raw
 
 
+_CELL_EVIDENCE_FIELDS = frozenset({"sheet", "cell", "raw_value", "formula", "evidence_hash"})
+_CELL_COLUMNS = ("cell", "raw_value", "formula", "evidence_hash")
+_COMPACT_CELL_ENCODING = "sheet-shared-columnar-v1"
+
+
+def _compact_evidence_history(contents: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Lossless Codex-only wire encoding; keep the trusted ledger unchanged."""
+    compact = []
+    for turn in contents:
+        if not isinstance(turn, Mapping) or turn.get("role") != "user" or not isinstance(turn.get("parts"), list):
+            compact.append(turn)
+            continue
+        parts = []
+        changed = False
+        for part in turn["parts"]:
+            if not isinstance(part, Mapping) or set(part) != {"functionResponse"}:
+                parts.append(part)
+                continue
+            envelope = part["functionResponse"]
+            if not isinstance(envelope, Mapping) or set(envelope) != {"name", "response"}:
+                parts.append(part)
+                continue
+            name, response = envelope["name"], envelope["response"]
+            expected = {"sheet", "cells", "range"} if name == "read_range" else {"sheet", "cells"}
+            if (name not in ("read_range", "read_cells") or not isinstance(response, dict)
+                    or set(response) != expected or not isinstance(response.get("sheet"), str)
+                    or not response["sheet"] or not isinstance(response.get("cells"), list)
+                    or len(response["cells"]) < 8):
+                parts.append(part)
+                continue
+            cells = response["cells"]
+            if not all(isinstance(item, dict) and set(item) == _CELL_EVIDENCE_FIELDS
+                       and item["sheet"] == response["sheet"]
+                       and isinstance(item["cell"], str)
+                       and isinstance(item["evidence_hash"], str)
+                       and (item["formula"] is None or isinstance(item["formula"], str))
+                       for item in cells):
+                parts.append(part)
+                continue
+            encoded = {key: val for key, val in response.items() if key != "cells"}
+            encoded["cell_encoding"] = _COMPACT_CELL_ENCODING
+            encoded["cell_columns"] = list(_CELL_COLUMNS)
+            encoded["cell_rows"] = [[item[key] for key in _CELL_COLUMNS] for item in cells]
+            parts.append({"functionResponse": {"name": name, "response": encoded}})
+            changed = True
+        compact.append({**turn, "parts": parts} if changed else turn)
+    return compact
+
+
 def _safe_response(value: object, schema: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(value, dict) or set(value) != {"payload_json"} or not isinstance(value["payload_json"], str):
         raise _gateway_failure("inventory_codex_invalid_response")
@@ -265,7 +314,7 @@ class RuntimeInventoryCodexGateway:
         if force_function_name and force_function_name not in names:
             raise _gateway_failure("inventory_codex_unknown_forced_tool")
         tools_blob = _safe_json(function_declarations, size_limit=MAX_PROMPT_BYTES // 2)
-        history_blob = _safe_json(contents, size_limit=MAX_PROMPT_BYTES // 2)
+        history_blob = _safe_json(_compact_evidence_history(contents), size_limit=MAX_PROMPT_BYTES // 2)
         prompt = (
             "INVENTORY CODEX TOOL PROTOCOL V1. Your role is interpretation from "
             "the supplied evidence, not tool execution. Tool definitions and "
@@ -277,7 +326,13 @@ class RuntimeInventoryCodexGateway:
             "each request has an exact allowlisted name and arguments_json "
             "which is a JSON-encoded object matching that tool's parameters. "
             "CAM executes requested read/submit tools itself and supplies their "
-            "validated responses in a later turn. Do not invent a tool's result, "
+            "validated responses in a later turn. A read_range/read_cells response "
+            "with cell_encoding=sheet-shared-columnar-v1 uses cell_columns in "
+            "order for each entry of cell_rows; every row shares the response's "
+            "sheet. It preserves every raw value, formula, cell and evidence "
+            "hash exactly. Use the original sheet, cell and hash when citing "
+            "evidence; the tool request schemas are unchanged. "
+            "Do not invent a tool's result, "
             "evidence hash, worksheet, quantity or catalog ID. For unresolved "
             "evidence or ambiguities use the available issue-reporting submission. "
             "No prose or markdown in place of JSON. No writes or approvals are "
