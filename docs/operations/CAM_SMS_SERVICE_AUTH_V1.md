@@ -22,6 +22,8 @@ configured tenant and a dedicated non-OAuth application user with the custom
 `cam_sms_sync_service` role (only `etsy_spy.read`, `etsy_spy.manage`). Each
 request rechecks active user, tenant, membership, role, permissions and absence
 of platform admin/OAuth identity. No principal cache or admin fallback is used.
+The service membership must use role-based permissions (navbar assignments must
+remain NULL); a navbar assignment cannot expand its role grants.
 
 ## Release and activation
 

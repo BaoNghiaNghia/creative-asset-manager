@@ -133,8 +133,9 @@ def service_rbac_allowed(effective, permission: str, *, has_oauth: bool,
         and permission in effective.permissions
         and not has_oauth
         and not platform_admin
-        and (effective.navigation_modules is None
-             or effective.navigation_modules == frozenset({"etsy-spy"}))
+        # This service uses explicit role permissions, never navbar-derived
+        # permissions (which can expand a role's grants).
+        and effective.navigation_modules is None
     )
 
 
