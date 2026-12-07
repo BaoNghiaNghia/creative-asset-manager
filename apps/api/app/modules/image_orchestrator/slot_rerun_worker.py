@@ -17,6 +17,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from sqlalchemy import select, update
 
 from . import slot_rerun as sr, worker_driven as wd
+from app.modules.muse_bridge import adult_subject
 from .model import ImagePack
 from app.modules.etsy_spy.model import EtsySpyListingImageDeletion as Deleted
 from app.modules.etsy_spy.sms_mockup_sync import metadata
@@ -40,6 +41,7 @@ def job_view(job):
         "completedRoles": [d["slot"]] if d.get("stagedReceipt") else [],
         "missingRoles": [] if d.get("stagedReceipt") else [d["slot"]],
         "sharedImagePolicy": d.get("sharedImagePolicy"),
+        **({"subjectAgePolicy":adult_subject.contract(d["sharedImagePolicy"])} if adult_subject.enabled(d.get("sharedImagePolicy")) else {}),
         "requirements": {"aspectRatio": "1:1", "minimumPixels": 1600,
                          "maximumPixels": 4000, "roleContract": spec["roleContract"],
                          "visualQaAuthority": "muse_worker",
@@ -311,7 +313,8 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     qa: Annotated[Literal["pass", "warn"], Header(alias="X-CAM-Image-QA")],
     policy_revision: Annotated[int, Header(alias="X-CAM-Policy-Revision", ge=1)],
     policy_sha: Annotated[str, Header(alias="X-CAM-Policy-Sha256", pattern=wd.SHA)],
-    color: Annotated[str | None, Header(alias="X-CAM-Color", max_length=80)] = None):
+    color: Annotated[str | None, Header(alias="X-CAM-Color", max_length=80)] = None,
+    subject_age_qa: Annotated[adult_subject.AgeQa | None, Header(alias=adult_subject.HEADER)] = None):
     private(response)
     wd.lock_tenant(db, who.tenant)
     job = get_job(db, who, jid)
@@ -344,6 +347,7 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     if d.get("stagedReceipt"):
         wd.check(d["stagedReceipt"]["imageSha256"] == sha, "image_rerun_upload_immutable")
         return d["stagedReceipt"]
+    age_evidence=adult_subject.check_upload(pinned,subject_age_qa,person_required=adult_subject.image_person_required(pinned,role))
     wd.check(db.get(Deleted, (who.tenant, job.entity_id, d["packId"], role, sha)) is None,
              "image_deleted_sha_requires_new_render")
     prior = d.get("intent")
@@ -351,9 +355,12 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     if prior:
         wd.check(prior["imageSha256"] == sha and prior["busyUntil"] <= int(now.timestamp()),
                  "image_rerun_upload_immutable_or_busy")
+        if adult_subject.enabled(pinned):
+            wd.check(prior.get("subjectAgeQa")==age_evidence,"image_subject_age_qa_intent_immutable")
     op = uuid4().hex
     revision_id = UUID(job.id).hex
-    intent = {"imageSha256": sha, "operationId": op, "busyUntil": int(now.timestamp())+wd.UPLOAD_FENCE_SECONDS}
+    intent = {"imageSha256": sha, "operationId": op, "busyUntil": int(now.timestamp())+wd.UPLOAD_FENCE_SECONDS,
+              **({"subjectAgeQa":age_evidence} if age_evidence else {})}
     wd.set_data(job, intent=intent, dispatchState="uploading")
     job.lease_expires_at = now + timedelta(seconds=wd.LEASE_SECONDS)
     job_data = {**d, "tenant": who.tenant, "listingId": job.entity_id, "revisionId": revision_id}
@@ -377,7 +384,8 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     receipt = {"role": role, "imageSha256": sha, "width": width, "height": height,
                "color": color, "workerId": who.worker, "workerQa": qa,
                "storageVerified": True, "policyRevision": pinned["revision"],
-               "policySha256": pinned["sha256"], "published": False}
+               "policySha256": pinned["sha256"], "published": False,
+               **({"subjectAgeQa":age_evidence} if age_evidence else {})}
     fields = ("drive_file_id", "drive_thumbnail_id", "drive_folder_id",
               "drive_thumbnail_folder_id", "thumbnail_sha256")
     wd.set_data(job, intent={**intent, "busyUntil": 0}, stagedReceipt=receipt,
