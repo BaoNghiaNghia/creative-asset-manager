@@ -367,6 +367,7 @@ async def store_listing_output_to_drive(
     main_revision_number: int = 0, expected_slots: int = 10,
     role_contract: str | None = None,
     preview_pack_id: str | None = None,
+    replacement_revision_id: str | None = None,
 ) -> dict:
     """Store a verified output below listing/design/target-garment hierarchy.
 
@@ -378,6 +379,9 @@ async def store_listing_output_to_drive(
         raise HTTPException(422, "Invalid central image role contract")
     if preview_pack_id is not None and (role_contract != _CENTRAL_ROLE_CONTRACT or preview_pack_id != pack_id):
         raise HTTPException(422,"Invalid preview pack scope")
+    if replacement_revision_id is not None and (not re.fullmatch(r"[a-f0-9]{32}", replacement_revision_id)
+            or role_contract != _CENTRAL_ROLE_CONTRACT or main_revision_number or preview_pack_id):
+        raise HTTPException(422, "Invalid single-slot replacement identity")
     role_files = (_CENTRAL_ROLE_FILES if role_contract == _CENTRAL_ROLE_CONTRACT else
                   _ROLE_FILES_V13 if expected_slots == 13 else _ROLE_FILES)
     if (expected_slots not in (10, 13) or not 1 <= slot <= expected_slots or
@@ -405,8 +409,8 @@ async def store_listing_output_to_drive(
         **({'preview_pack_id':preview_pack_id} if preview_pack_id is not None else {}),
     )
 
-    revision_suffix = (f":rev-{main_revision_number:04d}"
-                       if main_revision_number else "")
+    revision_suffix = (f":rerun-{replacement_revision_id}" if replacement_revision_id else
+                       f":rev-{main_revision_number:04d}" if main_revision_number else "")
     async def put(label: str, body: bytes, sha: str,
                   destination: str, filename: str):
         asset_id = f"{pack_id}:listing-{slot:02d}:{label}{revision_suffix}"
@@ -435,6 +439,8 @@ async def store_listing_output_to_drive(
 
     if role_contract == _CENTRAL_ROLE_CONTRACT:
         filename = f"{pack_id}-{role_files[slot]}"
+        if replacement_revision_id:
+            filename = filename.replace(".png", f"-rerun-{replacement_revision_id}.png")
     else:
         # Keep deployed noncentral filenames for slots 01-10. V13 adds
         # three slots; use its validated role map for those new filenames.
@@ -589,8 +595,8 @@ async def delete_listing_output_files_from_drive(
                     props.get("cam_tenant_id") != tenant_id or
                     props.get("cam_content_hash") != expected_sha or
                     suffix is None or
-                    (suffix and (slot != 1 or not
-                                 re.fullmatch(r":rev-[0-9]{4}", suffix)))):
+                    (suffix and not re.fullmatch(r":rerun-[a-f0-9]{32}", suffix) and
+                     (slot != 1 or not re.fullmatch(r":rev-[0-9]{4}", suffix)))):
                     raise HTTPException(
                         409, "Drive image identity or ownership mismatch")
                 existing.append((label, file_id))

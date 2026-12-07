@@ -161,6 +161,10 @@ def reservation_blocks_legacy(db, tenant, listing):
     from .worker_driven import reserved
     if reserved(db,tenant,listing):
         return True
+    from .slot_rerun import query as rerun_query
+    if db.scalar(rerun_query(tenant).where(Job.entity_id==listing,
+            Job.status.in_(("processing","retry")),Job.claimed_by.is_not(None)).limit(1)):
+        return True
     rows=list(db.scalars(job_query(tenant).where(Job.entity_id==listing,
             Job.status.in_(("pending","processing"))).limit(2)))
     if any(isinstance(j.payload_json.get("legacyFence"),dict) for j in rows):

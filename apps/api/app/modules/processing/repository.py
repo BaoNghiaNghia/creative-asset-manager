@@ -625,7 +625,7 @@ class ProcessingRepository:
             update(ProcessingJobModel)
             .where(
                 ProcessingJobModel.status.in_((JobStatus.PENDING.value, JobStatus.RETRY.value)),
-                ProcessingJobModel.job_type != "cam_muse_image_worker_driven",
+                ProcessingJobModel.job_type.notin_(("cam_muse_image_worker_driven", "cam_muse_image_slot_rerun")),
                 ProcessingJobModel.cancellation_requested.is_(False),
                 ProcessingJobModel.next_attempt_at <= now,
                 ProcessingJobModel.attempt_count >= ProcessingJobModel.max_attempts,
@@ -646,7 +646,7 @@ class ProcessingRepository:
             update(ProcessingJobModel)
             .where(
                 ProcessingJobModel.status == JobStatus.PROCESSING.value,
-                ProcessingJobModel.job_type != "cam_muse_image_worker_driven",
+                ProcessingJobModel.job_type.notin_(("cam_muse_image_worker_driven", "cam_muse_image_slot_rerun")),
                 ProcessingJobModel.lease_expires_at <= now,
                 ProcessingJobModel.attempt_count >= ProcessingJobModel.max_attempts,
             )

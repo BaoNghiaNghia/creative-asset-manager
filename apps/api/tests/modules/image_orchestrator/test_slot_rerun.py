@@ -1,0 +1,86 @@
+"""Single-slot manual rerun contract; in-memory records and mocked Drive only."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from app.modules.auth_persistence.model import AuthAuditEventModel
+from app.modules.etsy_spy.model import EtsySpyListingImage as Gallery
+from app.modules.etsy_spy.sms_mockup_sync import metadata
+from app.modules.image_orchestrator import slot_rerun as sr, slot_rerun_worker as sw
+from app.modules.processing.model import ProcessingJobModel as Job
+from test_worker_driven import env, TENANT, L1, T1, T2, auth, claim, headers, png, wd
+
+PACK="sp-"+"a"*40
+PRINCIPAL=SimpleNamespace(active_tenant_id=TENANT,user_id="fixture-operator")
+
+def create_rows(eng,art):
+    AuthAuditEventModel.__table__.create(eng,checkfirst=True)
+    with Session(eng) as db,db.begin():
+        for role in (1,2):
+            sha=wd.digest(png(role))
+            db.add(Gallery(tenant_id=TENANT,listing_key=L1,pack_id=PACK,slot=role,
+                garment_code="C1717",placement="front",design_sha256=art,source_sha256="b"*64,
+                output_sha256=sha,thumbnail_sha256="d"*64,drive_folder_id="fixture_legacy_folder",
+                drive_thumbnail_folder_id="fixture_legacy_thumbs",drive_file_id="fixture_legacy_original"+str(role),
+                drive_thumbnail_id="fixture_legacy_thumb"+str(role),native_width=1600,native_height=1600,
+                source_job_id="extension-fixture",
+                sms_color_metadata=metadata(sku="C1717",slot=role,design_sha=art,image_sha=sha,
+                                            color_name="Blue Jean",source="generation_plan")))
+
+def request(eng,role,sha=None):
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        return sr.queue_request(db,PRINCIPAL,L1,PACK,role,sha or wd.digest(png(role)))
+
+def test_exact_slot_queue_and_replace(env,monkeypatch):
+    c,eng,remote,art,_=env
+    create_rows(eng,art)
+    c.app.include_router(sw.router,prefix=wd.PREFIX)
+    with pytest.raises(HTTPException) as exc:
+        request(eng,2,"0"*64)
+    assert exc.value.status_code==409
+    wanted=request(eng,2)
+    assert request(eng,2)["jobId"]==wanted["jobId"]
+    assert wanted["state"]=="waiting_worker_contract"
+    with Session(eng) as db:
+        j=db.get(Job,wanted["jobId"])
+        assert j.priority==sr.PRIORITY and j.payload_json["requiredRoles"]==[2]
+    # Ordinary old runner never receives the single-slot contract.
+    legacy=claim(c,T2)
+    assert legacy.status_code==200 and legacy.json().get("job",{}).get("jobId")!=wanted["jobId"]
+    body={"slotRerunProtocol":sr.PROTOCOL,"claimRequestId":str(uuid4()),"claimSecret":"a"*64}
+    res=claim(c,T1,**body)
+    assert res.status_code==200,res.text
+    granted=res.json()
+    job,lease=granted["job"],granted["lease"]
+    assert job["jobId"]==wanted["jobId"] and job["requiredRoles"]==[2]
+    assert job["missingRoles"]==[2] and job["garmentColor"]=="Blue Jean"
+    assert claim(c,T1,**body).json()["lease"]==lease
+    assert claim(c,T1).status_code==409
+    data=png(19)
+    h=headers(job,lease,data,color="Blue Jean")
+    assert c.put(job["uploadPath"],content=data,headers={**h,"X-CAM-Image-Role":"1"}).status_code==422
+    assert c.put(job["uploadPath"],content=data,headers={**h,"X-CAM-Image-Role":"2","X-CAM-Color":"Black"}).status_code==422
+    mock=AsyncMock(return_value={"drive_file_id":"fixture_new_original","drive_thumbnail_id":"fixture_new_thumb",
+        "drive_folder_id":"fixture_new_folder","drive_thumbnail_folder_id":"fixture_new_thumbs",
+        "thumbnail_sha256":"e"*64,"native_width":1600,"native_height":1600})
+    monkeypatch.setattr(sw,"store",mock)
+    upload=c.put(job["uploadPath"],content=data,headers={**h,"X-CAM-Image-Role":"2"})
+    assert upload.status_code==200,upload.text
+    with Session(eng) as db:
+        assert db.get(Gallery,(TENANT,L1,PACK,2)).output_sha256==wd.digest(png(2))
+    finish={"epoch":job["epoch"],"lease":lease,"outcome":"success","rendererIdle":True,"outboxResolved":True}
+    res=c.post(job["completePath"],json=finish,headers=auth())
+    assert res.status_code==200,res.text
+    with Session(eng) as db:
+        assert db.get(Gallery,(TENANT,L1,PACK,1)).output_sha256==wd.digest(png(1))
+        new=db.get(Gallery,(TENANT,L1,PACK,2))
+        assert new.output_sha256==wd.digest(data) and new.drive_file_id=="fixture_new_original"
+        assert new.source_job_id==sw.SOURCE_PREFIX+wanted["jobId"]
+        assert db.get(Job,wanted["jobId"]).payload_json["priorImage"]["output_sha256"]==wd.digest(png(2))
+    assert c.post(job["completePath"],json=finish,headers=auth()).status_code==200
+    assert mock.await_count==1

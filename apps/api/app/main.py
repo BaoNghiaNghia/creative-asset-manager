@@ -458,6 +458,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(image_orchestrator_v7_stage_router)
     api.include_router(muse_image_lite_router)
     api.include_router(muse_image_worker_driven_router)
+    from app.modules.image_orchestrator.slot_rerun_worker import router as slot_rerun_worker_router
+    api.include_router(slot_rerun_worker_router, prefix="/api/v1/muse-bridge/image-jobs")
     api.include_router(muse_image_shared_policy_router)
     api.include_router(image_operator_router)
     api.include_router(metadata_router, prefix="/api")

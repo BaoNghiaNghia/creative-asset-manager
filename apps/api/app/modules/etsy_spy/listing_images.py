@@ -30,6 +30,9 @@ from .model import (
 from .service import authenticate_agent
 
 listing_image_router = APIRouter(tags=["etsy-listing-images"])
+# Separate intent lane; never make an unnegotiated rerun a normal 13-role job.
+from app.modules.image_orchestrator.slot_rerun import router as slot_rerun_router
+listing_image_router.include_router(slot_rerun_router)
 READ = require_permission("etsy_spy.read")
 MANAGE = require_permission("etsy_spy.manage")
 _LISTING = re.compile(r"^[0-9]{5,20}$")
@@ -781,7 +784,10 @@ def _native_worker_outputs(db: Session, tenant_id: str, rows):
         if row.native_width == 1600 and row.native_height == 1600
         and (row.source_job_id or "").startswith(prefix)
         and _LEGACY_LITE_JOB_ID.fullmatch(row.source_job_id[len(prefix):])]
-    if not candidates:
+    rerun_prefix = "cam-image-rerun-"
+    rerun_rows = [r for r in rows if r.native_width == 1600 and r.native_height == 1600
+                  and (r.source_job_id or "").startswith(rerun_prefix)]
+    if not candidates and not rerun_rows:
         return set()
     jobs = {job.id: job for job in db.scalars(select(ProcessingJobModel).where(
         ProcessingJobModel.tenant_id == tenant_id,
@@ -804,6 +810,23 @@ def _native_worker_outputs(db: Session, tenant_id: str, rows):
                 and receipt.get("width") == row.native_width
                 and receipt.get("height") == row.native_height):
             verified.add((row.listing_key, row.pack_id, row.slot, row.output_sha256))
+    if rerun_rows:
+        from app.modules.image_orchestrator import slot_rerun as sr
+        replacements = {j.id:j for j in db.scalars(sr.query(tenant_id).where(
+            ProcessingJobModel.id.in_({r.source_job_id[len(rerun_prefix):] for r in rerun_rows}),
+            ProcessingJobModel.status=="completed"))}
+        for row in rerun_rows:
+            job = replacements.get(row.source_job_id[len(rerun_prefix):])
+            d = job.payload_json if job else {}
+            rec = d.get("stagedReceipt") or {}
+            spec = d.get("renderSpec") or {}
+            if (job and job.entity_id==row.listing_key and d.get("packId")==row.pack_id
+                    and d.get("slot")==row.slot and spec.get("artworkSha256")==row.design_sha256
+                    and spec.get("sourceSha256")==row.source_sha256 and rec.get("role")==row.slot
+                    and rec.get("imageSha256")==row.output_sha256 and rec.get("width")==row.native_width
+                    and rec.get("height")==row.native_height and rec.get("storageVerified") is True
+                    and rec.get("published") is True):
+                verified.add((row.listing_key,row.pack_id,row.slot,row.output_sha256))
     return verified
 
 
@@ -944,6 +967,12 @@ def read_listing_gallery(
     from .garment_color_observation import row_observation
     from .sms_color_v3 import display
     groups: dict[str, list] = defaultdict(list)
+    from app.modules.image_orchestrator import slot_rerun as sr
+    reruns = {}
+    for job in db.scalars(sr.query(tenant).where(ProcessingJobModel.entity_id == listing_key)
+                          .order_by(ProcessingJobModel.created_at.desc()).limit(200)):
+        payload = job.payload_json or {}
+        reruns.setdefault((payload.get('packId'), payload.get('slot'), payload.get('previousSha256')), sr.request_view(job))
     native_outputs = _native_worker_outputs(db, tenant, rows)
     for row in rows:
         native = _native_output_key(row) in native_outputs
@@ -952,6 +981,7 @@ def read_listing_gallery(
                 row.source_job_id, row.sms_color_metadata,
                 legacy_muse=(row.listing_key, row.source_job_id) in legacy_muse),
             "packId": row.pack_id, "slot": row.slot,
+            "rerun": reruns.get((row.pack_id, row.slot, row.output_sha256)),
             "sha256": row.output_sha256,
             "designSha256": row.design_sha256, "placement": row.placement,
             "manifestReady": bool(row.drive_manifest_id) and not

@@ -456,6 +456,19 @@ def receipt_state(db,job):
               "image_deletion_history_conflict")
     for row in rows:
         rec=recorded.get(str(row.slot))
+        if (row.source_job_id or "").startswith("cam-image-rerun-"):
+            from .slot_rerun_worker import supersedes
+            check(row.slot in ROLE_IDS and row.design_sha256==d["artworkSha256"]
+                  and row.source_sha256==d["sourceSha256"] and row.garment_code=="C1717"
+                  and row.placement=="front" and (str(row.slot),row.output_sha256) not in tombstones
+                  and rec and rec.get("role")==row.slot and rec.get("storageVerified") is True
+                  and (pinned is None or (rec.get("policyRevision")==pinned["revision"]
+                      and rec.get("policySha256")==pinned["sha256"]
+                      and rec.get("policyApplicationAuthority")=="worker_reported"))
+                  and supersedes(db,job,row,rec),"image_receipt_conflict")
+            # This is the historical saved receipt. Its bytes are retained.
+            result[str(row.slot)]=rec
+            continue
         check(row.slot in ROLE_IDS and row.source_job_id=="cam-image-wd-"+job.id
               and row.design_sha256==d["artworkSha256"] and row.source_sha256==d["sourceSha256"]
               and row.garment_code=="C1717" and row.placement=="front"
@@ -685,6 +698,7 @@ def own(job,who,epoch,lease,*,completed=False):
 class Claim(BaseModel):
     model_config=ConfigDict(extra="forbid")
     colorPlanProtocol:Literal["CAM_SMS_COLOR_PLAN_V1"]|None=None
+    slotRerunProtocol:Literal["CAM_MUSE_IMAGE_SLOT_RERUN_V1"]|None=None
     after:str=Field(default="",pattern=r"^([0-9]{5,20})?$")
     resumeJobId:str|None=Field(default=None,max_length=36)
     priorWorkReconciled:bool=False
@@ -726,7 +740,8 @@ def claim_request(who,body):
         "expectedEpoch":body.expectedEpoch,"rendererIdle":body.rendererIdle,
         **({"repairFinalInfographic":True} if body.repairFinalInfographic else {}),
         "outboxResolved":body.outboxResolved,
-        **({"colorPlanProtocol":body.colorPlanProtocol} if body.colorPlanProtocol else {})
+        **({"colorPlanProtocol":body.colorPlanProtocol} if body.colorPlanProtocol else {}),
+        **({"slotRerunProtocol":body.slotRerunProtocol} if body.slotRerunProtocol else {})
         },sort_keys=True,separators=(",",":")))
     return key,fingerprint,secret
 
@@ -849,12 +864,15 @@ class Finish(Lease):
 def candidate_keys(db,tenant,after):
     old=exists(select(Job.id).where(Job.tenant_id==tenant,
         Job.entity_id==Picked.listing_key,Job.job_type.in_((TYPE,LITE_TYPE))))
+    from .slot_rerun import TYPE as RERUN_TYPE
+    rerun=exists(select(Job.id).where(Job.tenant_id==tenant,Job.entity_id==Picked.listing_key,
+        Job.job_type==RERUN_TYPE,Job.status.in_(("pending","processing","retry"))))
     central=exists(select(ImagePack.pack_id).where(ImagePack.tenant_id==tenant,
         ImagePack.listing_key==Picked.listing_key))
     deleted=exists(select(Deleted.slot).where(Deleted.tenant_id==tenant,
         Deleted.listing_key==Picked.listing_key))
     return list(db.scalars(select(Picked.listing_key).where(Picked.tenant_id==tenant,
-        Picked.listing_key>after,~old,~central,~deleted)
+        Picked.listing_key>after,~old,~central,~deleted,~rerun)
         .order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
 
@@ -943,6 +961,10 @@ def config(response:Response,who:Identity,db:Db):
             "unstartedRecoveryConsumesClaimAttempt":True,
             "validationErrorFieldsHeader":"X-CAM-Invalid-Fields",
             "expiredAbandonSupported":True,"expiredAbandonPath":PREFIX+"/{jobId}/abandon-expired"},
+        "slotRerun":{"protocol":"CAM_MUSE_IMAGE_SLOT_RERUN_V1",
+            "claimField":"slotRerunProtocol","explicitOptIn":True,
+            "requiredImages":1,"priority":"highest","preserveOldUntilComplete":True,
+            "claimReplayRequired":True,"useJobEndpointPaths":True},
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
 
@@ -978,6 +1000,11 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     retired=retired_job_ids(who)
     check(body.resumeJobId not in retired,"image_job_not_found",404)
     request=claim_request(who,body)
+    from . import slot_rerun_worker as reruns
+    replay=reruns.replay(db,who,request,body.slotRerunProtocol)
+    if replay is not None:return replay
+    existing_rerun=reruns.existing(db,who,body,request)
+    if existing_rerun is not None:return existing_rerun
     replay=replay_claim(db,who,request)
     if replay is not None:return replay
     now=utc()
@@ -1087,6 +1114,10 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     # The exact active snapshot is selected once; no config/read-only ACK.
     state,_=policy_state(who)
     check(sp.synchronized(state,who.worker),"image_policy_sync_required")
+    # User-requested exact-slot work precedes normal pack retries/fresh work,
+    # but only for a runner which explicitly negotiates the new contract.
+    rerun=reruns.claim_due(db,who,body,request,state,now)
+    if rerun is not None:return rerun
     retry=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
