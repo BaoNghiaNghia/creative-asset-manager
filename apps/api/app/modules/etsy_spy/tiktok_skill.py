@@ -30,6 +30,7 @@ from app.modules.processing.model import ProcessingJobModel
 from app.modules.realistic_review_ugc.gemini_safety import (
     scheduled_rrugc_gemini_slot, deferred_rrugc_ai_retry,
 )
+from . import commercial_garment as commercial
 from .model import EtsySpyListing, EtsySpyPicked
 from .service import verified_image_url
 from .ytrends_mcp import empty_evidence, prompt_context, research_etsy_keyword_set
@@ -533,6 +534,7 @@ def _safe_validation_reason(exc: Exception) -> str:
         "description_empty_editorial_section",
         "description_size_fit_lacks_measurement_guidance",
         "product_highlights_lack_detail", "listing_external_url",
+        "c1717_target_title_required", "c1717_source_garment_leak",
     }
     return code if code in allowed else "schema_validation_failed"
 
@@ -829,6 +831,8 @@ def project(job: ProcessingJobModel | None, *, detail: bool = False) -> dict:
         return {"status": "not_queued", "job_id": None, "draft_only": True}
     payload = job.payload_json if isinstance(job.payload_json, dict) else {}
     result = payload.get("result") if isinstance(payload.get("result"), dict) else None
+    if result is not None and commercial.enabled(getattr(job, "tenant_id", None)):
+        result = commercial.adapt_draft(result)
     state = ("cancelled" if job.cancellation_requested else
              "needs_fact_check" if result and job.status == "completed" else job.status)
     # Reuse the already loaded job payload for Picked row previews. This
@@ -980,7 +984,9 @@ class EtsyTikTokListingHandler:
         if context.is_cancelled:
             return JobHandlerResult.cancelled()
         try:
-            evidence = await self.research_ytrends(payload["source_title"])
+            research_title = (commercial.adapt_title(payload["source_title"])
+                              if commercial.enabled(job.tenant_id) else payload["source_title"])
+            evidence = await self.research_ytrends(research_title)
         except Exception:
             # YTrends is optional external research; a failed request must not
             # turn a valid Gemini draft into a retry or expose remote errors.
@@ -996,7 +1002,8 @@ class EtsyTikTokListingHandler:
                         _retry_instruction(job.attempt_count, version) +
                         prompt_context(evidence) +
                         "\n\nUNTRUSTED_SOURCE_TITLE_JSON: " +
-                        json.dumps(payload["source_title"][:700], ensure_ascii=False)),
+                        json.dumps(payload["source_title"][:700], ensure_ascii=False) +
+                        (commercial.PROMPT if commercial.enabled(job.tenant_id) else "")),
                 schema=ListingCopySchema.model_json_schema(),
                 codex_home=settings.ETSY_TIKTOK_CODEX_HOME,
                 timeout_seconds=settings.ETSY_TIKTOK_CODEX_TIMEOUT_SECONDS,
@@ -1016,7 +1023,8 @@ class EtsyTikTokListingHandler:
                 tenant_id=job.tenant_id, asset_id=job.id,
                 prompt=(PROMPT + _retry_instruction(job.attempt_count, version) +
                         prompt_context(evidence) +
-                        "\n\nUntrusted competitor title: " + payload["source_title"][:700]),
+                        "\n\nUntrusted competitor title: " + payload["source_title"][:700] +
+                        (commercial.PROMPT if commercial.enabled(job.tenant_id) else "")),
                 image_bytes=photo, image_mime_type=mime,
                 metadata_profile="etsy_tiktok_listing_draft",
                 metadata_profile_version=version,
@@ -1031,6 +1039,9 @@ class EtsyTikTokListingHandler:
             validated = attach_ytrends_evidence(
                 validate_copy(prepare_generated_copy(response_raw),
                               profile_version=version), evidence)
+            if commercial.enabled(job.tenant_id):
+                commercial.validate_target(validated)
+                validated = commercial.adapt_draft(validated)
         except (ValueError, TypeError) as exc:
             raise GeneratedListingInvalid(_safe_validation_reason(exc)) from exc
         with context.dependencies.session_factory() as db:

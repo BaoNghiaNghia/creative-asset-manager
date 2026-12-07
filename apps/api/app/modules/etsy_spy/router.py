@@ -46,6 +46,7 @@ from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY
                      category_rank_expression)
 from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
+from . import commercial_garment as commercial
 from .tiktok_skill import (
     JOB_TYPE as TIKTOK_LISTING_JOB_TYPE,
     PROFILE_VERSION as TIKTOK_LISTING_PROFILE_VERSION,
@@ -804,7 +805,21 @@ def _listing_item(
     sms = [keyword for keyword in sms if isinstance(keyword, str) and keyword.strip()] if isinstance(sms, list) else []
     fallback = title_keyword_fallback(row.title) if not sms else ""
     sms_status = metadata.get("keywordSmsStatus") if sms else ("title_fallback" if fallback else (metadata.get("keywordSmsStatus") or "not_checked"))
+    sms_values = sms or ([fallback] if fallback else [])
+    sms_query = metadata.get("keywordSmsQuery") if sms else (fallback or metadata.get("keywordSmsQuery", ""))
+    sms_checked_at = metadata.get("keywordSmsCheckedAt")
+    commercial_fields = {}
+    if commercial.enabled(getattr(row, "tenant_id", None)):
+        sms_values = commercial.adapt_keywords(sms_values, require_target=True)
+        sms_query = commercial.adapt_keyword(sms_query, require_target=True)
+        # Derived phrases are not exact Etsy autocomplete observations.
+        sms_status = "c1717_adapted" if sms_values else "not_checked"
+        sms_checked_at = None
+        commercial_fields = {"targetGarment": commercial.GARMENT,
+                             "commercialCopyPolicy": commercial.POLICY,
+                             "keywordSmsSourceStatus": metadata.get("keywordSmsStatus")}
     return {
+        **commercial_fields,
         "sessionId": row.source_session_id, "keyword": row.keyword,
         "sourceKind": row.source_kind,
         "sourceKinds": [kind for kind, present in (
@@ -833,10 +848,10 @@ def _listing_item(
         "metadata": row.metadata_json,
         "reviewAssessment": metadata.get("reviewAssessment")
             if isinstance(metadata.get("reviewAssessment"), dict) else None,
-        "keywordSms": sms or ([fallback] if fallback else []),
-        "keywordSmsQuery": metadata.get("keywordSmsQuery") if sms else (fallback or metadata.get("keywordSmsQuery", "")),
+        "keywordSms": sms_values,
+        "keywordSmsQuery": sms_query,
         "keywordSmsStatus": sms_status,
-        "keywordSmsCheckedAt": metadata.get("keywordSmsCheckedAt"),
+        "keywordSmsCheckedAt": sms_checked_at,
         "tm": _tm_label(check), "tmStatus": check.status if check else "pending",
         "tmSource": check.source if check else None,
         "tmCheckedAt": check.checked_at if check else None,
@@ -2321,7 +2336,7 @@ async def refresh_listing_tiktok_ytrends(
     if not isinstance(source_title, str):
         raise HTTPException(409, "Source title unavailable")
     evidence = await research_etsy_keyword_set(
-        source_title, enabled=True,
+        commercial.adapt_title(source_title) if commercial.enabled(tenant) else source_title, enabled=True,
         bearer_token=settings.ETSY_TIKTOK_YTRENDS_BEARER_TOKEN.get_secret_value(),
         timeout_seconds=settings.ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS,
         force_refresh=True,  # a user click must query the source, not 6h cache
