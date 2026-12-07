@@ -876,7 +876,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-pager button[aria-label='Last page']")).toBeNull();
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(8);
     expect(container?.querySelector(".etsy-product-glyph")?.textContent).toBe("E");
-    expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeTruthy();
+    expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeNull();
     expect(container?.querySelector(".etsy-title-meta a[href*='etsy.com/listing']")).toBeTruthy();
     const observedTime = container?.querySelector("time.etsy-observed-age");
     expect(observedTime?.getAttribute("datetime")).toBe(listing.observedAt);
@@ -1671,7 +1671,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(blockedTerms).toEqual([]);
   });
 
-  it("places Later after the Etsy link and moves a saved topic into the Later card", async () => {
+  it("keeps only Pick and Later in Action and moves a saved topic into the Later card", async () => {
     vi.mocked(fetchAccessIdentity).mockResolvedValue({
       permissions: ["etsy_spy.read", "etsy_spy.manage"],
     } as never);
@@ -1679,13 +1679,14 @@ describe("Etsy Spy native CAM dashboard", () => {
     const row = Array.from(container?.querySelectorAll(".etsy-product-row") || [])
       .find(item => item.textContent?.includes("Rudolph Shirt")) as HTMLTableRowElement;
     const actions = row?.querySelector(".etsy-row-actions") as HTMLElement;
-    const openLink = actions?.querySelector<HTMLAnchorElement>('a[title="Open on Etsy"]');
+    const openLink = row.querySelector<HTMLAnchorElement>(".etsy-title-meta a");
     const laterBtn = actions?.querySelector<HTMLButtonElement>(".etsy-later-button");
     expect(openLink).toBeTruthy();
+    expect(row.querySelector(".etsy-product-title-trigger.etsy-v2-inspect-trigger")).toBeTruthy();
+    expect(actions.querySelector("a, .etsy-v2-inspect-trigger")).toBeNull();
+    expect(Array.from(actions.children).map(node => node.textContent?.trim())).toEqual(["Pick", "Later"]);
     expect(laterBtn?.textContent).toBe("Later");
     expect(laterBtn?.querySelector("svg")).toBeTruthy();
-    expect(Array.from(actions.children).indexOf(laterBtn!) >
-      Array.from(actions.children).indexOf(openLink!)).toBe(true);
     expect(container?.querySelector(".etsy-stat-later")).toBeTruthy();
     const statCards = Array.from(container?.querySelectorAll(".etsy-stats .etsy-stat") || []);
     expect(statCards.indexOf(container!.querySelector(".etsy-stat-later")!) -

@@ -563,3 +563,25 @@ body:has(.etsy-spy-page) .etsy-spy-route-main { background:#fff!important; }
   .etsy-spy-page .etsy-v2-results-layout .etsy-product-row
     .etsy-listing-image-pending:not(.is-empty) {min-height:52px;}
 }
+
+/* Action column has only Pick/Later. Product title opens Quick Inspect. */
+.etsy-spy-page .etsy-product-copy .etsy-v2-inspect-trigger.etsy-product-title-trigger {
+  display:block;
+  width:100%;
+  min-width:0;
+  min-height:0;
+  padding:0;
+  text-align:left;
+  border:0;
+  border-radius:3px;
+  background:transparent;
+}
+.etsy-spy-page .etsy-product-title-trigger:hover strong,
+.etsy-spy-page .etsy-product-title-trigger.active strong {
+  text-decoration:underline;
+  text-underline-offset:2px;
+}
+.etsy-spy-page .etsy-product-title-trigger:focus-visible {
+  outline:2px solid #536eac;
+  outline-offset:2px;
+}

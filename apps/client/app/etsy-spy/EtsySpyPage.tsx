@@ -509,7 +509,12 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           url={item.url} title={item.pageTitle} listingKey={item.listingKey}
           canEdit={canPick && showDesign} onChanged={onListingQueued} />
         <div className="etsy-product-copy">
-          <strong title={item.pageTitle}>{item.pageTitle}</strong>
+          <button type="button"
+            className={"etsy-v2-inspect-trigger etsy-product-title-trigger" + (isInspected ? " active" : "")}
+            aria-label={"Quick Inspect " + item.pageTitle} aria-pressed={isInspected}
+            title="Xem nhanh sản phẩm" onClick={() => { setImagePreview(null); onInspect(item); }}>
+            <strong title={item.pageTitle}>{item.pageTitle}</strong>
+          </button>
           <div className="etsy-title-meta">
             <small>#{item.listingKey}</small>
             {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
@@ -598,15 +603,6 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
     <td data-etsy-col="observedAt" className="etsy-time"><ObservedAge value={item.observedAt} /></td>
     <td className="etsy-action-cell" data-etsy-col="action">
       <div className="etsy-row-actions">
-        <button type="button" className={"etsy-v2-inspect-trigger" + (isInspected ? " active" : "")}
-          aria-label={"Quick Inspect " + item.pageTitle} aria-pressed={isInspected}
-          title="Xem nhanh sản phẩm" onClick={() => onInspect(item)}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="3" />
-            <path d="M8 8h8M8 12h8M8 16h4" />
-          </svg>
-        </button>
         <button type="button"
           className={"etsy-pick-button" + (item.picked ? " is-picked" : "")}
           aria-label={(item.picked ? "Unpick " : "Pick ") + item.pageTitle}
@@ -619,8 +615,6 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           </svg>
           <span>{item.picked ? "Picked" : "Pick"}</span>
         </button>
-        {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer"
-          aria-label={"Open Etsy listing: " + item.pageTitle} title="Open on Etsy">↗</a>}
         <button type="button"
           className={"etsy-later-button" + (item.later ? " is-later" : "")}
           aria-label={(item.later
