@@ -84,3 +84,59 @@ def test_exact_slot_queue_and_replace(env,monkeypatch):
         assert db.get(Job,wanted["jobId"]).payload_json["priorImage"]["output_sha256"]==wd.digest(png(2))
     assert c.post(job["completePath"],json=finish,headers=auth()).status_code==200
     assert mock.await_count==1
+
+
+def test_closed_attempt_limit_pack_can_replace_saved_role_only(env,monkeypatch):
+    from test_worker_driven import grant, upload, finish
+    c,eng,remote,art,_=env
+    c.app.include_router(sw.router,prefix=wd.PREFIX)
+    AuthAuditEventModel.__table__.create(eng,checkfirst=True)
+    pack,lease=grant(c)
+    assert upload(c,pack,lease,1,color="Black").status_code==200
+    assert upload(c,pack,lease,2,color="Black").status_code==200
+    jid=pack["jobId"]
+    with Session(eng) as db,db.begin():
+        old=db.get(Job,jid)
+        assert not sw.closed_pack_reconciled(old)
+        old.status="failed"
+        old.attempt_count=wd.MAX_CLAIMS
+        old.last_error_code="image_job_attempt_limit"
+        old.completed_at=wd.utc()
+        old.lease_expires_at=None
+        wd.set_data(old,epoch=wd.MAX_CLAIMS,leaseHash=None,activeClaimRequest=None,
+                    progress="quarantined",providerCooldown=False,
+                    poolClosedReconciled={"at":wd.utc().isoformat(),"epoch":wd.MAX_CLAIMS,
+                    "workerId":old.claimed_by,"completedRoles":[1,2]})
+        assert sw.closed_pack_reconciled(old)
+        wd.set_data(old,providerHold={"reason":"provider_policy_refusal"})
+        assert not sw.closed_pack_reconciled(old)
+        wd.set_data(old,providerHold=None)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        wanted=sr.queue_request(db,PRINCIPAL,L1,pack["packId"],2,wd.digest(png(2)))
+        assert not sw.conflicting_pack(db,db.get(Job,wanted["jobId"]))
+    body={"slotRerunProtocol":sr.PROTOCOL,"claimRequestId":str(uuid4()),"claimSecret":"b"*64}
+    res=claim(c,T2,**body)
+    assert res.status_code==200,res.text
+    g=res.json()
+    job,lease=g["job"],g["lease"]
+    assert job["jobId"]==wanted["jobId"] and job["requiredRoles"]==[2]
+    data=png(29)
+    monkeypatch.setattr(sw,"store",AsyncMock(return_value={
+        "drive_file_id":"fixture_new_original","drive_thumbnail_id":"fixture_new_thumb",
+        "drive_folder_id":"fixture_new_folder","drive_thumbnail_folder_id":"fixture_new_thumbs",
+        "thumbnail_sha256":"e"*64,"native_width":1600,"native_height":1600}))
+    h=headers(job,lease,data,token=T2,color="Black")
+    res=c.put(job["uploadPath"],content=data,headers={**h,"X-CAM-Image-Role":"2"})
+    assert res.status_code==200,res.text
+    res=c.post(job["completePath"],headers=auth(T2),json={"epoch":job["epoch"],"lease":lease,
+                "outcome":"success","rendererIdle":True,"outboxResolved":True})
+    assert res.status_code==200,res.text
+    with Session(eng) as db:
+        old=db.get(Job,jid)
+        assert old.status=="failed" and old.attempt_count==wd.MAX_CLAIMS
+        saved,retired,tombstones=wd.receipt_state(db,old)
+        assert set(saved)=={"1","2"} and not retired and not tombstones
+        assert saved["2"]["imageSha256"]==wd.digest(png(2))
+        assert db.get(Gallery,(TENANT,L1,pack["packId"],1)).output_sha256==wd.digest(png(1))
+        assert db.get(Gallery,(TENANT,L1,pack["packId"],2)).output_sha256==wd.digest(data)

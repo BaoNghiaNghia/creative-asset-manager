@@ -22,7 +22,7 @@ from app.modules.etsy_spy.model import EtsySpyListingImageDeletion as Deleted
 from app.modules.etsy_spy.sms_mockup_sync import metadata
 from app.modules.processing.model import ProcessingJobModel as Job
 
-router = APIRouter(prefix="/slot-reruns", tags=["muse-image-slot-rerun"])
+router = APIRouter(prefix="/slot-reruns", tags=["muse-image-slot-rerun"], route_class=wd.WorkerRequestRoute)
 SOURCE_PREFIX = "cam-image-rerun-"
 
 
@@ -89,14 +89,48 @@ def current_target(db, job):
     return row
 
 
+def closed_pack_reconciled(job):
+    """Allow saved roles of a genuinely closed pack, not a new pack grant."""
+    d = job.payload_json or {}
+    if (job.lease_expires_at is not None or job.cancellation_requested
+            or d.get("providerHold") or d.get("providerCooldown") is True
+            or (d.get("camReceiptCompletion") or {}).get("localReconciliationPending")):
+        return False
+    if job.status == "completed":
+        return True
+    mark = d.get("poolClosedReconciled") or {}
+    receipts = d.get("receipts") or {}
+    intents = d.get("intents") or {}
+    return bool(job.status == "failed" and job.last_error_code == "image_job_attempt_limit"
+                and job.attempt_count >= wd.MAX_CLAIMS
+                and job.completed_at is not None and d.get("leaseHash") is None
+                and d.get("activeClaimRequest") is None and d.get("progress") == "quarantined"
+                and receipts and set(intents) == set(receipts)
+                and all(v.get("busyUntil") == 0 and
+                        v.get("imageSha256") == receipts[k].get("imageSha256")
+                        and receipts[k].get("storageVerified") is True for k, v in intents.items())
+                and isinstance(mark, dict) and wd.parse_stamp(mark.get("at"))
+                and mark.get("workerId") == job.claimed_by and mark.get("epoch") == d.get("epoch")
+                and mark.get("completedRoles") == sorted(map(int, receipts)))
+
+
 def conflicting_pack(db, job):
     # Never touch an active/uncertain old job or a central/Lite pack. Those
     # transports require their own explicit replacement contract.
     normal = list(db.scalars(wd.jobs(job.tenant_id).where(Job.entity_id == job.entity_id)))
-    if any(j.status != "completed" or
-           (j.payload_json.get("camReceiptCompletion") or {}).get("localReconciliationPending")
-           for j in normal):
+    if any(not closed_pack_reconciled(j) for j in normal):
         return True
+    for old in normal:
+        try:
+            wd.receipt_state(db, old)
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                return True
+            raise
+        # A foreign legacy preview can be part of a pinned pack snapshot.
+        # Do not silently change that historical identity.
+        if old.payload_json.get("packId") != job.payload_json.get("packId"):
+            return True
     if db.scalar(select(Job.id).where(
         Job.tenant_id == job.tenant_id, Job.entity_id == job.entity_id,
         Job.job_type == wd.LITE_TYPE).limit(1)):
@@ -426,7 +460,7 @@ def complete(jid: str, body: wd.Finish, response: Response, who: wd.Identity, db
 def supersedes(db, old_job, row, old_receipt):
     """Recognize historical normal Muse receipts only through a committed
     replacement chain. Never mark old files deleted or rewrite old receipts."""
-    if old_job.status != "completed" or not old_receipt:
+    if not closed_pack_reconciled(old_job) or not old_receipt:
         return False
     source_id, sha = row.source_job_id, row.output_sha256
     width,height = row.native_width,row.native_height
