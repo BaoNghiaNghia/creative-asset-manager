@@ -58,6 +58,7 @@ export type DesignAsset = {
   position: string; variant: number; method: string;
   status: string; source: string; output_sha256: string;
   thumbnail_url: string; original_url: string;
+  artwork_kind?: string; native_width?: number | null; native_height?: number | null;
   print_ready: false; rights_status: "unverified";
   manual_qa_required: true; created_at?: string | null;
   inventory_v3?: {
