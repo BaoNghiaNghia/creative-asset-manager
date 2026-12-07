@@ -97,6 +97,15 @@ def snapshot(db, job, now=None):
     # New intents retain the actual validated upload-header attestation.
     # Legacy interrupted intents may recover storage with explicit unknown QA.
     pin = wd.job_policy(job)
+    from app.modules.muse_bridge import adult_subject
+    if adult_subject.enabled(pin):
+        evidence=intent.get("subjectAgeQa")
+        try:
+            if not isinstance(evidence,dict) or evidence!=adult_subject.check_upload(
+                    pin,evidence.get("verdict"),person_required=adult_subject.image_person_required(pin,int(key))):
+                return None
+        except HTTPException:
+            return None
     if any(k in intent for k in ("workerQa", "workerId", "epoch", "policySha256")):
         if (intent.get("workerQa") not in ("pass", "warn")
                 or intent.get("workerId") != job.claimed_by
@@ -164,6 +173,7 @@ def apply_readback(db, tenant, snap, proof, now=None):
         "workerQa": snap.intent.get("workerQa"), "independentCamVisualQa": False,
         "storageVerified": True, "runnerVersion": snap.intent.get("runnerVersion"),
         "savedAt": now.isoformat(),
+        **({"subjectAgeQa":snap.intent["subjectAgeQa"]} if snap.intent.get("subjectAgeQa") else {}),
         **({"policyRevision": snap.policy_revision, "policySha256": snap.policy_sha,
             "policyApplicationAuthority": "worker_reported"}
            if d.get("sharedImagePolicy") is not None else {}),

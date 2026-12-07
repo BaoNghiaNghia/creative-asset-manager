@@ -21,6 +21,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.modules.muse_bridge.worker_accounts import registration_file
+from app.modules.muse_bridge import adult_subject
 
 VERSION = "CAM_MUSE_IMAGE_SHARED_POLICY_V1"
 BASE = "/api/v1/muse-bridge/image-policy"
@@ -63,6 +64,8 @@ class Settings(BaseModel):
     foldedStyle: Folded = "folded_editorial"
     colorwayStyle: Colorway = "worn_varied"
     infographicStyle: Info = "clean_product_grid"
+    # Optional for pre-upgrade snapshots; absent fields retain historical SHA.
+    subjectAgeRule: adult_subject.AgeRule | None = None
 
 class Patch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -114,7 +117,7 @@ def digest(value):
 
 def snapshot(tenant, revision, settings, actor, time=None):
     core = {"policyVersion": VERSION, "tenantId": tenant, "revision": revision,
-            "settings": Settings.model_validate(settings).model_dump()}
+            "settings": Settings.model_validate(settings).model_dump(exclude_none=True)}
     return {**core, "sha256": digest(core), "updatedBy": actor, "updatedAtUtc": time}
 
 def baseline(tenant):
@@ -124,7 +127,7 @@ def validate_snapshot(tenant, value):
     if not isinstance(value, dict) or type(value.get("revision")) is not int or value["revision"]<1:
         raise ValueError("invalid revision")
     actor=value.get("updatedBy")
-    if not isinstance(actor,str) or not (actor in ("baseline","operator_rollback") or WORKER.fullmatch(actor)):
+    if not isinstance(actor,str) or not (actor in ("baseline","operator_rollback","operator_adult_subject") or WORKER.fullmatch(actor)):
         raise ValueError("invalid actor")
     expected=snapshot(tenant,value["revision"],value["settings"],actor,value.get("updatedAtUtc"))
     if expected!=value:
@@ -238,13 +241,20 @@ def mutate(tenant,expected,action):
 
 def publish(tenant,state,settings,actor):
     old=state["active"]
-    values=Settings.model_validate(settings).model_dump()
+    # An ordinary creative rollback cannot silently weaken an active adult floor.
+    if adult_subject.enabled(old):
+        settings={**settings,"subjectAgeRule":adult_subject.RULE}
+    values=Settings.model_validate(settings).model_dump(exclude_none=True)
     if values==old["settings"]:
         return {"status":"ALREADY_ACTIVE","active":old}
     state["history"]=([old]+state["history"])[:MAX_HISTORY]
     state["active"]=snapshot(tenant,old["revision"]+1,values,actor,now())
     state["acks"]={}
     return {"status":"PUBLISHED","active":state["active"]}
+
+def activate_adult_subject(tenant,body):
+    return mutate(tenant,body.expectedRevision,lambda state:publish(
+        tenant,state,{**state["active"]["settings"],"subjectAgeRule":adult_subject.RULE},"operator_adult_subject"))
 
 def update(tenant,worker,body):
     if not WORKER.fullmatch(worker):
@@ -289,4 +299,6 @@ def describe(state,worker,registered):
         "acknowledgmentAuthority":"worker_reported",
         "updatePath":BASE+"/update","ackPath":BASE+"/ack","historyPath":BASE+"/history",
         "operatorRollbackPath":BASE+"/rollback","policyPinnedAt":"first_job_claim",
+        "operatorAdultSubjectPath":BASE+"/operator/subject-age",
+        **({"subjectAgePolicy":adult_subject.contract(state["active"])} if adult_subject.enabled(state["active"]) else {}),
         "operatorApprovalRequiredForBoundedCreativeUpdates":False}

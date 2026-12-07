@@ -34,6 +34,7 @@ from app.modules.muse_bridge.worker_accounts import (
 )
 from . import candidate_discovery, policy as p, shared_image_policy as sp
 from app.modules.muse_bridge.router import _operator
+from app.modules.muse_bridge import adult_subject
 from .identity import ImageIdentity
 from .lite_api import (RedactedRoute, check, inspect_png, lock_tenant,
                        TYPE as LITE_TYPE, MAX_BYTES, private)
@@ -55,7 +56,7 @@ POOL_EXPIRED_ISOLATION_SECONDS = 60
 # Explicitly reported provider refusals require review, not another renderer.
 # The generic worker_retry code does not establish a policy refusal.
 HOLD_ERRORS = frozenset(("provider_policy_refusal", "integrity_check_failed",
-                         "renderer_integrity_unclassified"))
+                         "renderer_integrity_unclassified", *adult_subject.HOLD_CODES))
 POOL_BREAKER_SECONDS = 600
 POOL_PRESTART_RELEASE_SECONDS = 15
 POOL_PRESTART_RETRY_SECONDS = 1800
@@ -362,6 +363,17 @@ def rollback_shared_policy(body:sp.Rollback,response:Response,tenant:Operator,db
     return result
 
 
+@policy_router.post("/operator/subject-age")
+def activate_subject_age(body:adult_subject.Activate,response:Response,tenant:Operator,db:Db):
+    private(response)
+    roster=read_roster()
+    check(roster is not None and roster["tenantId"]==tenant,"image_worker_registry_unavailable",503)
+    lock_tenant(db,tenant)
+    result=sp.activate_adult_subject(tenant,body)
+    db.commit()
+    return result
+
+
 def job_policy(job):
     # Historical worker-driven jobs (if any) keep baseline, never adopt a
     # later policy on resume. New jobs always have the full immutable pin.
@@ -637,9 +649,11 @@ def view(db,job):
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
         "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
         "sharedImagePolicy":pinned,
+        **({"subjectAgePolicy":adult_subject.contract(pinned)} if adult_subject.enabled(pinned) else {}),
         "legacyPreviewPreservedCount":(d.get("legacyPreviewSnapshot") or {}).get("count",0),
         "requirements":{"aspectRatio":"1:1","minimumPixels":1600,"maximumPixels":4000,
             **settings,"roleContract":p.ROLE_CONTRACT,"visualQaAuthority":"muse_worker",
+            **({"subjectAgePolicy":adult_subject.contract(pinned)} if adult_subject.enabled(pinned) else {}),
             "roleNames":{"1":"hero","2":"macro","3":"worn_closeup","4":"folded_editorial",
                          **{str(i):"colorway" for i in range(5,13)},"13":"infographic"}},
         "status":job.status,"workerId":job.claimed_by,"epoch":d.get("epoch",0),
@@ -842,7 +856,7 @@ class ReconciledRelease(BaseModel):
     expectedEpoch:int=Field(ge=1,strict=True)
     # null is meaningful only for an already released, owned deferred job.
     expectedLeaseExpiresAt:AwareDatetime|None
-    holdReason:Literal["provider_policy_refusal","integrity_check_failed","renderer_integrity_unclassified"]|None=None
+    holdReason:Literal["provider_policy_refusal","integrity_check_failed","renderer_integrity_unclassified","subject_age_minor","subject_age_uncertain"]|None=None
     expectedCompletedRoles:list[int]=Field(max_length=13)
     priorWorkReconciled:Literal[True]
     rendererIdle:Literal[True]
@@ -1459,7 +1473,8 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     color:Annotated[str|None,Header(alias="X-CAM-Color",max_length=80)]=None,
     runner:Annotated[str|None,Header(alias="X-CAM-Runner-Version",pattern=r"^[A-Za-z0-9_.-]{1,100}$")]=None,
     policy_revision:Annotated[int|None,Header(alias="X-CAM-Policy-Revision",ge=1)]=None,
-    policy_sha:Annotated[str|None,Header(alias="X-CAM-Policy-Sha256",pattern=SHA)]=None):
+    policy_sha:Annotated[str|None,Header(alias="X-CAM-Policy-Sha256",pattern=SHA)]=None,
+    subject_age_qa:Annotated[adult_subject.AgeQa|None,Header(alias=adult_subject.HEADER)]=None):
     private(response);check(role in ROLE_IDS,"image_role_invalid",422)
     job=get_job(db,who,jid);own(job,who,epoch,lease,completed=True)
     repair=job.payload_json.get("finalInfographicRepair")
@@ -1493,6 +1508,8 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
         rec=saved[key];check(rec["imageSha256"]==sha and rec["color"]==normalized,"image_slot_immutable")
         return rec
     check(job.status=="processing","image_job_already_completed")
+    age_evidence=adult_subject.check_upload(pinned,subject_age_qa,
+        person_required=adult_subject.image_person_required(pinned,role))
     check_palette(job,role,normalized)
     check(not any(k!=key and v.get("imageSha256")==sha
                   for k,v in job.payload_json.get("intents",{}).items()),"image_duplicate_role_bytes",422)
@@ -1500,11 +1517,14 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     intents=dict(d.get("intents",{}));prior=intents.get(key)
     if prior:
         check(prior["imageSha256"]==sha and prior["color"]==normalized,"image_upload_intent_immutable")
+        if adult_subject.enabled(pinned):
+            check(prior.get("subjectAgeQa")==age_evidence,"image_subject_age_qa_intent_immutable")
         check(prior.get("busyUntil",0)<=int(now.timestamp()),"image_upload_in_progress")
     op=uuid4().hex
     intents[key]={"imageSha256":sha,"color":normalized,"operationId":op,
         "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS,
         "workerQa":qa,"runnerVersion":runner,"workerId":who.worker,"epoch":epoch,
+        **({"subjectAgeQa":age_evidence} if age_evidence else {}),
         **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"]}
            if job.payload_json.get("sharedImagePolicy") is not None else {})}
     set_data(job,intents=intents,leaseUseObserved=True)
@@ -1541,6 +1561,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     rec={"role":role,"imageSha256":sha,"width":width,"height":height,"color":normalized,
         "workerId":who.worker,"workerQa":qa,"independentCamVisualQa":False,
         "storageVerified":True,"runnerVersion":runner,"savedAt":utc().isoformat(),
+        **({"subjectAgeQa":age_evidence} if age_evidence else {}),
         **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"],
             "policyApplicationAuthority":"worker_reported"}
            if d.get("sharedImagePolicy") is not None else {})}

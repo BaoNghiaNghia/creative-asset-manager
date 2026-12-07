@@ -62,6 +62,7 @@ from .story_action_policy import (
 )
 
 from . import observability as obs
+from . import adult_subject
 from . import native_placement_review as placement_review
 from . import skip_reconciliation as skips
 from . import original_artwork
@@ -612,7 +613,8 @@ def _story_candidate_v33(job) -> dict | None:
         # Never infer C1717/G180/G185 from a marketplace listing title.
         base = _build_job_story_spec(job)
         if not _story_lite_for_job(job):
-            return base
+            snapshot = pinned.get("sharedVideoPolicy") if pinned else shared_video_policy.active()
+            return adult_subject.apply_story(base,snapshot)
         # Do not change the prompt of a live pre-upgrade job during recovery.
         # New job leases pin their prompt strategy alongside the existing scope;
         # story/source/output contract versions and hero IDs remain unchanged.
@@ -695,7 +697,7 @@ def _story_candidate_v33(job) -> dict | None:
             if receipts.get("heroRepairByAspect"):
                 from .regeneration import apply_hero_repairs
                 story = apply_hero_repairs(story, job)
-        return story
+        return adult_subject.apply_story(story,snapshot)
     except ValueError:
         return None
 
@@ -740,6 +742,9 @@ def _compact_story_spec(
                 part[shot] = {"action": shot_data.get("action")}
         if include_prompt:
             part["prompt"] = plan.get("prompt")
+        if story.get("subjectAgePolicy"):
+            for key in ("subjectAgePolicy","castingProfile","referenceImagePrompt"):
+                if key in plan: part[key]=plan[key]
         plans[ratio] = part
     return {
         "storyVersion": story.get("storyVersion"),
@@ -748,6 +753,7 @@ def _compact_story_spec(
         "storyId": story.get("storyId"),
         "storyTheme": story.get("storyTheme"),
         "targetDurationSeconds": story.get("targetDurationSeconds"),
+        **({"subjectAgePolicy":story["subjectAgePolicy"],"narrativePrompt":story.get("narrativePrompt")} if story.get("subjectAgePolicy") else {}),
         "aspectPlans": plans,
     }
 
@@ -2209,7 +2215,7 @@ def muse_worker_shared_config(
                    "imageCentralSchemaReady": False})
     if active_dual and identity.id == "muse-02":
         config["rendererCanaryUpload"] = renderer_canary.contract()
-    config["sharedVideoPolicy"] = shared_video_policy.config()
+    config["sharedVideoPolicy"] = shared_video_policy.config(identity.id)
     config["videoWorkerDriven"] = execution_policy.worker_driven_contract(
         active_dual and worker_driven_enabled(os.environ))
     return config
@@ -3216,6 +3222,7 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
                 "targetDurationSeconds": STORY_DURATION_SECONDS,
                 "assemblyMode": "two_genuine_motion_shots_motivated_cut",
                 "maxNativeTakeSeconds": STORY_MAX_NATIVE_TAKE_SECONDS,
+                **({"sharedVideoPolicy":snapshot} if adult_subject.enabled(snapshot:=shared_video_policy.active()) else {}),
                 "heroGenerationPlans": {
                     ratio: {
                         "heroRequestId": plan["heroRequestId"],
@@ -4335,6 +4342,7 @@ async def upload_ugc_video(
     x_cam_story_source_contract: Literal["CAM_STORY_DUAL_HERO_FACE_V1", "CAM_STORY_CHARACTER_SOURCE_V1"] | None = Header(default=None),
     x_cam_hero_sha256: str | None = Header(default=None),
     x_cam_hero_request_id: str | None = Header(default=None),
+    x_cam_subject_age_qa: adult_subject.AgeQa | None = Header(default=None),
     tenant: str = Depends(_muse), db: Session = Depends(get_db),
 ):
     """Muse uploads the actual MP4; CAM verifies and saves to listing/design Drive.
@@ -4435,6 +4443,7 @@ async def upload_ugc_video(
                 "videoContentQa": existing_receipts.get("videoContentQa", "pending_review"),
                 "motionPromptVersion": previous.get("motionPromptVersion"),
                 "driveFolder": previous.get("relativeFolder")}
+    age_evidence=adult_subject.check_upload((story_pin or {}).get("sharedVideoPolicy"),x_cam_subject_age_qa,person_required=True)
     expected_artwork_sha = row.artwork_sha256
     storage_kwargs = {
         "tenant_id": tenant, "listing_id": listing_id,
@@ -4449,6 +4458,8 @@ async def upload_ugc_video(
     if strict_story or action_pin:
         storage_kwargs["required_duration_seconds"] = STORY_FINAL_DURATION_BOUNDS
     stored = await store_muse_video(**storage_kwargs)
+    if age_evidence is not None:
+        stored["subjectAgeQa"]=age_evidence
     if action_pin:
         stored["storyActionVersion"] = STORY_ACTION_VERSION
         stored["sourcePlacementProofVersion"] = PLACEMENT_PROOF_VERSION
@@ -4658,6 +4669,20 @@ async def upload_banked_video_repair(
         output_contract=x_cam_story_output_contract, motion_version=x_cam_motion_version)
 
 
+@router.post("/video-policy/ack")
+def ack_shared_video_policy(payload:shared_video_policy.Ack,request:Request,response:Response,
+                            tenant:str=Depends(_muse)):
+    response.headers["Cache-Control"]="private, no-store"
+    return shared_video_policy.ack(_muse_identity(request),payload)
+
+
+@router.post("/video-policy/operator/subject-age")
+def activate_video_subject_age(payload:adult_subject.Activate,response:Response,
+                               tenant:str=Depends(_operator)):
+    response.headers["Cache-Control"]="private, no-store"
+    return shared_video_policy.activate_adult_subject(payload)
+
+
 @router.post("/video-policy/proposals")
 def propose_shared_video_policy(payload: shared_video_policy.ChangeRequest,
                                 request: Request, response: Response,
@@ -4713,6 +4738,7 @@ class IndependentVideoQaVerdict(BaseModel):
     reviewer: str = Field(min_length=6, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
     reviewedVideoSha256ByAspect: dict[str, str]
     reviewedHeroSha256ByAspect: dict[str, str]
+    subjectAgeQaByAspect: dict[str,adult_subject.AgeQa] | None = None
     sampledFrameSecondsByAspect: dict[str, list[float]]
     fabricSurfaceQaByAspect: dict[str, FabricSurfaceQaEvidence]
     faceVisibleSecondsByAspect: dict[str, float]
@@ -4842,6 +4868,13 @@ def approve_v33_video_content(
                 422, "V3.3 cannot pass: floating sticker/planar print does not follow fabric"
             )
     if payload.verdict == "pass":
+        age_snapshot=(_pinned_story_v33(row) or {}).get("sharedVideoPolicy")
+        age_checks=payload.subjectAgeQaByAspect
+        if age_checks is not None or adult_subject.enabled(age_snapshot):
+            if not isinstance(age_checks,dict) or set(age_checks)!=required_ratios:
+                raise HTTPException(422,"Independent subject age QA required for both ratios")
+            if any(v!="adult_confirmed" for v in age_checks.values()):
+                raise HTTPException(422,"subject_age_minor_or_uncertain_requires_hold")
         checks = (
             payload.storyThreeActsVerified, payload.twoGenuineTakesVerified,
             payload.noLoopOrFrozenFramesVerified, payload.c1717ShortSleeveVerified,
@@ -4854,7 +4887,7 @@ def approve_v33_video_content(
                 or any(payload.genuineMotionSecondsByAspect[r] < 6 for r in required_ratios)):
             raise HTTPException(422, "V3.3 story, face, garment, print and motion QA must all pass")
     review = {
-        **payload.model_dump(),
+        **payload.model_dump(exclude_none=True),
         "policyVersion": "CAM_V33_INDEPENDENT_VIDEO_QA_V2_FABRIC_SURFACE",
         "reviewMode": "operator_attested_after_reviewing_stored_drive_mp4",
         "reviewedAt": _utc().isoformat(),
@@ -5061,6 +5094,8 @@ _RENDERER_HARD_BLOCKERS = (
     "RENDERER_CAPABILITY_BLOCKED",
     "FABRIC_SURFACE_TRACKING_BLOCKED",
     "PRINT_SURFACE_QA_HOLD",
+    "SUBJECT_AGE_MINOR",
+    "SUBJECT_AGE_UNCERTAIN",
 )
 
 

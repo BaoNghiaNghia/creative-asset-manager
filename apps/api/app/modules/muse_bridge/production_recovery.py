@@ -35,6 +35,7 @@ HARD_MARKERS = (
     "rights denied", "permission denied", "manual hold", "operator hold",
     "renderer_capability_blocked", "fabric_surface_tracking_blocked",
     "print_surface_qa_hold", "renderer_integrity_unclassified",
+    "subject_age_minor", "subject_age_uncertain",
     "repeat design-lock", "repeated design-lock",
 )
 RECOVERABLE_MARKERS = (

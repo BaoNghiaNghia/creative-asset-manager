@@ -19,6 +19,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from .worker_accounts import registration_file
+from . import adult_subject
 
 VERSION = "CAM_MUSE_VIDEO_SHARED_POLICY_V1"
 BASE = "/api/v1/muse-bridge/video-policy"
@@ -39,6 +40,7 @@ class CreativeSettings(BaseModel):
     creativeProfile: Literal["CAM_MUSE_NATURAL_COMMERCE_V4"] | None = None
     heroLens9x16Mm: Literal[50] | None = None
     heroLens16x9Mm: Literal[85] | None = None
+    subjectAgeRule: adult_subject.AgeRule | None = None
 
     @model_validator(mode="after")
     def coherent_profile(self):
@@ -64,6 +66,12 @@ class CreativePatch(BaseModel):
         if values != (None, None, None) and values != (NATURAL_COMMERCE_V4, 50, 85):
             raise ValueError("Submit V4 profile and both focal lengths together")
         return self
+
+class Ack(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    revision: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    runnerVersion: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,100}$")
 
 class ChangeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -139,7 +147,7 @@ def _read(path):
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_size > MAX_BYTES:
             raise ValueError("Shared policy file permissions or size invalid")
         state = json.loads(stream.read(MAX_BYTES + 1))
-    if not isinstance(state, dict) or set(state) != {"active", "history", "proposals"}:
+    if not isinstance(state, dict) or set(state) not in ({"active", "history", "proposals"}, {"active", "history", "proposals", "acks"}):
         raise ValueError("Shared policy registry schema differs")
     _validate_snapshot(state["active"])
     if not isinstance(state["history"], list) or len(state["history"]) > MAX_HISTORY:
@@ -155,6 +163,17 @@ def _read(path):
         change = ChangeRequest.model_validate({"expectedRevision": p["expectedRevision"], "changes": p["changes"]})
         if p.get("proposalId") != _proposal_id(p["workerId"], change):
             raise ValueError("Shared policy proposal identity invalid")
+    acks=state.get("acks",{})
+    if not isinstance(acks,dict) or not set(acks)<= {"muse-01","muse-02"}:
+        raise ValueError("Invalid shared video policy acknowledgments")
+    for value in acks.values():
+        if not isinstance(value,dict) or set(value)!={"revision","sha256","runnerVersion","appliedAtUtc"}:
+            raise ValueError("Invalid shared video policy acknowledgment")
+        body=Ack.model_validate({k:v for k,v in value.items() if k!="appliedAtUtc"})
+        if body.revision!=state["active"]["revision"] or body.sha256!=state["active"]["sha256"]:
+            raise ValueError("Shared video policy acknowledgment is stale")
+        if not isinstance(value["appliedAtUtc"],str) or datetime.fromisoformat(value["appliedAtUtc"]).tzinfo is None:
+            raise ValueError("Invalid acknowledgment timestamp")
     return state
 
 def registry():
@@ -244,12 +263,20 @@ def propose(worker, request):
 
 def _publish(state, settings, actor):
     old = state["active"]
+    if adult_subject.enabled(old):
+        settings = {**settings, "subjectAgeRule":adult_subject.RULE}
     if old["settings"] == settings:
         return {"ok": True, "status": "ALREADY_ACTIVE", "active": old}
     state["history"] = ([old] + state["history"])[:MAX_HISTORY]
     state["active"] = _snapshot(old["revision"] + 1, settings, actor, _now())
     state["proposals"] = []  # All proposals are tied to the previous revision.
+    if "acks" in state or adult_subject.enabled(state["active"]):
+        state["acks"] = {}
     return {"ok": True, "status": "PUBLISHED", "active": state["active"]}
+
+def activate_adult_subject(body):
+    return _mutate(body.expectedRevision, lambda state: _publish(state,
+        {**state["active"]["settings"], "subjectAgeRule":adult_subject.RULE}, "operator_adult_subject"))
 
 def publish(request):
     changes = _changes(request)
@@ -277,10 +304,27 @@ def decide(request):
                         "operator_approved_" + p["workerId"])
     return _mutate(request.expectedRevision, apply)
 
-def config():
-    snapshot = active()
+def ack(worker,body):
+    if worker not in ("muse-01","muse-02"):
+        raise HTTPException(403,"Dedicated video worker required")
+    def apply(state):
+        if body.sha256!=state["active"]["sha256"]:
+            raise HTTPException(409,"video_policy_sha_mismatch")
+        value={**body.model_dump(),"appliedAtUtc":_now()}
+        previous=state.setdefault("acks",{}).get(worker)
+        if previous and all(previous[k]==v for k,v in body.model_dump().items()):
+            value=previous
+        state["acks"][worker]=value
+        return {"status":"ACKNOWLEDGED","workerId":worker,**value}
+    return _mutate(body.revision,apply)
+
+def config(worker=None):
+    state = registry()
+    snapshot = state["active"]
     v4 = snapshot["settings"].get("creativeProfile") == NATURAL_COMMERCE_V4
     return {**snapshot, "scope": "video_only_new_story_lite_jobs",
+            "operatorAdultSubjectPath":BASE+"/operator/subject-age",
+            **({"subjectAgePolicy":adult_subject.contract(snapshot)} if adult_subject.enabled(snapshot) else {}),
             "supportedCreativeProfiles": [NATURAL_COMMERCE_V4],
             **({"creativeProfile": NATURAL_COMMERCE_V4,
                 "templatePackageSha256": V4_PACKAGE_SHA256,
@@ -288,6 +332,11 @@ def config():
                 "managedPromptTypes": ["CAM_MUSE_HERO_9_16_V4", "CAM_MUSE_HERO_16_9_V4",
                     "CAM_MUSE_MOTION_9_16_V4", "CAM_MUSE_MOTION_16_9_V4",
                     "CAM_MUSE_NATURAL_MOTION_REPAIR_V4"]} if v4 else {}),
+            "ackPath":BASE+"/ack",
+            "workerAcknowledged":worker in state.get("acks",{}),
+            "workerAcks":{w:state.get("acks",{}).get(w) for w in ("muse-01","muse-02")},
+            "acknowledgmentAuthority":"worker_reported",
+            "ackRequiredForClaim":False,
             "proposalPath": BASE + "/proposals",
             "operatorPublishPath": BASE + "/operator",
             "operatorDecisionPath": BASE + "/operator/decision",
