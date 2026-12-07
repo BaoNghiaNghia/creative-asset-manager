@@ -492,10 +492,10 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
                       Number.isInteger(preview.native_width) && Number.isInteger(preview.native_height) &&
                       preview.native_width > 0 && preview.native_height > 0 &&
                       <span className="etsy-design-gallery-resolution"
-                        data-resolution-status={preview.native_width > 1000 && preview.native_height > 1000 ? "recorded" : "low"}
-                        title={preview.native_width > 1000 && preview.native_height > 1000
+                        data-resolution-status={(preview.native_width > 1000 || preview.native_height > 1000) ? "recorded" : "low"}
+                        title={(preview.native_width > 1000 || preview.native_height > 1000)
                           ? "Đạt ngưỡng kích thước PNG; chưa xác nhận chất lượng in."
-                          : "Chưa đạt ngưỡng kích thước PNG: cả hai chiều phải lớn hơn 1000 px."}
+                          : "Chưa đạt ngưỡng kích thước PNG: ít nhất một chiều phải lớn hơn 1000 px."}
                         aria-label={`Kích thước design ${preview.native_width} × ${preview.native_height} px`}>
                         {preview.native_width}×{preview.native_height} px
                       </span>}

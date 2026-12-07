@@ -108,7 +108,10 @@ describe("Picked Design gallery accessibility and refresh", () => {
       {...design("square"), native_width: 1001, native_height: 1001},
       {...design("wide"), variant: 2, native_width: 2172, native_height: 724},
       {...design("edge"), variant: 3, native_width: 1000, native_height: 1500},
-      {...design("unknown"), variant: 4},
+      {...design("tall"), variant: 4, native_width: 724, native_height: 2172},
+      {...design("boundary"), variant: 5, native_width: 1000, native_height: 1000},
+      {...design("small"), variant: 6, native_width: 980, native_height: 720},
+      {...design("unknown"), variant: 7},
     ];
     await act(async () => root?.render(<DesignCell item={listing(assets)} />));
     expect(host.querySelector(".etsy-design-thumbnails")?.textContent?.trim()).toBe("");
@@ -121,8 +124,19 @@ describe("Picked Design gallery accessibility and refresh", () => {
     const next = () => gallery?.querySelector<HTMLButtonElement>('[aria-label="Thiết kế tiếp theo"]')?.click();
     await act(async () => next());
     expect(badge()?.textContent?.trim()).toBe("2172×724 px");
-    expect(badge()?.getAttribute("data-resolution-status")).toBe("low");
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("recorded");
     await act(async () => next());
+    expect(badge()?.textContent?.trim()).toBe("1000×1500 px");
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("recorded");
+    await act(async () => next());
+    expect(badge()?.textContent?.trim()).toBe("724×2172 px");
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("recorded");
+    await act(async () => next());
+    expect(badge()?.textContent?.trim()).toBe("1000×1000 px");
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("low");
+    expect(badge()?.getAttribute("title")).toContain("ít nhất một chiều");
+    await act(async () => next());
+    expect(badge()?.textContent?.trim()).toBe("980×720 px");
     expect(badge()?.getAttribute("data-resolution-status")).toBe("low");
     await act(async () => next());
     expect(badge()).toBeNull();
