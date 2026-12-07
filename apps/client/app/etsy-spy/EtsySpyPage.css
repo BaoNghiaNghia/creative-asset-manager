@@ -1993,6 +1993,28 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.etsy-design-gallery-current-details {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.etsy-design-gallery-current .etsy-design-gallery-resolution {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #e8edf4;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.etsy-design-gallery-current .etsy-design-gallery-resolution[data-resolution-status="low"] {
+  background: #fef3c7;
+  color: #92400e;
+}
 .etsy-design-gallery-navigation { display: flex; flex: 0 0 auto; gap: 8px; }
 .etsy-design-gallery-navigation button {
   display: grid;

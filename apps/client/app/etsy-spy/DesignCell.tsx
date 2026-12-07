@@ -390,7 +390,6 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
       {designs.slice(0, 3).map((design, index) => (
         <button key={design.job_id + ":" + design.id} type="button"
           className="etsy-design-thumb"
-          style={{position:"relative"}}
           onPointerEnter={event => {
             if (event.pointerType !== "touch") showHover(index);
           }}
@@ -406,19 +405,6 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
           }}
           aria-label={`Xem thiết kế ${index + 1} trong ${designs.length} ảnh`}>
           <EtsyDeferredImage src={design.thumbnail_url} alt="" />
-          {typeof design.native_width === "number" && typeof design.native_height === "number" &&
-            Number.isInteger(design.native_width) && Number.isInteger(design.native_height) &&
-            design.native_width > 0 && design.native_height > 0 &&
-            <span data-resolution-status={Math.max(design.native_width,design.native_height)<1200?"low":"recorded"}
-              title={Math.max(design.native_width,design.native_height)<1200
-                ? "Canvas nhỏ hơn 1200 px. Cần phục hồi hoặc thay nguồn."
-                : "Kích thước canvas đã ghi nhận; chưa xác nhận chi tiết vùng mực hoặc chất lượng in."}
-              style={{position:"absolute",bottom:2,left:2,right:2,padding:"2px 1px",
-                borderRadius:3,fontSize:10,fontWeight:600,lineHeight:"12px",whiteSpace:"nowrap",
-                color:"#fff",background:Math.max(design.native_width,design.native_height)<1200?"#92400e":"rgba(15,23,42,.82)",
-                textAlign:"center",pointerEvents:"none"}}>
-              {design.native_width}×{design.native_height}
-            </span>}
         </button>
       ))}
     </div>
@@ -500,7 +486,20 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
               <footer className="etsy-design-gallery-viewer-footer">
                 <div className="etsy-design-gallery-current" aria-live="polite">
                   <strong>{selectedPosition.label} · {selectedVariant}</strong>
-                  <span>{selected + 1} / {designs.length} thiết kế</span>
+                  <div className="etsy-design-gallery-current-details">
+                    <span>{selected + 1} / {designs.length} thiết kế</span>
+                    {typeof preview.native_width === "number" && typeof preview.native_height === "number" &&
+                      Number.isInteger(preview.native_width) && Number.isInteger(preview.native_height) &&
+                      preview.native_width > 0 && preview.native_height > 0 &&
+                      <span className="etsy-design-gallery-resolution"
+                        data-resolution-status={preview.native_width > 1000 && preview.native_height > 1000 ? "recorded" : "low"}
+                        title={preview.native_width > 1000 && preview.native_height > 1000
+                          ? "Đạt ngưỡng kích thước PNG; chưa xác nhận chất lượng in."
+                          : "Chưa đạt ngưỡng kích thước PNG: cả hai chiều phải lớn hơn 1000 px."}
+                        aria-label={`Kích thước design ${preview.native_width} × ${preview.native_height} px`}>
+                        {preview.native_width}×{preview.native_height} px
+                      </span>}
+                  </div>
                 </div>
                 <div className="etsy-design-gallery-navigation" aria-label="Chuyển ảnh">
                   <button type="button" aria-label="Thiết kế trước" title="Thiết kế trước (←)"

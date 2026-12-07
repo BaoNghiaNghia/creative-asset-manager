@@ -100,6 +100,36 @@ describe("Picked Design gallery accessibility and refresh", () => {
     expect(host.querySelector(".etsy-design-thumbnails")?.textContent?.trim()).toBe("");
   });
 
+  it("shows native resolution only inside the open modal and updates for each design", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const assets: DesignAsset[] = [
+      {...design("square"), native_width: 1001, native_height: 1001},
+      {...design("wide"), variant: 2, native_width: 2172, native_height: 724},
+      {...design("edge"), variant: 3, native_width: 1000, native_height: 1500},
+      {...design("unknown"), variant: 4},
+    ];
+    await act(async () => root?.render(<DesignCell item={listing(assets)} />));
+    expect(host.querySelector(".etsy-design-thumbnails")?.textContent?.trim()).toBe("");
+    expect(document.querySelector("[data-resolution-status]")).toBeNull();
+    await act(async () => host?.querySelector<HTMLButtonElement>(".etsy-design-thumb")?.click());
+    const gallery = document.body.querySelector<HTMLElement>(".etsy-design-gallery");
+    const badge = () => gallery?.querySelector("[data-resolution-status]");
+    expect(badge()?.textContent?.trim()).toBe("1001×1001 px");
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("recorded");
+    const next = () => gallery?.querySelector<HTMLButtonElement>('[aria-label="Thiết kế tiếp theo"]')?.click();
+    await act(async () => next());
+    expect(badge()?.textContent?.trim()).toBe("2172×724 px");
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("low");
+    await act(async () => next());
+    expect(badge()?.getAttribute("data-resolution-status")).toBe("low");
+    await act(async () => next());
+    expect(badge()).toBeNull();
+    await act(async () => gallery?.querySelector<HTMLButtonElement>(".etsy-design-gallery-close")?.click());
+    expect(document.querySelector("[data-resolution-status]")).toBeNull();
+  });
+
   it("groups placements and keeps multiple variants under their printing position", async () => {
     host = document.createElement("div");
     document.body.append(host);
