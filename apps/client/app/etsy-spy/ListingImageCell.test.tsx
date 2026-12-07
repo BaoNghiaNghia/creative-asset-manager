@@ -656,3 +656,27 @@ describe("Listing Image saved output badges",()=>{
     expect(spy).not.toHaveBeenCalled();
   });
 });
+
+it("requests only the selected image with its exact SHA and does not delete old output",async()=>{
+  spy.mockImplementation(async (path,init)=>{
+    if(init?.method==="POST")return {jobId:"rerun-1",listingKey:item.listingKey,packId:pack,slot:2,
+      outputSha256:"b".repeat(64),protocol:"CAM_MUSE_IMAGE_SLOT_RERUN_V1",priority:"highest",
+      status:"pending",state:"waiting_worker_contract",workerContractReady:false} as never;
+    return gallery as never;
+  });
+  mount({...item,listingImages:[{garmentCode:"C1717",count:2,mainThumbnailUrl:"/main.png"}]},{canDelete:true});
+  await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
+  const dialog=document.querySelector('[role="dialog"]')!;
+  const tiles=dialog.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-tile");
+  await act(async()=>{tiles[1].click();});
+  const trigger=()=>dialog.querySelector<HTMLButtonElement>(".etsy-listing-image-rerun-trigger")!;
+  expect(trigger().textContent).toBe("Tạo lại ảnh");
+  await act(async()=>{trigger().click();});
+  const writes=spy.mock.calls.filter(([,init])=>init?.method==="POST"||init?.method==="DELETE");
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toBe("/listings/"+item.listingKey+"/listing-images/"+pack+"/2/rerun");
+  expect(JSON.parse(String(writes[0][1]?.body))).toEqual({confirm:true,output_sha256:"b".repeat(64)});
+  expect(trigger().disabled).toBe(true);
+  expect(trigger().textContent).toContain("Chờ Muse");
+  expect(dialog.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
+});

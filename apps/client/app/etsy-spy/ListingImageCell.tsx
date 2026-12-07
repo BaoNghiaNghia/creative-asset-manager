@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
+import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import "./ListingImageCell.css";
@@ -449,6 +449,11 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
   const [deleteProgress, setDeleteProgress] = useState<{done: number; total: number} | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const [deleteNotice, setDeleteNotice] = useState("");
+  const [rerunRequests, setRerunRequests] = useState<Record<string, ListingImageRerun>>({});
+  const [rerunBusy, setRerunBusy] = useState(false);
+  const [rerunError, setRerunError] = useState("");
+  const [rerunNotice, setRerunNotice] = useState("");
+  const rerunLock = useRef(false);
   const galleryCache = useRef<GalleryCache | null>(null);
   const badges = (item.listingImages || [])
     .filter(b => safeBadge(b.garmentCode, b.count))
@@ -490,6 +495,40 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
     image.packId === selected?.packId && image.sha256 === selected?.sha256))?.garmentCode;
   const orderedImages = gallery?.groups.flatMap(group => orderedPacks(group.images, sourceSort)
     .flatMap(([, images]) => [...images].sort((a,b)=>a.slot-b.slot))) || [];
+  const selectedRerun = selected
+    ? (rerunRequests[imageSelectionKey(selected)] || selected.rerun)
+    : null;
+  const rerunPending = selectedRerun && ["pending", "processing", "retry"].includes(selectedRerun.status);
+  const rerunSelected = async () => {
+    if (!selected || !canDelete || deleteMode || deleting || rerunLock.current || rerunPending) return;
+    const image = selected;
+    const key = imageSelectionKey(image);
+    rerunLock.current = true;
+    setRerunBusy(true); setRerunError(""); setRerunNotice("");
+    try {
+      const result = await spyFetch<ListingImageRerun>(
+        "/listings/" + encodeURIComponent(item.listingKey) + "/listing-images/" +
+        encodeURIComponent(image.packId) + "/" + image.slot + "/rerun", {
+          method: "POST", body: JSON.stringify({confirm: true, output_sha256: image.sha256})
+        });
+      if (!result || result.listingKey !== item.listingKey || result.packId !== image.packId ||
+          result.slot !== image.slot || result.outputSha256 !== image.sha256 ||
+          result.protocol !== "CAM_MUSE_IMAGE_SLOT_RERUN_V1" || result.priority !== "highest" || !result.jobId)
+        throw new Error("CAM chưa xác nhận yêu cầu tạo lại đúng ảnh đã chọn.");
+      setRerunRequests(previous => ({...previous, [key]: result}));
+      galleryCache.current = null;
+      setRetryKey(previous => previous + 1);
+      setRerunNotice("Ảnh " + String(image.slot).padStart(2, "0") +
+        (result.state === "waiting_worker_contract"
+          ? " · Đã lưu yêu cầu, chờ Muse hỗ trợ tạo lại từng ảnh."
+          : " · Đã ghi nhận yêu cầu ưu tiên cao nhất."));
+    } catch (reason) {
+      setRerunError(reason instanceof Error ? reason.message : "Không thể tạo yêu cầu Muse.");
+    } finally {
+      rerunLock.current = false;
+      setRerunBusy(false);
+    }
+  };
   const markedSet = new Set(markedImageKeys);
   const deleteQueue = orderedImages.filter(image => markedSet.has(imageSelectionKey(image)));
   const allMarked = orderedImages.length > 0 && deleteQueue.length === orderedImages.length;
@@ -591,9 +630,17 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
         until: Date.now() + GALLERY_CACHE_MS, value: result};
       setError("");
       setGallery(result);
+      const images = result.groups.flatMap(group => group.images);
+      setRerunRequests(previous => {
+        const next = {...previous};
+        for (const image of images) {
+          if (image.rerun) next[imageSelectionKey(image)] = image.rerun;
+        }
+        return next;
+      });
       setSelected(previous => {
-        const images = result.groups.flatMap(group => group.images);
-        return (previous && images.find(image => imageSelectionKey(image) === imageSelectionKey(previous)))
+        return (previous && (images.find(image => imageSelectionKey(image) === imageSelectionKey(previous))
+          || images.find(image => image.packId === previous.packId && image.slot === previous.slot)))
           || preferredGalleryImage(result, sourceSort);
       });
     };
@@ -723,6 +770,20 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
           <header className="etsy-listing-image-dialog-head">
             <h2>Listing Image</h2>
             <div className="etsy-listing-image-head-actions">
+              {canDelete && selected && !deleteMode && <button type="button"
+                className="etsy-listing-image-rerun-trigger"
+                disabled={rerunBusy || !!rerunPending || deleting}
+                title="Chỉ tạo lại ảnh đang chọn bằng Muse, ưu tiên cao nhất; giữ nguyên ảnh cũ đến khi ảnh mới được xác nhận."
+                onClick={() => void rerunSelected()}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20 11a8 8 0 1 0-2.1 5.4M20 4v7h-7"/>
+                </svg>
+                {rerunBusy ? "Đang gửi…" : rerunPending ?
+                  (selectedRerun?.state === "waiting_worker_contract" ? "Chờ Muse hỗ trợ" :
+                    selectedRerun?.status === "processing" ? "Đang tạo lại…" : "Đã ưu tiên") :
+                  "Tạo lại ảnh"}
+              </button>}
               {canDelete && orderedImages.length > 0 && (deleteMode ? <>
                 <span className="etsy-listing-image-selected-count" aria-live="polite">
                   {deleteQueue.length}/{orderedImages.length} ảnh đã chọn
@@ -763,6 +824,8 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
                 aria-label="Đóng Listing Image">×</button>
             </div>
           </header>
+          {(rerunError || rerunNotice) && <p className={"etsy-listing-image-rerun-notice" + (rerunError ? " is-error" : "")}
+            role={rerunError ? "alert" : "status"}>{rerunError || rerunNotice}</p>}
           {deleteNotice && <p className="etsy-listing-image-delete-notice" role="status">
             {deleteNotice}
           </p>}

@@ -142,7 +142,14 @@ export type ListingImageBadge = {
   previewColorObservation?: GarmentColorObservation | null;
   previewColorDisplay?: GarmentColorDisplay;
 };
+export type ListingImageRerun = {
+  jobId: string; listingKey: string; packId: string; slot: number;
+  outputSha256: string; protocol: "CAM_MUSE_IMAGE_SLOT_RERUN_V1";
+  priority: "highest"; status: string; state: string;
+  workerContractReady: boolean; errorCode?: string | null;
+};
 export type ListingImageOutput = {
+  rerun?: ListingImageRerun | null;
   generationSource?: ListingImageGenerationSource;
   colorObservation?: GarmentColorObservation | null;
   colorDisplay?: GarmentColorDisplay;
