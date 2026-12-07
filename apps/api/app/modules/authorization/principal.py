@@ -125,6 +125,11 @@ def _active_session_user_from_cookie(request: Request) -> UserModel | None:
 
 
 def require_authenticated_principal(request: Request) -> CurrentPrincipal:
+    from app.modules.authorization.sms_sync_service_auth import (
+        authenticate_sms_sync_service, has_service_header,
+    )
+    if has_service_header(request):
+        return authenticate_sms_sync_service(request)
     cloud_session = get_google_session(request) or get_microsoft_session(request)
     if cloud_session is None:
         application_user = _active_session_user_from_cookie(request)
