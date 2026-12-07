@@ -1278,6 +1278,68 @@ def _checked_design_media(
     return source, digest
 
 
+@image_router.post("/{agent_id}/source-review")
+async def report_extraction_source_review(
+    agent_id: str, request: Request, authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Record a source-bound provider HOLD without replacing the original receipt."""
+    agent = _authenticate(db, agent_id, authorization)
+    data = await _bounded_json(request, 8192)
+    job_id = str(data.get("job_id") or "")
+    listing_key = str(data.get("listing_key") or "")
+    source_sha = str(data.get("source_sha256") or "")
+    browser_job = str(data.get("browser_job_id") or "")
+    target_sha = str(data.get("target_source_sha256") or "")
+    prompt_sha = str(data.get("prompt_sha256") or "")
+    if (not re.fullmatch(r"[0-9a-f-]{36}", job_id, re.I)
+        or not re.fullmatch(r"[0-9]{5,20}", listing_key)
+        or not re.fullmatch(r"or-[0-9a-f]{40}", browser_job)
+        or any(not re.fullmatch(r"[0-9a-f]{64}", value)
+               for value in (source_sha, target_sha, prompt_sha))
+        or data.get("reason") != "watermark_protected_source"
+        or any(data.get(key) is not True for key in
+               ("original_send_preserved", "no_retry", "requires_authorized_source"))):
+        raise HTTPException(422, "Invalid source review receipt")
+    job = db.scalar(select(ProcessingJobModel).where(
+        ProcessingJobModel.id == job_id,
+        ProcessingJobModel.tenant_id == agent.tenant_id,
+        ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+        ProcessingJobModel.entity_type == "etsy_listing",
+        ProcessingJobModel.entity_id == listing_key,
+    ).with_for_update())
+    if job is None:
+        raise HTTPException(404, "Extraction job not found")
+    payload = job.payload_json if isinstance(job.payload_json, dict) else {}
+    original = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+    if (job.status != "completed" or job.cancellation_requested
+        or job.claimed_by != "etsy-image:" + agent.id
+        or original.get("status") != "needs_ai"
+        or original.get("engine") != "ai_review"
+        or original.get("source_sha256") != source_sha):
+        raise HTTPException(409, "Source review does not match original extraction")
+    evidence = {
+        "schema": "cam-source-review-v1", "status": "hold",
+        "reason": "watermark_protected_source",
+        "source_sha256": source_sha, "target_source_sha256": target_sha,
+        "browser_job_id": browser_job, "prompt_sha256": prompt_sha,
+        "original_send_preserved": True, "no_retry": True,
+        "requires_authorized_source": True, "reported_by": "chatgpt_assisted",
+    }
+    previous = payload.get("source_review")
+    if previous is not None:
+        if not isinstance(previous, dict) or any(previous.get(k) != v for k, v in evidence.items()):
+            raise HTTPException(409, "Source review receipt is immutable")
+    else:
+        job.payload_json = {**payload, "source_review": {
+            **evidence, "reported_at": utcnow().isoformat(),
+        }}
+        agent.last_seen_at = utcnow()
+        db.commit()
+    return {"ok": True, "job_id": job.id, "listing_key": listing_key,
+            "source_sha256": source_sha, "reason": "watermark_protected_source"}
+
+
 @image_router.post("/{agent_id}/designs")
 async def upload_design_mapping(
     agent_id: str, request: Request, authorization: str | None = Header(None),
@@ -1308,6 +1370,11 @@ async def upload_design_mapping(
     result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
     if result.get("status") not in {"needs_review", "needs_ai"}:
         raise HTTPException(409, "Only completed extraction jobs accept design mappings")
+    source_review = payload.get("source_review")
+    if (isinstance(source_review, dict)
+        and source_review.get("reason") == "watermark_protected_source"
+        and source_review.get("source_sha256") == result.get("source_sha256")):
+        raise HTTPException(409, "Source review hold: an authorized replacement source is required")
     source_sha = str(data.get("source_sha256") or "")
     if not re.fullmatch(r"[0-9a-f]{64}", source_sha) or source_sha != result.get("source_sha256"):
         raise HTTPException(422, "Design source hash mismatch")

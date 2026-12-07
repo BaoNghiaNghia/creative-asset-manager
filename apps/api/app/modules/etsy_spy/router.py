@@ -1094,13 +1094,18 @@ def listings(
             result = detail.get("result") if isinstance(detail.get("result"), dict) else {}
             qa = result.get("qa") if isinstance(result.get("qa"), dict) else {}
             candidate = detail.get("review_candidate") if isinstance(detail.get("review_candidate"), dict) else {}
+            source_review = detail.get("source_review")
+            watermark_hold = (isinstance(source_review, dict)
+                              and source_review.get("reason") == "watermark_protected_source"
+                              and source_review.get("source_sha256") == result.get("source_sha256"))
             extraction_by_key[job.entity_id] = {
                 "job_id": job.id, "source_scope": detail.get("source_scope", "picked"),
-                "status": result.get("status") or
+                "status": "watermark_hold" if watermark_hold else result.get("status") or
                     ("cancelled" if job.cancellation_requested else job.status),
                 "engine": result.get("engine") or "fast_then_ai",
                 "manual_qa_required": True,
-                "reason": result.get("reason") if isinstance(result.get("reason"), str) else None,
+                "reason": "watermark_protected_source" if watermark_hold else (
+                    result.get("reason") if isinstance(result.get("reason"), str) else None),
                 "review_flags": qa.get("review_flags", []),
                 "upscale_factor": qa.get("upscale_factor"),
                 "print_ready": False,
@@ -1609,13 +1614,18 @@ def listing_extraction_status(
     result = detail.get("result") if isinstance(detail.get("result"), dict) else {}
     qa = result.get("qa") if isinstance(result.get("qa"), dict) else {}
     candidate = detail.get("review_candidate") if isinstance(detail.get("review_candidate"), dict) else {}
+    source_review = detail.get("source_review")
+    watermark_hold = (isinstance(source_review, dict)
+                      and source_review.get("reason") == "watermark_protected_source"
+                      and source_review.get("source_sha256") == result.get("source_sha256"))
     return {
         "listingKey": listing_key, "job_id": job.id,
-        "status": result.get("status") or job.status,
+        "status": "watermark_hold" if watermark_hold else result.get("status") or job.status,
         "job_status": job.status,
         "cancellation_requested": job.cancellation_requested,
         "engine": result.get("engine") or "fast_then_ai", "manual_qa_required": True,
-        "reason": result.get("reason") if isinstance(result.get("reason"), str) else None,
+        "reason": "watermark_protected_source" if watermark_hold else (
+            result.get("reason") if isinstance(result.get("reason"), str) else None),
         "review_flags": qa.get("review_flags", []),
         "upscale_factor": qa.get("upscale_factor"),
         "candidate_ready": candidate.get("status") == "review_candidate",

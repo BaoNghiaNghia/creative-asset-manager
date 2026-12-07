@@ -57,6 +57,9 @@ POOL_EXPIRED_ISOLATION_SECONDS = 60
 HOLD_ERRORS = frozenset(("provider_policy_refusal", "integrity_check_failed",
                          "renderer_integrity_unclassified"))
 POOL_BREAKER_SECONDS = 600
+POOL_PRESTART_RELEASE_SECONDS = 15
+POOL_PRESTART_RETRY_SECONDS = 1800
+POOL_FAILURE_EVENTS = frozenset(("zero_output_failure", "prestart_release"))
 POOL_RECOVERY_GRACE_SECONDS = 300
 POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_retry",
     "renderer_unavailable","renderer_failed","image_generation_failed"))
@@ -141,19 +144,57 @@ def worker_health(db,who,now=None):
     kind=record["kind"].as_string()
     rows=db.execute(jobs(who.tenant).with_only_columns(at,kind).where(at.is_not(None))
                    .order_by(at.desc(),Job.id).limit(2)).all()
-    if len(rows)==2 and all(r[1]=="zero_output_failure" for r in rows):
+    return failure_circuit(rows,now) or {"state":"ready","retryAt":None,"claimAllowed":True}
+
+
+def failure_circuit(rows,now):
+    # The two most recent pack-local failure signals are worker-scoped.
+    # A healthy receipt or success between failures breaks this streak.
+    if len(rows)==2 and all(r[1] in POOL_FAILURE_EVENTS for r in rows):
         stamps=[parse_stamp(r[0]) for r in rows]
-        if all(stamps) and stamps[1]>=now-timedelta(hours=2):
+        if all(stamps) and now>=stamps[0]>=stamps[1]>=now-timedelta(hours=2):
             until=stamps[0]+timedelta(seconds=POOL_BREAKER_SECONDS)
             return {"state":"recovering" if until>now else "probe",
                     "retryAt":until if until>now else None,"claimAllowed":until<=now}
-    return {"state":"ready","retryAt":None,"claimAllowed":True}
+    return None
 
 
 def health_event(job,worker,kind,now):
     events=dict(job.payload_json.get("poolHealth",{}))
     events[worker]={"kind":kind,"at":now.isoformat()}
     set_data(job,poolHealth=events)
+
+
+def prestart_release(job, body, now):
+    """A genuine unused active grant returned almost immediately by its owner.
+
+    Called only after the authenticated release, lease, source, and exact
+    receipt/outbox checks have passed. A refusal, provider cooldown, expired
+    grant or actual renderer activity must not be relabelled as this event.
+    """
+    d=job.payload_json
+    claimed=aware(job.claimed_at)
+    expiry=aware(job.lease_expires_at)
+    return bool(pool_enabled() and job.status=="processing"
+        and not body.holdReason and not body.providerCooldownSeconds
+        and not d.get("providerHold") and d.get("providerCooldown") is not True
+        and claimed and expiry and claimed<=now<expiry
+        and (now-claimed).total_seconds()<=POOL_PRESTART_RELEASE_SECONDS
+        and d.get("leaseUseObserved") is False
+        and d.get("lastHeartbeatAt") is None and d.get("progressSeq")==0
+        and d.get("progress")=="claimed")
+
+
+def record_prestart_release(job, worker, now, completed_roles):
+    """Retain immutable grant identity and actual saved roles for diagnosis."""
+    d=job.payload_json
+    record={"at":now.isoformat(),"epoch":d.get("epoch"),"workerId":worker,
+            "completedRoles":sorted(completed_roles),
+            "secondsSinceClaim":(now-aware(job.claimed_at)).total_seconds(),
+            "reason":"unused_grant_released_before_heartbeat",
+            "retryFloorSeconds":POOL_PRESTART_RETRY_SECONDS}
+    set_data(job,poolRapidRelease=record)
+    health_event(job,worker,"prestart_release",now)
 
 
 def record_cooldown(job,worker,until):
@@ -1264,6 +1305,9 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
     intents=d.get("intents",{})
     check(set(intents)==set(saved) and all(v.get("busyUntil")==0 for v in intents.values()),
           "image_pool_release_outbox_pending")
+    rapid=prestart_release(job,body,now) and len(saved)<13
+    if rapid:
+        record_prestart_release(job,who.worker,now,map(int,saved))
     if body.providerCooldownSeconds:
         record_cooldown(job,who.worker,now+timedelta(seconds=body.providerCooldownSeconds))
     job.lease_expires_at=None
@@ -1279,7 +1323,8 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
                  providerHold={"reason":body.holdReason,"at":now.isoformat(),
                                "epoch":d.get("epoch"),"completedRoles":sorted(map(int,saved))})
     elif job.attempt_count<MAX_CLAIMS:
-        job.status="retry";job.claimed_by=None;job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
+        delay=max(body.retryAfterSeconds,POOL_PRESTART_RETRY_SECONDS) if rapid else body.retryAfterSeconds
+        job.status="retry";job.claimed_by=None;job.next_attempt_at=now+timedelta(seconds=delay)
         job.completed_at=None;job.last_error_code="worker_stall"
         set_data(job,progress="pool_requeued")
     else:
