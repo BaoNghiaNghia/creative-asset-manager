@@ -1,12 +1,14 @@
-"""YTrends Picked V5: stream source-backed writes without losing checkpoints."""
+"""Exact-keyword V7 checkpoints: no production database or real MCP calls."""
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.modules.etsy_spy.ytrends_mcp import empty_evidence
+from app.modules.etsy_spy import ytrends_bulk as bulk
+from app.modules.etsy_spy.ytrends_mcp import empty_evidence, keyword_variants
 
 SCRIPT = (Path(__file__).resolve().parents[5] / "scripts"
           / "cam-ytrends-refresh-all-picked.py")
@@ -37,13 +39,12 @@ class FakeDB:
     def scalars(self, _statement):
         self.read_number += 1
         rows = ([job.entity_id for job in self.jobs]
-                if self.read_number == 1 else self.jobs)
+                if self.read_number % 2 else self.jobs)
         return SimpleNamespace(all=lambda: rows)
 
     def scalar(self, statement):
-        # No SQL is executed: resolve the row-lock query's job id param.
         for value in statement.compile().params.values():
-            if value in self.jobs_by_id:
+            if isinstance(value, str) and value in self.jobs_by_id:
                 return self.jobs_by_id[value]
         raise AssertionError("Row lock did not target an existing job")
 
@@ -51,120 +52,214 @@ class FakeDB:
         self.commits += 1
 
 
-def setup(monkeypatch, *, count=9):
+def setup(monkeypatch, *, titles=None):
     script = load_script()
+    titles = titles or ["You Are Enough Hooded Sweatshirt"]
     jobs = [
         SimpleNamespace(
             id=f"job-{i}", entity_id=f"10000000{i}", status="completed",
             cancellation_requested=False, created_at=None,
             payload_json={
-                "source_title": f"theme {i}",
+                "source_title": title,
                 "result": {"title": f"draft {i}", "warnings": []},
             },
         )
-        for i in range(count)
+        for i, title in enumerate(titles)
     ]
     db = FakeDB(jobs)
     monkeypatch.setattr(script, "SessionLocal", lambda: db)
     monkeypatch.setattr(script, "get_settings", lambda: SimpleNamespace(
         ETSY_TIKTOK_YTRENDS_ENABLED=True,
-        ETSY_TIKTOK_YTRENDS_BEARER_TOKEN=SimpleNamespace(
-            get_secret_value=lambda: ""),
+        ETSY_TIKTOK_YTRENDS_BEARER_TOKEN=SimpleNamespace(get_secret_value=lambda: ""),
         ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS=8.0,
     ))
+    monkeypatch.setattr(script, "KeywordRun", lambda **kw: bulk.KeywordRun(
+        **kw, minimum_interval=0, retry_delay=0))
     return script, db
 
 
-def connected(title):
-    return {
-        "source": "trends.ytuong.ai", "marketplace": "etsy",
-        "status": "connected", "query": title, "as_of_date": "2026-11-16",
-        "total_listings": 17,
-        "keywords": [{"keyword": title, "status": "connected",
-                      "listings": 17, "competition": "low",
-                      "as_of_date": "2026-11-16"}],
-    }
+def connected(query, n=17):
+    return {**empty_evidence(query, "connected"),
+            "as_of_date": "2026-12-08", "total_listings": n,
+            "total_sellers": 2, "competition_level": "low"}
 
 
-def test_persists_probe_before_later_failing_windows(monkeypatch):
-    script, db = setup(monkeypatch)
-    later_seen = []
-
-    async def provider(title, **options):
-        assert options["force_refresh"] is True
-        assert title.endswith(" T-shirt")
-        if title in {"theme 0 T-shirt", "theme 4 T-shirt", "theme 8 T-shirt"}:
-            return connected(title)
-        later_seen.append(db.commits)
-        return empty_evidence(title)
-
-    monkeypatch.setattr(script, "research_etsy_keyword_set", provider)
-    out = asyncio.run(script.execute(
-        "creative-assets-prod", limit=9, apply=True, concurrency=1))
-    assert out["status"] == "provider_degraded_partial"
-    assert db.commits == out["updated_latest"] == 3
-    assert out["verified_rows_before"] == 0
-    assert out["verified_rows_after"] == 3
-    assert out["titles_processed"] == out["jobs_processed"] == 9
-    assert out["batches_completed"] == 3
-    assert later_seen and all(commits == 3 for commits in later_seen)
-    for job in db.jobs:
-        draft = job.payload_json["result"]
-        assert draft["title"] == f"draft {int(job.id.split('-')[1])}"
-        if job.id in {"job-0", "job-4", "job-8"}:
-            assert draft["ytrends_evidence"]["research_revision"] == script.RESEARCH_REVISION
-        else:
-            assert "ytrends_evidence" not in draft
+def run(script, *, apply=True, **kwargs):
+    return asyncio.run(script.execute(
+        "creative-assets-prod", limit=2500, apply=apply, concurrency=1,
+        current_only=True, **kwargs))
 
 
-def test_no_provider_evidence_means_zero_writes(monkeypatch):
-    script, db = setup(monkeypatch, count=3)
-
-    async def failed(title, **_):
-        return empty_evidence(title)
-
-    monkeypatch.setattr(script, "research_etsy_keyword_set", failed)
-    out = asyncio.run(script.execute(
-        "creative-assets-prod", limit=3, apply=True, concurrency=2))
-    assert out["status"] == "provider_unavailable_no_writes"
-    assert db.commits == 0
-    assert out["provider_probe_unverified"] == 3
-
-
-def test_current_only_researches_latest_with_manual_route_options(monkeypatch):
-    script, db = setup(monkeypatch, count=2)
-    db.jobs[1].entity_id = db.jobs[0].entity_id
-    db.jobs[0].payload_json["source_title"] = "You Are Enough Hooded Sweatshirt"
+def test_deduplicates_exact_keywords_across_different_source_titles(monkeypatch):
+    script, db = setup(monkeypatch, titles=[
+        "Retro Santa Sweatshirt", "Funny Santa Hoodie", "Retro Santa Shirt"])
     calls = []
 
-    async def provider(title, **options):
-        calls.append((title, options["force_refresh"]))
-        return connected(title)
+    async def provider(query, **options):
+        assert options["force_refresh"] and options["raw_query"]
+        assert options["diagnostics"] and options["client"] is not None
+        calls.append(query)
+        return connected(query)
 
-    monkeypatch.setattr(script, "research_etsy_keyword_set", provider)
-    out = asyncio.run(script.execute(
-        "creative-assets-prod", limit=10, apply=True, concurrency=1,
-        refresh_current=True, current_only=True))
-    assert calls == [("You Are Enough T-shirt", True)]
-    assert out["eligible_latest"] == out["updated_latest"] == 1
-    assert out["eligible_history"] == 1
-    assert out["fresh_complete_latest"] == 1
-    assert out["fresh_snapshot_2026-11-16"] == 1
-    assert db.commits == 1
-    assert "ytrends_evidence" not in db.jobs[1].payload_json["result"]
+    monkeypatch.setattr(bulk, "research_etsy_keyword", provider)
+    preview = run(script, apply=False)
+    assert preview["duplicate_keyword_slots_saved"] > 0
+    assert not calls and db.commits == 0
+    out = run(script)
+    assert out["status"] == "completed"
+    assert len(calls) == len(set(calls)) == preview["unique_keywords"]
+    assert out["source_complete_latest"] == out["display_current_latest"] == 3
+    assert db.commits == 3
+    assert out["keyword_reuse_hits"] == preview["duplicate_keyword_slots_saved"]
+    for job in db.jobs:
+        assert job.payload_json[bulk.CHECKPOINT_KEY]["complete"]
 
 
-def test_resume_keeps_stable_pagination_and_skips_verified_v6(monkeypatch):
-    script, db = setup(monkeypatch, count=3)
-    db.jobs[0].payload_json["result"]["ytrends_evidence"] = {
-        **connected("theme 0"),
-        "research_revision": script.RESEARCH_REVISION,
-    }
-    out = asyncio.run(script.execute(
-        "creative-assets-prod", limit=2, offset=0,
-        apply=False, concurrency=2))
-    assert out["eligible_jobs"] == 3
-    assert out["selected_complete_jobs"] == 2
-    assert out["selected_jobs"] == 1
-    assert out["already_verified_latest"] == 1
+def test_partial_checkpoint_resumes_missing_keywords_and_honors_429(monkeypatch):
+    script, db = setup(monkeypatch)
+    queries = keyword_variants("You Are Enough T-shirt")
+    calls = []
+
+    async def limited(query, **_):
+        calls.append(query)
+        if query == queries[0]:
+            return connected(query)
+        return {**empty_evidence(query), "_diagnostic": {
+            "failure": "http_429", "retry_after_seconds": 180}}
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", limited)
+    out = run(script)
+    assert out["status"] == "provider_rate_or_cooldown"
+    assert out["retry_after_seconds"] == 180
+    assert calls == queries[:2]
+    assert out["partial_latest"] == 1
+    assert out.get("source_complete_latest", 0) == 0
+    checkpoint = db.jobs[0].payload_json[bulk.CHECKPOINT_KEY]
+    assert not checkpoint["complete"] and list(checkpoint["rows"]) == queries[:1]
+    calls.clear()
+
+    async def recovered(query, **_):
+        calls.append(query)
+        return connected(query, n=21)
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", recovered)
+    out = run(script)
+    assert calls == queries[1:]
+    assert out["display_current_latest"] == 1
+    assert db.jobs[0].payload_json["result"]["ytrends_evidence"]["bulk_checked_complete"]
+    preview = run(script, apply=False)
+    assert preview["already_checked_latest"] == preview["already_verified_latest"] == 1
+    assert preview["selected_jobs"] == 0
+
+
+def test_dated_no_data_is_checked_without_inventing_metrics(monkeypatch):
+    script, db = setup(monkeypatch)
+
+    async def provider(query, **_):
+        return {**empty_evidence(query, "no_data"), "as_of_date": "2026-12-08"}
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", provider)
+    out = run(script)
+    assert out["source_complete_latest"] == out["display_current_latest"] == 1
+    assert out["verified_rows_after"] == 0
+    assert all(row["listings"] is None for row in
+               db.jobs[0].payload_json["result"]["ytrends_evidence"]["keywords"])
+
+
+def test_preserves_stronger_previous_evidence_and_reports_separately(monkeypatch):
+    script, db = setup(monkeypatch)
+    previous = {**connected("old"), "keywords": [
+        {"keyword": f"old {i}", "status": "connected", "listings": i + 1,
+         "competition": "low", "as_of_date": "2026-12-07"} for i in range(5)]}
+    db.jobs[0].payload_json["result"]["ytrends_evidence"] = previous
+
+    async def provider(query, **_):
+        return connected(query)
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", provider)
+    out = run(script)
+    assert out["source_complete_latest"] == 1
+    assert out["complete_with_preserved_evidence_latest"] == 1
+    assert out["preserved_better_evidence"] == 1
+    assert out.get("display_current_latest", 0) == 0
+    assert db.jobs[0].payload_json["result"]["ytrends_evidence"] == previous
+    assert db.jobs[0].payload_json[bulk.CHECKPOINT_KEY]["complete"]
+    preview = run(script, apply=False)
+    assert preview["already_checked_preserved_latest"] == 1
+
+
+def test_authorization_failure_and_no_source_rows_means_no_writes(monkeypatch):
+    script, db = setup(monkeypatch)
+    calls = []
+
+    async def failed(query, **_):
+        calls.append(query)
+        return {**empty_evidence(query), "_diagnostic": {"failure": "http_403"}}
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", failed)
+    out = run(script)
+    assert out["status"] == "provider_authorization_required"
+    assert len(calls) == 1
     assert db.commits == 0
+
+
+def test_expired_checkpoint_does_not_mark_product_current(monkeypatch):
+    script, db = setup(monkeypatch)
+    queries = keyword_variants("You Are Enough T-shirt")
+    db.jobs[0].payload_json[bulk.CHECKPOINT_KEY] = {
+        "revision": bulk.REVISION, "complete": True,
+        "rows": {q: {"checked_at": (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat(),
+                     "evidence": connected(q)} for q in queries}}
+    out = run(script, apply=False)
+    assert out.get("already_checked_latest", 0) == 0
+    assert out["selected_jobs"] == 1
+    assert out["planned_unique_live_keywords"] == len(queries)
+
+
+def test_request_budget_persists_and_resumes_without_duplicate_calls(monkeypatch):
+    script, db = setup(monkeypatch)
+    calls = []
+
+    async def provider(query, **_):
+        calls.append(query)
+        return connected(query)
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", provider)
+    out = run(script, max_requests=1)
+    assert out["status"] == "request_budget_reached"
+    assert out["provider_requests"] == 1
+    assert out["partial_latest"] == 1
+    out = run(script, max_requests=10)
+    assert out["status"] == "completed"
+    assert len(calls) == len(set(calls))
+    assert out["display_current_latest"] == 1
+
+
+def test_cooldown_is_durable_across_operator_invocations(tmp_path):
+    calls = []
+    def apply():
+        calls.append(1)
+        return {"status": "provider_rate_or_cooldown", "retry_after_seconds": 180}
+    first = bulk.guarded_apply(tmp_path, apply)
+    assert first["not_before"]
+    second = bulk.guarded_apply(tmp_path, apply)
+    assert second["status"] == "provider_cooldown"
+    assert second["provider_requests"] == 0
+    assert len(calls) == 1
+
+
+def test_current_only_does_not_mutate_historical_drafts(monkeypatch):
+    script, db = setup(monkeypatch, titles=[
+        "You Are Enough Hooded Sweatshirt", "Old Santa Shirt"])
+    db.jobs[1].entity_id = db.jobs[0].entity_id
+    calls = []
+
+    async def provider(query, **_):
+        calls.append(query)
+        return connected(query)
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", provider)
+    out = run(script)
+    assert calls == keyword_variants("You Are Enough T-shirt")
+    assert out["eligible_latest"] == out["eligible_history"] == 1
+    assert bulk.CHECKPOINT_KEY not in db.jobs[1].payload_json

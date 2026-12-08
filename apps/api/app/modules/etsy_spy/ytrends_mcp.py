@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -146,10 +147,26 @@ def _mcp_body(response: httpx.Response) -> dict:
     raise ValueError("missing_mcp_tool_result")
 
 
+def _retry_after_seconds(response: httpx.Response) -> int | None:
+    value = response.headers.get("Retry-After", "").strip()
+    if not value:
+        return None
+    try:
+        if value.isdigit():
+            return int(value)
+        target = parsedate_to_datetime(value)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        return max(0, math.ceil((target - datetime.now(timezone.utc)).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 async def research_etsy_keyword(
     title: str, *, enabled: bool = True, bearer_token: str = "",
     timeout_seconds: float = 8.0, transport: httpx.AsyncBaseTransport | None = None,
     raw_query: bool = False, force_refresh: bool = False,
+    client: httpx.AsyncClient | None = None, diagnostics: bool = False,
 ) -> dict:
     """One bounded MCP call, with short failure caching; failures never block Gemini."""
     query = title.casefold().strip() if raw_query and _SAFE_KEYWORD.fullmatch(title) else research_query(title)
@@ -163,6 +180,7 @@ async def research_etsy_keyword(
             if entry and entry[0] > time.monotonic():
                 return dict(entry[1])
     outcome = empty_evidence(query)
+    diagnostic = {}
     try:
         headers = {"Accept": "application/json, text/event-stream",
                    "Content-Type": "application/json"}
@@ -174,16 +192,29 @@ async def research_etsy_keyword(
                 "keyword": query, "ltype": "physical", "response_format": "concise",
             }},
         }
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 3.0)),
-            transport=transport, trust_env=False, follow_redirects=False,
-        ) as client:
+        if client is not None:
             response = await client.post(MCP_URL, headers=headers, json=request_body)
+        else:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 3.0)),
+                transport=transport, trust_env=False, follow_redirects=False,
+            ) as owned_client:
+                response = await owned_client.post(MCP_URL, headers=headers, json=request_body)
         response.raise_for_status()
         outcome = normalize_research(_mcp_body(response), query)
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, json.JSONDecodeError):
-        # No raw remote text, provider credentials or error bodies are logged.
-        outcome = empty_evidence(query)
+        if outcome["status"] == "unavailable" or (
+                outcome["status"] == "connected" and type(outcome["total_listings"]) is not int):
+            diagnostic = {"failure": "unverified_response"}
+    except httpx.HTTPStatusError as exc:
+        diagnostic = {"failure": "http_" + str(exc.response.status_code),
+                      "retry_after_seconds": _retry_after_seconds(exc.response)}
+    except httpx.TimeoutException:
+        diagnostic = {"failure": "timeout"}
+    except httpx.HTTPError:
+        diagnostic = {"failure": "transport"}
+    except (ValueError, TypeError, KeyError):
+        # Never expose remote error bodies or credentials.
+        diagnostic = {"failure": "invalid_mcp_response"}
     if transport is None:
         ttl = (CACHE_VALID_SECONDS if outcome["status"] == "connected" else
                CACHE_NO_DATA_SECONDS if outcome["status"] == "no_data" else
@@ -199,6 +230,8 @@ async def research_etsy_keyword(
                     and old[1].get("status") == "connected"
                     and old[0] > time.monotonic()):
                 _CACHE[cache_key] = (time.monotonic() + ttl, dict(outcome))
+    if diagnostics and diagnostic:
+        return {**outcome, "_diagnostic": diagnostic}
     return outcome
 
 
@@ -251,8 +284,16 @@ async def research_etsy_keyword_set(title: str, **options: Any) -> dict:
     queries = keyword_variants(title)
     if not queries:
         return empty_evidence("", "no_data")
-    # Sequential and cached: do not saturate the public MCP endpoint.
-    results = [await research_etsy_keyword(q, raw_query=True, **options) for q in queries]
+    # Sequential; bulk callers may provide a run-scoped exact keyword resolver.
+    resolver = options.pop("keyword_resolver", None)
+    results = [await resolver(q) if resolver is not None else
+               await research_etsy_keyword(q, raw_query=True, **options) for q in queries]
+    return assemble_keyword_evidence(queries, results)
+
+
+def assemble_keyword_evidence(queries: list[str], results: list[dict]) -> dict:
+    if not queries:
+        return empty_evidence("", "no_data")
     # Primary metrics must describe the SAME keyword as primary.query. The old
     # fallback copied the totals of a later successful keyword but retained
     # the first (unavailable) query, which made the UI misleading.

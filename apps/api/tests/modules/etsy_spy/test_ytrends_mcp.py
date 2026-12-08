@@ -110,6 +110,17 @@ def test_ytrends_never_blocks_generation_on_provider_errors():
     assert len(requests) == 1
 
 
+def test_bulk_diagnostics_classify_rate_limit_without_logging_raw_response():
+    def handler(request):
+        return httpx.Response(429, headers={"Retry-After": "120"}, text="private error body")
+    outcome = asyncio.run(ytrends.research_etsy_keyword(
+        "cat lover", raw_query=True, diagnostics=True, force_refresh=True,
+        transport=httpx.MockTransport(handler)))
+    assert outcome["status"] == "unavailable"
+    assert outcome["_diagnostic"] == {"failure": "http_429", "retry_after_seconds": 120}
+    assert "private error body" not in str(outcome)
+
+
 def test_ytrends_rejects_invalid_or_injected_statistics():
     doc = _document()
     doc["data"]["stats"].update({

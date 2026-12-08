@@ -24,4 +24,5 @@ fi
 # values from any subprocess output. The backfill validates tenant/job state.
 exec "$PYTHON" "$ENV_RUNNER" run-redacted \
   --env-file "$ENV_FILE" --expected-owner-uid 0 -- \
-  env PYTHONPATH="$RELEASE/apps/api" "$PYTHON" "$BACKFILL" "$@"
+  env PYTHONPATH="$RELEASE/apps/api" "$PYTHON" "$BACKFILL" "$@" \
+  --state-dir /opt/creative-asset-manager/ops/ytrends-bulk-state
