@@ -432,6 +432,89 @@ class AtomicClaimTests(TestCase):
             self.assertEqual(db.get(C,(TENANT,CID)).details[res.ACCOUNT_LEASE_KEY],
                              db.get(J,(TENANT,LID)).output_receipts[res.ACCOUNT_LEASE_KEY])
 
+    def test_gateway_parent_only_recovery_uses_existing_child_receiver(self):
+        import asyncio
+        import httpx
+        from pydantic import SecretStr
+        from sqlalchemy.orm import sessionmaker
+        from app.modules.muse_bridge import gateway_submission as g
+        from app.modules.muse_bridge.command_queue import video_offer_id
+        from app.modules.muse_bridge.muse2api_adapter import Muse2APIAdapter
+        res,Resource=self.activate_gateway_fixture()
+        with Session(self.engine) as db:
+            offer=video_offer_id(m._command_status(db.get(C,(TENANT,CID))))
+        command=self.client.post(PREFIX+"/commands/"+CID+"/claim",headers={
+            **self.headers(),"X-CAM-Gateway-Offer-Id":offer})
+        self.assertEqual(command.status_code,200,command.text)
+        body=command.json()["videoJobClaim"]["body"]
+        self.assert_job_unclaimed()
+        now=int(NOW.timestamp())
+        def discover():
+            with Session(self.engine) as db:
+                return g.discover_owned_dispatch(db,TENANT,"muse-01",
+                    environ=m.os.environ,now=now)
+        pending=discover()
+        self.assertEqual(pending.state,"await_video_job_claim")
+        self.assertEqual(pending.owner.operation,CID)
+        self.assertEqual(pending.owner.business_epoch,1)
+        # Do not interpret a changed policy or retry as the original offer.
+        strict={**body,"storyOutputContract":m.STORY_OUTPUT_CONTRACT,
+            "storySourceContract":m.STORY_SOURCE_CONTRACT,
+            "storyActionContract":m.STORY_ACTION_VERSION,
+            "placementProofContract":m.PLACEMENT_PROOF_VERSION}
+        self.assertEqual(self.video_claim(strict).json()["detail"],"gateway_video_child_scope_changed")
+        with patch.dict("os.environ",{"CAM_MUSE_STORY_LITE_ENABLED":"false"}):
+            self.assertEqual(discover().state,"reconciliation_required")
+            self.assertEqual(self.video_claim(body).json()["detail"],"gateway_video_child_scope_changed")
+        self.assert_job_unclaimed()
+        # A changed attempt baseline must never be silently recovered.
+        with Session(self.engine) as db,db.begin():
+            db.get(J,(TENANT,LID)).attempts=1
+        self.assertEqual(discover().state,"reconciliation_required")
+        self.assertEqual(self.video_claim(body).json()["detail"],"gateway_video_child_scope_changed")
+        with Session(self.engine) as db,db.begin():
+            db.get(J,(TENANT,LID)).attempts=0
+        self.assertEqual(discover().state,"await_video_job_claim")
+        a=Muse2APIAdapter("muse-01","http://127.0.0.1:18761",SecretStr("x"*48),
+            transport=httpx.MockTransport(lambda req:self.fail("parent-only claim contacted provider")))
+        async def unexpected(*args):
+            self.fail("parent-only recovery attempted unrelated callback")
+        calls=[]
+        async def child(owner):
+            self.assertEqual(owner,pending.owner)
+            calls.append(owner.operation)
+            response=self.video_claim(body)
+            self.assert_video_response(response)
+            # Simulate missing ACK after child commit.
+            await asyncio.Event().wait()
+        sessions=sessionmaker(self.engine)
+        args=(sessions,TENANT,{"muse-01":a},{})
+        kw=dict(environ=m.os.environ,clock=lambda:now,claim_offer=unexpected,
+            prepare_unit=unexpected,import_media=unexpected,test_sqlite=True,
+            timeouts=g.RoundTimeouts(claim=.05))
+        paused=asyncio.run(g.dispatch_round_once(*args,**kw))
+        self.assertEqual(paused[0].state,"await_video_job_claim")
+        timed=asyncio.run(g.dispatch_round_once(*args,**kw,claim_video_job=child))
+        self.assertEqual(timed[0].state,"callback_timeout")
+        self.assertEqual(discover().state,"await_render_contract")
+        async def prepare(owner):
+            self.assertEqual(owner,pending.owner)
+            return None
+        kw["prepare_unit"]=prepare
+        result=asyncio.run(g.dispatch_round_once(*args,**kw,claim_video_job=child))
+        self.assertEqual(result[0].state,"await_render_contract")
+        self.assertEqual(calls,[CID])
+        self.assertEqual(self.video_claim(body).status_code,409)
+        with Session(self.engine) as db:
+            cmd=db.get(C,(TENANT,CID))
+            job=db.get(J,(TENANT,LID))
+            self.assertEqual(cmd.details["gatewayVideoOfferId"],offer)
+            self.assertEqual((cmd.attempts,job.attempts),(1,1))
+            self.assertEqual(db.get(Resource,(TENANT,"shared")).owner_operation,CID)
+            self.assertNotIn(g.JOURNAL,cmd.details)
+            self.assertEqual(cmd.details[res.ACCOUNT_LEASE_KEY],
+                             job.output_receipts[res.ACCOUNT_LEASE_KEY])
+
     def test_gateway_native_video_upload_verifies_and_commits_exact_journal(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock

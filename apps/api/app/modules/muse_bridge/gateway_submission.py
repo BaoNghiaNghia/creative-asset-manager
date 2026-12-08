@@ -628,6 +628,14 @@ def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
         child = db.get(CamMuseJob, (tenant, row.listing_key), populate_existing=True)
         receipts = child.output_receipts if child is not None else None
         scope = receipts.get("videoWorkScope") if isinstance(receipts, dict) else None
+        # Parent and child are two real existing receivers. A lost response
+        # between them cannot justify a second parent claim or a provider POST.
+        if (data.get(res.ACCOUNT_LEASE_KEY)==pin and type(epoch) is int and epoch>0
+                and resource.expires_at is not None and resource.expires_at>now):
+            from .router import _gateway_pending_video_child
+            if _gateway_pending_video_child(row,child,datetime.fromtimestamp(now,timezone.utc)):
+                return OwnedDispatch("await_video_job_claim",
+                    owner=OwnedOperation(tenant,worker,flow,operation,epoch))
         if (not isinstance(scope, dict) or receipts.get(res.ACCOUNT_LEASE_KEY) != pin
                 or receipts.get("museWorkerOwner") != worker
                 or scope.get("commandId") != operation or scope.get("commandClaimAttempt") != epoch):
@@ -812,7 +820,7 @@ async def _bounded_callback(callback, seconds, *args):
 
 async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare_unit,
                                  import_media,test_sqlite=False,claimed=None,
-                                 timeouts=RoundTimeouts()):
+                                 timeouts=RoundTimeouts(),claim_video_job=None):
     """One bounded owner step, not a new scheduler or a public API.
 
     prepare_unit and import_media are trusted existing-runner callbacks.
@@ -821,6 +829,19 @@ async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare
     """
     result=claimed if claimed is not None else await resume_account_once(
         sessions,tenant,adapter,environ=environ,clock=clock,test_sqlite=test_sqlite)
+    if result.state=="await_video_job_claim":
+        if claim_video_job is None:
+            return result
+        _require(result.owner is not None,"gateway_runner_scope_changed")
+        await _bounded_callback(claim_video_job,timeouts.claim,result.owner)
+        with sessions() as db:
+            fresh=discover_owned_dispatch(db,tenant,adapter.account_id,environ=environ,now=clock())
+        _require(fresh.owner==result.owner and fresh.state in
+                 ("await_video_job_claim","await_render_contract"),
+                 "gateway_runner_claim_mismatch")
+        # Even after a successful child claim, defer render preparation to
+        # the next invocation. Existing runner must retain the real grant.
+        return fresh
     if result.state in ("await_render_contract","await_next_unit_or_release"):
         prepared=await _bounded_callback(prepare_unit,timeouts.prepare,result.owner)
         if prepared is None:
@@ -862,7 +883,7 @@ def _matches_claimed_offer(db,tenant,adapter,offer,*,environ,now):
     from .command_queue import video_offer_id
     plan=discover_owned_dispatch(db,tenant,adapter.account_id,environ=environ,now=now)
     owner=plan.owner
-    if (plan.state!="await_render_contract" or owner is None
+    if (plan.state not in ("await_render_contract","await_video_job_claim") or owner is None
             or (owner.worker,owner.flow)!=(offer.worker_id,offer.flow)):
         return None
     if offer.flow=="image":
@@ -894,7 +915,7 @@ class RoundAccountResult:
 
 async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,environ,
                               claim_offer,prepare_unit,import_media,clock=_epoch_now,
-                              test_sqlite=False,timeouts=RoundTimeouts()):
+                              test_sqlite=False,timeouts=RoundTimeouts(),claim_video_job=None):
     """One internal round for the existing independently admitted runner.
 
     Inputs must be real authenticated discovery responses and per-account
@@ -917,6 +938,7 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
              "gateway_runner_accounts_invalid")
     _require(isinstance(timeouts,RoundTimeouts),"gateway_runner_deadline_invalid")
     timeouts.validate()
+    _require(claim_video_job is None or callable(claim_video_job),"gateway_runner_callback_invalid")
     async def guarded(account,call):
         try:
             result=await call()
@@ -936,7 +958,7 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
     async def owned(account):
         return await _advance_owned_account(sessions,tenant,adapters[account],
             environ=environ,clock=clock,prepare_unit=prepare_unit,import_media=import_media,
-            test_sqlite=test_sqlite,timeouts=timeouts)
+            test_sqlite=test_sqlite,timeouts=timeouts,claim_video_job=claim_video_job)
 
     keys=sorted(adapters)
     results=dict(zip(keys,await asyncio.gather(*(guarded(a,lambda a=a:owned(a)) for a in keys))))
@@ -981,7 +1003,7 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
         # A subsequent changed owner/epoch cannot authorize its provider call.
         return await _advance_owned_account(sessions,tenant,adapter,environ=environ,
             clock=clock,prepare_unit=prepare_unit,import_media=import_media,
-            test_sqlite=test_sqlite,claimed=claimed,timeouts=timeouts)
+            test_sqlite=test_sqlite,claimed=claimed,timeouts=timeouts,claim_video_job=claim_video_job)
 
     claimed=await asyncio.gather(*(guarded(o.account_id,lambda o=o:claim_and_advance(o))
                                   for o in selected))

@@ -3152,6 +3152,39 @@ def _commit_claim_response(db: Session, build_response):
     return result
 
 
+def _gateway_pending_video_child(cmd, job, now):
+    """A committed exact-offer parent with a provably unstarted child.
+
+    Read-only predicate shared by recovery and the locked claim receiver.
+    No expired lease, missing ACK, or legacy parent is a new claim grant.
+    """
+    if cmd is None or job is None or not isinstance(cmd.details,dict):
+        return False
+    d=cmd.details
+    baseline=d.get("budgetClaimBaseline")
+    receipts=job.output_receipts
+    offer=video_offer_id({"phase":cmd.phase,"status":"pending",
+        "commandId":cmd.command_id,"listingId":cmd.listing_key,
+        "artworkSha256":cmd.artwork_sha256,"attempts":cmd.attempts-1})
+    return bool(
+        offer and d.get("gatewayVideoOfferId")==offer
+        and cmd.tenant_id==job.tenant_id and cmd.listing_key==job.listing_key
+        and cmd.action==cmd.phase=="create_video"
+        and cmd.status=="claimed" and _aware(cmd.lease_expires_at) is not None
+        and _aware(cmd.lease_expires_at)>now and HEX64.fullmatch(cmd.lease_hash or "")
+        and _gateway_record(d) is not None
+        and not d.get("gatewayProviderSubmissions")
+        and isinstance(baseline,dict) and baseline.get("commandAttempt")==cmd.attempts
+        and type(baseline.get("jobAttempts")) is int
+        and baseline["jobAttempts"]==job.attempts
+        and job.status=="pending" and job.lease_hash is None and job.lease_expires_at is None
+        and job.source_state=="ready_for_muse" and job.artwork_sha256==cmd.artwork_sha256
+        and isinstance(receipts,dict) and _gateway_record(receipts) is None
+        and baseline.get("savedRatios")==sorted(_verified_video_ratios(job))
+        and direct_video_offer_supported(_video_job_claim_contract(job,
+                required_aspects=_pinned_work_aspects(d))))
+
+
 @router.post("/jobs/{listing_id}/claim")
 def claim(listing_id: str, payload: ClaimRequest, request: Request,
           x_cam_muse_policy_version: str | None = Header(default=None),
@@ -3189,6 +3222,16 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
         CamMuseCommand.lease_expires_at > _utc(),
     ).order_by(CamMuseCommand.created_at.desc()).limit(1).with_for_update())
     required = _pinned_work_aspects(existing.details) if existing else _phase_required_aspects()
+    if existing is not None and "gatewayVideoOfferId" in (existing.details or {}):
+        pending_child=db.scalar(select(CamMuseJob).where(
+            CamMuseJob.tenant_id==tenant,CamMuseJob.listing_key==listing_id
+        ).with_for_update().execution_options(populate_existing=True))
+        if (not _gateway_pending_video_child(existing,pending_child,_utc())
+                or payload.storyVersion!=STORY_VERSION or not lite_requested
+                or payload.storyActionContract is not None
+                or payload.placementProofContract is not None):
+            db.rollback()
+            raise HTTPException(409,"gateway_video_child_scope_changed")
     if smart_queue_enabled() and existing is None:
         circuit = renderer_circuit(db, tenant)
         if circuit["open"]:
@@ -6344,6 +6387,8 @@ def claim_muse_command(command_id: str, request: Request,
         raise HTTPException(409,"gateway_video_offer_not_admitted")
     if account_pin is not None:
         cmd.details = {**(cmd.details or {}), account_resources.ACCOUNT_LEASE_KEY: account_pin}
+    if x_cam_gateway_offer_id is not None:
+        cmd.details = {**cmd.details,"gatewayVideoOfferId":x_cam_gateway_offer_id}
     lease = secrets.token_urlsafe(36)
     cmd.phase = phase
     if phase == "create_video":
