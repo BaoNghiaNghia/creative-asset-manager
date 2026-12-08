@@ -521,8 +521,10 @@ class AtomicClaimTests(TestCase):
         from app.modules.muse_bridge import gateway_submission as g,video_storage
         from app.modules.muse_bridge.muse2api_adapter import TaskRef,TaskSnapshot
         res,Resource=self.activate_gateway_fixture()
-        body=self.claimed_command_body()
-        claimed=self.video_claim(body)
+        command=self.command_claim()
+        self.assertEqual(command.status_code,200,command.text)
+        grant=command.json()
+        claimed=self.video_claim(grant["videoJobClaim"]["body"])
         self.assert_video_response(claimed)
         lease=claimed.json()["lease"]
         data=b"synthetic fixture MP4"*300
@@ -573,6 +575,36 @@ class AtomicClaimTests(TestCase):
                 self.assertEqual(storage.await_count,1)
                 with Session(self.engine) as db:
                     self.assertEqual(db.get(C,(TENANT,CID)).details[g.JOURNAL][g._key(work)]["importVerifiedAt"],stamp)
+
+        import asyncio
+        import httpx
+        from pydantic import SecretStr
+        from sqlalchemy.orm import sessionmaker
+        from app.modules.muse_bridge.muse2api_adapter import Muse2APIAdapter
+        adapter=Muse2APIAdapter("muse-01","http://127.0.0.1:18761",SecretStr("x"*48),
+            transport=httpx.MockTransport(lambda req:self.fail("completion contacted provider")))
+        async def unexpected(*args):
+            self.fail("completion attempted unrelated callback")
+        calls=[]
+        async def complete(owner):
+            self.assertEqual(owner.operation,CID)
+            calls.append(owner.operation)
+            reply=self.client.post(PREFIX+"/commands/"+CID+"/complete",
+                headers=self.headers(),json={"lease":grant["lease"],"outcome":"success",
+                                             "notes":"exact fixture receipt verified"})
+            self.assertEqual(reply.status_code,200,reply.text)
+        args=(sessionmaker(self.engine),TENANT,{"muse-01":adapter},{})
+        kw=dict(environ=m.os.environ,clock=lambda:now,claim_offer=unexpected,
+                prepare_unit=unexpected,import_media=unexpected,test_sqlite=True)
+        pending=asyncio.run(g.dispatch_round_once(*args,**kw))
+        self.assertEqual(pending[0].state,"await_operation_completion")
+        done=asyncio.run(g.dispatch_round_once(*args,**kw,complete_operation=complete))
+        self.assertEqual(done[0].state,"release_completed_native_video")
+        self.assertEqual(calls,[CID])
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(C,(TENANT,CID)).status,"receipt_submitted")
+            self.assertEqual(db.get(J,(TENANT,LID)).status,"pending")
+            self.assertEqual(db.get(Resource,(TENANT,"shared")).owner_operation,CID)
 
     def test_gateway_video_parent_child_pin_and_cross_flow_exclusion(self):
         res, Resource = self.activate_gateway_fixture()

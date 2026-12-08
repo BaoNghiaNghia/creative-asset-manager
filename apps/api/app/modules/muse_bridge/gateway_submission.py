@@ -572,6 +572,74 @@ class OwnedDispatch:
     owner: OwnedOperation | None = None
 
 
+def _image_completion_candidate(db,row,data,current,entries):
+    """Existing exact receipts are necessary, not sufficient for a success ACK."""
+    if row.job_type=="cam_muse_image_worker_driven":
+        recorded=data.get("receipts")
+        required={str(n) for n in range(1,14)}
+        if not isinstance(recorded,dict) or set(recorded)!=required:
+            return False
+        from app.modules.image_orchestrator import worker_driven as wd
+        saved,retired,tombstones=wd.receipt_state(db,row)
+        intents=data.get("intents",{})
+        _require(set(saved)==required and not retired and not tombstones
+                 and isinstance(intents,dict) and set(intents)==required
+                 and all(isinstance(v,dict) and v.get("busyUntil")==0
+                         and v.get("imageSha256")==saved[k].get("imageSha256")
+                         for k,v in intents.items()),"gateway_completion_outbox_unresolved")
+    else:
+        receipt,intent,storage=(data.get("stagedReceipt"),data.get("intent"),data.get("stagedStorage"))
+        if receipt is None:
+            return False
+        _require(isinstance(receipt,dict) and isinstance(intent,dict)
+                 and isinstance(storage,dict) and receipt.get("published") is False
+                 and receipt.get("role")==data.get("slot")
+                 and isinstance(storage.get("drive_file_id"),str) and bool(storage["drive_file_id"])
+                 and intent.get("busyUntil")==0 and intent.get("imageSha256")==receipt.get("imageSha256"),
+                 "gateway_completion_outbox_unresolved")
+        saved={str(data["slot"]):receipt}
+    for work in current:
+        item=entries[_key(work)]
+        receipt=saved.get(str(int(work.unit[-2:])))
+        _require(isinstance(receipt,dict) and receipt.get("storageVerified") is True
+                 and receipt.get("workerId")==work.worker
+                 and receipt.get("imageSha256")==item.get("mediaSha256")
+                 and isinstance(item.get("taskId"),str) and _TASK.fullmatch(item["taskId"]),
+                 "gateway_completion_receipt_changed")
+    return True
+
+
+def _video_completion_candidate(cmd,child,scope,receipts,current,entries,now):
+    from . import router as muse
+    required=muse._pinned_work_aspects(cmd.details)
+    ratios={w.unit.split("/")[0] for w in current}
+    if ratios!=set(required) or not all(w.unit.endswith("/final") for w in current):
+        return False
+    _require(cmd.artwork_sha256==child.artwork_sha256
+             and scope.get("requiredVideoAspectRatios")==required
+             and muse._story_lite_pin(muse._pinned_story_v33(child))
+             and not receipts.get("story_action_v1")
+             and isinstance(cmd.lease_hash,str) and _SHA.fullmatch(cmd.lease_hash)
+             and (child.status=="claimed" and _expiry(child.lease_expires_at)>now
+                  or child.status=="submitted" and child.lease_hash is None
+                     and child.lease_expires_at is None),
+             "gateway_completion_video_scope_changed")
+    verified=muse._verified_video_ratios(child)
+    for work in current:
+        item=entries[_key(work)]
+        _require(isinstance(item.get("taskId"),str) and _TASK.fullmatch(item["taskId"]),
+                 "gateway_completion_receipt_changed")
+        _native_video_receipt(receipts,verified,work.unit.split("/")[0],item)
+    if len(required)==2:
+        videos=receipts.get("videos")
+        _require(child.status=="submitted" and isinstance(videos,list) and len(videos)==2
+                 and all(isinstance(v,dict) for v in videos)
+                 and {v.get("aspectRatio") for v in videos}==set(required)
+                 and all(v==(receipts.get("drive_uploads") or {}).get(v["aspectRatio"])
+                         for v in videos),"gateway_completion_receipt_changed")
+    return True
+
+
 def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
     """Recover the exact journaled unit using the existing resource owner.
 
@@ -690,6 +758,19 @@ def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
     if not pending:
         if not current:
             return OwnedDispatch("await_render_contract",owner=owner) if business_active else held
+        try:
+            if flow=="image" and business_active and _image_completion_candidate(
+                    db,row,data,current,entries):
+                return OwnedDispatch("await_operation_completion",current[0],owner=owner)
+            # The existing final two-aspect upload closes the child lease
+            # before the parent command ACK. Do not treat that as an expired
+            # live render or ask prepare_unit to invent another unit.
+            if (flow=="video" and row.status=="claimed" and _expiry(row.lease_expires_at)>now
+                    and resource.expires_at is not None and resource.expires_at>now
+                    and _video_completion_candidate(row,child,scope,receipts,current,entries,now)):
+                return OwnedDispatch("await_operation_completion",current[0],owner=owner)
+        except res.ResourceConflict:
+            return held
         if business_active:
             return OwnedDispatch("await_next_unit_or_release",owner=owner)
         if flow == "image" and row.status == "completed":
@@ -820,7 +901,8 @@ async def _bounded_callback(callback, seconds, *args):
 
 async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare_unit,
                                  import_media,test_sqlite=False,claimed=None,
-                                 timeouts=RoundTimeouts(),claim_video_job=None):
+                                 timeouts=RoundTimeouts(),claim_video_job=None,
+                                 complete_operation=None):
     """One bounded owner step, not a new scheduler or a public API.
 
     prepare_unit and import_media are trusted existing-runner callbacks.
@@ -841,6 +923,22 @@ async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare
                  "gateway_runner_claim_mismatch")
         # Even after a successful child claim, defer render preparation to
         # the next invocation. Existing runner must retain the real grant.
+        return fresh
+    if result.state=="await_operation_completion":
+        if complete_operation is None:
+            return result
+        _require(result.owner is not None and result.work is not None,
+                 "gateway_runner_scope_changed")
+        # The trusted existing runner owns real lease tokens and outbox/QA
+        # acknowledgement. Do not construct its success/idle report here.
+        await _bounded_callback(complete_operation,timeouts.claim,result.owner)
+        with sessions() as db:
+            fresh=discover_owned_dispatch(db,tenant,adapter.account_id,environ=environ,now=clock())
+        _require(fresh.work==result.work and fresh.state in (
+            "await_operation_completion","release_completed_image","release_completed_native_video"),
+            "gateway_runner_completion_mismatch")
+        # A success callback alone is not completion. Even the persisted
+        # completion state is not provider-idle proof; release next round.
         return fresh
     if result.state in ("await_render_contract","await_next_unit_or_release"):
         prepared=await _bounded_callback(prepare_unit,timeouts.prepare,result.owner)
@@ -915,7 +1013,8 @@ class RoundAccountResult:
 
 async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,environ,
                               claim_offer,prepare_unit,import_media,clock=_epoch_now,
-                              test_sqlite=False,timeouts=RoundTimeouts(),claim_video_job=None):
+                              test_sqlite=False,timeouts=RoundTimeouts(),claim_video_job=None,
+                              complete_operation=None):
     """One internal round for the existing independently admitted runner.
 
     Inputs must be real authenticated discovery responses and per-account
@@ -938,7 +1037,8 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
              "gateway_runner_accounts_invalid")
     _require(isinstance(timeouts,RoundTimeouts),"gateway_runner_deadline_invalid")
     timeouts.validate()
-    _require(claim_video_job is None or callable(claim_video_job),"gateway_runner_callback_invalid")
+    _require(all(cb is None or callable(cb) for cb in (claim_video_job,complete_operation)),
+             "gateway_runner_callback_invalid")
     async def guarded(account,call):
         try:
             result=await call()
@@ -958,7 +1058,8 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
     async def owned(account):
         return await _advance_owned_account(sessions,tenant,adapters[account],
             environ=environ,clock=clock,prepare_unit=prepare_unit,import_media=import_media,
-            test_sqlite=test_sqlite,timeouts=timeouts,claim_video_job=claim_video_job)
+            test_sqlite=test_sqlite,timeouts=timeouts,claim_video_job=claim_video_job,
+            complete_operation=complete_operation)
 
     keys=sorted(adapters)
     results=dict(zip(keys,await asyncio.gather(*(guarded(a,lambda a=a:owned(a)) for a in keys))))
@@ -1003,7 +1104,8 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
         # A subsequent changed owner/epoch cannot authorize its provider call.
         return await _advance_owned_account(sessions,tenant,adapter,environ=environ,
             clock=clock,prepare_unit=prepare_unit,import_media=import_media,
-            test_sqlite=test_sqlite,claimed=claimed,timeouts=timeouts,claim_video_job=claim_video_job)
+            test_sqlite=test_sqlite,claimed=claimed,timeouts=timeouts,claim_video_job=claim_video_job,
+            complete_operation=complete_operation)
 
     claimed=await asyncio.gather(*(guarded(o.account_id,lambda o=o:claim_and_advance(o))
                                   for o in selected))

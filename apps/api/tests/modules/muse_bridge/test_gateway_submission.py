@@ -670,6 +670,91 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
                 "next-image",NOW,environ=self.env,**FLAGS)
             self.assertEqual(next_pin["resourceEpoch"],release["lease"]["resourceEpoch"]+1)
 
+    async def test_two_aspect_upload_closed_child_can_complete_parent_after_restart(self):
+        self.pin_native_video(["9:16","16:9"])
+        a=self.video_adapter()
+        for ratio in ("9:16","16:9"):
+            work=g.Work(TENANT,"muse-02","video",VIDEO_ID,1,ratio+"/final")
+            await self.submit(a,work)
+            _,media=await self.poll(a,work,fetch=True)
+            self.record_video_upload(ratio,media.sha256)
+            with self.sessions() as db,db.begin():
+                g.confirm_native_video_import(db,work,NOW,environ=self.env,**FLAGS)
+        with self.sessions() as db,db.begin():
+            cmd=db.get(C,(TENANT,VIDEO_ID))
+            cmd.lease_hash="a"*64
+            job=db.get(V,(TENANT,"123456790"))
+            job.status="submitted"
+            job.lease_hash=None
+            job.lease_expires_at=None
+            job.output_receipts={**job.output_receipts,
+                "videos":[job.output_receipts["drive_uploads"][r] for r in ("9:16","16:9")]}
+        async def unexpected(*args):
+            self.fail("completion must not request another render")
+        calls=[]
+        async def fake_success(owner):
+            calls.append(owner.operation)
+            return True
+        args=(self.sessions,TENANT,{"muse-02":a},{})
+        kw=dict(environ=self.env,clock=self.clock,claim_offer=unexpected,
+                prepare_unit=unexpected,import_media=unexpected,**FLAGS)
+        original=list(self.calls)
+        pending=await g.dispatch_round_once(*args,**kw,complete_operation=fake_success)
+        self.assertEqual(pending[0].state,"await_operation_completion")
+        self.assertEqual(calls,[VIDEO_ID])
+        with self.sessions() as db,db.begin():
+            job=db.get(V,(TENANT,"123456790"))
+            saved=dict(job.output_receipts)
+            job.output_receipts={**saved,"videos":[saved["videos"][0],{**saved["videos"][1],"sha256":"f"*64}]}
+        blocked=await g.dispatch_round_once(*args,**kw,complete_operation=fake_success)
+        self.assertEqual(blocked[0].state,"reconciliation_required")
+        self.assertEqual(calls,[VIDEO_ID])
+        self.assertEqual(original,self.calls)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-2")).owner_operation,VIDEO_ID)
+
+    async def test_image_completion_discovery_checks_all_receipts_before_callback(self):
+        a=self.completed_adapter()
+        saved=await self.completed_image_fixture(a)
+        with self.sessions() as db,db.begin():
+            row=db.get(P,IMAGE_ID)
+            row.status="processing"
+            row.completed_at=None
+            row.lease_expires_at=datetime.fromtimestamp(NOW+1800,timezone.utc)
+        async def unexpected(*args):
+            self.fail("completion must not request another render")
+        async def complete(owner):
+            with self.sessions() as db,db.begin():
+                row=db.get(P,owner.operation)
+                row.status="completed"
+                row.completed_at=datetime.fromtimestamp(NOW,timezone.utc)
+                row.lease_expires_at=None
+        args=(self.sessions,TENANT,{"muse-01":a},{})
+        kw=dict(environ=self.env,clock=self.clock,claim_offer=unexpected,
+                prepare_unit=unexpected,import_media=unexpected,**FLAGS)
+        original=list(self.calls)
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                   return_value=(saved,{},{})):
+            with self.sessions() as db,db.begin():
+                row=db.get(P,IMAGE_ID)
+                intents=dict(row.payload_json["intents"])
+                intents["1"]={**intents["1"],"busyUntil":NOW+1}
+                row.payload_json={**row.payload_json,"intents":intents}
+            held=await g.dispatch_round_once(*args,**kw,complete_operation=unexpected)
+            self.assertEqual(held[0].state,"reconciliation_required")
+            with self.sessions() as db,db.begin():
+                row=db.get(P,IMAGE_ID)
+                intents=dict(row.payload_json["intents"])
+                intents["1"]={**intents["1"],"busyUntil":0}
+                row.payload_json={**row.payload_json,"intents":intents}
+            ready=await g.dispatch_round_once(*args,**kw)
+            self.assertEqual(ready[0].state,"await_operation_completion")
+            done=await g.dispatch_round_once(*args,**kw,complete_operation=complete)
+            self.assertEqual(done[0].state,"release_completed_image")
+        self.assertEqual(original,self.calls)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+
     async def test_native_video_requires_pinned_contract_and_blocks_take_shortcut(self):
         a=self.video_adapter()
         direct=g.Work(TENANT,"muse-02","video",VIDEO_ID,1,"9:16/final")
