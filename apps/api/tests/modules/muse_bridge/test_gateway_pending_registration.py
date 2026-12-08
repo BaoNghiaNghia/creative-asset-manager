@@ -281,6 +281,31 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
             service.check_claim_account(None,"test-tenant","muse-04","video",
                 "command",None,0,environ=self.env)
 
+    def test_additional_mapped_image_cannot_claim_unpinned_before_activation(self):
+        from app.modules.render_resources import service
+        self.add_bindings()
+        # In this fixture Muse-03 is paired with muse-image-02, not -03.
+        # Pending state must not offer a legacy grant through either receiver.
+        for worker in ("muse-image-02","muse-03"):
+            with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
+                service.reject_unfenced_claim("test-tenant",worker,"image",environ=self.env)
+            with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
+                service.reserve_claim_account(None,"test-tenant",worker,"image","pack",0,
+                                              environ=self.env)
+        # Existing mapped base account (muse-image-04 maps to Muse-01)
+        # retains legacy drain behavior until its own explicit activation.
+        self.assertIsNone(service.reserve_claim_account(None,"test-tenant",
+            "muse-image-04","image","pack",0,environ=self.env))
+        self.activate_additional("muse-04")
+        with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
+            service.claim_block_reason(None,"test-tenant","muse-image-02","image",0,
+                                       environ=self.env)
+        self.activate_additional("muse-03")
+        bound=accounts.gateway_claim_binding(self.env,"test-tenant","muse-image-02","image")
+        self.assertEqual(bound.account_id,"muse-03")
+        with self.assertRaisesRegex(service.ResourceConflict,"gateway_legacy_claim_disabled"):
+            service.reject_unfenced_claim("test-tenant","muse-image-02","image",environ=self.env)
+
     def test_four_account_video_routing_and_separate_cooldown(self):
         from app.modules.muse_bridge import worker_failover as routing
         from datetime import datetime, timezone

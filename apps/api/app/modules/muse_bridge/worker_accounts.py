@@ -186,7 +186,19 @@ def gateway_claim_binding(environ: Mapping[str, str], tenant: str,
 def _gateway_claim_binding(record, environ, tenant, worker, flow):
     if flow not in ("image", "video"):
         raise WorkerAccountConfigError("Gateway flow invalid")
-    if record is None or "gatewayClaimActivation" not in record:
+    if record is None:
+        return None
+    # Additional mapped physical accounts are never legacy Image grants.
+    # Match the explicit binding rather than assuming the worker suffix.
+    # Existing two-account mappings can continue their reviewed legacy drain.
+    pending_image = None
+    if flow == "image" and "gatewayAccountBindings" in record:
+        pending_image = next((b for b in _gateway_account_bindings(record, environ, tenant)
+            if worker in (b.image_worker_id, b.video_worker_id)
+            and (b.account_id not in WORKER_IDS or b.video_worker_id not in WORKER_IDS)), None)
+    if "gatewayClaimActivation" not in record:
+        if pending_image is not None:
+            raise WorkerAccountConfigError("Additional gateway Image account requires activation")
         return None
     activation = record["gatewayClaimActivation"]
     if not isinstance(activation, dict) or not activation:
@@ -202,6 +214,8 @@ def _gateway_claim_binding(record, environ, tenant, worker, flow):
                 or any(not isinstance(value, str) or not HEX64.fullmatch(value)
                        for value in evidence.values())):
             raise WorkerAccountConfigError("Gateway claim activation evidence invalid")
+    if pending_image is not None and pending_image.account_id not in activation:
+        raise WorkerAccountConfigError("Additional gateway Image account requires activation")
     # Shared legacy video credentials cannot distinguish physical accounts.
     if flow == "video" and worker == "legacy":
         raise WorkerAccountConfigError("Gateway claims require exact worker identity")
