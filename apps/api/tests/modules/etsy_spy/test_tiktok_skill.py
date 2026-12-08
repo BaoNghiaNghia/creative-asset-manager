@@ -294,6 +294,7 @@ def test_legacy_v4_draft_view_adds_shipping_line_without_mutating_database(db, m
     preview = tiktok_skill.project(job)
     assert preview["title_preview"] == old["title"][:120]
     assert preview["search_terms_preview"] == old["search_terms"][:2]
+    assert preview["ytrends_keywords_preview"] == tiktok_skill.ytrends_keyword_preview(old)
     assert "result" not in preview  # Never include full copy in a table page.
     view = tiktok_skill.project(job, detail=True)
     assert view["result"]["highlights"][4] == tiktok_skill.DRAFT_USA_SHIPPING_CLAIM
@@ -304,6 +305,37 @@ def test_legacy_v4_draft_view_adds_shipping_line_without_mutating_database(db, m
     assert job.payload_json["result"]["highlights"][4] == old_last
     assert job.payload_json["result"].get("draft_shipping_claim_unverified") is None
     assert tiktok_skill._with_draft_shipping_claim({**old, "published": True})["highlights"][4] == old_last
+
+
+def test_ytrends_table_preview_is_bounded_and_source_verified():
+    result = {"ytrends_evidence": {
+        "source": tiktok_skill.YTRENDS_SOURCE, "marketplace": "etsy",
+        "keywords": [
+            {"keyword": "cat lover", "status": "connected", "listings": 1793,
+             "competition": "high", "as_of_date": "2026-12-08"},
+            {"keyword": "cat lover shirt", "status": "connected", "listings": 2193,
+             "competition": "medium", "as_of_date": None},
+            {"keyword": "cat lover sweatshirt", "status": "unavailable", "listings": 286,
+             "competition": "low", "as_of_date": "2026-12-08"},
+            {"keyword": "cat lover tee", "status": "connected", "listings": 0,
+             "competition": "very low", "as_of_date": "2026-12-08"},
+            {"keyword": "cat lover gifts", "status": "connected", "listings": True,
+             "competition": "high", "as_of_date": "2026-12-08"},
+            {"keyword": "extra", "status": "connected", "listings": 1,
+             "competition": "low", "as_of_date": "2026-12-08"},
+        ],
+    }}
+    preview = tiktok_skill.ytrends_keyword_preview(result)
+    assert len(preview) == 5
+    assert preview[0]["listings"] == 1793
+    assert preview[0]["competition"] == "high"
+    assert preview[1]["listings"] is None
+    assert preview[2]["competition"] is None
+    assert preview[3]["listings"] == 0
+    assert preview[3]["competition"] == "very_low"
+    assert preview[4]["listings"] is None
+    result["ytrends_evidence"]["marketplace"] = "tiktok"
+    assert tiktok_skill.ytrends_keyword_preview(result) == []
 
 
 def test_screenshot_style_editorial_outline_is_required():

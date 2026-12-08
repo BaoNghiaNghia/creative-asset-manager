@@ -33,7 +33,7 @@ from app.modules.realistic_review_ugc.gemini_safety import (
 from . import commercial_garment as commercial
 from .model import EtsySpyListing, EtsySpyPicked
 from .service import verified_image_url
-from .ytrends_mcp import empty_evidence, prompt_context, research_etsy_keyword_set
+from .ytrends_mcp import SOURCE as YTRENDS_SOURCE, empty_evidence, prompt_context, research_etsy_keyword_set
 from .tiktok_codex import (
     CodexListingUnavailable, CodexListingCancelled, generate_codex_listing,
 )
@@ -826,6 +826,58 @@ def latest_job(db: Session, tenant: str, listing_key: str) -> ProcessingJobModel
             ProcessingJobModel.created_at.desc(), ProcessingJobModel.id.desc()).limit(1))
 
 
+def ytrends_keyword_preview(result: dict | None) -> list[dict]:
+    """Expose at most five typed Etsy research rows without detail or network calls.
+
+    Only original, dated source counts are shown, never a TikTok volume estimate.
+    Older single-query receipts may lack the keyword array.
+    """
+    evidence = result.get("ytrends_evidence") if isinstance(result, dict) else None
+    if (not isinstance(evidence, dict) or evidence.get("source") != YTRENDS_SOURCE
+            or evidence.get("marketplace") != "etsy"):
+        return []
+    rows = evidence.get("keywords")
+    if not isinstance(rows, list) or not rows:
+        rows = [{"keyword": evidence.get("query"), "status": evidence.get("status"),
+                 "listings": evidence.get("total_listings"),
+                 "competition": evidence.get("competition_level"),
+                 "as_of_date": evidence.get("as_of_date")}]
+    preview = []
+    seen = set()
+    for row in rows[:5]:
+        if not isinstance(row, dict):
+            continue
+        keyword = row.get("keyword")
+        if not isinstance(keyword, str) or not keyword.strip() or len(keyword) > 101:
+            continue
+        keyword = keyword.strip()
+        if keyword.casefold() in seen:
+            continue
+        seen.add(keyword.casefold())
+        status = row.get("status")
+        if status not in ("connected", "no_data", "unavailable", "disabled"):
+            status = "unavailable"
+        stamp = row.get("as_of_date")
+        try:
+            stamp = datetime.strptime(stamp, "%Y-%m-%d").date().isoformat() if isinstance(stamp, str) else None
+        except ValueError:
+            stamp = None
+        listings = row.get("listings")
+        valid = (status == "connected" and stamp is not None
+                 and type(listings) is int and 0 <= listings <= 100_000_000)
+        competition = row.get("competition")
+        if not valid or not isinstance(competition, str):
+            competition = None
+        else:
+            competition = competition.lower().replace(" ", "_").replace("-", "_")
+            if competition not in ("very_high", "high", "medium", "low", "very_low"):
+                competition = None
+        preview.append({"keyword": keyword, "status": status,
+                        "listings": listings if valid else None,
+                        "competition": competition, "as_of_date": stamp})
+    return preview
+
+
 def project(job: ProcessingJobModel | None, *, detail: bool = False) -> dict:
     if job is None:
         return {"status": "not_queued", "job_id": None, "draft_only": True}
@@ -855,6 +907,7 @@ def project(job: ProcessingJobModel | None, *, detail: bool = False) -> dict:
             "qa_status": result.get("qa_status") if result else None,
             "title_preview": result.get("title", "")[:120] if result else None,
             "search_terms_preview": search_terms_preview,
+            "ytrends_keywords_preview": ytrends_keyword_preview(result),
             "error_code": job.last_error_code}
     if detail and result is not None:
         view["result"] = _with_draft_shipping_claim(result)
