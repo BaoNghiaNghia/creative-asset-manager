@@ -35,6 +35,7 @@ from app.modules.muse_bridge.worker_accounts import (
 from . import candidate_discovery, policy as p, shared_image_policy as sp
 from app.modules.muse_bridge.router import _operator
 from app.modules.muse_bridge import adult_subject
+from app.modules.render_resources import service as account_resources
 from .identity import ImageIdentity
 from .lite_api import (RedactedRoute, check, inspect_png, lock_tenant,
                        TYPE as LITE_TYPE, MAX_BYTES, private)
@@ -786,6 +787,7 @@ def replay_claim(db,who,request):
           "image_claim_request_consumed")
     lease=request_lease(who,job,d["epoch"],request)
     own(job,who,d["epoch"],lease)
+    check_gateway_claim(db,job,who)
     return {"status":"claimed","job":view(db,job),"lease":lease,"replayed":True}
 
 
@@ -890,6 +892,32 @@ def candidate_keys(db,tenant,after):
         .order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
 
+def reserve_gateway_claim(db, job, who, now):
+    """Same transaction as the worker-driven business grant."""
+    try:
+        return account_resources.reserve_claim_account(
+            db, who.tenant, who.worker, "image", job.id, int(now.timestamp()),
+            environ=os.environ,
+            previous=job.payload_json.get(account_resources.ACCOUNT_LEASE_KEY))
+    except account_resources.ResourceConflict as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+
+def check_gateway_claim(db, job, who, *, renew=False):
+    """Replay/source grants must still own the pin; heartbeat never reallocates."""
+    check_fn = (account_resources.renew_claim_account if renew
+                else account_resources.check_claim_account)
+    try:
+        return check_fn(
+            db, who.tenant, who.worker, "image", job.id,
+            job.payload_json.get(account_resources.ACCOUNT_LEASE_KEY),
+            int(utc().timestamp()), environ=os.environ)
+    except account_resources.ResourceConflict as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+
 def bind(db,job,who,request=None,*,final_infographic=False):
     check(job.id not in retired_job_ids(who),"image_job_not_found",404)
     limit=MAX_CLAIMS+(1 if final_infographic else 0)
@@ -902,6 +930,7 @@ def bind(db,job,who,request=None,*,final_infographic=False):
               "image_claim_request_consumed")
         previous[request[0]]=request[1]
     now=utc()
+    account_pin=reserve_gateway_claim(db,job,who,now)
     job.claimed_by=who.worker
     job.status="processing";job.claimed_at=now;job.completed_at=None
     job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
@@ -912,6 +941,7 @@ def bind(db,job,who,request=None,*,final_infographic=False):
              lastOwner=who.worker,progressSeq=0,lastProgressAt=now.isoformat(),
              progress="claimed",providerCooldown=False,
              poolStaleReservation=None,
+             **({account_resources.ACCOUNT_LEASE_KEY:account_pin} if account_pin else {}),
              **({"previousStaleReservation":job.payload_json["poolStaleReservation"]}
                 if job.payload_json.get("poolStaleReservation") else {}))
     reconcile_deleted_receipts(db,job)
@@ -1386,13 +1416,15 @@ async def artwork(jid:str,who:Identity,db:Db,
     # Fence unstarted recovery before any source bytes can leave CAM.
     # Commit the marker even if provider fetch later fails.
     job=get_job(db,who,jid,lock=True);own(job,who,epoch,lease)
+    check_gateway_claim(db,job,who)
     source(db,job);listing=job.entity_id;sha=job.payload_json["artworkSha256"]
     if job.payload_json.get("leaseUseObserved") is not True:
         set_data(job,leaseUseObserved=True)
     db.commit()
     result,_=await candidate_discovery.load_original(db,who.tenant,listing,sha,allow_reviewed_unknown=True)
     db.rollback()
-    job=get_job(db,who,jid);own(job,who,epoch,lease);source(db,job)
+    job=get_job(db,who,jid);own(job,who,epoch,lease)
+    check_gateway_claim(db,job,who);source(db,job)
     result.headers["Cache-Control"]="private, no-store"
     return result
 
@@ -1416,6 +1448,7 @@ def heartbeat(jid:str,body:Heartbeat,response:Response,who:Identity,db:Db):
     stalled=pool_enabled() and elapsed is not None and elapsed>=PROGRESS_TIMEOUT_SECONDS
     renew=not(pool_enabled() and elapsed is not None and elapsed>=POOL_STALL_FENCE_SECONDS and not upload_busy)
     if renew:
+        check_gateway_claim(db,job,who,renew=True)
         job.lease_expires_at=now+timedelta(seconds=LEASE_SECONDS)
     set_data(job,lastHeartbeatAt=now.isoformat(),leaseUseObserved=True)
     db.commit()

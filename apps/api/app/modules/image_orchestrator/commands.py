@@ -6,6 +6,7 @@ The production admission adapter is not yet installed.
 """
 from __future__ import annotations
 
+import os
 import secrets
 from dataclasses import dataclass
 from typing import Callable
@@ -167,6 +168,8 @@ class CommandService:
                   "resource_lease_expired")
 
     def claim(self, scope: Scope, now: int, skill_sha: str):
+        if self.identity.kind == "muse":
+            res.reject_unfenced_claim(self.tenant, self.worker, "image", environ=os.environ)
         snapshot, row = self._snapshot(scope)
         cap = self._capability(now,skill_sha)
         # Any later rejection rolls this reservation back in the same transaction.

@@ -245,6 +245,85 @@ class BoundAccountLeaseTests(unittest.TestCase):
             return res.reserve_bound_account(db, TENANT, worker, flow,
                                              operation, now, environ=self.env, **FLAGS)
 
+    def activate(self, worker="muse-01"):
+        from app.modules.muse_bridge import worker_accounts as accounts
+        binding = next(b for b in accounts.gateway_account_bindings(self.env, TENANT)
+                       if b.account_id == worker)
+        self.record["gatewayClaimActivation"] = {worker: {
+            "bindingSha256": binding.binding_sha256,
+            "drainReceiptSha256": "c"*64,
+            "integrationReceiptSha256": "d"*64}}
+
+    def test_receiver_activation_is_explicit_and_scoped(self):
+        with Session(self.db) as db, db.begin():
+            self.assertIsNone(res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                "legacy-command", NOW, environ=self.env, **FLAGS))
+        self.activate()
+        with Session(self.db) as db, db.begin():
+            self.assertIsNone(res.reserve_claim_account(db, TENANT, "muse-02", "video",
+                "other-legacy-command", NOW, environ=self.env, **FLAGS))
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_legacy_claim_disabled"):
+            res.reject_unfenced_claim(TENANT, "muse-image-02", "image", environ=self.env)
+        res.reject_unfenced_claim(TENANT, "muse-image-01", "image", environ=self.env)
+        for flow, worker in (("video", "legacy"), ("image", "muse-01")):
+            with self.assertRaisesRegex(res.ResourceConflict, "gateway_claim_activation_invalid"):
+                res.reject_unfenced_claim(TENANT, worker, flow, environ=self.env)
+
+    def test_receiver_pin_parent_child_renew_and_unresolved_expiry(self):
+        self.activate()
+        with Session(self.db) as db, db.begin():
+            pin = res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                "parent-command", NOW, environ=self.env, **FLAGS)
+        with Session(self.db) as db, db.begin():
+            child = res.check_claim_account(db, TENANT, "muse-01", "video",
+                "parent-command", pin, NOW+1, environ=self.env, **FLAGS)
+            self.assertEqual(child.to_record(), pin)
+            self.assertEqual(res.renew_claim_account(db, TENANT, "muse-01", "video",
+                "parent-command", pin, NOW+60, environ=self.env, **FLAGS), NOW+3660)
+        for missing, code in ((None, "gateway_account_lease_required"),
+                              (pin, "resource_owner_mismatch")):
+            with self.assertRaisesRegex(res.ResourceConflict, code):
+                with Session(self.db) as db, db.begin():
+                    res.check_claim_account(db, TENANT, "muse-01", "video",
+                        "different-command", missing, NOW+1, environ=self.env, **FLAGS)
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_reconciliation_required"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_claim_account(db, TENANT, "muse-image-02", "image",
+                    "new-pack", NOW+3661, environ=self.env, **FLAGS)
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_reconciliation_required"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_claim_account(db, TENANT, "muse-02", "video",
+                    "another-command", NOW+3661, environ=self.env, related=pin, **FLAGS)
+        self.record.pop("gatewayClaimActivation")
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_binding_changed"):
+            with Session(self.db) as db, db.begin():
+                res.check_claim_account(db, TENANT, "muse-01", "video",
+                    "parent-command", pin, NOW+1, environ=self.env, **FLAGS)
+        # Disabling the config alone cannot turn the prior pinned operation
+        # into another grant.
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_reconciliation_required"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                    "parent-command", NOW+3661, environ=self.env, previous=pin, **FLAGS)
+
+    def test_receiver_bad_activation_and_no_new_grant_on_rollback(self):
+        self.activate()
+        self.record["gatewayClaimActivation"]["muse-01"]["bindingSha256"] = "0"*64
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_claim_activation_invalid"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                    "parent-command", NOW, environ=self.env, **FLAGS)
+        self.activate()
+        with self.assertRaisesRegex(RuntimeError, "business response failed"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                    "parent-command", NOW, environ=self.env, **FLAGS)
+                raise RuntimeError("business response failed")
+        with Session(self.db) as db:
+            row = db.get(RenderResource, (TENANT, "shared"))
+            self.assertEqual(row.epoch, 0)
+            self.assertIsNone(row.owner_flow)
+
     def test_cross_family_exclusion_and_independent_account(self):
         video = self.acquire("video", "muse-01", "video-command")
         self.assertEqual(video.resource_id, "shared")

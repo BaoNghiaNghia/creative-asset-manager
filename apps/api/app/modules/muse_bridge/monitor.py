@@ -77,6 +77,58 @@ def derive_alerts(report, now=None):
     return alerts
 
 
+def gateway_accounts(db, tenant, now=None):
+    """Four compact gateway slots, without inferring provider connectivity.
+
+    Existing CAM worker diagnostics remain authoritative for legacy activity.
+    Only explicit protected bindings are associated with a physical account.
+    """
+    import os
+    from sqlalchemy import select
+    from sqlalchemy.exc import SQLAlchemyError
+    from app.modules.render_resources.model import RenderResource
+    from .worker_accounts import (gateway_account_bindings, gateway_claim_binding,
+                                  WorkerAccountConfigError)
+    now = int(datetime.now(timezone.utc).timestamp()) if now is None else now
+    def slots(status):
+        return [{"accountId": f"muse-{n:02}", "image": status, "video": status}
+                for n in range(1, 5)]
+    result = slots("NOT_LINKED")
+    try:
+        bindings = gateway_account_bindings(os.environ, tenant)
+        if not bindings:
+            return result
+        # A missing migration or unavailable diagnostics must not abort the
+        # existing read-only monitor transaction.
+        with db.begin_nested():
+            resources = {r.resource_id: r for r in db.scalars(
+                select(RenderResource).where(RenderResource.tenant_id == tenant,
+                    RenderResource.resource_id.in_([b.resource_id for b in bindings])))}
+            for binding in bindings:
+                row = next(r for r in result if r["accountId"] == binding.account_id)
+                resource = resources.get(binding.resource_id)
+                active = gateway_claim_binding(os.environ, tenant, binding.video_worker_id, "video")
+                state = "PENDING"
+                if active and resource and resource.integration_verified and resource.shared_with_video:
+                    state = "FENCED"
+                row["image"] = row["video"] = state
+                if resource and resource.owner_flow:
+                    expected = {"image": binding.image_worker_id,
+                                "video": binding.video_worker_id}.get(resource.owner_flow)
+                    if expected is None or resource.owner_worker != expected:
+                        row["image"] = row["video"] = "RECONCILE"
+                    else:
+                        row["image"] = row["video"] = "WAITING"
+                        row[resource.owner_flow] = ("BUSY" if resource.expires_at is not None
+                            and resource.expires_at > now else "RECONCILE")
+                elif resource and any(v is not None for v in
+                        (resource.owner_worker, resource.owner_operation, resource.expires_at)):
+                    row["image"] = row["video"] = "RECONCILE"
+        return result
+    except (WorkerAccountConfigError, SQLAlchemyError, OSError):
+        return slots("UNKNOWN")
+
+
 def monitor_report(response, principal, db):
     """Require the CAM permission dependency in the public route, and scope to the configured tenant."""
     from fastapi import HTTPException
@@ -88,6 +140,7 @@ def monitor_report(response, principal, db):
     result = muse.muse_automation_diagnostics(response, tenant=tenant, db=db)
     from .image_watch import safe_collect
     result["imageProgress"] = safe_collect(db,tenant)
+    result["gatewayAccounts"] = gateway_accounts(db, tenant)
     result["alerts"] = derive_alerts(result)
     result["videoAspectPhase"] = muse._video_aspect_phase()
     result["readOnly"] = True

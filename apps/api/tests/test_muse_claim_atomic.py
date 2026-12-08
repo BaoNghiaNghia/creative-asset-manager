@@ -332,6 +332,70 @@ class AtomicClaimTests(TestCase):
             self.assertNotIn("lastRendererTransientFailure",cmd.details)
             self.assertEqual(job.output_receipts["videoCapabilityHold"]["code"],"RENDERER_CAPABILITY_BLOCKED")
 
+    def activate_gateway_fixture(self):
+        from app.modules.muse_bridge import worker_accounts as accounts
+        from app.modules.render_resources import service as res
+        from app.modules.render_resources.model import RenderResource
+        RenderResource.__table__.create(self.engine)
+        with Session(self.engine) as db, db.begin():
+            db.add(RenderResource(tenant_id=TENANT, resource_id="shared",
+                                  integration_verified=True, shared_with_video=True))
+        record = {"workers": {"muse-01": {"status": "active"}},
+                  "gatewayAccountBindings": {"tenantId": TENANT, "accounts": {
+                      "muse-01": {"resourceId": "shared", "imageWorkerId": "muse-image-01",
+                                  "videoWorkerId": "muse-01", "providerIdentitySha256": "1"*64,
+                                  "verificationReceiptSha256": "2"*64}}}}
+        original_lock = res._lock
+        for ctx in (patch.dict("os.environ", {"CAM_MUSE_TENANT_ID": TENANT}),
+                    patch.object(accounts, "read_registration", return_value=record),
+                    patch.object(res, "_lock", side_effect=lambda db, tenant, rid, test_sqlite:
+                                 original_lock(db, tenant, rid, True))):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        binding = accounts.gateway_account_bindings(m.os.environ, TENANT)[0]
+        record["gatewayClaimActivation"] = {"muse-01": {
+            "bindingSha256": binding.binding_sha256, "drainReceiptSha256": "3"*64,
+            "integrationReceiptSha256": "4"*64}}
+        return res, RenderResource
+
+    def test_gateway_video_parent_child_pin_and_cross_flow_exclusion(self):
+        res, Resource = self.activate_gateway_fixture()
+        body = self.claimed_command_body()
+        self.assert_video_response(self.video_claim(body))
+        with Session(self.engine) as db:
+            command = db.get(C, (TENANT, CID))
+            job = db.get(J, (TENANT, LID))
+            pin = command.details[res.ACCOUNT_LEASE_KEY]
+            self.assertEqual(job.output_receipts[res.ACCOUNT_LEASE_KEY], pin)
+            row = db.get(Resource, (TENANT, "shared"))
+            self.assertEqual((row.owner_flow, row.owner_worker, row.owner_operation, row.epoch),
+                             ("video", "muse-01", CID, pin["resourceEpoch"]))
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_busy"):
+            with Session(self.engine) as db, db.begin():
+                res.reserve_claim_account(db, TENANT, "muse-image-01", "image",
+                    "pack-test", int(NOW.timestamp()), environ=m.os.environ)
+
+    def test_gateway_video_claim_busy_does_not_consume_attempt(self):
+        res, Resource = self.activate_gateway_fixture()
+        with Session(self.engine) as db, db.begin():
+            res.reserve_claim_account(db, TENANT, "muse-image-01", "image",
+                "pack-test", int(NOW.timestamp()), environ=m.os.environ)
+        response = self.command_claim()
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"], "resource_busy")
+        with Session(self.engine) as db:
+            command = db.get(C, (TENANT, CID))
+            self.assertEqual((command.status, command.attempts), ("pending", 0))
+            self.assertEqual(db.get(Resource, (TENANT, "shared")).owner_flow, "image")
+
+    def test_gateway_video_child_missing_pin_rejected_atomically(self):
+        body = self.claimed_command_body()
+        self.activate_gateway_fixture()
+        response = self.video_claim(body)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"], "gateway_account_lease_required")
+        self.assert_job_unclaimed()
+
     def test_actual_two_step_story_lite_claim(self):
         body=self.claimed_command_body()
         self.assert_video_response(self.video_claim(body))

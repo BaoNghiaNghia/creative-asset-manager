@@ -39,6 +39,7 @@ class WorkerIdentity:
 
 
 REGISTRY_FILE_NAME = "muse-worker-registration-v1.json"
+REGISTRY_MAX_BYTES = 16 * 1024  # bounded space for four bindings and reviewed receipt references
 
 
 def registration_file(environ: Mapping[str, str]) -> Path:
@@ -72,7 +73,7 @@ def read_registration(environ: Mapping[str, str]) -> dict | None:
     except FileNotFoundError:
         return None
     if (not path.is_file() or path.is_symlink()
-            or info.st_size < 50 or info.st_size > 4096
+            or info.st_size < 50 or info.st_size > REGISTRY_MAX_BYTES
             or (info.st_mode & 0o077)):
         raise WorkerAccountConfigError("Muse worker registry permissions invalid")
     try:
@@ -113,7 +114,10 @@ def gateway_account_bindings(environ: Mapping[str, str], tenant: str):
     records an evidence reference; it is not independent proof that the
     provider session is live or that all legacy renderers have drained.
     """
-    record = read_registration(environ)
+    return _gateway_account_bindings(read_registration(environ), environ, tenant)
+
+
+def _gateway_account_bindings(record, environ, tenant):
     if record is None or "gatewayAccountBindings" not in record:
         return ()
     raw = record["gatewayAccountBindings"]
@@ -165,6 +169,49 @@ def gateway_binding_for(environ: Mapping[str, str], tenant: str,
         if expected == worker:
             return binding
     raise WorkerAccountConfigError("Gateway worker account binding missing")
+
+
+def gateway_claim_binding(environ: Mapping[str, str], tenant: str,
+                          worker: str, flow: str) -> GatewayAccountBinding | None:
+    """Return a binding only for an explicitly fenced account.
+
+    The protected operator registry is the control plane; a pending account
+    mapping or a request header alone cannot switch the claim protocol.
+    Evidence hashes are references to reviewed receipts, not proof by themselves.
+    Never change or remove an activation entry before drain/reconciliation.
+    """
+    if flow not in ("image", "video"):
+        raise WorkerAccountConfigError("Gateway flow invalid")
+    record = read_registration(environ)
+    if record is None or "gatewayClaimActivation" not in record:
+        return None
+    activation = record["gatewayClaimActivation"]
+    if not isinstance(activation, dict) or not activation:
+        raise WorkerAccountConfigError("Gateway claim activation invalid")
+    bindings = _gateway_account_bindings(record, environ, tenant)
+    by_account = {b.account_id: b for b in bindings}
+    for account, evidence in activation.items():
+        binding = by_account.get(account)
+        if (binding is None or not isinstance(evidence, dict)
+                or set(evidence) != {"bindingSha256", "drainReceiptSha256", "integrationReceiptSha256"}
+                or evidence["bindingSha256"] != binding.binding_sha256
+                or any(not isinstance(value, str) or not HEX64.fullmatch(value)
+                       for value in evidence.values())):
+            raise WorkerAccountConfigError("Gateway claim activation evidence invalid")
+    # Shared legacy video credentials cannot distinguish physical accounts.
+    if flow == "video" and worker == "legacy":
+        raise WorkerAccountConfigError("Gateway claims require exact worker identity")
+    # The legacy video-token image API can use a video worker ID. Reject
+    # that path for the activated account rather than permitting a bypass.
+    for binding in bindings:
+        if binding.account_id not in activation:
+            continue
+        if flow == "image" and worker == binding.video_worker_id:
+            raise WorkerAccountConfigError("Gateway claims require exact image worker identity")
+        expected = binding.image_worker_id if flow == "image" else binding.video_worker_id
+        if expected == worker:
+            return binding
+    return None
 
 
 def worker_execution_readiness(
@@ -336,7 +383,7 @@ def authorize_preregistered_worker(
         stat = path.stat()
     except FileNotFoundError:
         return None
-    if not path.is_file() or stat.st_size < 10 or stat.st_size > 4096:
+    if not path.is_file() or stat.st_size < 10 or stat.st_size > REGISTRY_MAX_BYTES:
         raise WorkerAccountConfigError("Invalid pending worker registry")
     if stat.st_mode & 0o007:
         raise WorkerAccountConfigError("Pending worker registry is world accessible")

@@ -146,6 +146,57 @@ def expire(eng,jid):
         db.get(Job,jid).lease_expires_at=wd.utc()-timedelta(seconds=1)
 
 
+def test_gateway_claim_receiver_pin_heartbeat_and_reconciled_hold(env, monkeypatch):
+    from app.modules.muse_bridge import worker_accounts as accounts
+    from app.modules.render_resources import service as res
+    from app.modules.render_resources.model import RenderResource
+    c, eng, remote, art, write = env
+    RenderResource.__table__.create(eng)
+    with Session(eng) as db, db.begin():
+        db.add(RenderResource(tenant_id=TENANT, resource_id="shared",
+                              integration_verified=True, shared_with_video=True))
+    record = {"workers": {"muse-01": {"status": "active"}},
+              "gatewayAccountBindings": {"tenantId": TENANT, "accounts": {
+                  "muse-01": {"resourceId": "shared", "imageWorkerId": "muse-image-01",
+                              "videoWorkerId": "muse-01", "providerIdentitySha256": "1"*64,
+                              "verificationReceiptSha256": "2"*64}}}}
+    monkeypatch.setattr(accounts, "read_registration", lambda _: record)
+    binding = accounts.gateway_account_bindings(wd.os.environ, TENANT)[0]
+    record["gatewayClaimActivation"] = {"muse-01": {
+        "bindingSha256": binding.binding_sha256, "drainReceiptSha256": "3"*64,
+        "integrationReceiptSha256": "4"*64}}
+    original_lock = res._lock
+    monkeypatch.setattr(res, "_lock", lambda db, tenant, rid, test_sqlite:
+                        original_lock(db, tenant, rid, True))
+
+    job, lease = grant(c)
+    with Session(eng) as db:
+        pin = db.get(Job, job["jobId"]).payload_json[res.ACCOUNT_LEASE_KEY]
+        resource = db.get(RenderResource, (TENANT, "shared"))
+        assert (resource.owner_flow, resource.owner_worker, resource.owner_operation,
+                resource.epoch) == ("image", "muse-image-01", job["jobId"], pin["resourceEpoch"])
+    # The existing authenticated progress endpoint renews the pinned epoch.
+    heartbeat = c.post(wd.PREFIX+"/"+job["jobId"]+"/heartbeat", headers=auth(), json={
+        "epoch": job["epoch"], "lease": lease, "state": "rendering", "progressSeq": 1})
+    assert heartbeat.status_code == 200, heartbeat.text
+    with Session(eng) as db:
+        assert db.get(RenderResource, (TENANT, "shared")).epoch == pin["resourceEpoch"]
+    with pytest.raises(res.ResourceConflict, match="resource_busy"):
+        with Session(eng) as db, db.begin():
+            res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                "video-command", int(wd.utc().timestamp()), environ=wd.os.environ)
+    # A worker's completion/idle flag alone is not independent proof that
+    # a shared provider operation is terminal. Preserve the resource owner.
+    completed = finish(c, job, lease, outcome="retry", errorCode="worker_retry")
+    assert completed.status_code == 200, completed.text
+    with Session(eng) as db:
+        assert db.get(RenderResource, (TENANT, "shared")).owner_operation == job["jobId"]
+    with pytest.raises(res.ResourceConflict, match="resource_busy"):
+        with Session(eng) as db, db.begin():
+            res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                "video-command", int(wd.utc().timestamp()), environ=wd.os.environ)
+
+
 def test_two_workers_claim_distinct_picked_jobs_and_auth(env):
     c,eng,remote,art,write=env
     assert c.get(wd.PREFIX+"/config",headers=auth(VIDEO)).status_code==401

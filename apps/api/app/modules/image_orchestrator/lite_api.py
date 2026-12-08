@@ -33,6 +33,7 @@ from app.modules.processing.model import ProcessingJobModel as Job
 from app.modules.etsy_spy.model import EtsySpyPicked as Picked, EtsySpyListingImage as Gallery, EtsySpyListingImageDeletion as Deleted, EtsySpyAgent as Agent
 from app.modules.etsy_spy.service import IMAGE_AGENT_NAME_PREFIX
 from app.modules.muse_bridge.router import _operator
+from app.modules.render_resources import service as account_resources
 from .identity import ImageIdentity, resolve_identity
 from . import admission, policy as p, print_box
 
@@ -484,6 +485,11 @@ def stop(cid:str,tenant:Operator,db:Db):
 def claim(cid:str,identity:Identity,db:Db,
           skill:Annotated[str,Header(alias="X-CAM-Skill-Sha256")]):
     muse(identity);lock_tenant(db,identity.tenant)
+    try:
+        account_resources.reject_unfenced_claim(identity.tenant, identity.worker, "image", environ=os.environ)
+    except account_resources.ResourceConflict as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
     job=get_job(db,identity.tenant,cid,lock=True)
     check(len(active(db,identity.tenant))==1 and ready(db,job,identity,now()),"image_claim_not_allowed")
     check(skill==p.SKILL_SHA256,"image_skill_changed")

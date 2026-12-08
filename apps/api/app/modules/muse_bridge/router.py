@@ -37,6 +37,7 @@ from app.modules.processing.model import ProcessingJobModel
 from app.modules.etsy_spy.service import authenticate_agent
 from app.modules.etsy_spy.image_agent import _private_drive_design, _checked_design_media
 from .model import CamMuseJob, CamMuseCommand
+from app.modules.render_resources import service as account_resources
 from .command_queue import claimable_commands_query
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
@@ -249,6 +250,34 @@ def _assert_active_job_command_owner(
     if cmd is None:
         raise HTTPException(409, "Claim a CAM Muse command before the job")
     _assert_muse_owner(request, cmd.details)
+
+def _gateway_record(data):
+    return data.get(account_resources.ACCOUNT_LEASE_KEY) if isinstance(data, dict) else None
+
+
+def _reserve_gateway_command(db, tenant, request, cmd, job, now):
+    try:
+        return account_resources.reserve_claim_account(
+            db, tenant, _muse_identity(request), "video", cmd.command_id,
+            int(now.timestamp()), environ=os.environ, previous=_gateway_record(cmd.details),
+            related=_gateway_record(job.output_receipts) if job is not None else None)
+    except account_resources.ResourceConflict as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+
+def _check_gateway_command(db, tenant, request, cmd, now, *, renew=False):
+    record = _gateway_record(cmd.details) if cmd is not None else None
+    operation = cmd.command_id if cmd is not None else "unpaired-video-claim"
+    fn = account_resources.renew_claim_account if renew else account_resources.check_claim_account
+    try:
+        fn(db, tenant, _muse_identity(request), "video", operation,
+           record, int(now.timestamp()), environ=os.environ)
+    except account_resources.ResourceConflict as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+    return record
+
 
 def _utc():
     return datetime.now(timezone.utc)
@@ -3157,6 +3186,21 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
     # The atomic UPDATE intentionally disables ORM synchronization. Reload
     # even if this session already inspected the pending listing.
     row = db.get(CamMuseJob, (tenant, listing_id), populate_existing=True)
+    account_pin = _check_gateway_command(db, tenant, request, existing, now)
+    prior_pin = _gateway_record(row.output_receipts)
+    if prior_pin is not None:
+        # The parent grant already reserved the same account. Do not silently
+        # overwrite an unreconciled pin from a different account/identity.
+        try:
+            old = account_resources.BoundAccountLease.from_record(prior_pin)
+            current = account_resources.BoundAccountLease.from_record(account_pin)
+            if ((old.account_id, old.resource_id, old.binding_sha256) !=
+                    (current.account_id, current.resource_id, current.binding_sha256)
+                    or old.epoch > current.epoch):
+                raise account_resources.ResourceConflict("gateway_account_reconciliation_required")
+        except account_resources.ResourceConflict as exc:
+            db.rollback()
+            raise HTTPException(409, str(exc)) from None
     if row.attempts > production_recovery.job_limit(row):
         db.rollback()
         raise HTTPException(409, "Video claim budget exhausted")
@@ -3330,6 +3374,8 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
                                   "commandId": existing.command_id if existing else None}
     if existing is not None:
         receipts["videoWorkScope"]["commandClaimAttempt"] = existing.attempts
+    if account_pin is not None:
+        receipts[account_resources.ACCOUNT_LEASE_KEY] = account_pin
     if _story_lite_pin(_pinned_story_v33(row)):
         receipts["videoWorkScope"]["referenceFirst"] = True
         receipts["videoWorkScope"]["heroPrintScalePolicyVersion"] = PRINT_SCALE_POLICY
@@ -6106,6 +6152,7 @@ def claim_muse_command(command_id: str, request: Request,
     if (cmd.status == "claimed" and (cmd.lease_expires_at is None
             or _aware(cmd.lease_expires_at) > _utc())):
         raise HTTPException(409, "Command already claimed or lease requires reconciliation")
+    job = None
     if cmd.action == "execute_task":
         phase = "execute_task"
     else:
@@ -6166,6 +6213,9 @@ def claim_muse_command(command_id: str, request: Request,
             if competing is not None:
                 raise HTTPException(409, "Another Muse account owns this listing")
     _assert_muse_executor_ready(request, review_only=phase == "review_artwork")
+    account_pin = _reserve_gateway_command(db, tenant, request, cmd, job, _utc())
+    if account_pin is not None:
+        cmd.details = {**(cmd.details or {}), account_resources.ACCOUNT_LEASE_KEY: account_pin}
     lease = secrets.token_urlsafe(36)
     cmd.phase = phase
     if phase == "create_video":
@@ -6413,8 +6463,12 @@ def heartbeat_muse_command(
             if (_aware(job.lease_expires_at) is None
                     or _aware(job.lease_expires_at) <= now):
                 raise HTTPException(409, "Muse video job lease already expired")
+            if _gateway_record(job.output_receipts) != _gateway_record(cmd.details):
+                db.rollback()
+                raise HTTPException(409, "gateway_account_lease_mismatch")
             job.lease_expires_at = next_expiry
             job.updated_at = now
+    _check_gateway_command(db, tenant, request, cmd, now, renew=True)
     cmd.lease_expires_at = next_expiry
     cmd.updated_at = now
     db.commit()

@@ -157,6 +157,7 @@ def bind(db, job, who, request, state):
     history[request[0]] = request[1]
     token = wd.request_lease(who, job, epoch, request)
     now = wd.utc()
+    account_pin = wd.reserve_gateway_claim(db, job, who, now)
     job.claimed_by = who.worker
     job.status = "processing"
     job.claimed_at = now
@@ -166,7 +167,8 @@ def bind(db, job, who, request, state):
     wd.set_data(job, epoch=epoch, leaseHash=wd.digest(token), activeClaimRequest=request[0],
         claimRequests=history, workerAcceptedAt=d.get("workerAcceptedAt") or now.isoformat(),
         sharedImagePolicy=d.get("sharedImagePolicy") or state["active"],
-        dispatchState="claimed", progressSeq=0)
+        dispatchState="claimed", progressSeq=0,
+        **({wd.account_resources.ACCOUNT_LEASE_KEY: account_pin} if account_pin else {}))
     db.flush()
     result = job_view(job)
     db.commit()
@@ -188,6 +190,7 @@ def replay(db, who, request, protocol):
              and d.get("activeClaimRequest") == request[0], "image_claim_request_changed")
     token = wd.request_lease(who, job, d["epoch"], request)
     wd.own(job, who, d["epoch"], token)
+    wd.check_gateway_claim(db, job, who)
     return {"status": "claimed", "job": job_view(job), "lease": token, "replayed": True}
 
 
@@ -254,6 +257,7 @@ async def artwork(jid: str, who: wd.Identity, db: wd.Db,
     wd.lock_tenant(db, who.tenant)
     job = get_job(db, who, jid)
     wd.own(job, who, epoch, lease)
+    wd.check_gateway_claim(db, job, who)
     current_target(db, job)
     listing, sha = job.entity_id, job.payload_json["renderSpec"]["artworkSha256"]
     db.rollback()
@@ -262,6 +266,7 @@ async def artwork(jid: str, who: wd.Identity, db: wd.Db,
     wd.lock_tenant(db, who.tenant)
     job = get_job(db, who, jid)
     wd.own(job, who, epoch, lease)
+    wd.check_gateway_claim(db, job, who)
     current_target(db, job)
     private(result)
     return result
@@ -277,6 +282,7 @@ def heartbeat(jid: str, body: wd.Heartbeat, response: Response, who: wd.Identity
     # A heartbeat without progress must not keep an uncertain renderer alive
     # indefinitely. Only genuine monotonic progress renews this separate lease.
     if body.progressSeq > job.payload_json.get("progressSeq", 0):
+        wd.check_gateway_claim(db, job, who, renew=True)
         wd.set_data(job, progressSeq=body.progressSeq, dispatchState=body.state)
         job.lease_expires_at = now + timedelta(seconds=wd.LEASE_SECONDS)
     db.commit()

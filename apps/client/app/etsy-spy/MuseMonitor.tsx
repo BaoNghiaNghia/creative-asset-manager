@@ -5,10 +5,13 @@ import "./MuseMonitor.css";
 
 type Event = {eventType: string; occurredAtUtc: string; receivedAtUtc: string; traceId: string | null; payload: Record<string, unknown>};
 type Worker = {workerId: string; status: string; heartbeatAgeSeconds: number | null; apiActivityAgeSeconds: number | null; lastHeartbeat?: Event | null; lastApiActivity?: Event | null; lastError?: Event | null; cooldown?: {cooldownActive: boolean; secondsRemaining?: number}; executionReadiness?: {ready: boolean; reason?: string | null}};
+type GatewayState = "NOT_LINKED" | "PENDING" | "FENCED" | "WAITING" | "BUSY" | "RECONCILE" | "UNKNOWN";
+type GatewayAccount = {accountId: string; image: GatewayState; video: GatewayState};
 type Counts = {byStatus: Record<string, number>; expiredClaims: number; missingLeaseExpiry: number};
 type Report = {
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
   workers: Worker[]; commands: Counts; jobs: Counts;
+  gatewayAccounts?: GatewayAccount[];
   queueRecovery: {enabled: boolean; status: string; lastSweepAgeSeconds: number | null; lastSweep: Event | null};
   rendererCircuit?: {state: string; retryAfterSeconds: number; retryAtUtc?: string | null};
   recentEvents: Event[]; alerts: {id: string; severity: string; message: string}[];
@@ -19,6 +22,10 @@ const labels: Record<string, string> = {
   NO_RECENT_SIGNAL: "No recent signal",
   NOT_OBSERVED: "Not observed",
   RECENT: "Running", STALE: "Stale", LAST_SWEEP_FAILED: "Last sweep failed", DISABLED: "Disabled",
+};
+const gatewayLabels: Record<GatewayState, string> = {
+  NOT_LINKED: "Not linked", PENDING: "Pending", FENCED: "Fenced",
+  WAITING: "Waiting", BUSY: "Reserved", RECONCILE: "Review", UNKNOWN: "Unknown",
 };
 const age = (seconds: number | null | undefined) => seconds == null ? "—" :
   seconds < 60 ? seconds + "s ago" : seconds < 3600 ? Math.floor(seconds / 60) + "m ago" :
@@ -84,6 +91,20 @@ export function MuseMonitor() {
         {error && <p role="alert" className="cam-muse-notice bad">{error}</p>}
         {!data && !error && <p role="status">Loading CAM diagnostics…</p>}
         {data && <>
+          {data.gatewayAccounts && <section aria-label="Muse gateway accounts">
+            <h3>Muse Accounts</h3>
+            <div className="cam-muse-table-wrap"><table>
+              <thead><tr><th>Account</th><th>Image</th><th>Video</th></tr></thead>
+              <tbody>{data.gatewayAccounts.map(account => <tr key={account.accountId}>
+                <td><strong>{account.accountId.replace("muse-", "Muse ")}</strong></td>
+                <td>{gatewayLabels[account.image] ?? "Unknown"}</td>
+                <td>{gatewayLabels[account.video] ?? "Unknown"}</td>
+              </tr>)}</tbody>
+            </table></div>
+            <p className="cam-muse-foot">Gateway bindings and CAM leases only. Legacy worker activity is shown below; provider login is not verified here.</p>
+          </section>}
+          <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
+          <summary>Worker diagnostics</summary>
           <div className="cam-muse-metrics">
             <div><small>Queue recovery</small><strong className={tone(data.queueRecovery.status)}>{labels[data.queueRecovery.status] ?? data.queueRecovery.status}</strong><small>{age(data.queueRecovery.lastSweepAgeSeconds)}</small></div>
             <div><small>Renderer circuit</small><strong className={tone(data.rendererCircuit?.state ?? "")}>{data.rendererCircuit?.state ?? "Unknown"}</strong><small>{data.rendererCircuit?.retryAfterSeconds ? "Retry in " + data.rendererCircuit.retryAfterSeconds + "s" : "CAM-side policy"}</small></div>
@@ -116,6 +137,7 @@ export function MuseMonitor() {
             <tbody>{events.map((e,i)=><tr key={(e.traceId ?? e.receivedAtUtc)+":"+i}><td>{dateText(e.occurredAtUtc)}</td><td>{field(e,"workerId") === "—" ? "CAM" : field(e,"workerId")}</td><td>{e.eventType}<small>{field(e,"route")}</small></td><td>{field(e,"listingId")}</td><td>{field(e,"httpStatus")} / {field(e,"outcome")}</td><td className={errorEvent(e) ? "bad" : ""}>{field(e,"errorCode")}</td></tr>)}
             {!events.length && <tr><td colSpan={6}>No matching recent events.</td></tr>}</tbody></table></div>
           <p className="cam-muse-foot">CAM API activity is not proof of a live renderer or successful output. Alerts here are read-only; no manual retry or lease release. Refreshes every 15 seconds while open.</p>
+          </details>
         </>}
       </div>
     </dialog>, document.body)}

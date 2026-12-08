@@ -19,6 +19,49 @@ def make_report():
             "jobs":{"expiredClaims":0,"missingLeaseExpiry":0},
             "rendererCircuit":{"state":"closed"}}
 class MonitorTests(unittest.TestCase):
+    def test_gateway_summary_not_linked_without_binding(self):
+        with patch("app.modules.muse_bridge.worker_accounts.read_registration", return_value=None):
+            rows = monitor.gateway_accounts(object(), "tenant-a")
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(x["image"] == x["video"] == "NOT_LINKED" for x in rows))
+
+    def test_gateway_summary_reservation_and_expiry_are_not_login_proof(self):
+        from app.modules.muse_bridge import worker_accounts as accounts
+        from app.modules.render_resources.model import RenderResource
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        record = {"workers": {"muse-01": {"status": "active"}},
+                  "gatewayAccountBindings": {"tenantId": "tenant-a", "accounts": {
+                      "muse-01": {"resourceId": "shared", "imageWorkerId": "muse-image-02",
+                                  "videoWorkerId": "muse-01", "providerIdentitySha256": "1"*64,
+                                  "verificationReceiptSha256": "2"*64}}}}
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        RenderResource.__table__.create(engine)
+        with Session(engine) as db, db.begin():
+            db.add(RenderResource(tenant_id="tenant-a", resource_id="shared",
+                                  integration_verified=True, shared_with_video=True,
+                                  owner_flow="image", owner_worker="muse-image-02",
+                                  owner_operation="pack", epoch=1, expires_at=100))
+            db.add(RenderResource(tenant_id="foreign", resource_id="shared",
+                                  integration_verified=True, owner_flow="video",
+                                  owner_worker="muse-01", owner_operation="other", epoch=1,
+                                  expires_at=1000))
+        with (patch.dict("os.environ", {"CAM_MUSE_TENANT_ID": "tenant-a"}),
+              patch.object(accounts, "read_registration", return_value=record)):
+            with Session(engine) as db:
+                rows = monitor.gateway_accounts(db, "tenant-a", now=99)
+                self.assertEqual(rows[0], {"accountId": "muse-01",
+                                           "image": "BUSY", "video": "WAITING"})
+                expired = monitor.gateway_accounts(db, "tenant-a", now=101)
+                self.assertEqual(expired[0]["image"], "RECONCILE")
+                self.assertEqual(expired[1]["image"], "NOT_LINKED")
+                self.assertNotIn("providerIdentitySha256", str(rows))
+            record["gatewayAccountBindings"]["tenantId"] = "foreign"
+            with Session(engine) as db:
+                self.assertTrue(all(x["image"] == "UNKNOWN" for x in
+                                    monitor.gateway_accounts(db, "tenant-a")))
+
     def test_worker_state_is_not_faked(self):
         a=monitor.derive_alerts(make_report(),NOW)
         ids={x["id"] for x in a}

@@ -156,3 +156,82 @@ def require_bound_account(db: Session, tenant: str, worker: str, flow: str,
     _require(r.expires_at is not None and r.expires_at > now,
              "resource_lease_expired")
     return r
+
+# Server-owned pin in the existing command/job JSON. Do not copy it from
+# request payloads or infer a new grant from a business lease.
+ACCOUNT_LEASE_KEY = "gatewayAccountLease"
+
+
+def _claim_binding(environ, tenant, worker, flow):
+    from app.modules.muse_bridge.worker_accounts import (
+        gateway_claim_binding, WorkerAccountConfigError)
+    try:
+        return gateway_claim_binding(environ, tenant, worker, flow)
+    except WorkerAccountConfigError as exc:
+        raise ResourceConflict("gateway_claim_activation_invalid") from exc
+
+
+def reserve_claim_account(db, tenant, worker, flow, operation, now, *,
+                          environ, previous=None, related=None, test_sqlite=False):
+    """Reserve inside the existing business transaction, if activated.
+
+    An old pin is not a license to transfer work to another account. Keep
+    it until trusted reconciliation; the resource may not be stolen after
+    a business lease expires or a retry changes its status.
+    """
+    binding = _claim_binding(environ, tenant, worker, flow)
+    for prior in (previous, related):
+        if prior is not None:
+            old = BoundAccountLease.from_record(prior)
+            _require(binding is not None and
+                     (old.account_id, old.resource_id, old.binding_sha256) ==
+                     (binding.account_id, binding.resource_id, binding.binding_sha256),
+                     "gateway_account_reconciliation_required")
+    if binding is None:
+        return None
+    epoch = reserve(db, tenant, binding.resource_id, flow, worker, operation,
+                    now, require_shared=True, test_sqlite=test_sqlite)
+    return BoundAccountLease(binding.account_id, binding.resource_id, epoch,
+                             binding.binding_sha256).to_record()
+
+
+def check_claim_account(db, tenant, worker, flow, operation, record, now, *,
+                        environ, test_sqlite=False):
+    """Require the parent's exact grant, not a second reservation."""
+    binding = _claim_binding(environ, tenant, worker, flow)
+    if record is None:
+        _require(binding is None, "gateway_account_lease_required")
+        return None
+    lease = BoundAccountLease.from_record(record)
+    _require(binding is not None and
+             (lease.account_id, lease.resource_id, lease.binding_sha256) ==
+             (binding.account_id, binding.resource_id, binding.binding_sha256),
+             "gateway_account_binding_changed")
+    row = _lock(db, tenant, lease.resource_id, test_sqlite)
+    _require(row.integration_verified and row.shared_with_video,
+             "resource_integration_unverified")
+    _owned(row, flow, worker, operation, lease.epoch)
+    _require(row.expires_at is not None and row.expires_at > now,
+             "resource_lease_expired")
+    return lease
+
+
+def renew_claim_account(db, tenant, worker, flow, operation, record, now, *,
+                        environ, test_sqlite=False):
+    """A pinned business heartbeat renews the same epoch only.
+
+    An unpinned in-flight legacy operation can finish draining. No new
+    work is granted by this function, and expiry cannot resurrect a pin.
+    """
+    if record is None:
+        return None
+    lease = check_claim_account(db, tenant, worker, flow, operation, record,
+                                now, environ=environ, test_sqlite=test_sqlite)
+    return renew(db, tenant, lease.resource_id, flow, worker, operation,
+                 lease.epoch, now, test_sqlite=test_sqlite)
+
+
+def reject_unfenced_claim(tenant, worker, flow, *, environ):
+    """Stop only new claims through a legacy receiver without shared pins."""
+    _require(_claim_binding(environ, tenant, worker, flow) is None,
+             "gateway_legacy_claim_disabled")
