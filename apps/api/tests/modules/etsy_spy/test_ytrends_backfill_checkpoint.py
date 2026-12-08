@@ -263,3 +263,68 @@ def test_current_only_does_not_mutate_historical_drafts(monkeypatch):
     assert calls == keyword_variants("You Are Enough T-shirt")
     assert out["eligible_latest"] == out["eligible_history"] == 1
     assert bulk.CHECKPOINT_KEY not in db.jobs[1].payload_json
+
+
+def test_v8_campaign_retains_v7_progress_without_cross_campaign_reuse():
+    now = datetime.now(timezone.utc)
+    campaign = (now - timedelta(days=2)).date().isoformat()
+    stamp = (now - timedelta(hours=12)).isoformat()
+    q = "cat lover"
+    row = {"checked_at": stamp, "evidence": connected(q)}
+    payload = {bulk.CHECKPOINT_KEY: {"revision": bulk.REVISION, "rows": {q: row}}}
+    assert bulk.checkpoint_entries(payload, [q], now) == {}
+    assert bulk.checkpoint_entries(payload, [q], now, campaign) == {q: row}
+    payload[bulk.CHECKPOINT_KEY].update(revision=bulk.CAMPAIGN_REVISION, campaign=campaign)
+    assert bulk.checkpoint_entries(payload, [q], now, campaign) == {q: row}
+    assert bulk.checkpoint_entries(payload, [q], now, now.date().isoformat()) == {}
+
+
+def test_v8_journal_survives_restart_and_defers_failed_keyword(monkeypatch, tmp_path):
+    from app.modules.etsy_spy.ytrends_campaign import CampaignJournal
+    script, db = setup(monkeypatch, titles=["Retro Santa Sweatshirt", "Cat Lover Shirt"])
+    campaign = datetime.now(timezone.utc).date().isoformat()
+    calls = []
+    bad = keyword_variants("Retro Santa T-shirt")[0]
+
+    async def provider(q, **_):
+        calls.append(q)
+        if q == bad:
+            return {**empty_evidence(q), "_diagnostic": {"failure": "invalid_mcp_response"}}
+        return connected(q)
+
+    monkeypatch.setattr(bulk, "research_etsy_keyword", provider)
+    def journal():
+        return CampaignJournal(tmp_path, "creative-assets-prod", campaign)
+    first = run(script, campaign=campaign, journal=journal(), max_requests=1500)
+    assert first["source_complete_latest"] == 1
+    assert first["partial_latest"] == 1
+    assert journal().deferred(bad)
+    assert journal().entries
+    calls.clear()
+    second = run(script, campaign=campaign, journal=journal(), max_requests=1500)
+    assert not calls
+    assert second["keyword_backoff_deferred"] >= 1
+    resumed = journal()
+    resumed.failures[bad]["next_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    resumed.save()
+
+    async def recovered(q, **_):
+        calls.append(q)
+        return connected(q)
+    monkeypatch.setattr(bulk, "research_etsy_keyword", recovered)
+    last = run(script, campaign=campaign, journal=journal(), max_requests=1500)
+    assert calls == [bad]
+    assert last["source_complete_latest"] == 1
+    assert run(script, campaign=campaign, journal=journal())["status"] == "campaign_complete"
+    assert not journal().failures
+
+
+def test_v8_reports_unqueryable_product_as_review_not_success(monkeypatch, tmp_path):
+    from app.modules.etsy_spy.ytrends_campaign import CampaignJournal
+    script, db = setup(monkeypatch)
+    monkeypatch.setattr(script, "keyword_variants", lambda title: [])
+    campaign = datetime.now(timezone.utc).date().isoformat()
+    result = run(script, campaign=campaign, journal=CampaignJournal(tmp_path, "creative-assets-prod", campaign))
+    assert result["status"] == "campaign_review_required"
+    assert result["no_safe_keyword_candidates_latest"] == 1
+    assert db.commits == 0

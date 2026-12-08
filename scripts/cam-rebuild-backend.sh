@@ -2138,6 +2138,8 @@ for unit in \
   creative-asset-manager-inventory-replay-queue.timer \
   creative-asset-manager-muse-image-daily-audit.service \
   creative-asset-manager-muse-image-daily-audit.timer \
+  creative-asset-manager-ytrends-campaign.service \
+  creative-asset-manager-ytrends-campaign.timer \
   creative-asset-manager-telegram-control.service \
   creative-asset-manager-inventory-manual-recovery.service
 do
@@ -2313,6 +2315,11 @@ systemctl start \
   creative-asset-manager-stage1-recovery.timer
 
 systemctl enable --now creative-asset-manager-muse-image-daily-audit.timer
+
+# Activate the explicit V8 one-time Picked campaign only with a validated runtime.
+if ! $NO_RESTART; then
+  systemctl enable --now creative-asset-manager-ytrends-campaign.timer
+fi
 
 systemctl start \
   creative-asset-manager-error-logger.service

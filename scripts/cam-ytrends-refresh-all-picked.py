@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh Picked Etsy YTrends by exact keyword, with resumable V7 checkpoints.
+"""Refresh Picked Etsy YTrends by exact keyword, with resumable V7 and durable V8 campaign checkpoints.
 
 Dry-run by default. Uses the manual route's commercial title and keyword
 variants. Never overwrites stronger evidence, and never claims an unavailable
@@ -21,6 +21,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.modules.etsy_spy.model import EtsySpyPicked
+from app.modules.etsy_spy.ytrends_campaign import CampaignJournal, REVISION as V8_REVISION, atomic_json
 from app.modules.etsy_spy import commercial_garment as commercial
 from app.modules.etsy_spy.tiktok_skill import JOB_TYPE, attach_ytrends_evidence
 from app.modules.etsy_spy.ytrends_mcp import (
@@ -36,13 +37,15 @@ from app.modules.processing.model import ProcessingJobModel
 
 async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
                   offset: int = 0, refresh_current: bool = False,
-                  current_only: bool = False, max_requests: int = 120) -> dict:
+                  current_only: bool = False, max_requests: int = 120,
+                  campaign: str | None = None, journal=None) -> dict:
     settings = get_settings()
     if not settings.ETSY_TIKTOK_YTRENDS_ENABLED:
         raise SystemExit("ytrends_disabled")
     counts = Counter()
     now = datetime.now(timezone.utc)
-    seed = {}
+    seed = dict(journal.entries) if journal is not None else {}
+    revision = V8_REVISION if campaign else RESEARCH_REVISION
     selected = []
     seen = set()
     with SessionLocal() as db:
@@ -74,7 +77,7 @@ async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
                 continue
             effective = commercial.adapt_title(title) if commercial.enabled(tenant) else title
             queries = keyword_variants(effective)
-            existing = {} if refresh_current else checkpoint_entries(payload, queries, now)
+            existing = {} if refresh_current else checkpoint_entries(payload, queries, now, campaign)
             if not queries:
                 counts["no_safe_keyword_candidates_" + kind] += 1
             complete = bool(queries) and len(existing) == len(queries)
@@ -87,6 +90,7 @@ async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
             elif existing:
                 counts["checkpoint_partial_" + kind] += 1
             for query, entry in existing.items():
+                counts["checkpoint_snapshot_" + entry["evidence"]["as_of_date"]] += 1
                 old = seed.get(query)
                 key = lambda e: (e["evidence"]["as_of_date"], e["checked_at"])
                 if old is None or key(entry) > key(old):
@@ -111,9 +115,16 @@ async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
         return {"mode": "apply" if apply else "dry_run", "tenant": tenant,
                 "status": status, "limit": limit, "offset": offset,
                 "requested_concurrency": concurrency, "effective_concurrency": 1,
+                "campaign": campaign, "research_revision": revision,
                 **dict(counts), **extra}
 
     if not apply or not pending:
+        if apply and campaign:
+            checked = counts["already_checked_latest"]
+            status = ("campaign_complete" if checked == counts["picked_total"]
+                      and counts["already_verified_latest"] == checked
+                      else "campaign_review_required")
+            return report(status)
         return report("already_checked" if apply else "preview")
 
     timeout = settings.ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS
@@ -123,7 +134,7 @@ async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
         trust_env=False, follow_redirects=False,
     ) as client:
         run = KeywordRun(token=token, timeout=timeout, client=client,
-                         max_requests=max_requests, seed=seed)
+                         max_requests=max_requests, seed=seed, journal=journal)
         for job_id, listing_key, title, kind, queries, _ in pending:
             counts["jobs_processed"] += 1
             # Once the network circuit opens, continue distributing already
@@ -158,7 +169,7 @@ async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
                     counts["concurrent_change"] += 1
                     continue
                 previous_entries = checkpoint_entries(
-                    payload, queries, datetime.now(timezone.utc))
+                    payload, queries, datetime.now(timezone.utc), campaign)
                 # Preserve a concurrent, more recent exact-keyword observation.
                 for query, entry in previous_entries.items():
                     if refresh_current and datetime.fromisoformat(entry["checked_at"]) < now:
@@ -177,11 +188,13 @@ async def execute(tenant: str, limit: int, apply: bool, concurrency: int,
                 merged = merge_keyword_evidence(previous, fresh)
                 previous_metrics = verified_keyword_count(previous)
                 next_metrics = verified_keyword_count(merged)
-                checkpoint = {"revision": RESEARCH_REVISION, "queries": queries,
+                checkpoint = {"revision": revision, "queries": queries,
                               "rows": entries, "complete": complete}
+                if campaign:
+                    checkpoint["campaign"] = campaign
                 payload[CHECKPOINT_KEY] = checkpoint
                 if next_metrics >= previous_metrics:
-                    merged["research_revision"] = RESEARCH_REVISION
+                    merged["research_revision"] = revision
                     merged["bulk_checked_complete"] = complete
                     merged["bulk_source_rows"] = len(entries)
                     merged["bulk_expected_rows"] = len(queries)
@@ -231,16 +244,29 @@ def main() -> None:
                         help="Maximum live MCP requests including retries")
     parser.add_argument("--state-dir", type=Path,
                         help="Operator-controlled durable refresh lock and cooldown directory")
+    parser.add_argument("--campaign", help="UTC start date of a persistent one-time campaign (YYYY-MM-DD)")
     args = parser.parse_args()
     if (not 1 <= args.limit <= 2500 or not 1 <= args.concurrency <= 4
             or not 0 <= args.offset <= 250_000 or not 1 <= args.max_requests <= 1500):
         raise SystemExit("invalid bounded refresh arguments")
     if not os.environ.get("DATABASE_URL", "").startswith("postgresql"):
         raise SystemExit("expected_authorized_postgres_runtime")
+    if args.campaign:
+        from app.modules.etsy_spy.ytrends_campaign import campaign_start
+        if (not args.state_dir or not args.current_only or args.refresh_current or args.offset
+                or args.limit != 2500 or campaign_start(args.campaign) > datetime.now(timezone.utc)):
+            raise SystemExit("invalid campaign arguments")
     def perform():
-        return asyncio.run(execute(
+        journal = CampaignJournal(args.state_dir, args.tenant, args.campaign) if args.campaign else None
+        result = asyncio.run(execute(
             args.tenant, args.limit, args.apply, args.concurrency, args.offset,
-            args.refresh_current, args.current_only, args.max_requests))
+            args.refresh_current, args.current_only, args.max_requests, args.campaign, journal))
+        if args.campaign and args.apply:
+            # Only write status while holding the global refresh lock.
+            atomic_json(args.state_dir / ("status-" + args.campaign + ".json"), result)
+            if result["status"] in {"campaign_complete", "campaign_review_required"}:
+                atomic_json(args.state_dir / ("done-" + args.campaign + ".json"), result)
+        return result
     result = guarded_apply(args.state_dir, perform) if args.apply and args.state_dir else perform()
     print(json.dumps(result, sort_keys=True))
 

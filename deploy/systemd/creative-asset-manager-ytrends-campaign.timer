@@ -1,0 +1,11 @@
+[Unit]
+Description=Resume CAM YTrends V8 campaign after each bounded pass
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=creative-asset-manager-ytrends-campaign.service
+
+[Install]
+WantedBy=timers.target

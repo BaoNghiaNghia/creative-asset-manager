@@ -1,0 +1,23 @@
+[Unit]
+Description=CAM YTrends V8 continuous Picked campaign
+Wants=network-online.target
+After=network-online.target postgresql.service
+ConditionPathExists=/opt/creative-asset-manager/current/apps/api/app/modules/etsy_spy/ytrends_campaign.py
+ConditionPathExists=!/opt/creative-asset-manager/ops/ytrends-bulk-state/done-2026-12-08.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/creative-asset-manager/current
+ExecStart=/bin/bash /opt/creative-asset-manager/current/scripts/cam-ytrends-refresh-all-picked.sh --tenant creative-assets-prod --limit 2500 --current-only --campaign 2026-12-08 --max-requests 1500 --apply
+TimeoutStartSec=55min
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ReadWritePaths=/opt/creative-asset-manager/ops/ytrends-bulk-state
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1

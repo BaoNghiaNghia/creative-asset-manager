@@ -42,9 +42,19 @@ def source_backed(query: str, evidence: Any) -> bool:
             and type(count) is int and 0 <= count <= 100_000_000)
 
 
-def checkpoint_entries(payload: dict, queries: list[str], now: datetime) -> dict:
+CAMPAIGN_REVISION = "full-picked-continuous-campaign-20261208-v8"
+
+
+def checkpoint_entries(payload: dict, queries: list[str], now: datetime, campaign: str | None = None) -> dict:
     record = payload.get(CHECKPOINT_KEY)
-    if not isinstance(record, dict) or record.get("revision") != REVISION:
+    if not isinstance(record, dict):
+        return {}
+    if campaign:
+        start = datetime.combine(date.fromisoformat(campaign), datetime.min.time(), tzinfo=timezone.utc)
+        if not (record.get("revision") == REVISION or
+                (record.get("revision") == CAMPAIGN_REVISION and record.get("campaign") == campaign)):
+            return {}
+    elif record.get("revision") != REVISION:
         return {}
     rows = record.get("rows")
     if not isinstance(rows, dict):
@@ -56,7 +66,11 @@ def checkpoint_entries(payload: dict, queries: list[str], now: datetime) -> dict
             continue
         try:
             stamp = datetime.fromisoformat(entry["checked_at"])
-            if stamp.tzinfo is None or not timedelta(0) <= now - stamp <= MAX_AGE:
+            if stamp.tzinfo is None or stamp > now:
+                continue
+            if campaign and stamp < start:
+                continue
+            if not campaign and now - stamp > MAX_AGE:
                 continue
         except (ValueError, TypeError, KeyError):
             continue
@@ -142,13 +156,16 @@ class KeywordRun:
     """
     def __init__(self, *, token: str, timeout: float, client: httpx.AsyncClient,
                  max_requests: int, seed: dict | None = None,
-                 minimum_interval: float = 0.75, retry_delay: float = 2.0):
+                 minimum_interval: float = 0.75, retry_delay: float = 2.0,
+                 journal=None):
         self.token = token
         self.timeout = timeout
         self.client = client
         self.max_requests = max_requests
         self.minimum_interval = minimum_interval
         self.retry_delay = retry_delay
+        self.journal = journal
+        self.interval = minimum_interval
         self.entries = dict(seed or {})
         self.failed: set[str] = set()
         self.stats = Counter()
@@ -170,12 +187,18 @@ class KeywordRun:
             if self.stop_reason or query in self.failed:
                 self.stats["keyword_deferred_or_failed_reuse"] += 1
                 return empty_evidence(query)
+            if self.journal is not None and self.journal.deferred(query):
+                self.stats["keyword_backoff_deferred"] += 1
+                return empty_evidence(query)
+            if self.journal is not None and self.journal.deferred(query):
+                self.stats["keyword_backoff_deferred"] += 1
+                return empty_evidence(query)
             outcome = empty_evidence(query)
             for attempt in range(2):
                 if self.stats["provider_requests"] >= self.max_requests:
                     self._stop("request_budget_reached")
                     return empty_evidence(query)
-                await asyncio.sleep(max(0.0, self.minimum_interval -
+                await asyncio.sleep(max(0.0, self.interval -
                                         (time.monotonic() - self._last_request)))
                 self._last_request = time.monotonic()
                 self.stats["provider_requests"] += 1
@@ -193,6 +216,9 @@ class KeywordRun:
                         "checked_at": datetime.now(timezone.utc).isoformat(),
                         "evidence": outcome,
                     }
+                    if self.journal is not None:
+                        self.journal.success(query, self.entries[query])
+                        self.interval = max(self.minimum_interval, self.interval * 0.9)
                     self.stats["provider_source_backed"] += 1
                     self.stats["provider_" + outcome["status"]] += 1
                     self._streak = 0
@@ -215,6 +241,9 @@ class KeywordRun:
                     continue
                 break
             self.failed.add(query)
+            if self.journal is not None and not self.stop_reason:
+                self.journal.failure(query, failure)
+                self.interval = min(4.0, max(self.minimum_interval, self.interval * 1.5))
             self.stats["provider_unverified_keywords"] += 1
             self._streak += 1
             if not self.stop_reason and self._streak >= 4:
