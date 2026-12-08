@@ -5,6 +5,8 @@ SQLite is not evidence of production PostgreSQL concurrency or provider access.
 import hashlib
 import json
 import unittest
+import tempfile
+from pathlib import Path
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -40,7 +42,14 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         for model in (Picked, P, V, C, R):
             model.__table__.create(self.engine)
         self.sessions = sessionmaker(self.engine)
-        self.env = {"CAM_MUSE_TENANT_ID": TENANT}
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        state = root / "muse-worker-state"
+        state.mkdir(mode=0o700)
+        self.env = {"CAM_MUSE_TENANT_ID": TENANT,
+                    "CAM_MUSE_WORKER_REGISTRATION_FILE": str(root / "registry.json"),
+                    "CAM_MUSE_COOLDOWN_STATE_DIR": str(state)}
         self.record = {
             "workers": {"muse-01": {"status": "active"}, "muse-02": {"status": "active"}},
             "gatewayAccountBindings": {"tenantId": TENANT, "accounts": {

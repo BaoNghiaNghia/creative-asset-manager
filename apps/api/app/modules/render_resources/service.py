@@ -5,7 +5,8 @@ No automatic steal on expiration. All calls use the existing CAM DB transaction.
 """
 import re
 from dataclasses import dataclass
-from sqlalchemy import select
+from datetime import datetime, timezone
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from .model import RenderResource
 
@@ -36,7 +37,7 @@ def _lock(db: Session, tenant: str, resource_id: str, test_sqlite: bool):
 
 def reserve(db: Session, tenant: str, resource_id: str, flow: str, worker: str,
             operation: str, now: int, *, test_sqlite: bool = False,
-            require_shared: bool = False) -> int:
+            require_shared: bool = False, _admission=None) -> int:
     _require(flow in ("image", "video") and all(isinstance(v, str) and _ID.fullmatch(v)
              for v in (worker, operation)), "resource_identity_invalid")
     r = _lock(db, tenant, resource_id, test_sqlite)
@@ -48,6 +49,8 @@ def reserve(db: Session, tenant: str, resource_id: str, flow: str, worker: str,
                      and r.expires_at is None, "resource_reconciliation_required")
     _require(r.owner_flow is None, "resource_reconciliation_required"
              if r.expires_at is not None and r.expires_at <= now else "resource_busy")
+    if _admission is not None:
+        _admission()  # Under the same row lock; no epoch change if denied.
     r.epoch += 1
     r.owner_flow, r.owner_worker, r.owner_operation = flow, worker, operation
     r.expires_at = now + TTL
@@ -178,6 +181,43 @@ def _claim_binding(environ, tenant, worker, flow):
         raise ResourceConflict("gateway_claim_activation_invalid") from exc
 
 
+def _paired_cooldown_reason(db, tenant, binding, flow, now, environ):
+    """Existing provider cooldowns, resolved by verified account binding.
+
+    Only new grants use this check; no heartbeat/receipt/release is blocked.
+    Video's explicitly video-only daily budget does not block Image. Image
+    reports an unclassified provider cooldown, so conservatively defer
+    fresh Video work on that account until the recorded deadline.
+    """
+    current = datetime.fromtimestamp(now, timezone.utc)
+    if flow == "image":
+        from app.modules.muse_bridge.worker_failover import cooldown_status
+        from app.modules.muse_bridge.worker_accounts import WorkerAccountConfigError
+        try:
+            status = cooldown_status(environ, binding.video_worker_id,
+                                     now=current, read_only=True)
+        except WorkerAccountConfigError:
+            return "gateway_account_cooldown_unavailable"
+        if status["cooldownActive"] and status.get("reason") == "provider_rate_limit":
+            return "gateway_account_cooldown"
+        return None
+    from app.modules.processing.model import ProcessingJobModel as Job
+    cd = Job.payload_json["poolCooldownUntil"][binding.image_worker_id].as_string()
+    stamp = db.scalar(select(func.max(cd)).where(
+        Job.tenant_id == tenant,
+        Job.job_type == "cam_muse_image_worker_driven",
+        Job.entity_type == "cam_muse_image"))
+    if stamp is None:
+        return None
+    try:
+        until = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if until.tzinfo is None:
+            raise ValueError("timezone missing")
+    except (AttributeError, TypeError, ValueError):
+        return "gateway_account_cooldown_unavailable"
+    return "gateway_account_cooldown" if until > current else None
+
+
 def reserve_claim_account(db, tenant, worker, flow, operation, now, *,
                           environ, previous=None, related=None, test_sqlite=False):
     """Reserve inside the existing business transaction, if activated.
@@ -196,8 +236,12 @@ def reserve_claim_account(db, tenant, worker, flow, operation, now, *,
                      "gateway_account_reconciliation_required")
     if binding is None:
         return None
+    def admission():
+        reason = _paired_cooldown_reason(db, tenant, binding, flow, now, environ)
+        if reason:
+            raise ResourceConflict(reason)
     epoch = reserve(db, tenant, binding.resource_id, flow, worker, operation,
-                    now, require_shared=True, test_sqlite=test_sqlite)
+                    now, require_shared=True, test_sqlite=test_sqlite, _admission=admission)
     return BoundAccountLease(binding.account_id, binding.resource_id, epoch,
                              binding.binding_sha256).to_record()
 
@@ -267,4 +311,4 @@ def claim_block_reason(db, tenant, worker, flow, now, *, environ):
                 else "resource_reconciliation_required")
     if any(v is not None for v in (row.owner_worker, row.owner_operation, row.expires_at)):
         return "resource_reconciliation_required"
-    return None
+    return _paired_cooldown_reason(db, tenant, binding, flow, now, environ)

@@ -72,6 +72,25 @@ class CooldownPersistenceTests(TestCase):
         self.assertNotEqual(first["cooldownUntilUtc"],longer["cooldownUntilUtc"])
         self.assertEqual(shorter["cooldownUntilUtc"],longer["cooldownUntilUtc"])
 
+    def test_overlapping_general_and_daily_holds_keep_general_deadline(self):
+        self.report(delay=3600)
+        result=self.report(delay=120,reason="provider_rate_limit")
+        self.assertEqual(result["reason"],"provider_rate_limit")
+        self.assertEqual(result["secondsRemaining"],3600)
+        result=w.cooldown_status(self.env,"muse-01",now=NOW+timedelta(seconds=121))
+        self.assertEqual(result["reason"],DAILY)
+        self.assertEqual(result["secondsRemaining"],3479)
+        self.assertFalse(w.cooldown_status(self.env,"muse-02",now=NOW)["cooldownActive"])
+
+    def test_legacy_general_hold_survives_longer_new_daily_hold(self):
+        self.report(env={"CAM_MUSE_WORKER_REGISTRATION_FILE":
+                         self.env["CAM_MUSE_WORKER_REGISTRATION_FILE"]},
+                    delay=120,reason="provider_rate_limit")
+        result=self.report(delay=3600)
+        self.assertEqual(result["reason"],"provider_rate_limit")
+        result=w.cooldown_status(self.env,"muse-01",now=NOW+timedelta(seconds=121))
+        self.assertEqual(result["reason"],DAILY)
+
     def test_bad_absolute_deadline(self):
         for deadline in (NOW.replace(tzinfo=None),NOW+timedelta(days=2)):
             with self.assertRaises(ValueError):

@@ -102,6 +102,13 @@ def _load_file(file: Path, worker_id: str) -> dict:
             parsed = datetime.fromisoformat(until.replace("Z", "+00:00"))
             if parsed.tzinfo is None:
                 raise ValueError("timezone missing")
+        general = record.get("providerRateLimitUntilUtc")
+        if general is not None:
+            if not isinstance(general, str) or until is None:
+                raise ValueError("invalid general cooldown")
+            deadline = datetime.fromisoformat(general.replace("Z", "+00:00"))
+            if deadline.tzinfo is None or deadline > parsed:
+                raise ValueError("invalid general cooldown deadline")
         return record
     except (TypeError, ValueError, UnicodeError, OSError) as exc:
         raise WorkerAccountConfigError("Muse cooldown state corrupt") from exc
@@ -110,6 +117,13 @@ def _load_file(file: Path, worker_id: str) -> dict:
 def _until(record: dict) -> datetime | None:
     raw = record.get("cooldownUntilUtc")
     return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+
+
+def _general_until(record: dict) -> datetime | None:
+    raw = record.get("providerRateLimitUntilUtc")
+    explicit = datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+    implicit = _until(record) if record.get("reason") == "provider_rate_limit" else None
+    return max((d for d in (explicit, implicit) if d is not None), default=None)
 
 
 def _current_record(env, directory, worker_id):
@@ -130,7 +144,10 @@ def _current_record(env, directory, worker_id):
         raise WorkerAccountConfigError("Legacy Muse cooldown unavailable") from exc
     previous = _load_file(_state_file(_validate_directory(legacy), worker_id), worker_id)
     old_until, new_until = _until(previous), _until(primary)
-    return previous if old_until and (not new_until or old_until > new_until) else primary
+    selected = previous if old_until and (not new_until or old_until > new_until) else primary
+    general = max((d for d in (_general_until(previous), _general_until(primary))
+                   if d is not None), default=None)
+    return {**selected, "providerRateLimitUntilUtc": general.isoformat()} if general else selected
 
 
 def cooldown_status(env: Mapping[str, str], worker_id: str,
@@ -150,7 +167,8 @@ def cooldown_status(env: Mapping[str, str], worker_id: str,
         "cooldownActive": seconds > 0,
         "cooldownUntilUtc": until.isoformat() if until else None,
         "secondsRemaining": seconds,
-        "reason": record.get("reason") if seconds else None,
+        "reason": ("provider_rate_limit" if (_general_until(record) or current) > current
+                   else record.get("reason")) if seconds else None,
     }
 
 
@@ -190,6 +208,9 @@ def report_provider_cooldown(
             path = _state_file(directory, worker_id)
             prior = _current_record(env, directory, worker_id)
             existing = _until(prior)
+            general = _general_until(prior)
+            if reason == "provider_rate_limit":
+                general = max(until, general or until)
             replay_relative_daily = (
                 cooldown_until is None and existing is not None and existing > current
                 and reason == prior.get("reason") == "video_daily_budget_exhausted")
@@ -206,6 +227,7 @@ def report_provider_cooldown(
                 "reason": reason,
                 "providerStatus": 429,
                 "updatedAtUtc": current.isoformat(),
+                **({"providerRateLimitUntilUtc": general.isoformat()} if general else {}),
             }
             temp = None
             try:

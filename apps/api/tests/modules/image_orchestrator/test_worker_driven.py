@@ -60,6 +60,9 @@ def env(tmp_path,monkeypatch):
         db.commit()
     monkeypatch.setenv("CAM_MUSE_TENANT_ID",TENANT)
     monkeypatch.setenv("STATE_DIRECTORY",str(tmp_path))
+    state=tmp_path/"muse-worker-state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("CAM_MUSE_COOLDOWN_STATE_DIR",str(state))
     monkeypatch.setenv("CAM_MUSE_IMAGE_LITE_WORKER_TOKEN_SHA256",wd.digest(T1))
     monkeypatch.setenv("CAM_MUSE_BRIDGE_TOKEN",VIDEO)
     monkeypatch.setenv("CAM_MUSE_COMMAND_TOKEN",OPERATOR)

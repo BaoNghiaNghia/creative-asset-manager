@@ -1,6 +1,8 @@
 """Isolated persistence tests; SQLite is deliberately NOT a concurrency proof."""
 import importlib.util
 import unittest
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.exc import IntegrityError
@@ -9,6 +11,7 @@ from app.core.database import Base
 from app.modules.image_orchestrator import policy as p
 from app.modules.image_orchestrator import repository as repo
 from app.modules.image_orchestrator.model import ImageBatch, ImageFlowControl, ImagePack, ImageRole
+from app.modules.processing.model import ProcessingJobModel as Job
 from app.modules.render_resources.model import RenderResource
 from app.modules.render_resources import service as res
 
@@ -228,7 +231,15 @@ class BoundAccountLeaseTests(unittest.TestCase):
                     "videoWorkerId": "muse-02",
                     "providerIdentitySha256": "2"*64,
                     "verificationReceiptSha256": "b"*64}}}}
-        self.env = {"CAM_MUSE_TENANT_ID": TENANT}
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        state = root / "muse-worker-state"
+        state.mkdir(mode=0o700)
+        self.env = {"CAM_MUSE_TENANT_ID": TENANT,
+                    "CAM_MUSE_WORKER_REGISTRATION_FILE": str(root / "registry.json"),
+                    "CAM_MUSE_COOLDOWN_STATE_DIR": str(state)}
+        Job.__table__.create(self.db)
         self.registry = patch.object(accounts, "read_registration", return_value=self.record)
         self.registry.start()
         self.addCleanup(self.registry.stop)
@@ -282,6 +293,63 @@ class BoundAccountLeaseTests(unittest.TestCase):
             res.release(db, TENANT, "shared", "video", "muse-01", "parent",
                         pin["resourceEpoch"], verified_idle=True, **FLAGS)
         self.assertIsNone(hint("muse-image-02", "image"))
+
+    def test_cross_flow_cooldown_uses_registered_pair_and_preserves_epoch(self):
+        from app.modules.muse_bridge.worker_failover import report_provider_cooldown
+        self.activate()
+        def hint(worker, flow, now=NOW):
+            with Session(self.db) as db:
+                return res.claim_block_reason(db,TENANT,worker,flow,now,environ=self.env)
+        def claim(worker, flow, now=NOW):
+            with Session(self.db) as db, db.begin():
+                return res.reserve_claim_account(db,TENANT,worker,flow,"op",now,
+                                                 environ=self.env,**FLAGS)
+        now = datetime.fromtimestamp(NOW,timezone.utc)
+        report_provider_cooldown(self.env,"muse-01",provider_status=429,
+            retry_after_seconds=120,reason="provider_rate_limit",now=now)
+        self.assertEqual(hint("muse-image-02","image"),"gateway_account_cooldown")
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            claim("muse-image-02","image")
+        self.assertIsNone(hint("muse-image-01","image")) # unrelated unactivated worker
+        self.assertIsNone(hint("muse-image-02","image",NOW+121))
+        with Session(self.db) as db:
+            self.assertEqual(db.get(RenderResource,(TENANT,"shared")).epoch,0)
+        report_provider_cooldown(self.env,"muse-01",provider_status=429,
+            retry_after_seconds=300,reason="video_daily_budget_exhausted",now=now)
+        self.assertEqual(hint("muse-image-02","image",NOW+60),"gateway_account_cooldown")
+        self.assertIsNone(hint("muse-image-02","image",NOW+121))
+        with Session(self.db) as db, db.begin():
+            for tenant, worker, kind in ((TENANT,"muse-image-02","cam_muse_image_worker_driven"),
+                                        (TENANT,"muse-image-01","cam_muse_image_worker_driven"),
+                                        ("foreign","muse-image-02","cam_muse_image_worker_driven"),
+                                        (TENANT,"muse-image-02","other_job")):
+                stamp = datetime.fromtimestamp(NOW+(180 if tenant==TENANT and worker=="muse-image-02" and kind=="cam_muse_image_worker_driven" else 999),timezone.utc).isoformat()
+                db.add(Job(tenant_id=tenant,job_type=kind,entity_type="cam_muse_image",
+                    entity_id=worker,idempotency_key=worker+kind+tenant,status="failed",
+                    payload_json={"poolCooldownUntil":{worker:stamp}}))
+        self.assertEqual(hint("muse-01","video"),"gateway_account_cooldown")
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            claim("muse-01","video")
+        self.assertIsNone(hint("muse-01","video",NOW+181))
+        self.assertIsNone(hint("muse-02","video"))
+        pin=claim("muse-01","video",NOW+181)
+        self.assertEqual(pin["resourceEpoch"],1)
+        with Session(self.db) as db,db.begin():
+            self.assertEqual(res.renew_claim_account(db,TENANT,"muse-01","video","op",
+                pin,NOW+182,environ=self.env,**FLAGS),NOW+182+res.TTL)
+
+    def test_missing_protected_cooldown_state_denies_fresh_image_only(self):
+        self.activate()
+        Path(self.env["CAM_MUSE_COOLDOWN_STATE_DIR"]).rmdir()
+        with Session(self.db) as db:
+            self.assertEqual(res.claim_block_reason(db,TENANT,"muse-image-02","image",
+                NOW,environ=self.env),"gateway_account_cooldown_unavailable")
+        with self.assertRaisesRegex(res.ResourceConflict,"cooldown_unavailable"):
+            with Session(self.db) as db,db.begin():
+                res.reserve_claim_account(db,TENANT,"muse-image-02","image","op",
+                    NOW,environ=self.env,**FLAGS)
+        with Session(self.db) as db:
+            self.assertEqual(db.get(RenderResource,(TENANT,"shared")).epoch,0)
 
     def test_receiver_activation_is_explicit_and_scoped(self):
         with Session(self.db) as db, db.begin():

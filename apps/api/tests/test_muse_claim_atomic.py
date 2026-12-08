@@ -345,8 +345,17 @@ class AtomicClaimTests(TestCase):
                       "muse-01": {"resourceId": "shared", "imageWorkerId": "muse-image-01",
                                   "videoWorkerId": "muse-01", "providerIdentitySha256": "1"*64,
                                   "verificationReceiptSha256": "2"*64}}}}
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        state = root / "muse-worker-state"
+        state.mkdir(mode=0o700)
         original_lock = res._lock
-        for ctx in (patch.dict("os.environ", {"CAM_MUSE_TENANT_ID": TENANT}),
+        for ctx in (patch.dict("os.environ", {"CAM_MUSE_TENANT_ID": TENANT,
+                    "CAM_MUSE_WORKER_REGISTRATION_FILE": str(root / "registry.json"),
+                    "CAM_MUSE_COOLDOWN_STATE_DIR": str(state)}),
                     patch.object(accounts, "read_registration", return_value=record),
                     patch.object(res, "_lock", side_effect=lambda db, tenant, rid, test_sqlite:
                                  original_lock(db, tenant, rid, True))):
