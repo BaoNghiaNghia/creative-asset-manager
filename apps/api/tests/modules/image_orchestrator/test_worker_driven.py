@@ -224,6 +224,77 @@ def enable_gateway_offer_fixture(env,monkeypatch):
     return record
 
 
+def journal_direct_image_fixture(eng,monkeypatch,job,role,data,*,state="succeeded"):
+    from app.modules.muse_bridge import gateway_submission as g
+    from app.modules.render_resources import service as res
+    from app.modules.muse_bridge.muse2api_adapter import TaskRef,TaskSnapshot
+    from types import SimpleNamespace
+    # Only fixture-specific SQLite enablement; HTTP production code does not
+    # grant callers the ability to turn off PostgreSQL locking.
+    original=g._load
+    monkeypatch.setattr(g,"_load",lambda db,work,now,environ,**kw:
+                        original(db,work,now,environ,**{**kw,"test_sqlite":True}))
+    work=g.Work(TENANT,"muse-image-01","image",job["jobId"],job["epoch"],f"role-{role:02d}")
+    now=int(wd.utc().timestamp())
+    with Session(eng) as db,db.begin():
+        g.begin(db,work,SimpleNamespace(account_id="muse-01"),
+                {"fixture":"exact role"},now,environ=wd.os.environ,test_sqlite=True)
+        if state!="submitting":
+            snapshot=TaskSnapshot(TaskRef("muse-01","image","task_1234567890abcdef"),state)
+            g.attach_task(db,work,snapshot,now,environ=wd.os.environ,test_sqlite=True)
+            g.observe(db,work,snapshot,now,environ=wd.os.environ,
+                      media_sha=wd.digest(data) if state=="succeeded" else None,test_sqlite=True)
+    return work
+
+
+def test_gateway_image_upload_confirms_journal_atomically_and_replays(env,monkeypatch):
+    from app.modules.muse_bridge import gateway_submission as g
+    from app.modules.render_resources.model import RenderResource
+    c,eng,remote,art,_=env
+    enable_gateway_offer_fixture(env,monkeypatch)
+    job,lease=grant(c)
+    data=png(21)
+    work=journal_direct_image_fixture(eng,monkeypatch,job,1,data)
+    wrong=upload(c,job,lease,1,png(22))
+    assert wrong.status_code==409,wrong.text
+    assert wrong.json()["detail"]=="gateway_submission_import_lineage_unverified"
+    remote.assert_not_called()
+    result=upload(c,job,lease,1,data)
+    assert result.status_code==200,result.text
+    receipt=result.json()
+    with Session(eng) as db:
+        row=db.get(Job,job["jobId"])
+        entry=row.payload_json[g.JOURNAL][g._key(work)]
+        assert entry["state"]=="imported"
+        assert entry["mediaSha256"]==receipt["imageSha256"]==wd.digest(data)
+        assert row.payload_json["receipts"]["1"]==receipt
+        assert db.get(RenderResource,(TENANT,"shared-1")).owner_operation==job["jobId"]
+        stamp=entry["importVerifiedAt"]
+    replay=upload(c,job,lease,1,data)
+    assert replay.status_code==200,replay.text
+    assert replay.json()==receipt
+    assert remote.await_count==1
+    with Session(eng) as db:
+        assert db.get(Job,job["jobId"]).payload_json[g.JOURNAL][g._key(work)]["importVerifiedAt"]==stamp
+
+
+def test_gateway_image_upload_holds_ambiguous_journal_before_storage(env,monkeypatch):
+    from app.modules.muse_bridge import gateway_submission as g
+    c,eng,remote,art,_=env
+    enable_gateway_offer_fixture(env,monkeypatch)
+    job,lease=grant(c)
+    data=png(23)
+    work=journal_direct_image_fixture(eng,monkeypatch,job,1,data,state="submitting")
+    result=upload(c,job,lease,1,data)
+    assert result.status_code==409,result.text
+    remote.assert_not_called()
+    with Session(eng) as db:
+        row=db.get(Job,job["jobId"])
+        assert row.payload_json[g.JOURNAL][g._key(work)]["state"]=="submitting"
+        assert row.payload_json["receipts"]=={}
+        assert row.payload_json["intents"]=={}
+
+
 def test_gateway_offers_exact_fresh_selection_no_fallback_and_idempotent_replay(env,monkeypatch):
     from uuid import uuid4
     from app.modules.render_resources import service as res

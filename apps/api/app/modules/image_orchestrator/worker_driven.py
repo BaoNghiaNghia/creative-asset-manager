@@ -1637,6 +1637,27 @@ async def store(job_data,role,sha,png):
     return remote
 
 
+def gateway_direct_image_import(db, job, who, epoch, role, sha, *, confirm=False):
+    # The business upload receiver remains the only authority for its
+    # existing SHA/role/source/policy/storage checks. Join its journal only
+    # for pinned, explicitly journaled units; never invent provider lineage
+    # for legacy outputs or local infographic generation.
+    from app.modules.muse_bridge import gateway_submission as journal
+    d=job.payload_json
+    if d.get(account_resources.ACCOUNT_LEASE_KEY) is None:
+        return
+    unit=f"role-{role:02d}"
+    work=journal.Work(who.tenant,who.worker,"image",job.id,epoch,unit)
+    try:
+        selected=journal.direct_import_work(db,work,sha,int(utc().timestamp()),environ=os.environ)
+        if confirm and selected is not None:
+            db.flush()
+            journal.confirm_image_import(db,selected,int(utc().timestamp()),environ=os.environ)
+    except account_resources.ResourceConflict as exc:
+        db.rollback()
+        raise HTTPException(409,str(exc)) from None
+
+
 @router.put("/{jid}/images/{role}")
 async def upload(jid:str,role:int,request:Request,response:Response,who:Identity,db:Db,
     epoch:Annotated[int,Header(alias="X-CAM-Epoch",ge=1)],
@@ -1680,8 +1701,12 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
               "image_final_infographic_receipts_changed")
     if key in saved:
         rec=saved[key];check(rec["imageSha256"]==sha and rec["color"]==normalized,"image_slot_immutable")
+        if job.payload_json.get(account_resources.ACCOUNT_LEASE_KEY) is not None:
+            gateway_direct_image_import(db,job,who,epoch,role,sha,confirm=True)
+            db.commit()
         return rec
     check(job.status=="processing","image_job_already_completed")
+    gateway_direct_image_import(db,job,who,epoch,role,sha)
     age_evidence=adult_subject.check_upload(pinned,subject_age_qa,
         person_required=adult_subject.image_person_required(pinned,role))
     check_palette(job,role,normalized)
@@ -1722,6 +1747,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     d=job.payload_json
     intent=d.get("intents",{}).get(key,{})
     check(intent.get("operationId")==op and intent.get("imageSha256")==sha,"image_upload_fence_changed")
+    gateway_direct_image_import(db,job,who,epoch,role,sha)
     reject_deleted_sha(db,job,role,sha)
     saved=reconcile_deleted_receipts(db,job)
     check(key not in saved,"image_slot_immutable")
@@ -1742,6 +1768,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     intents=dict(d["intents"]);intents[key]={**intent,"busyUntil":0}
     set_data(job,receipts={**saved,key:rec},intents=intents,lastProgressAt=utc().isoformat(),
              progress="uploading")
+    gateway_direct_image_import(db,job,who,epoch,role,sha,confirm=True)
     db.commit()
     return rec
 

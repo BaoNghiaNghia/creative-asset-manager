@@ -186,3 +186,39 @@ def test_gateway_rerun_offer_claims_exact_slot_not_sibling(env,monkeypatch):
         assert db.get(Job,a["jobId"]).status=="pending"
         assert db.get(Job,b["jobId"]).status=="processing"
     remote.assert_not_called()
+
+
+def test_gateway_exact_slot_upload_confirms_journal_without_publishing(env,monkeypatch):
+    from test_worker_driven import enable_gateway_offer_fixture,journal_direct_image_fixture
+    from app.modules.muse_bridge import gateway_submission as g
+    c,eng,remote,art,_=env
+    create_rows(eng,art)
+    c.app.include_router(sw.router,prefix=wd.PREFIX)
+    enable_gateway_offer_fixture(env,monkeypatch)
+    wanted=request(eng,2)
+    body={"slotRerunProtocol":sr.PROTOCOL,"claimRequestId":str(uuid4()),
+          "claimSecret":"a"*64,"gatewayOfferId":"rerun-"+wanted["jobId"]}
+    result=claim(c,**body)
+    assert result.status_code==200,result.text
+    job,lease=result.json()["job"],result.json()["lease"]
+    data=png(25)
+    work=journal_direct_image_fixture(eng,monkeypatch,job,2,data)
+    mock=AsyncMock(return_value={"drive_file_id":"fixture_new_original","drive_thumbnail_id":"fixture_new_thumb",
+        "drive_folder_id":"fixture_new_folder","drive_thumbnail_folder_id":"fixture_new_thumbs",
+        "thumbnail_sha256":"e"*64,"native_width":1600,"native_height":1600})
+    monkeypatch.setattr(sw,"store",mock)
+    wrong=png(26)
+    response=c.put(job["uploadPath"],content=wrong,
+        headers={**headers(job,lease,wrong,color="Blue Jean"),"X-CAM-Image-Role":"2"})
+    assert response.status_code==409,response.text
+    mock.assert_not_called()
+    h={**headers(job,lease,data,color="Blue Jean"),"X-CAM-Image-Role":"2"}
+    response=c.put(job["uploadPath"],content=data,headers=h)
+    assert response.status_code==200,response.text
+    with Session(eng) as db:
+        row=db.get(Job,job["jobId"])
+        assert row.payload_json[g.JOURNAL][g._key(work)]["state"]=="imported"
+        assert row.payload_json["stagedReceipt"]["published"] is False
+        assert db.get(Gallery,(TENANT,L1,PACK,2)).output_sha256==wd.digest(png(2))
+    assert c.put(job["uploadPath"],content=data,headers=h).status_code==200
+    assert mock.await_count==1

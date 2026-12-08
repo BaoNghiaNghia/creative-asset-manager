@@ -340,6 +340,9 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     existing_receipt = d.get("stagedReceipt")
     if existing_receipt:
         wd.check(existing_receipt["imageSha256"] == sha, "image_rerun_upload_immutable")
+        if d.get(wd.account_resources.ACCOUNT_LEASE_KEY) is not None:
+            wd.gateway_direct_image_import(db,job,who,epoch,role,sha,confirm=True)
+            db.commit()
         return existing_receipt
     current_target(db, job)
     wd.check(request.headers.get("content-type", "").split(";")[0].strip() == "image/png",
@@ -358,7 +361,12 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     d = job.payload_json
     if d.get("stagedReceipt"):
         wd.check(d["stagedReceipt"]["imageSha256"] == sha, "image_rerun_upload_immutable")
-        return d["stagedReceipt"]
+        saved=d["stagedReceipt"]
+        if d.get(wd.account_resources.ACCOUNT_LEASE_KEY) is not None:
+            wd.gateway_direct_image_import(db,job,who,epoch,role,sha,confirm=True)
+            db.commit()
+        return saved
+    wd.gateway_direct_image_import(db,job,who,epoch,role,sha)
     age_evidence=adult_subject.check_upload(pinned,subject_age_qa,person_required=adult_subject.image_person_required(pinned,role))
     wd.check(db.get(Deleted, (who.tenant, job.entity_id, d["packId"], role, sha)) is None,
              "image_deleted_sha_requires_new_render")
@@ -393,6 +401,7 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     current_target(db, job)
     d = job.payload_json
     wd.check(d.get("intent", {}).get("operationId") == op, "image_rerun_upload_fence_changed")
+    wd.gateway_direct_image_import(db,job,who,epoch,role,sha)
     receipt = {"role": role, "imageSha256": sha, "width": width, "height": height,
                "color": color, "workerId": who.worker, "workerQa": qa,
                "storageVerified": True, "policyRevision": pinned["revision"],
@@ -403,6 +412,7 @@ async def upload(jid: str, request: Request, response: Response, who: wd.Identit
     wd.set_data(job, intent={**intent, "busyUntil": 0}, stagedReceipt=receipt,
                 stagedStorage={k: remote[k] for k in fields},
                 stagedObservation=observation, dispatchState="awaiting_completion")
+    wd.gateway_direct_image_import(db,job,who,epoch,role,sha,confirm=True)
     db.commit()
     return receipt
 

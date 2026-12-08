@@ -239,6 +239,27 @@ def observe(db, work, snapshot, now, *, environ, media_sha=None, test_sqlite=Fal
     _save(db, row, field, data, entries)
 
 
+def direct_import_work(db, work, sha, now, *, environ, test_sqlite=False):
+    """Require exact fetched bytes for an existing direct-output journal entry.
+
+    No new journal is created by a receipt receiver. The caller has already
+    authenticated and locked the existing business operation. An observed
+    provider task is not a storage receipt. Keep unknown or transformed
+    journaled output held until its distinct trusted lineage is supported.
+    """
+    _, _, _, pin, entries = _load(db, work, now, environ, active=False,
+                                  test_sqlite=test_sqlite)
+    if _key(work) not in entries:
+        return None
+    item = _entry(work, pin, entries)
+    _require(item.get("state") in ("succeeded", "imported")
+             and isinstance(item.get("taskId"), str) and _TASK.fullmatch(item["taskId"])
+             and isinstance(sha, str) and _SHA.fullmatch(sha)
+             and item.get("mediaSha256") == sha,
+             "gateway_submission_import_lineage_unverified")
+    return work
+
+
 def confirm_image_import(db, work, now, *, environ, test_sqlite=False):
     """Confirm bytes via existing CAM receipts, not an external 'idle' flag.
 
@@ -267,8 +288,9 @@ def confirm_image_import(db, work, now, *, environ, test_sqlite=False):
              and receipt.get("workerId") == work.worker
              and receipt.get("imageSha256") == item["mediaSha256"],
              "gateway_submission_import_unverified")
-    entries[_key(work)] = {**item, "state": "imported", "importVerifiedAt": now}
-    _save(db, row, field, data, entries)
+    if item.get("state") != "imported":
+        entries[_key(work)] = {**item, "state": "imported", "importVerifiedAt": now}
+        _save(db, row, field, data, entries)
 
 
 def _native_video_receipts(db, work, row, data, pin):
@@ -330,8 +352,9 @@ def confirm_native_video_import(db, work, now, *, environ, test_sqlite=False):
     ratio = work.unit.split("/")[0]
     _require(ratio in required, "gateway_video_scope_changed")
     _native_video_receipt(receipts, verified, ratio, item)
-    entries[_key(work)] = {**item, "state": "imported", "importVerifiedAt": now}
-    _save(db, row, field, data, entries)
+    if item.get("state") != "imported":
+        entries[_key(work)] = {**item, "state": "imported", "importVerifiedAt": now}
+        _save(db, row, field, data, entries)
 
 
 async def submit_once(sessions, work, adapter, *, environ, clock=_epoch_now,
