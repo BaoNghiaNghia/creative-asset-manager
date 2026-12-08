@@ -4534,10 +4534,41 @@ async def upload_ugc_video(
     removed = (existing_receipts.get("videoRegeneration") or {}).get("removedSha256ByAspect") or {}
     if removed.get(ratio) == digest:
         raise HTTPException(409, "Deleted MP4 cannot be re-uploaded; generate fresh video")
+    # The native-only gateway path joins the existing business receipt with
+    # its exact durable provider journal. Legacy and strict story receivers
+    # are deliberately unchanged. Do not lock the child before its parent.
+    gateway_pin = _gateway_record(existing_receipts) if lite else None
+    gateway_work = gateway_selected = None
+    expected_artwork_sha = row.artwork_sha256
+    upload_lease_hash = hashlib.sha256(lease.encode()).hexdigest()
+    if gateway_pin is not None:
+        from . import gateway_submission as journal
+        scope = existing_receipts.get("videoWorkScope")
+        if not isinstance(scope,dict):
+            raise HTTPException(409,"gateway_video_scope_changed")
+        gateway_work = journal.Work(tenant,_muse_identity(request),"video",
+            scope.get("commandId"),scope.get("commandClaimAttempt"),ratio+"/final")
+        try:
+            gateway_selected = journal.guard_native_video_upload(
+                db,gateway_work,digest,int(_utc().timestamp()),environ=os.environ,
+                listing_id=listing_id,artwork_sha=expected_artwork_sha,
+                lease_hash=upload_lease_hash,expected_pin=gateway_pin)
+        except account_resources.ResourceConflict as exc:
+            db.rollback()
+            raise HTTPException(409,str(exc)) from None
+        existing_receipts = row.output_receipts
     previous = (existing_receipts.get("drive_uploads") or {}).get(ratio)
     if isinstance(previous, dict):
         if previous.get("sha256") != digest:
             raise HTTPException(409, "An alternate video for this aspect was already saved")
+        if gateway_selected is not None:
+            try:
+                journal.confirm_native_video_import(db,gateway_selected,
+                    int(_utc().timestamp()),environ=os.environ)
+                db.commit()
+            except account_resources.ResourceConflict as exc:
+                db.rollback()
+                raise HTTPException(409,str(exc)) from None
         return {"ok": True, "reused": True, "status": row.status,
                 "aspectRatio": ratio, "storageVerified": previous.get("storageVerified") is True,
                 "camLinked": bool(existing_receipts.get("camLinked")),
@@ -4545,7 +4576,6 @@ async def upload_ugc_video(
                 "motionPromptVersion": previous.get("motionPromptVersion"),
                 "driveFolder": previous.get("relativeFolder")}
     age_evidence=adult_subject.check_upload((story_pin or {}).get("sharedVideoPolicy"),x_cam_subject_age_qa,person_required=True)
-    expected_artwork_sha = row.artwork_sha256
     storage_kwargs = {
         "tenant_id": tenant, "listing_id": listing_id,
         "artwork_sha256": expected_artwork_sha,
@@ -4558,6 +4588,8 @@ async def upload_ugc_video(
     # contracts retain their existing declared duration requirement.
     if strict_story or action_pin:
         storage_kwargs["required_duration_seconds"] = STORY_FINAL_DURATION_BOUNDS
+    if gateway_work is not None:
+        db.rollback()  # No account or business row lock across external storage.
     stored = await store_muse_video(**storage_kwargs)
     if age_evidence is not None:
         stored["subjectAgeQa"]=age_evidence
@@ -4607,6 +4639,21 @@ async def upload_ugc_video(
     # A second upload might have been received while Google Drive was saving:
     # validate the exact lease and content hash after obtaining a row lock.
     db.expire_all()
+    if gateway_work is not None:
+        # The earlier rollback intentionally closed the pre-storage
+        # transaction; open a fresh one before taking ordered row locks.
+        if not db.in_transaction():
+            db.begin()
+        try:
+            selected = journal.guard_native_video_upload(
+                db,gateway_work,digest,int(_utc().timestamp()),environ=os.environ,
+                listing_id=listing_id,artwork_sha=expected_artwork_sha,
+                lease_hash=upload_lease_hash,expected_pin=gateway_pin)
+            if selected != gateway_selected:
+                raise account_resources.ResourceConflict("gateway_video_scope_changed")
+        except account_resources.ResourceConflict as exc:
+            db.rollback()
+            raise HTTPException(409,str(exc)) from None
     locked = db.scalar(select(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant,
         CamMuseJob.listing_key == listing_id,
@@ -4623,6 +4670,9 @@ async def upload_ugc_video(
     _assert_muse_video_owner(request, locked)
     receipts = dict(locked.output_receipts) if isinstance(locked.output_receipts, dict) else {}
     uploads = dict(receipts.get("drive_uploads") or {})
+    if lite and _gateway_record(receipts) != gateway_pin:
+        db.rollback()
+        raise HTTPException(409,"gateway_video_scope_changed")
     if lite and not _story_lite_pin(_pinned_story_v33(locked)):
         db.rollback()
         raise HTTPException(409, "Story Lite contract changed during MP4 upload")
@@ -4682,6 +4732,14 @@ async def upload_ugc_video(
         locked.lease_expires_at = None
     locked.output_receipts = receipts
     locked.updated_at = _utc()
+    if gateway_selected is not None:
+        try:
+            db.flush()
+            journal.confirm_native_video_import(db,gateway_selected,
+                int(_utc().timestamp()),environ=os.environ)
+        except account_resources.ResourceConflict as exc:
+            db.rollback()
+            raise HTTPException(409,str(exc)) from None
     db.commit()
     request.state.muse_business_result = {
         "listingId": listing_id, "phase": "create_video", "newVideoStorageVerified": True,

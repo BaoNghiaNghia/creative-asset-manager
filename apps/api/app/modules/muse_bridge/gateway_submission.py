@@ -334,6 +334,29 @@ def _native_video_receipt(receipts, verified, ratio, item):
     return upload
 
 
+def guard_native_video_upload(db, work, sha, now, *, environ, listing_id,
+                              artwork_sha, lease_hash, expected_pin, test_sqlite=False):
+    """Lock parent -> child -> resource and recheck exact native import scope.
+
+    Do not keep these locks across Drive or provider calls. The receiver
+    repeats this check before saving its business receipt. Strict story,
+    transformed output and absent direct journals are not inferred as
+    provider lineage.
+    """
+    row, _, data, pin, _ = _load(db, work, now, environ, active=False,
+                                  test_sqlite=test_sqlite)
+    job, receipts, required, _ = _native_video_receipts(db, work, row, data, pin)
+    _require(row.status == "claimed" and job.status == "claimed"
+             and _expiry(row.lease_expires_at) > now
+             and _expiry(job.lease_expires_at) > now
+             and row.listing_key == listing_id and job.artwork_sha256 == artwork_sha
+             and job.lease_hash == lease_hash and pin.to_record() == expected_pin
+             and work.unit.split("/")[0] in required,
+             "gateway_video_scope_changed")
+    return direct_import_work(db, work, sha, now, environ=environ,
+                              test_sqlite=test_sqlite)
+
+
 def confirm_native_video_import(db, work, now, *, environ, test_sqlite=False):
     """Match the exact fetched final MP4 to the existing verified Drive receipt.
 

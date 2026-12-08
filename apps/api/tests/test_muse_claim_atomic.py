@@ -420,6 +420,65 @@ class AtomicClaimTests(TestCase):
             self.assertEqual(db.get(C,(TENANT,CID)).details[res.ACCOUNT_LEASE_KEY],
                              db.get(J,(TENANT,LID)).output_receipts[res.ACCOUNT_LEASE_KEY])
 
+    def test_gateway_native_video_upload_verifies_and_commits_exact_journal(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from app.modules.muse_bridge import gateway_submission as g,video_storage
+        from app.modules.muse_bridge.muse2api_adapter import TaskRef,TaskSnapshot
+        res,Resource=self.activate_gateway_fixture()
+        body=self.claimed_command_body()
+        claimed=self.video_claim(body)
+        self.assert_video_response(claimed)
+        lease=claimed.json()["lease"]
+        data=b"synthetic fixture MP4"*300
+        digest=hashlib.sha256(data).hexdigest()
+        work=g.Work(TENANT,"muse-01","video",CID,1,"9:16/final")
+        now=int(NOW.timestamp())
+        original=g._load
+        with patch.object(g,"_load",side_effect=lambda db,work,now,environ,**kw:
+                original(db,work,now,environ,**{**kw,"test_sqlite":True})):
+            with Session(self.engine) as db,db.begin():
+                g.begin(db,work,SimpleNamespace(account_id="muse-01"),
+                        {"fixture":"exact video"},now,environ=m.os.environ,test_sqlite=True)
+                snap=TaskSnapshot(TaskRef("muse-01","video","task_1234567890abcdef"),"succeeded")
+                g.attach_task(db,work,snap,now,environ=m.os.environ,test_sqlite=True)
+                g.observe(db,work,snap,now,environ=m.os.environ,
+                          media_sha=digest,test_sqlite=True)
+            saved={"sha256":digest,"aspectRatio":"9:16","contentType":"video/mp4",
+                "storageVerified":True,"storage_provider":"google_drive_managed",
+                "relativeFolder":f"listing_{LID}/design_{SHA[:16]}_front/video_ugc",
+                "drive_file_id":"fixture-file","drive_folder_id":"fixture-folder",
+                "nativeBytesPreserved":True,"mediaProcessing":"none","qaStatus":"pending_review"}
+            storage=AsyncMock(return_value=saved)
+            path=PREFIX+"/jobs/"+LID+"/videos/vertical"
+            headers={**self.headers(),"Content-Type":"video/mp4","X-Muse-Lease":lease,
+                "X-CAM-Motion-Version":m.STORY_VERSION,
+                "X-CAM-Story-Output-Contract":m.LITE_OUTPUT,
+                "X-CAM-Story-Source-Contract":m.LITE_SOURCE}
+            with patch.object(video_storage,"store_muse_video",storage):
+                wrong=self.client.post(path,headers=headers,content=b"x"*len(data))
+                self.assertEqual(wrong.status_code,409,wrong.text)
+                self.assertEqual(wrong.json()["detail"],"gateway_submission_import_lineage_unverified")
+                storage.assert_not_called()
+                response=self.client.post(path,headers=headers,content=data)
+                self.assertEqual(response.status_code,200,response.text)
+                self.assertTrue(response.json()["storageVerified"])
+                self.assertEqual(response.json()["videoContentQa"],"pending_review")
+                with Session(self.engine) as db:
+                    cmd=db.get(C,(TENANT,CID))
+                    job=db.get(J,(TENANT,LID))
+                    entry=cmd.details[g.JOURNAL][g._key(work)]
+                    self.assertEqual(entry["state"],"imported")
+                    self.assertEqual(entry["mediaSha256"],job.output_receipts["drive_uploads"]["9:16"]["sha256"])
+                    self.assertEqual(db.get(Resource,(TENANT,"shared")).owner_operation,CID)
+                    stamp=entry["importVerifiedAt"]
+                replay=self.client.post(path,headers=headers,content=data)
+                self.assertEqual(replay.status_code,200,replay.text)
+                self.assertTrue(replay.json()["reused"])
+                self.assertEqual(storage.await_count,1)
+                with Session(self.engine) as db:
+                    self.assertEqual(db.get(C,(TENANT,CID)).details[g.JOURNAL][g._key(work)]["importVerifiedAt"],stamp)
+
     def test_gateway_video_parent_child_pin_and_cross_flow_exclusion(self):
         res, Resource = self.activate_gateway_fixture()
         body = self.claimed_command_body()
