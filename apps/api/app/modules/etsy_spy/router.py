@@ -1061,6 +1061,8 @@ def listings(
                                     LaterMatch.state == "matched")).all()}
         seed_ids = set(db.scalars(select(LaterSeed.listing_key).where(
             LaterSeed.tenant_id == tenant, LaterSeed.listing_key.in_(ids))).all())
+    from .sms_listing_idea_lifecycle import project as project_sms_ideas
+    sms_ideas_by_key = project_sms_ideas(db, tenant, (listing.listing_key for listing, _ in rows))
     # One batched lookup for SMS receipts, distinct from keyword suggestions.
     sms_by_key: dict[str, dict] = {}
     if pick_state == "picked" and rows:
@@ -1157,6 +1159,7 @@ def listings(
                        later_match=later_by_key.get(listing.listing_key),
                        later_manual=listing.listing_key in seed_ids,
                        auto_later_keyword=auto_by_key.get(listing.listing_key)),
+         "smsListingIdeas": sms_ideas_by_key.get(listing.listing_key, []),
          **({"thumbnailUrl": overrides_by_key[listing.listing_key],
              "fullImageUrl": overrides_by_key[listing.listing_key],
              "thumbnailOverrideUrl": overrides_by_key[listing.listing_key]}
@@ -1844,6 +1847,36 @@ def listing_media_audit(response: Response, after: str | None = Query(None),
     response.headers["Cache-Control"] = "no-store"
     return {"policy": "CAM_SMS_SYNC_V2", "items": items, "read_only": True,
             "next_after": picked_rows[limit - 1].listing_key if len(picked_rows) > limit else None}
+
+
+@router.get("/sms-listing-ideas/snapshot")
+def sms_listing_idea_links(response: Response, principal: CurrentPrincipal = Depends(READ),
+                           db: Session = Depends(get_db)):
+    from .sms_listing_idea_lifecycle import export_links
+    response.headers["Cache-Control"] = "private, no-store"
+    return export_links(db, principal.active_tenant_id)
+
+
+@router.post("/sms-listing-ideas/snapshot")
+async def sms_listing_idea_observations(request: Request, response: Response,
+                                       principal: CurrentPrincipal = Depends(MANAGE),
+                                       db: Session = Depends(get_db)):
+    from .sms_listing_idea_lifecycle import ingest
+    response.headers["Cache-Control"] = "no-store"
+    if (request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json"
+            or request.headers.get("sec-fetch-site", "").lower() == "cross-site"):
+        raise HTTPException(415, "SMS observations require same-site JSON")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 512 * 1024:
+            raise HTTPException(413, "SMS observation batch too large")
+        raw.extend(chunk)
+    try:
+        result = ingest(db, principal.active_tenant_id, json.loads(raw))
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(422, "Invalid SMS lifecycle observation") from None
+    db.commit()
+    return result
 
 
 @router.get("/sms-sync-stage")

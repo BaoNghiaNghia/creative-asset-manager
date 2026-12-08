@@ -163,6 +163,19 @@ class EtsySpySmsStatus(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
+class EtsySpyListingIdeaLifecycle(Base):
+    """Tenant-scoped last observed SMS state, independent of Picked."""
+    __tablename__ = "etsy_spy_listing_idea_lifecycle"
+    tenant_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    listing_key: Mapped[str] = mapped_column(String(150), primary_key=True)
+    idea_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    idea_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    workflow: Mapped[str | None] = mapped_column(String(16))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    evidence: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
 class EtsySpyLaterSeed(Base):
     """Manual Later examples: one topic seed per tenant and Etsy Listing ID."""
     __tablename__ = "etsy_spy_later_seeds"

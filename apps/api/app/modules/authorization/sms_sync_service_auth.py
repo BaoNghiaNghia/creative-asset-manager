@@ -85,7 +85,10 @@ def has_service_header(request) -> bool:
 
 def route_permission(request) -> str | None:
     scope = getattr(request, "scope", {})
-    match = _PATH.fullmatch(scope.get("path", ""))
+    path = scope.get("path", "")
+    if path == "/api/v1/etsy-spy/sms-listing-ideas/snapshot":
+        return {"GET": "etsy_spy.read", "POST": "etsy_spy.manage"}.get(scope.get("method"))
+    match = _PATH.fullmatch(path)
     if not match:
         return None
     return _ROUTE_PERMISSIONS.get((scope.get("method"), match.group(1)))
