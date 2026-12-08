@@ -639,8 +639,8 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           </svg>
           <span>Later</span>
         </button>
+        <SmsListingIdeasStatus ideas={item.smsListingIdeas} />
       </div>
-      <SmsListingIdeasStatus ideas={item.smsListingIdeas} />
     </td>
     </tr>
     {imagePreview && previewSource && createPortal(

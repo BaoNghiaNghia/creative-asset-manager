@@ -10,16 +10,20 @@ const labels: Record<SmsListingIdea["status"], string> = {
   reported: "Listing Ideas · Chờ đối soát",
 };
 
+function formatIdeaCode(code: string) {
+  return code.replace(/^I(\d+)$/, "I- $1");
+}
+
 export function SmsListingIdeasStatus({ ideas }: { ideas?: SmsListingIdea[] }) {
   if (!ideas?.length) return null;
-  return <div className="etsy-listing-idea-status-stack" aria-label="SMS Listing Ideas">
+  return <div className="etsy-listing-idea-status-stack" aria-label="SMS Listing Ideas" tabIndex={ideas.length > 1 ? 0 : undefined}>
     {ideas.map(idea => <span key={idea.ideaId}
       className={"etsy-listing-idea-status status-" + idea.status}
-      title={[idea.ideaCode, idea.workflow, labels[idea.status],
+      title={[formatIdeaCode(idea.ideaCode), idea.workflow, labels[idea.status],
         idea.observedAt ? "Quan sát: " + readableTime(idea.observedAt) : null,
         idea.status === "reported" ? "Có receipt trước đây, chưa đối soát trạng thái hiện tại" : "Trạng thái báo cáo từ SMS"
       ].filter(Boolean).join(" · ")}>
-      {labels[idea.status]} <small>{idea.ideaCode}</small>
+      {labels[idea.status]} <strong className="etsy-listing-idea-code">{formatIdeaCode(idea.ideaCode)}</strong>
     </span>)}
   </div>;
 }
