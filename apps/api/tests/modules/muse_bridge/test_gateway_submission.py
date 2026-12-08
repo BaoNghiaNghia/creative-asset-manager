@@ -17,6 +17,7 @@ from app.modules.muse_bridge import gateway_submission as g, worker_accounts as 
 from app.modules.muse_bridge.model import CamMuseCommand as C, CamMuseJob as V
 from app.modules.muse_bridge.muse2api_adapter import Muse2APIAdapter, Reference, TransportError
 from app.modules.processing.model import ProcessingJobModel as P
+from app.modules.etsy_spy.model import EtsySpyPicked as Picked, EtsySpyListingImage as Gallery
 from app.modules.render_resources.model import RenderResource as R
 from app.modules.render_resources import service as res
 
@@ -36,7 +37,7 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = create_engine("sqlite:///:memory:")
         self.addCleanup(self.engine.dispose)
-        for model in (P, V, C, R):
+        for model in (Picked, P, V, C, R):
             model.__table__.create(self.engine)
         self.sessions = sessionmaker(self.engine)
         self.env = {"CAM_MUSE_TENANT_ID": TENANT}
@@ -341,6 +342,174 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
                     environ=self.env,clock=self.clock,**FLAGS)
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+
+    async def test_exact_slot_release_checks_published_gallery_and_preserves_other_roles(self):
+        Gallery.__table__.create(self.engine)
+        pack = "sp-"+"a"*40
+        with self.sessions() as db, db.begin():
+            row=db.get(P,IMAGE_ID)
+            row.job_type="cam_muse_image_slot_rerun"
+            row.entity_type="cam_muse_image_rerun"
+            row.payload_json={**row.payload_json,"protocol":"CAM_MUSE_IMAGE_SLOT_RERUN_V1",
+                              "slot":1,"packId":pack}
+        a=self.completed_adapter()
+        await self.submit(a)
+        _,media=await self.poll(a,fetch=True)
+        rec={"role":1,"imageSha256":media.sha256,"width":1600,"height":1600,
+             "storageVerified":True,"workerId":"muse-image-01","published":False}
+        with self.sessions() as db, db.begin():
+            row=db.get(P,IMAGE_ID)
+            row.payload_json={**row.payload_json,"stagedReceipt":rec,
+                "stagedStorage":{"drive_file_id":"slot-new"},
+                "intent":{"imageSha256":media.sha256,"busyUntil":0}}
+            g.confirm_image_import(db,self.image,NOW,environ=self.env,**FLAGS)
+            row.status="completed"
+            row.completed_at=datetime.fromtimestamp(NOW,timezone.utc)
+            row.lease_expires_at=None
+            db.add(Picked(tenant_id=TENANT,listing_key=row.entity_id))
+            for slot in (1,2):
+                db.add(Gallery(tenant_id=TENANT,listing_key=row.entity_id,pack_id=pack,
+                    slot=slot,garment_code="C1717",placement="front",design_sha256="b"*64,
+                    source_sha256="c"*64,output_sha256=media.sha256 if slot==1 else "d"*64,
+                    thumbnail_sha256="e"*64,drive_file_id="slot-new" if slot==1 else "slot-old",
+                    drive_thumbnail_id="thumb-"+str(slot),drive_folder_id="folder",
+                    drive_thumbnail_folder_id="thumb-folder",native_width=1600,native_height=1600,
+                    source_job_id="cam-image-rerun-"+IMAGE_ID if slot==1 else "original"))
+        with patch.object(a,"ready",return_value=True):
+            with self.assertRaisesRegex(res.ResourceConflict,"outbox_unresolved"):
+                await g.reconcile_completed_image(self.sessions,self.image,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+            with self.sessions() as db, db.begin():
+                row=db.get(P,IMAGE_ID)
+                row.payload_json={**row.payload_json,"stagedReceipt":{**rec,"published":True}}
+                db.get(Gallery,(TENANT,row.entity_id,pack,1)).drive_file_id="wrong"
+            with self.assertRaisesRegex(res.ResourceConflict,"receipt_changed"):
+                await g.reconcile_completed_image(self.sessions,self.image,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+            with self.sessions() as db, db.begin():
+                db.get(Gallery,(TENANT,"123456789",pack,1)).drive_file_id="slot-new"
+            released=await g.reconcile_completed_image(self.sessions,self.image,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(released["providerTaskIds"],[TASK])
+        with self.sessions() as db:
+            self.assertIsNone(db.get(R,(TENANT,"shared-1")).owner_flow)
+            self.assertEqual(db.get(Gallery,(TENANT,"123456789",pack,2)).output_sha256,"d"*64)
+            self.assertEqual(db.get(P,IMAGE_ID).payload_json["stagedReceipt"]["imageSha256"],media.sha256)
+
+    def pin_native_video(self, ratios):
+        from app.modules.muse_bridge.story_lite import LITE_OUTPUT,LITE_SOURCE,LITE_POLICY,LITE_TARGET_SECONDS
+        from app.modules.muse_bridge.story_prompts import STORY_VERSION
+        with self.sessions() as db, db.begin():
+            cmd=db.get(C,(TENANT,VIDEO_ID))
+            job=db.get(V,(TENANT,"123456790"))
+            cmd.artwork_sha256=job.artwork_sha256
+            cmd.details={**cmd.details,"requiredVideoAspectRatios":ratios}
+            job.output_receipts={**job.output_receipts,
+                "videoWorkScope":{**job.output_receipts["videoWorkScope"],
+                                  "requiredVideoAspectRatios":ratios},
+                "story_contract_v33":{"storyVersion":STORY_VERSION,"artworkSha256":job.artwork_sha256,
+                    "garmentSku":"C1717","storyOutputContract":LITE_OUTPUT,
+                    "storySourceContract":LITE_SOURCE,"creativePolicy":LITE_POLICY,
+                    "targetDurationSeconds":LITE_TARGET_SECONDS}}
+
+    def video_adapter(self):
+        count=0
+        def handler(req):
+            nonlocal count
+            self.calls.append((req.method,req.url.path))
+            if req.method=="POST":
+                count+=1
+                return httpx.Response(200,json={**self.state("video","queued"),
+                    "id":f"task_{count:016x}"})
+            if req.url.path.startswith("/v1/videos/"):
+                return httpx.Response(200,json={**self.state("video","succeeded"),
+                    "id":req.url.path.rsplit("/",1)[1],
+                    "result":{"url":ORIGIN+"/v1/media/video.mp4"}})
+            return httpx.Response(200,content=MEDIA,headers={"Content-Type":"video/mp4"})
+        return self.adapter(handler,"muse-02")
+
+    def record_video_upload(self, ratio, sha, **overrides):
+        from app.modules.muse_bridge.story_lite import LITE_OUTPUT,LITE_SOURCE,LITE_POLICY
+        with self.sessions() as db, db.begin():
+            job=db.get(V,(TENANT,"123456790"))
+            receipt={"aspectRatio":ratio,"sha256":sha,"storageVerified":True,
+                "storage_provider":"google_drive_managed","drive_file_id":"file-"+ratio,
+                "drive_folder_id":"folder","relativeFolder":
+                    f"listing_{job.listing_key}/design_{job.artwork_sha256[:16]}_front/video_ugc",
+                "contentType":"video/mp4","nativeBytesPreserved":True,"mediaProcessing":"none",
+                "storyOutputContract":LITE_OUTPUT,"storySourceContract":LITE_SOURCE,
+                "creativePolicy":LITE_POLICY,"qaStatus":"pending_review",**overrides}
+            job.output_receipts={**job.output_receipts,"drive_uploads":{
+                **job.output_receipts.get("drive_uploads",{}),ratio:receipt}}
+
+    async def test_native_video_both_aspects_release_and_preserve_pending_qa(self):
+        self.pin_native_video(["9:16","16:9"])
+        a=self.video_adapter()
+        for ratio in ("9:16","16:9"):
+            work=g.Work(TENANT,"muse-02","video",VIDEO_ID,1,ratio+"/final")
+            await self.submit(a,work)
+            _,media=await self.poll(a,work,fetch=True)
+            self.record_video_upload(ratio,"f"*64)
+            with self.assertRaisesRegex(res.ResourceConflict,"import_unverified"):
+                with self.sessions() as db, db.begin():
+                    g.confirm_native_video_import(db,work,NOW,environ=self.env,**FLAGS)
+            self.record_video_upload(ratio,media.sha256)
+            with self.sessions() as db, db.begin():
+                g.confirm_native_video_import(db,work,NOW,environ=self.env,**FLAGS)
+        with self.sessions() as db, db.begin():
+            cmd=db.get(C,(TENANT,VIDEO_ID))
+            job=db.get(V,(TENANT,"123456790"))
+            cmd.status="receipt_submitted"
+            cmd.finished_at=datetime.fromtimestamp(NOW,timezone.utc)
+            cmd.lease_expires_at=None
+            cmd.details={**cmd.details,"outcome":"success","completedPhase":"create_video"}
+            job.status="submitted"
+            job.lease_expires_at=None
+        with patch.object(a,"ready",return_value=False):
+            with self.assertRaisesRegex(res.ResourceConflict,"provider_not_idle"):
+                await g.reconcile_completed_native_video(self.sessions,work,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+        with patch.object(a,"ready",return_value=True):
+            release=await g.reconcile_completed_native_video(self.sessions,work,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(set(release["providerTaskIds"]),{"task_0000000000000001","task_0000000000000002"})
+        with self.sessions() as db, db.begin():
+            cmd=db.get(C,(TENANT,VIDEO_ID))
+            job=db.get(V,(TENANT,"123456790"))
+            self.assertNotIn(res.ACCOUNT_LEASE_KEY,cmd.details)
+            self.assertNotIn(res.ACCOUNT_LEASE_KEY,job.output_receipts)
+            self.assertEqual(job.output_receipts["gatewayAccountReleases"][VIDEO_ID],release)
+            self.assertTrue(all(v["qaStatus"]=="pending_review"
+                                for v in job.output_receipts["drive_uploads"].values()))
+            self.assertIsNone(db.get(R,(TENANT,"shared-2")).owner_flow)
+            next_pin=res.reserve_claim_account(db,TENANT,"muse-image-02","image",
+                "next-image",NOW,environ=self.env,**FLAGS)
+            self.assertEqual(next_pin["resourceEpoch"],release["lease"]["resourceEpoch"]+1)
+
+    async def test_native_video_requires_pinned_contract_and_blocks_take_shortcut(self):
+        a=self.video_adapter()
+        direct=g.Work(TENANT,"muse-02","video",VIDEO_ID,1,"9:16/final")
+        with self.assertRaisesRegex(res.ResourceConflict,"direct_final_required"):
+            await self.submit(a,direct)
+        self.assertEqual(self.calls,[])
+        with self.assertRaisesRegex(res.ResourceConflict,"direct_final_required"):
+            with self.sessions() as db, db.begin():
+                g.confirm_native_video_import(db,self.video,NOW,environ=self.env,**FLAGS)
+        self.pin_native_video(["9:16"])
+        await self.submit(a,direct)
+        _,media=await self.poll(a,direct,fetch=True)
+        self.record_video_upload("9:16",media.sha256,nativeBytesPreserved=False)
+        with self.assertRaisesRegex(res.ResourceConflict,"import_unverified"):
+            with self.sessions() as db, db.begin():
+                g.confirm_native_video_import(db,direct,NOW,environ=self.env,**FLAGS)
+        self.record_video_upload("9:16",media.sha256)
+        with self.sessions() as db, db.begin():
+            g.confirm_native_video_import(db,direct,NOW,environ=self.env,**FLAGS)
+        with self.assertRaisesRegex(res.ResourceConflict,"business_not_reconciled"):
+            await g.reconcile_completed_native_video(self.sessions,direct,a,
+                environ=self.env,clock=self.clock,**FLAGS)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-2")).owner_operation,VIDEO_ID)
 
     async def test_exact_task_poll_can_reconcile_expired_lease_but_not_resubmit(self):
         a=self.adapter(lambda req: httpx.Response(200,json=self.state("image","queued")))

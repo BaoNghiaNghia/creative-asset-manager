@@ -96,11 +96,12 @@ def _load(db, work, now, environ, *, active, test_sqlite=False):
         data = row.details
         _require(isinstance(data, dict) and data.get("museWorkerOwner") == work.worker
                  and row.attempts == work.business_epoch, "gateway_submission_owner_changed")
+        job = db.scalar(select(CamMuseJob).where(
+            CamMuseJob.tenant_id == work.tenant, CamMuseJob.listing_key == row.listing_key
+        ).with_for_update().execution_options(populate_existing=True))
+        _require(job is not None, "gateway_submission_job_missing")
         if active:
-            job = db.scalar(select(CamMuseJob).where(
-                CamMuseJob.tenant_id == work.tenant, CamMuseJob.listing_key == row.listing_key
-            ).with_for_update().execution_options(populate_existing=True))
-            _require(job is not None and row.status == job.status == "claimed"
+            _require(row.status == job.status == "claimed"
                      and _expiry(row.lease_expires_at) > now and _expiry(job.lease_expires_at) > now,
                      "gateway_submission_owner_changed")
             receipts = job.output_receipts or {}
@@ -112,7 +113,11 @@ def _load(db, work, now, environ, *, active, test_sqlite=False):
                      and scope.get("commandClaimAttempt") == work.business_epoch
                      and ratio in scope.get("requiredVideoAspectRatios", ()),
                      "gateway_submission_owner_changed")
-            from .router import _verified_video_ratios
+            from .router import _verified_video_ratios, _story_lite_pin, _pinned_story_v33
+            if work.unit.endswith("/final"):
+                _require(_story_lite_pin(_pinned_story_v33(job))
+                         and not receipts.get("story_action_v1"),
+                         "gateway_video_direct_final_required")
             _require(ratio not in _verified_video_ratios(job), "gateway_submission_unit_already_saved")
         field = "details"
     pin = res.BoundAccountLease.from_record(data.get(res.ACCOUNT_LEASE_KEY))
@@ -253,6 +258,69 @@ def confirm_image_import(db, work, now, *, environ, test_sqlite=False):
              and receipt.get("workerId") == work.worker
              and receipt.get("imageSha256") == item["mediaSha256"],
              "gateway_submission_import_unverified")
+    entries[_key(work)] = {**item, "state": "imported", "importVerifiedAt": now}
+    _save(db, row, field, data, entries)
+
+
+def _native_video_receipts(db, work, row, data, pin):
+    """Only direct native-video output; never infer two-take lineage."""
+    from . import router as muse
+    job = db.scalar(select(CamMuseJob).where(
+        CamMuseJob.tenant_id == work.tenant, CamMuseJob.listing_key == row.listing_key
+    ).with_for_update().execution_options(populate_existing=True))
+    _require(job is not None and job.artwork_sha256 == row.artwork_sha256
+             and isinstance(job.output_receipts, dict), "gateway_video_scope_changed")
+    receipts = job.output_receipts
+    scope = receipts.get("videoWorkScope") or {}
+    required = muse._pinned_work_aspects(data)
+    _require(muse._story_lite_pin(muse._pinned_story_v33(job))
+             and not receipts.get("story_action_v1")
+             and receipts.get("museWorkerOwner") == work.worker
+             and receipts.get(res.ACCOUNT_LEASE_KEY) == pin.to_record()
+             and scope.get("commandId") == work.operation
+             and scope.get("commandClaimAttempt") == work.business_epoch
+             and scope.get("requiredVideoAspectRatios") == required,
+             "gateway_video_scope_changed")
+    return job, receipts, required, muse._verified_video_ratios(job)
+
+
+def _native_video_receipt(receipts, verified, ratio, item):
+    from .story_lite import LITE_OUTPUT, LITE_SOURCE, LITE_POLICY
+    upload = (receipts.get("drive_uploads") or {}).get(ratio)
+    _require(ratio in verified and isinstance(upload, dict)
+             and upload.get("aspectRatio") == ratio
+             and upload.get("contentType") == "video/mp4"
+             and upload.get("nativeBytesPreserved") is True
+             and upload.get("mediaProcessing") == "none"
+             and upload.get("storyOutputContract") == LITE_OUTPUT
+             and upload.get("storySourceContract") == LITE_SOURCE
+             and upload.get("creativePolicy") == LITE_POLICY
+             and bool(upload.get("drive_file_id")) and bool(upload.get("drive_folder_id"))
+             and isinstance(item.get("mediaSha256"), str)
+             and _SHA.fullmatch(item["mediaSha256"])
+             and upload.get("sha256") == item["mediaSha256"],
+             "gateway_video_import_unverified")
+    return upload
+
+
+def confirm_native_video_import(db, work, now, *, environ, test_sqlite=False):
+    """Match the exact fetched final MP4 to the existing verified Drive receipt.
+
+    This does not create receipts, mark visual QA passed, alter duration or
+    authorize the strict two-take contract. The original upload path must
+    already have accepted the actual media under its pinned contract.
+    """
+    _require(work.flow == "video" and work.unit.endswith("/final"),
+             "gateway_video_direct_final_required")
+    row, field, data, pin, entries = _load(db, work, now, environ, active=False,
+                                          test_sqlite=test_sqlite)
+    item = _entry(work, pin, entries)
+    _require(item.get("state") in ("succeeded", "imported"),
+             "gateway_submission_media_missing")
+    _, receipts, required, verified = _native_video_receipts(db, work, row, data, pin)
+    ratio = work.unit.split("/")[0]
+    _require(ratio in required, "gateway_video_scope_changed")
+    _native_video_receipt(receipts, verified, ratio, item)
     entries[_key(work)] = {**item, "state": "imported", "importVerifiedAt": now}
     _save(db, row, field, data, entries)
 
@@ -431,3 +499,94 @@ async def reconcile_completed_image(sessions, work, adapter, *, environ,
         setattr(row, field, updated)
         db.flush()
         return updated[RELEASE_RECEIPT]
+
+def _completed_native_video_evidence(db, work, adapter, now, environ, test_sqlite):
+    _require(work.flow == "video" and work.unit.endswith("/final"),
+             "gateway_release_scope_unsupported")
+    # Always acquire command -> video job -> resource in the same order as
+    # claim and heartbeat; avoid lock inversion during terminal reconciliation.
+    row, field, data, pin, entries = _load(db, work, now, environ, active=False,
+                                          test_sqlite=test_sqlite)
+    job, receipts, required, verified = _native_video_receipts(db, work, row, data, pin)
+    binding = res._claim_binding(environ, work.tenant, work.worker, work.flow)
+    _require(binding is not None and binding.binding_sha256 == pin.binding_sha256
+             and binding.account_id == pin.account_id == adapter.account_id
+             and binding.resource_id == pin.resource_id, "gateway_release_binding_changed")
+    _require(row.status == "receipt_submitted" and row.finished_at is not None
+             and row.lease_hash is None and row.lease_expires_at is None
+             and data.get("outcome") == "success" and data.get("completedPhase") == "create_video"
+             and job.status in ("pending", "submitted", "completed")
+             and job.lease_hash is None and job.lease_expires_at is None
+             and set(required) <= verified, "gateway_release_business_not_reconciled")
+    _require(entries and all(item.get("state") == "imported" for item in entries.values()),
+             "gateway_release_journal_unresolved")
+    refs, saved = [], {}
+    for key, entry in sorted(entries.items()):
+        if not key.startswith(str(work.business_epoch) + ":"):
+            continue
+        unit = key.split(":", 1)[1]
+        _require(_VIDEO.fullmatch(unit) and unit.endswith("/final")
+                 and entry.get("lease") == pin.to_record()
+                 and entry.get("worker") == work.worker and entry.get("flow") == "video"
+                 and isinstance(entry.get("taskId"), str) and _TASK.fullmatch(entry["taskId"]),
+                 "gateway_release_journal_unresolved")
+        ratio = unit.split("/")[0]
+        _require(ratio in required and ratio not in saved, "gateway_video_scope_changed")
+        saved[ratio] = _native_video_receipt(receipts, verified, ratio, entry)
+        refs.append(TaskRef(pin.account_id, "video", entry["taskId"]))
+    _require(set(saved) == set(required) and len(set(refs)) == len(refs),
+             "gateway_release_journal_unresolved")
+    snapshot = {"lease": pin.to_record(), "businessEpoch": work.business_epoch,
+                "worker": work.worker, "operation": work.operation,
+                "completedAt": row.finished_at.isoformat(),
+                "jobStatus": job.status, "jobReceipts": receipts, "journal": entries,
+                "commandDetails": data,
+                "bindingReceiptSha256": binding.verification_receipt_sha256}
+    digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=False).encode()).hexdigest()
+    return row, job, data, receipts, pin, tuple(refs), digest
+
+
+async def reconcile_completed_native_video(sessions, work, adapter, *, environ,
+                                           clock=_epoch_now, test_sqlite=False):
+    """Release direct native-video work after exact terminal and receipt readback.
+
+    Only for an independently verified exclusive CAM-owned dispatcher.
+    Both parent and child pins clear atomically; the verified Drive assets
+    and all journal/QA history remain unchanged. No worker idle assertion.
+    """
+    with sessions() as db, db.begin():
+        _, _, _, _, pin, refs, digest = _completed_native_video_evidence(
+            db, work, adapter, clock(), environ, test_sqlite)
+    for ref in refs:
+        snapshot = await adapter.poll(ref)
+        _require(snapshot.ref == ref and snapshot.status == "succeeded",
+                 "gateway_release_provider_task_unresolved")
+    _require(await adapter.ready(), "gateway_release_provider_not_idle")
+    observed_at = clock()
+    with sessions() as db, db.begin():
+        row, job, data, receipts, current, current_refs, current_digest = (
+            _completed_native_video_evidence(db, work, adapter, clock(), environ, test_sqlite))
+        _require((current, current_refs, current_digest) == (pin, refs, digest),
+                 "gateway_release_evidence_changed")
+        res.release(db, work.tenant, pin.resource_id, work.flow, work.worker,
+                    work.operation, pin.epoch, verified_idle=True, test_sqlite=test_sqlite)
+        release = {"lease": pin.to_record(), "businessEpoch": work.business_epoch,
+                   "worker": work.worker, "evidenceSha256": digest,
+                   "providerTaskIds": [ref.task_id for ref in refs],
+                   "providerObservedAt": observed_at, "releasedAt": clock()}
+        updated = dict(data)
+        updated.pop(res.ACCOUNT_LEASE_KEY)
+        updated[RELEASE_RECEIPT] = release
+        child = dict(receipts)
+        child.pop(res.ACCOUNT_LEASE_KEY)
+        # Keep the existing per-listing release history while a later
+        # command takes the second aspect.
+        previous = child.get("gatewayAccountReleases", {})
+        _require(isinstance(previous, dict) and work.operation not in previous,
+                 "gateway_release_history_conflict")
+        child["gatewayAccountReleases"] = {**previous, work.operation: release}
+        row.details = updated
+        job.output_receipts = child
+        db.flush()
+        return release
