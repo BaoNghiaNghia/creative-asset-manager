@@ -8,17 +8,49 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, AsyncMock
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.modules.muse_bridge import router as muse
 from app.modules.muse_bridge import video_storage
-from app.modules.muse_bridge.model import CamMuseJob
+from app.modules.muse_bridge.model import CamMuseJob, CamMuseCommand
+from app.modules.processing.model import ProcessingJobModel
+from app.modules.etsy_spy.model import EtsySpyPicked
 from app.modules.muse_bridge.story_prompts import (
     STORY_DURATION_SECONDS, STORY_VERSION, STORY_OUTPUT_CONTRACT, STORY_SOURCE_CONTRACT, FACE_VISIBLE_MIN_SECONDS, STORY_WARDROBE_POLICY, GARMENT_PROFILES,
     build_story_spec, detect_theme,
 )
+
+
+# These tests exercise the historical strict/two-take contract, not
+# current Story Lite production defaults. Explicit, isolated fixture flags.
+STRICT_ENV = {
+    "CAM_MUSE_CONTINUOUS_GEN_ENABLED": "false",
+    "CAM_MUSE_STORY_V33_ENABLED": "false",
+    "CAM_MUSE_STORY_V33_BULK_ENABLED": "true",
+    "CAM_MUSE_STORY_LITE_ENABLED": "false",
+    "CAM_MUSE_ASPECT_PHASE": "both",
+    "CAM_MUSE_DETERMINISTIC_HERO_REQUIRED": "false",
+}
+
+def legacy_request():
+    return Request({"type":"http","headers":[]})
+
+
+def claim_fixture(listing_id, payload, *, tenant, db):
+    # Direct handler fixture supplies the dependency-resolved request and
+    # headers; production authorization is not modified.
+    return muse.claim(listing_id,payload,legacy_request(),
+                      x_cam_muse_policy_version=None,tenant=tenant,db=db)
+
+
+def strict_claim_body(**kwargs):
+    return muse.ClaimRequest(storyVersion=STORY_VERSION,
+        storyOutputContract=STORY_OUTPUT_CONTRACT,
+        storySourceContract=STORY_SOURCE_CONTRACT,
+        storyActionContract=muse.STORY_ACTION_VERSION,
+        placementProofContract=muse.PLACEMENT_PROOF_VERSION,**kwargs)
 
 
 ART = "a" * 64
@@ -32,7 +64,7 @@ def fake_job(**overrides):
         title="Adventure Hiking C1717 Tee",
         keyword="adventure", status="pending", source_state="ready_for_muse",
         artwork_sha256=ART, artwork_asset_path="/api/v1/etsy-spy/image-agents/designs/fake/asset/original",
-        product_image_url=None, attempts=0, output_receipts={"visual_qa": {"verdict": "pass"}},
+        product_image_url=None, lease_expires_at=None, attempts=0, output_receipts={"visual_qa": {"verdict": "pass"}},
     )
     data.update(overrides)
     return SimpleNamespace(**data)
@@ -208,6 +240,11 @@ class StoryCatalogTests(unittest.TestCase):
 
 
 class MuseStoryRolloutTests(unittest.TestCase):
+    def setUp(self):
+        env=patch.dict("os.environ",STRICT_ENV,clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_bridge_capability_is_discoverable_without_claiming_native_renderer(self):
         for enabled in (False, True):
             with self.subTest(enabled=enabled):
@@ -217,7 +254,7 @@ class MuseStoryRolloutTests(unittest.TestCase):
                 ), patch.object(muse, "_configured", return_value=("x" * 64, "tenant")):
                     status = muse.health()
                     schema = muse.scoped_openapi()
-                self.assertEqual(status["version"], "1.3.5")
+                self.assertEqual(status["version"], muse.BRIDGE_VERSION)
                 self.assertTrue(status["storyV33SpecAvailable"])
                 self.assertEqual(status["storyV33TargetDurationSeconds"], 12)
                 self.assertEqual(status["storyV33OutputContract"], STORY_OUTPUT_CONTRACT)
@@ -228,18 +265,32 @@ class MuseStoryRolloutTests(unittest.TestCase):
                 self.assertFalse(status["storyV33NativeRendererVerified"])
                 self.assertFalse(status["storyV33TwoTakeAssemblyVerified"])
                 self.assertFalse(status["videoGenerationEnabled"])
-                self.assertEqual(schema["info"]["version"], "1.3.5")
+                self.assertEqual(schema["info"]["version"], muse.BRIDGE_VERSION)
 
-    def test_flag_disabled_keeps_legacy_12s_but_exposes_story_preview(self):
-        with patch.dict("os.environ", {}, clear=True):
-            output = muse._row_view(fake_job())
+    def test_lite_and_strict_health_report_different_contracts_without_render_proof(self):
+        from app.modules.muse_bridge.story_lite import LITE_OUTPUT,LITE_SOURCE,LITE_TARGET_SECONDS
+        with patch.dict("os.environ",{"CAM_MUSE_STORY_V33_ENABLED":"true",
+                                     "CAM_MUSE_STORY_LITE_ENABLED":"true"}), patch.object(
+                                         muse,"_configured",return_value=("x"*64,"tenant")):
+            status=muse.health()
+            video=muse._row_view(fake_job())["videoSpec"]
+        self.assertEqual(status["storyV33OutputContract"],LITE_OUTPUT)
+        self.assertEqual(status["storyV33SourceContract"],LITE_SOURCE)
+        self.assertEqual(video["targetDurationSeconds"],LITE_TARGET_SECONDS)
+        self.assertEqual(video["storyUploadOutputContractHeader"],LITE_OUTPUT)
+        self.assertFalse(status["storyV33RequiresTwoOriginalHeroImages"])
+        self.assertFalse(status["storyV33NativeRendererVerified"])
+        self.assertFalse(status["videoGenerationEnabled"])
+
+    def test_flag_disabled_keeps_action_12s_but_exposes_story_preview(self):
+        output = muse._row_view(fake_job())
         video = output["videoSpec"]
         self.assertFalse(video["storyEnabled"])
         self.assertEqual(video["targetDurationSeconds"], 12)
-        self.assertEqual(video["motionPromptVersion"], "CAM_NATURAL_EVERYDAY_MOTION_V3_1")
+        self.assertEqual(video["motionPromptVersion"], muse.STORY_ACTION_VERSION)
         self.assertEqual(video["storySpecV33"]["targetDurationSeconds"], 12)
 
-    def test_two_listing_pilot_keeps_all_other_jobs_on_v31(self):
+    def test_two_listing_pilot_keeps_all_other_jobs_on_action_contract(self):
         pilot_ids = (LID, "4487783858")
         with patch.dict("os.environ", {
             "CAM_MUSE_STORY_V33_ENABLED": "false",
@@ -252,7 +303,7 @@ class MuseStoryRolloutTests(unittest.TestCase):
                     self.assertEqual(
                         video["motionPromptVersion"],
                         STORY_VERSION if listing_id in pilot_ids
-                        else "CAM_NATURAL_EVERYDAY_MOTION_V3_1",
+                        else muse.STORY_ACTION_VERSION,
                     )
                     self.assertEqual(video["storyEnabled"], listing_id in pilot_ids)
             with patch.object(muse, "_configured", return_value=("x" * 64, "tenant")):
@@ -309,13 +360,17 @@ class MuseStoryRolloutTests(unittest.TestCase):
     def test_partial_legacy_video_and_inflight_claim_are_never_upgraded(self):
         with patch.dict("os.environ", {"CAM_MUSE_STORY_V33_ENABLED": "true"}):
             partial = fake_job(output_receipts={"drive_uploads": {"9:16": {"sha256": "b" * 64}}})
-            inflight = fake_job(status="claimed", attempts=1)
+            inflight = fake_job(status="claimed", attempts=1,
+                lease_expires_at=datetime.now(timezone.utc)+timedelta(minutes=10))
             retried = fake_job(status="pending", attempts=2)
-            for job in (partial, inflight, retried):
+            for job in (partial, inflight):
                 with self.subTest(state=job.status, attempts=job.attempts):
                     spec = muse._row_view(job)["videoSpec"]
                     self.assertNotIn("storySpecV33", spec)
                     self.assertEqual(spec["targetDurationSeconds"], 12)
+            retry_spec=muse._row_view(retried)["videoSpec"]
+            self.assertTrue(retry_spec["storyEnabled"])
+            self.assertEqual(retry_spec["targetDurationSeconds"],12)
 
     def test_pinned_story_survives_feature_flag_off_and_worker_retry(self):
         pin = {
@@ -383,12 +438,15 @@ class MuseStoryRolloutTests(unittest.TestCase):
             output_receipts={"story_contract_v33": pin},
         )
         db = SimpleNamespace(get=lambda _model, _key: row)
-        request = SimpleNamespace(headers={"content-type": "video/mp4"})
+        request = Request({"type":"http","headers":[(b"content-type",b"video/mp4")]})
+        proof={"policyVersion":muse.PLACEMENT_PROOF_VERSION,"sourceFrameSha256":"b"*64,
+            "artworkSha256":ART,"verificationStatus":"worker_reported_pending_independent_visual_review"}
+        row.output_receipts["story_action_preflight"]={"9:16":proof}
         variants = (
-            (None, STORY_OUTPUT_CONTRACT),
-            (STORY_VERSION, None),
+            (None, STORY_OUTPUT_CONTRACT, "matching motion-version"),
+            (STORY_VERSION, None, "output contract pinned"),
         )
-        for version, contract in variants:
+        for version, contract, reason in variants:
             with self.subTest(version=version, contract=contract):
                 with self.assertRaises(HTTPException) as err:
                     asyncio.run(muse.upload_ugc_video(
@@ -396,11 +454,15 @@ class MuseStoryRolloutTests(unittest.TestCase):
                         x_muse_lease=lease, x_cam_motion_version=version,
                         x_cam_story_output_contract=contract,
                         x_cam_story_source_contract=STORY_SOURCE_CONTRACT,
+                        x_cam_story_action_contract=muse.STORY_ACTION_VERSION,
+                        x_cam_placement_proof_contract=muse.PLACEMENT_PROOF_VERSION,
+                        x_cam_source_frame_sha256="b"*64,
                         x_cam_hero_sha256=None,
                         x_cam_hero_request_id=None,
                         tenant="boostgame", db=db,
                     ))
                 self.assertEqual(err.exception.status_code, 422)
+                self.assertIn(reason,err.exception.detail)
 
     def test_valid_twelve_second_export_passes_duration_gate_without_drive_write(self):
         with patch.object(
@@ -424,41 +486,29 @@ class MuseStoryClaimTests(unittest.TestCase):
     """Actual SQLite row transitions; no CAM PostgreSQL or source assets."""
 
     def setUp(self):
+        env=patch.dict("os.environ",STRICT_ENV,clear=True)
+        env.start()
+        self.addCleanup(env.stop)
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
-        with self.engine.begin() as conn:
-            conn.exec_driver_sql("""
-                CREATE TABLE cam_muse_jobs (
-                    tenant_id VARCHAR(255) NOT NULL,
-                    listing_key VARCHAR(150) NOT NULL,
-                    picked_at DATETIME NOT NULL,
-                    title VARCHAR(700) NOT NULL,
-                    keyword VARCHAR(220),
-                    artwork_sha256 VARCHAR(64),
-                    artwork_asset_path VARCHAR(250),
-                    product_image_url VARCHAR(1024),
-                    source_state VARCHAR(24) NOT NULL,
-                    status VARCHAR(24) NOT NULL,
-                    lease_hash VARCHAR(64),
-                    lease_expires_at DATETIME,
-                    attempts INTEGER NOT NULL,
-                    output_receipts JSON,
-                    submitted_at DATETIME,
-                    completed_at DATETIME,
-                    created_at DATETIME NOT NULL,
-                    updated_at DATETIME NOT NULL,
-                    PRIMARY KEY (tenant_id, listing_key)
-                )
-            """)
+        for model in (EtsySpyPicked,ProcessingJobModel,CamMuseJob,CamMuseCommand):
+            model.__table__.create(self.engine)
         with Session(self.engine) as db:
+            db.add(EtsySpyPicked(tenant_id="boostgame",listing_key=LID))
             db.add(CamMuseJob(
                 tenant_id="boostgame", listing_key=LID,
                 picked_at=datetime(2026, 11, 22, tzinfo=timezone.utc),
                 title="Adventure Hiking National Park Shirt",
                 source_state="ready_for_muse", status="pending",
-                artwork_sha256=ART, artwork_asset_path="/a/valid/approved",
+                artwork_sha256=ART, artwork_asset_path="/api/v1/etsy-spy/image-agents/designs/12345678-1234-1234-1234-123456789abc/"+("b"*24)+"/original",
                 attempts=0,
                 output_receipts={"visual_qa": {"verdict": "pass", "artwork_sha256": ART}},
             ))
+            db.add(ProcessingJobModel(id="12345678-1234-1234-1234-123456789abc",
+                tenant_id="boostgame",job_type="etsy_design_extract",entity_type="etsy_listing",
+                entity_id=LID,idempotency_key="story-source",status="completed",
+                payload_json={"source":{"url":"https://i.etsystatic.com/test.jpg"},
+                    "design_assets":[{"id":"b"*24,"position":"front","variant":1,
+                        "method":"imagegen","artwork_kind":"native_master_v2","output_sha256":ART}]}))
             db.commit()
 
     def tearDown(self):
@@ -467,8 +517,8 @@ class MuseStoryClaimTests(unittest.TestCase):
     def test_opted_in_claim_pins_story_atomically_and_retry_keeps_it(self):
         with patch.dict("os.environ", {"CAM_MUSE_STORY_V33_ENABLED": "true"}):
             with Session(self.engine) as db:
-                reply = muse.claim(
-                    LID, muse.ClaimRequest(worker="muse", storyVersion=STORY_VERSION, storyOutputContract=STORY_OUTPUT_CONTRACT, storySourceContract=STORY_SOURCE_CONTRACT),
+                reply = claim_fixture(
+                    LID, strict_claim_body(worker="muse"),
                     tenant="boostgame", db=db,
                 )
                 self.assertEqual(reply["job"]["videoSpec"]["targetDurationSeconds"], 12)
@@ -490,8 +540,8 @@ class MuseStoryClaimTests(unittest.TestCase):
                 row.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
                 db.commit()
             with Session(self.engine) as db:
-                again = muse.claim(
-                    LID, muse.ClaimRequest(worker="muse", storyVersion=STORY_VERSION, storyOutputContract=STORY_OUTPUT_CONTRACT, storySourceContract=STORY_SOURCE_CONTRACT),
+                again = claim_fixture(
+                    LID, strict_claim_body(worker="muse"),
                     tenant="boostgame", db=db,
                 )
                 self.assertEqual(again["job"]["attempts"], 2)
@@ -503,13 +553,9 @@ class MuseStoryClaimTests(unittest.TestCase):
 
         with patch.dict("os.environ", {"CAM_MUSE_STORY_V33_ENABLED": "true"}):
             with Session(self.engine) as db:
-                claimed = muse.claim(
+                claimed = claim_fixture(
                     LID,
-                    muse.ClaimRequest(
-                        worker="muse", storyVersion=STORY_VERSION,
-                        storyOutputContract=STORY_OUTPUT_CONTRACT,
-                        storySourceContract=STORY_SOURCE_CONTRACT,
-                    ), tenant="boostgame", db=db,
+                    strict_claim_body(worker="muse"), tenant="boostgame", db=db,
                 )
                 lease = claimed["lease"]
                 plans = claimed["job"]["videoSpec"]["storySpecV33"]["aspectPlans"]
@@ -518,6 +564,7 @@ class MuseStoryClaimTests(unittest.TestCase):
                     def __init__(self, mime, data):
                         self.headers = {"content-type": mime}
                         self.data = data
+                        self.state = legacy_request().state
 
                     async def stream(self):
                         yield self.data
@@ -533,11 +580,15 @@ class MuseStoryClaimTests(unittest.TestCase):
                             x_muse_lease=lease, x_cam_motion_version=STORY_VERSION,
                             x_cam_story_output_contract=STORY_OUTPUT_CONTRACT,
                             x_cam_story_source_contract=STORY_SOURCE_CONTRACT,
+                            x_cam_story_action_contract=muse.STORY_ACTION_VERSION,
+                            x_cam_placement_proof_contract=muse.PLACEMENT_PROOF_VERSION,
+                            x_cam_source_frame_sha256=sha,
                             x_cam_hero_sha256=sha,
                             x_cam_hero_request_id=plans[ratio]["heroRequestId"],
                             tenant="boostgame", db=db,
                         ))
                     self.assertEqual(err.exception.status_code, 409)
+                    self.assertIn("calibrated C1717 hero preflight",err.exception.detail)
                     plan = plans[ratio]
                     image_meta = {
                         "aspectRatio": ratio, "sha256": sha,
@@ -566,10 +617,24 @@ class MuseStoryClaimTests(unittest.TestCase):
                         ))
                     self.assertEqual(proof["imageSha256"], sha)
                     self.assertEqual(proof["faceVisibilityQa"], "pending_review")
+                    placement=muse.submit_c1717_placement_preflight(
+                        LID,muse.SourcePlacementPreflight(lease=lease,aspectRatio=ratio,
+                            artworkSha256=ART,sourceFrameSha256=sha,
+                            sourceWidthPx=image_meta["width"],sourceHeightPx=image_meta["height"],
+                            lowerCollarBottomYpx=100,firstInkTopYpx=250,
+                            garmentReferenceWidthPx=500,garmentReferenceWidthMm=500,
+                            calibrationMethod="measured_c1717_shirt_size_template",
+                            c1717ShortSleeveSourceVerified=True,nativeMasterMatchedToSource=True,
+                            printFullyVisible=True,storyActionPlanAcknowledged=True),
+                        legacy_request(),tenant="boostgame",db=db)
+                    self.assertEqual(placement["workerMeasuredGapMm"],150)
+                    self.assertFalse(placement["independentlyVerified"])
                     digest = hashlib.sha256(video_bytes).hexdigest()
                     stored_video = {
-                        "sha256": digest, "relativeFolder": "testing/private",
+                        "sha256": digest, "relativeFolder": f"listing_{LID}/design_{ART[:16]}_front/video_ugc",
                         "storageVerified": True, "aspectRatio": ratio,
+                        "storage_provider":"google_drive_managed",
+                        "drive_file_id":"fixture-"+aspect,"drive_folder_id":"fixture-folder",
                     }
                     with patch.object(
                         video_storage, "store_muse_video",
@@ -581,6 +646,9 @@ class MuseStoryClaimTests(unittest.TestCase):
                             x_cam_motion_version=STORY_VERSION,
                             x_cam_story_output_contract=STORY_OUTPUT_CONTRACT,
                             x_cam_story_source_contract=STORY_SOURCE_CONTRACT,
+                            x_cam_story_action_contract=muse.STORY_ACTION_VERSION,
+                            x_cam_placement_proof_contract=muse.PLACEMENT_PROOF_VERSION,
+                            x_cam_source_frame_sha256=sha,
                             x_cam_hero_sha256=sha,
                             x_cam_hero_request_id=plan["heroRequestId"],
                             tenant="boostgame", db=db,
@@ -604,18 +672,15 @@ class MuseStoryClaimTests(unittest.TestCase):
 
         with patch.dict("os.environ", {"CAM_MUSE_STORY_V33_ENABLED": "true"}):
             with Session(self.engine) as db:
-                response = muse.claim(
+                response = claim_fixture(
                     LID,
-                    muse.ClaimRequest(
-                        worker="muse", storyVersion=STORY_VERSION,
-                        storyOutputContract=STORY_OUTPUT_CONTRACT,
-                        storySourceContract=STORY_SOURCE_CONTRACT,
-                    ), tenant="boostgame", db=db,
+                    strict_claim_body(worker="muse"), tenant="boostgame", db=db,
                 )
                 plans = response["job"]["videoSpec"]["storySpecV33"]["aspectPlans"]
                 lease = response["lease"]
                 class Req:
                     headers = {"content-type": "image/jpeg"}
+                    state = legacy_request().state
 
                     async def stream(self):
                         yield b"x" * 4096
@@ -671,20 +736,15 @@ class MuseStoryClaimTests(unittest.TestCase):
         with patch.dict("os.environ", pilot_env):
             with Session(self.engine) as db:
                 with self.assertRaises(HTTPException) as err:
-                    muse.claim(LID, muse.ClaimRequest(worker="legacy"),
+                    claim_fixture(LID, muse.ClaimRequest(worker="legacy"),
                                tenant="boostgame", db=db)
                 self.assertEqual(err.exception.status_code, 409)
                 row = db.get(CamMuseJob, ("boostgame", LID))
                 self.assertEqual(row.attempts, 0)
             with Session(self.engine) as db:
-                response = muse.claim(
+                response = claim_fixture(
                     LID,
-                    muse.ClaimRequest(
-                        worker="muse",
-                        storyVersion=STORY_VERSION,
-                        storyOutputContract=STORY_OUTPUT_CONTRACT,
-                        storySourceContract=STORY_SOURCE_CONTRACT,
-                    ),
+                    strict_claim_body(worker="muse"),
                     tenant="boostgame", db=db,
                 )
                 self.assertTrue(response["job"]["videoSpec"]["storyEnabled"])
@@ -693,19 +753,21 @@ class MuseStoryClaimTests(unittest.TestCase):
                     .output_receipts["story_contract_v33"]["targetDurationSeconds"], 12,
                 )
 
-    def test_unselected_listing_stays_legacy_during_pilot(self):
+    def test_unselected_listing_keeps_action_contract_during_pilot(self):
         with patch.dict("os.environ", {
             "CAM_MUSE_STORY_V33_ENABLED": "false",
             "CAM_MUSE_STORY_V33_PILOT_LISTING_IDS": "4487783858",
         }):
             with Session(self.engine) as db:
-                reply = muse.claim(
-                    LID, muse.ClaimRequest(worker="legacy"),
+                reply = claim_fixture(
+                    LID, muse.ClaimRequest(worker="legacy",
+                        storyActionContract=muse.STORY_ACTION_VERSION,
+                        placementProofContract=muse.PLACEMENT_PROOF_VERSION),
                     tenant="boostgame", db=db,
                 )
                 self.assertEqual(
                     reply["job"]["videoSpec"]["motionPromptVersion"],
-                    "CAM_NATURAL_EVERYDAY_MOTION_V3_1",
+                    muse.STORY_ACTION_VERSION,
                 )
 
     def test_old_fourteen_second_worker_cannot_claim_without_12s_ack(self):
@@ -718,7 +780,7 @@ class MuseStoryClaimTests(unittest.TestCase):
                 with self.subTest(body=body.model_dump()):
                     with Session(self.engine) as db:
                         with self.assertRaises(HTTPException) as err:
-                            muse.claim(LID, body, tenant="boostgame", db=db)
+                            claim_fixture(LID, body, tenant="boostgame", db=db)
                         self.assertEqual(err.exception.status_code, 409)
                         row = db.get(CamMuseJob, ("boostgame", LID))
                         self.assertEqual(row.status, "pending")
@@ -728,7 +790,7 @@ class MuseStoryClaimTests(unittest.TestCase):
         with patch.dict("os.environ", {"CAM_MUSE_STORY_V33_ENABLED": "true"}):
             with Session(self.engine) as db:
                 with self.assertRaises(HTTPException) as err:
-                    muse.claim(LID, muse.ClaimRequest(worker="legacy"),
+                    claim_fixture(LID, muse.ClaimRequest(worker="legacy"),
                                tenant="boostgame", db=db)
                 self.assertEqual(err.exception.status_code, 409)
             with Session(self.engine) as db:
@@ -736,11 +798,13 @@ class MuseStoryClaimTests(unittest.TestCase):
                 self.assertEqual(row.status, "pending")
                 self.assertEqual(row.attempts, 0)
 
-    def test_feature_flag_off_retains_old_claim_and_12_seconds(self):
-        with patch.dict("os.environ", {}, clear=True):
+    def test_feature_flag_off_requires_action_claim_and_12_seconds(self):
+        with patch.dict("os.environ", {"CAM_MUSE_STORY_V33_ENABLED":"false"}):
             with Session(self.engine) as db:
-                reply = muse.claim(
-                    LID, muse.ClaimRequest(worker="legacy"),
+                reply = claim_fixture(
+                    LID, muse.ClaimRequest(worker="legacy",
+                        storyActionContract=muse.STORY_ACTION_VERSION,
+                        placementProofContract=muse.PLACEMENT_PROOF_VERSION),
                     tenant="boostgame", db=db,
                 )
                 self.assertEqual(reply["job"]["videoSpec"]["targetDurationSeconds"], 12)
@@ -756,8 +820,8 @@ class MuseStoryClaimTests(unittest.TestCase):
                 }
                 db.commit()
                 with self.assertRaises(HTTPException) as err:
-                    muse.claim(
-                        LID, muse.ClaimRequest(worker="muse", storyVersion=STORY_VERSION, storyOutputContract=STORY_OUTPUT_CONTRACT, storySourceContract=STORY_SOURCE_CONTRACT),
+                    claim_fixture(
+                        LID, strict_claim_body(worker="muse"),
                         tenant="boostgame", db=db,
                     )
                 self.assertEqual(err.exception.status_code, 409)

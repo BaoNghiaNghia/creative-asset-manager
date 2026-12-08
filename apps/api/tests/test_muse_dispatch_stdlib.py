@@ -50,10 +50,14 @@ class LongPollStdlibTests(unittest.TestCase):
             "asyncio": asyncio,
             "run_in_threadpool": in_thread,
             "_read_muse_commands_for_long_poll": read,
+            "_muse_poll_gate": lambda request: None,
+            "_record_discovery_progress": lambda request, items: None,
+            "_bind_muse_claim_worker": lambda payload, request: payload,
         }
         fn = isolated_callable("wait_muse_commands", namespace)
         response = SimpleNamespace(headers={})
-        result = asyncio.run(fn(response, limit, wait_seconds, "tenant-a"))
+        request = SimpleNamespace(state=SimpleNamespace())
+        result = asyncio.run(fn(request, response, limit, wait_seconds, "tenant-a"))
         return result, response.headers, calls
 
     def test_ready_job_returned_at_once(self):
@@ -72,10 +76,36 @@ class LongPollStdlibTests(unittest.TestCase):
         self.assertEqual(headers.get("Cache-Control"), "private, no-store")
 
     def test_short_poll_wrapper_no_cache(self):
-        namespace = {"_muse_command_list_payload": lambda n, t, d: (n, t, d)}
+        calls = []
+        def read(n, t, d):
+            calls.append((n, t, d))
+            return {"items": [], "count": 0}
+        namespace = {
+            "_muse_command_list_payload": read,
+            "_muse_poll_gate": lambda request: None,
+            "_record_discovery_progress": lambda request, items: None,
+            "_bind_muse_claim_worker": lambda payload, request: payload,
+        }
         fn = isolated_callable("list_muse_commands", namespace)
         response = SimpleNamespace(headers={})
-        self.assertEqual(fn(response, 2, "tenant-a", "db"), (2, "tenant-a", "db"))
+        request = SimpleNamespace(state=SimpleNamespace())
+        self.assertEqual(fn(request, response, 2, "tenant-a", "db"),
+                         {"items": [], "count": 0})
+        self.assertEqual(calls, [(2, "tenant-a", "db")])
+        self.assertEqual(response.headers.get("Cache-Control"), "private, no-store")
+
+    def test_denied_long_poll_never_reads_queue(self):
+        denied = {"ok": False, "reason": "worker_not_ready"}
+        def unexpected_read(*args):
+            self.fail("A denied worker must not read the queue")
+        fn = isolated_callable("wait_muse_commands", {
+            "_muse_poll_gate": lambda request: denied,
+            "_read_muse_commands_for_long_poll": unexpected_read,
+        })
+        response = SimpleNamespace(headers={})
+        request = SimpleNamespace(state=SimpleNamespace())
+        result = asyncio.run(fn(request, response, 1, 20, "tenant-a"))
+        self.assertEqual(result, {**denied, "longPoll": True, "waitedSeconds": 0})
         self.assertEqual(response.headers.get("Cache-Control"), "private, no-store")
 
     def test_route_uses_existing_scoped_muse_dependency(self):
