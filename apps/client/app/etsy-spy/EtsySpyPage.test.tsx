@@ -293,6 +293,10 @@ function installFetch() {
         : !pickedKeys.has(x.listingKey) && !laterSeedKeys.has(x.listingKey)).map(x =>
           ({ ...x, picked: pickedKeys.has(x.listingKey),
              smsPush: pickedKeys.has(x.listingKey) ? smsProjection : null,
+             smsListingIdeas: pickedKeys.has(x.listingKey) ? [
+               {ideaId: "fixture-sms-idea", ideaCode: "I1742", status: "open",
+                workflow: "idea", observedAt: null, evidence: "sms_open_list"},
+             ] : [],
              extraction: pickedKeys.has(x.listingKey) ? extractionProjection : null,
              designs: pickedKeys.has(x.listingKey) ? designProjection : [],
              tiktokListing: pickedKeys.has(x.listingKey) ? {status:tiktokStatuses[x.listingKey] || "not_queued",draft_only:true} : undefined,
@@ -807,9 +811,9 @@ describe("Etsy Spy native CAM dashboard", () => {
         (x.textContent || "").trim());
     expect(headings).toEqual([
       "Product / Etsy", "Design", "Redesign", "Keyword SMS", "Etsy Badge",
-      "Demand", "Observed", "Action",
+      "Demand", "Observed", "Listing Ideas", "Action",
     ]);
-    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(9);
+    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(10);
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout=\'eligible\'] .etsy-design-cell")).toBeTruthy();
     expect(container?.querySelector(".etsy-select-header input[type='checkbox']")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products .etsy-keyword-cell")).toBeNull();
@@ -874,7 +878,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-pager button[aria-label='Next page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='First page']")).toBeNull();
     expect(container?.querySelector(".etsy-pager button[aria-label='Last page']")).toBeNull();
-    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(9);
+    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(10);
     expect(container?.querySelector(".etsy-product-glyph")?.textContent).toBe("E");
     expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeNull();
     expect(container?.querySelector(".etsy-title-meta a[href*='etsy.com/listing']")).toBeTruthy();
@@ -1022,7 +1026,11 @@ describe("Etsy Spy native CAM dashboard", () => {
     const pickedTable = container?.querySelector<HTMLTableElement>(
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
-    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(12);
+    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(13);
+    expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas]")?.textContent).toBe("Listing Ideas");
+    expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
+    expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ Listing Ideas I- 1742");
+    expect(pickedTable?.querySelector("tbody tr:first-child .etsy-row-actions .etsy-listing-idea-status-stack")).toBeNull();
     expect(pickedTable?.querySelectorAll("tbody tr:first-child td[data-etsy-col=redesign]")).toHaveLength(1);
     expect(pickedTable?.querySelector("th[data-etsy-col=redesign]")?.textContent).toBe("Redesign");
     expect(pickedTable?.querySelector("col.etsy-col-metrics")).toBeTruthy();

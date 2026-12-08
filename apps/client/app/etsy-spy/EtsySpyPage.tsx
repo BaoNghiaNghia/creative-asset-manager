@@ -605,6 +605,9 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
       </dl>
     </td>
     <td data-etsy-col="observedAt" className="etsy-time"><ObservedAge value={item.observedAt} /></td>
+    <td className="etsy-listing-ideas-cell" data-etsy-col="listingIdeas">
+      <SmsListingIdeasStatus ideas={item.smsListingIdeas} />
+    </td>
     <td className="etsy-action-cell" data-etsy-col="action">
       <div className="etsy-row-actions">
         <button type="button"
@@ -639,7 +642,6 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           </svg>
           <span>Later</span>
         </button>
-        <SmsListingIdeasStatus ideas={item.smsListingIdeas} />
       </div>
     </td>
     </tr>
@@ -1879,6 +1881,7 @@ export function EtsySpyPage() {
           {activeTab === "products" && <colgroup>
             {selectable && <col className="etsy-col-select" />}
             {columns.map(col => <col key={col.id} className={"etsy-col-" + col.id} />)}
+            <col className="etsy-col-listingIdeas" />
             <col className="etsy-col-action" />
           </colgroup>}
           <thead><tr>
@@ -1945,7 +1948,10 @@ export function EtsySpyPage() {
               </button>
             </th>)}
             {activeTab === "logs" && <th>Message / Stack</th>}
-            {activeTab === "products" && <th className="etsy-action-header">Action</th>}
+            {activeTab === "products" && <>
+              <th data-etsy-col="listingIdeas">Listing Ideas</th>
+              <th className="etsy-action-header" data-etsy-col="action">Action</th>
+            </>}
           </tr></thead><tbody>
             {activeTab === "products" ? <ObservedClock>{(rows.items as Listing[]).map(item =>
               <ProductRow key={item.listingKey}
