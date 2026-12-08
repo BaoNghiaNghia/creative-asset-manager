@@ -90,8 +90,10 @@ def test_persists_probe_before_later_failing_windows(monkeypatch):
     script, db = setup(monkeypatch)
     later_seen = []
 
-    async def provider(title, **_):
-        if title in {"theme 0", "theme 4", "theme 8"}:
+    async def provider(title, **options):
+        assert options["force_refresh"] is True
+        assert title.endswith(" T-shirt")
+        if title in {"theme 0 T-shirt", "theme 4 T-shirt", "theme 8 T-shirt"}:
             return connected(title)
         later_seen.append(db.commits)
         return empty_evidence(title)
@@ -129,7 +131,30 @@ def test_no_provider_evidence_means_zero_writes(monkeypatch):
     assert out["provider_probe_unverified"] == 3
 
 
-def test_resume_keeps_stable_pagination_and_skips_verified_v5(monkeypatch):
+def test_current_only_researches_latest_with_manual_route_options(monkeypatch):
+    script, db = setup(monkeypatch, count=2)
+    db.jobs[1].entity_id = db.jobs[0].entity_id
+    db.jobs[0].payload_json["source_title"] = "You Are Enough Hooded Sweatshirt"
+    calls = []
+
+    async def provider(title, **options):
+        calls.append((title, options["force_refresh"]))
+        return connected(title)
+
+    monkeypatch.setattr(script, "research_etsy_keyword_set", provider)
+    out = asyncio.run(script.execute(
+        "creative-assets-prod", limit=10, apply=True, concurrency=1,
+        refresh_current=True, current_only=True))
+    assert calls == [("You Are Enough T-shirt", True)]
+    assert out["eligible_latest"] == out["updated_latest"] == 1
+    assert out["eligible_history"] == 1
+    assert out["fresh_complete_latest"] == 1
+    assert out["fresh_snapshot_2026-11-16"] == 1
+    assert db.commits == 1
+    assert "ytrends_evidence" not in db.jobs[1].payload_json["result"]
+
+
+def test_resume_keeps_stable_pagination_and_skips_verified_v6(monkeypatch):
     script, db = setup(monkeypatch, count=3)
     db.jobs[0].payload_json["result"]["ytrends_evidence"] = {
         **connected("theme 0"),

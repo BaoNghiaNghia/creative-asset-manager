@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Refresh every completed Picked YTrends table, including historical drafts.
 
-Read-only unless --apply. Queries the actual Etsy MCP, never generates AI copy
-or marks keyword metrics as TikTok Shop search volumes. Deduplicates titles
-within the run and runs no more than three concurrent sets to respect the MCP.
+Read-only unless --apply. Uses the manual refresh route's commercial title
+and forces a live Etsy MCP query. Never generates AI copy or TikTok metrics.
+Deduplicates effective titles within the run and bounds concurrency.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.modules.etsy_spy.model import EtsySpyPicked
+from app.modules.etsy_spy import commercial_garment as commercial
 from app.modules.etsy_spy.tiktok_skill import JOB_TYPE, attach_ytrends_evidence
 from app.modules.etsy_spy.ytrends_mcp import (
     merge_keyword_evidence, research_etsy_keyword_set,
@@ -26,7 +27,7 @@ from app.modules.etsy_spy.ytrends_mcp import (
 )
 from app.modules.processing.model import ProcessingJobModel
 
-RESEARCH_REVISION = "full-picked-source-safe-20261116-v5"
+RESEARCH_REVISION = "full-picked-manual-parity-20261208-v6"
 
 
 def verified_count(evidence: Any) -> int:
@@ -35,7 +36,8 @@ def verified_count(evidence: Any) -> int:
 
 async def execute(tenant: str, limit: int, apply: bool,
                   concurrency: int, offset: int = 0,
-                  refresh_current: bool = False) -> dict:
+                  refresh_current: bool = False,
+                  current_only: bool = False) -> dict:
     settings = get_settings()
     if not settings.ETSY_TIKTOK_YTRENDS_ENABLED:
         raise SystemExit("ytrends_disabled")
@@ -70,6 +72,8 @@ async def execute(tenant: str, limit: int, apply: bool,
                 counts["missing_source_title"] += 1
                 continue
             counts["eligible_"+kind] += 1
+            if current_only and kind != "latest":
+                continue
             old_evidence = payload["result"].get("ytrends_evidence")
             if (not refresh_current and isinstance(old_evidence, dict)
                     and old_evidence.get("research_revision") == RESEARCH_REVISION
@@ -100,8 +104,10 @@ async def execute(tenant: str, limit: int, apply: bool,
     async def research(title: str) -> tuple[str, dict]:
         async with semaphore:
             try:
+                effective_title = commercial.adapt_title(title) if commercial.enabled(tenant) else title
                 found = await research_etsy_keyword_set(
-                    title, enabled=True, bearer_token=token,
+                    effective_title, enabled=True, bearer_token=token,
+                    force_refresh=True,
                     timeout_seconds=settings.ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS,
                 )
             except Exception:
@@ -122,11 +128,22 @@ async def execute(tenant: str, limit: int, apply: bool,
             for job_id, listing_key, _, kind in rows_by_title[title]:
                 counts["jobs_processed"] += 1
                 counts["provider_" + str(fresh.get("status", "unavailable"))] += 1
-                if not isinstance(fresh.get("keywords"), list):
+                rows = fresh.get("keywords")
+                fresh_verified = verified_count(fresh)
+                fresh_backed = source_backed_keyword_count(fresh)
+                counts["fresh_verified_rows"] += fresh_verified
+                counts["fresh_source_rows"] += fresh_backed
+                if not isinstance(rows, list):
                     counts["no_safe_keyword_candidates"] += 1
-                if not source_backed_keyword_count(fresh):
+                if not fresh_backed:
+                    counts["fresh_unavailable_" + kind] += 1
                     counts["provider_missing_verified_source_kept"] += 1
                     continue
+                counts[("fresh_complete_" if fresh_backed == len(rows) else "fresh_partial_") + kind] += 1
+                for row in rows:
+                    stamp = row.get("as_of_date") if isinstance(row, dict) else None
+                    if isinstance(stamp, str):
+                        counts["fresh_snapshot_" + stamp] += 1
                 with SessionLocal() as db:
                     locked = db.scalar(select(ProcessingJobModel).where(
                         ProcessingJobModel.id == job_id,
@@ -225,7 +242,9 @@ def main() -> None:
                         help="Zero-based pagination for every completed Picked draft")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--refresh-current", action="store_true",
-                        help="Also refresh already verified V5 records")
+                        help="Also refresh already verified records")
+    parser.add_argument("--current-only", action="store_true",
+                        help="Refresh only the current draft of each Picked product")
     args = parser.parse_args()
     if (not 1 <= args.limit <= 2500 or not 1 <= args.concurrency <= 4
             or not 0 <= args.offset <= 250_000):
@@ -234,7 +253,7 @@ def main() -> None:
         raise SystemExit("expected_authorized_postgres_runtime")
     print(json.dumps(asyncio.run(execute(
         args.tenant, args.limit, args.apply, args.concurrency,
-        args.offset, args.refresh_current)), sort_keys=True))
+        args.offset, args.refresh_current, args.current_only)), sort_keys=True))
 
 
 if __name__ == "__main__":
