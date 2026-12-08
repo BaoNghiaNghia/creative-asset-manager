@@ -14,6 +14,9 @@ import base64
 import hashlib
 import json
 import re
+import math
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -42,11 +45,30 @@ _MAX_REFERENCE = 32 * 1024 * 1024
 class TransportError(RuntimeError):
     """Sanitized failure; do not expose upstream bodies, secrets or prompts."""
 
-    def __init__(self, code: str, *, status_code=None, submission_uncertain=False):
+    def __init__(self, code: str, *, status_code=None, submission_uncertain=False,
+                 retry_after_seconds=None):
         super().__init__(code)
         self.code = code
         self.status_code = status_code
         self.submission_uncertain = submission_uncertain
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _retry_after(value, now=None):
+    """Normalize the safe delta/HTTP-date header, never the provider body."""
+    if not isinstance(value,str) or len(value)>128:
+        return None
+    value=value.strip()
+    if re.fullmatch(r"[0-9]{1,18}",value):
+        return min(86400,max(60,int(value)))
+    try:
+        dt=parsedate_to_datetime(value)
+        if dt.tzinfo is None:
+            return None
+        seconds=math.ceil((dt-(now or datetime.now(timezone.utc))).total_seconds())
+        return min(86400,max(60,seconds))
+    except (ValueError,TypeError,OverflowError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -130,7 +152,9 @@ class Muse2APIAdapter:
                     if response.status_code != 200:
                         raise TransportError(
                             "muse_submission_uncertain" if uncertain else "muse_read_failed",
-                            status_code=response.status_code, submission_uncertain=uncertain)
+                            status_code=response.status_code, submission_uncertain=uncertain,
+                            retry_after_seconds=_retry_after(response.headers.get("Retry-After"))
+                            if response.status_code==429 else None)
                     content = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(content) + len(chunk) > max_bytes:

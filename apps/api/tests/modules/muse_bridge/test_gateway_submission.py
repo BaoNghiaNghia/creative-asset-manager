@@ -695,6 +695,46 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-2")).owner_operation,VIDEO_ID)
 
+    async def test_observed_adapter_429_persists_only_exact_account_and_retains_journal(self):
+        from app.modules.muse_bridge.worker_failover import cooldown_status
+        def throttled(req):
+            self.calls.append(req.method)
+            return httpx.Response(429,headers={"Retry-After":"345"},json={"private":"hidden"})
+        with self.assertRaises(TransportError) as err:
+            await self.submit(self.adapter(throttled))
+        self.assertTrue(err.exception.submission_uncertain)
+        self.assertEqual(err.exception.retry_after_seconds,345)
+        self.assertNotIn("hidden",str(err.exception))
+        now=datetime.fromtimestamp(NOW,timezone.utc)
+        status=cooldown_status(self.env,"muse-01",now=now,read_only=True)
+        self.assertEqual((status["reason"],status["secondsRemaining"]),("provider_rate_limit",345))
+        self.assertFalse(cooldown_status(self.env,"muse-02",now=now,read_only=True)["cooldownActive"])
+        self.assertEqual(self.item(self.image)["state"],"submitting")
+        held=await g.resume_account_once(self.sessions,TENANT,
+            self.adapter(lambda req:self.fail("ambiguous submit retried")),
+            environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(held.state,"reconciliation_required")
+        self.assertEqual(self.calls,["POST"])
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+
+    async def test_known_video_task_throttle_is_not_a_new_submission(self):
+        from app.modules.muse_bridge.worker_failover import cooldown_status
+        def handler(req):
+            self.calls.append(req.method)
+            if req.method=="POST":return httpx.Response(200,json=self.state("video","queued"))
+            return httpx.Response(429,json={"error":"not a daily budget proof"})
+        a=self.adapter(handler,"muse-02")
+        await self.submit(a,self.video)
+        with self.assertRaises(TransportError):
+            await self.poll(a,self.video)
+        self.assertEqual(self.item(self.video)["state"],"queued")
+        self.assertEqual(self.item(self.video)["taskId"],TASK)
+        now=datetime.fromtimestamp(NOW,timezone.utc)
+        self.assertEqual(cooldown_status(self.env,"muse-02",now=now,read_only=True)["secondsRemaining"],120)
+        self.assertFalse(cooldown_status(self.env,"muse-01",now=now,read_only=True)["cooldownActive"])
+        self.assertEqual(self.calls,["POST","GET"])
+
     async def test_readback_refuses_changed_physical_binding_before_provider_contact(self):
         a=self.completed_adapter()
         await self.submit(a)

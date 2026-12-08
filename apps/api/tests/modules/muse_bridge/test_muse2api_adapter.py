@@ -86,6 +86,17 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("sensitive", str(err.exception))
             self.assertEqual(calls, ["POST"])
 
+    def test_retry_after_parsing_is_bounded_and_sanitized(self):
+        from app.modules.muse_bridge.muse2api_adapter import _retry_after
+        from datetime import datetime,timezone
+        now=datetime(2026,12,8,12,0,tzinfo=timezone.utc)
+        self.assertEqual(_retry_after("15"),60)
+        self.assertEqual(_retry_after("345"),345)
+        self.assertEqual(_retry_after("999999999999"),86400)
+        self.assertEqual(_retry_after("Tue, 08 Dec 2026 12:10:00 GMT",now),600)
+        for value in (None,"-1","secret","1.5","x"*129):
+            self.assertIsNone(_retry_after(value))
+
     async def test_restart_and_missing_task_are_not_retry_authority(self):
         calls=[]
         def handle(req):

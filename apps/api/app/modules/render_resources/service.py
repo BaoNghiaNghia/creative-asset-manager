@@ -190,16 +190,18 @@ def _paired_cooldown_reason(db, tenant, binding, flow, now, environ):
     fresh Video work on that account until the recorded deadline.
     """
     current = datetime.fromtimestamp(now, timezone.utc)
+    from app.modules.muse_bridge.worker_failover import cooldown_status
+    from app.modules.muse_bridge.worker_accounts import WorkerAccountConfigError
+    try:
+        status = cooldown_status(environ, binding.video_worker_id,
+                                 now=current, read_only=True)
+    except WorkerAccountConfigError:
+        return "gateway_account_cooldown_unavailable"
+    # A general provider 429 applies atomically to either flow. The Video
+    # HTTP gate retains its existing video-only budget/review exception.
+    if status["cooldownActive"] and status.get("reason") == "provider_rate_limit":
+        return "gateway_account_cooldown"
     if flow == "image":
-        from app.modules.muse_bridge.worker_failover import cooldown_status
-        from app.modules.muse_bridge.worker_accounts import WorkerAccountConfigError
-        try:
-            status = cooldown_status(environ, binding.video_worker_id,
-                                     now=current, read_only=True)
-        except WorkerAccountConfigError:
-            return "gateway_account_cooldown_unavailable"
-        if status["cooldownActive"] and status.get("reason") == "provider_rate_limit":
-            return "gateway_account_cooldown"
         return None
     from app.modules.processing.model import ProcessingJobModel as Job
     cd = Job.payload_json["poolCooldownUntil"][binding.image_worker_id].as_string()

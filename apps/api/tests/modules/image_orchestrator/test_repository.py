@@ -310,6 +310,9 @@ class BoundAccountLeaseTests(unittest.TestCase):
         self.assertEqual(hint("muse-image-02","image"),"gateway_account_cooldown")
         with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
             claim("muse-image-02","image")
+        self.assertEqual(hint("muse-01","video"),"gateway_account_cooldown")
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            claim("muse-01","video")
         self.assertIsNone(hint("muse-image-01","image")) # unrelated unactivated worker
         self.assertIsNone(hint("muse-image-02","image",NOW+121))
         with Session(self.db) as db:
@@ -338,11 +341,13 @@ class BoundAccountLeaseTests(unittest.TestCase):
             self.assertEqual(res.renew_claim_account(db,TENANT,"muse-01","video","op",
                 pin,NOW+182,environ=self.env,**FLAGS),NOW+182+res.TTL)
 
-    def test_missing_protected_cooldown_state_denies_fresh_image_only(self):
+    def test_missing_protected_cooldown_state_denies_fresh_paired_claims(self):
         self.activate()
         Path(self.env["CAM_MUSE_COOLDOWN_STATE_DIR"]).rmdir()
         with Session(self.db) as db:
             self.assertEqual(res.claim_block_reason(db,TENANT,"muse-image-02","image",
+                NOW,environ=self.env),"gateway_account_cooldown_unavailable")
+            self.assertEqual(res.claim_block_reason(db,TENANT,"muse-01","video",
                 NOW,environ=self.env),"gateway_account_cooldown_unavailable")
         with self.assertRaisesRegex(res.ResourceConflict,"cooldown_unavailable"):
             with Session(self.db) as db,db.begin():
