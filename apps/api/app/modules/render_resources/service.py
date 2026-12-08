@@ -184,10 +184,11 @@ def _claim_binding(environ, tenant, worker, flow):
 def _paired_cooldown_reason(db, tenant, binding, flow, now, environ):
     """Existing provider cooldowns, resolved by verified account binding.
 
-    Only new grants use this check; no heartbeat/receipt/release is blocked.
-    Video's explicitly video-only daily budget does not block Image. Image
-    reports an unclassified provider cooldown, so conservatively defer
-    fresh Video work on that account until the recorded deadline.
+    New grants and provider network calls use this check; no business
+    heartbeat or receipt confirmation is blocked. Video's explicitly
+    video-only daily budget does not block Image. Image reports an
+    unclassified provider cooldown, so conservatively defer provider
+    traffic on that account until the recorded deadline.
     """
     current = datetime.fromtimestamp(now, timezone.utc)
     from app.modules.muse_bridge.worker_failover import cooldown_status
@@ -201,8 +202,6 @@ def _paired_cooldown_reason(db, tenant, binding, flow, now, environ):
     # HTTP gate retains its existing video-only budget/review exception.
     if status["cooldownActive"] and status.get("reason") == "provider_rate_limit":
         return "gateway_account_cooldown"
-    if flow == "image":
-        return None
     from app.modules.processing.model import ProcessingJobModel as Job
     cd = Job.payload_json["poolCooldownUntil"][binding.image_worker_id].as_string()
     stamp = db.scalar(select(func.max(cd)).where(

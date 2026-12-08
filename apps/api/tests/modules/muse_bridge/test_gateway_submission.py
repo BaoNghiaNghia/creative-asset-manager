@@ -718,6 +718,56 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
 
+    async def test_active_account_cooldown_blocks_new_intent_and_known_task_network_only(self):
+        from app.modules.muse_bridge.worker_failover import report_provider_cooldown
+        now=datetime.fromtimestamp(NOW,timezone.utc)
+        report_provider_cooldown(self.env,"muse-01",provider_status=429,
+            retry_after_seconds=120,now=now)
+        a=self.completed_adapter()
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            await self.submit(a)
+        self.assertIsNone(self.item(self.image))
+        self.assertEqual(self.calls,[])
+        # The other account can continue and no task is transferred.
+        video=self.video_adapter()
+        await self.submit(video,self.video)
+        self.assertEqual(self.item(self.video)["state"],"queued")
+        # At expiry the original account can submit its own unit.
+        self.clock=lambda:NOW+121
+        await self.submit(a)
+        report_provider_cooldown(self.env,"muse-01",provider_status=429,
+            retry_after_seconds=120,now=datetime.fromtimestamp(NOW+121,timezone.utc))
+        calls=list(self.calls)
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            await self.poll(a,fetch=True)
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            await g.resume_account_once(self.sessions,TENANT,a,environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(self.calls,calls)
+        self.assertEqual(self.item(self.image)["taskId"],TASK)
+        self.clock=lambda:NOW+242
+        _,media=await self.poll(a,fetch=True)
+        self.assertEqual(media.sha256,hashlib.sha256(MEDIA).hexdigest())
+
+    async def test_daily_video_budget_blocks_new_video_but_not_image_or_readback(self):
+        from app.modules.muse_bridge.worker_failover import report_provider_cooldown
+        now=datetime.fromtimestamp(NOW,timezone.utc)
+        report_provider_cooldown(self.env,"muse-02",provider_status=429,
+            retry_after_seconds=60,reason="video_daily_budget_exhausted",now=now)
+        a=self.video_adapter()
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_cooldown"):
+            await self.submit(a,self.video)
+        self.assertIsNone(self.item(self.video))
+        report_provider_cooldown(self.env,"muse-01",provider_status=429,
+            retry_after_seconds=120,reason="video_daily_budget_exhausted",now=now)
+        await self.submit(self.completed_adapter())
+        self.clock=lambda:NOW+61
+        await self.submit(a,self.video)
+        report_provider_cooldown(self.env,"muse-02",provider_status=429,
+            retry_after_seconds=120,reason="video_daily_budget_exhausted",
+            now=datetime.fromtimestamp(NOW+61,timezone.utc))
+        _,media=await self.poll(a,self.video,fetch=True)
+        self.assertEqual(media.sha256,hashlib.sha256(MEDIA).hexdigest())
+
     async def test_known_video_task_throttle_is_not_a_new_submission(self):
         from app.modules.muse_bridge.worker_failover import cooldown_status
         def handler(req):

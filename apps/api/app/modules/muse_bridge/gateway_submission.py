@@ -163,6 +163,32 @@ def _entry(work, pin, entries):
     return dict(item)
 
 
+def _provider_gate(db, work, pin, now, environ, *, fresh=False):
+    """Check account-scoped provider traffic, not business ACK/heartbeat.
+
+    General rate limits defer all network traffic. A video-only budget
+    defers new video rendering, but never image or known-task readback.
+    Missing/corrupt persistent cooldown state fails closed.
+    """
+    from .worker_accounts import WorkerAccountConfigError
+    from .worker_failover import cooldown_status
+    binding=res._claim_binding(environ,work.tenant,work.worker,work.flow)
+    _require(binding is not None and
+             (binding.account_id,binding.resource_id,binding.binding_sha256) ==
+             (pin.account_id,pin.resource_id,pin.binding_sha256),
+             "gateway_account_binding_changed")
+    reason=res._paired_cooldown_reason(db,work.tenant,binding,work.flow,now,environ)
+    if reason:
+        raise res.ResourceConflict(reason)
+    if fresh and work.flow=="video":
+        try:
+            status=cooldown_status(environ,binding.video_worker_id,
+                now=datetime.fromtimestamp(now,timezone.utc),read_only=True)
+        except WorkerAccountConfigError:
+            raise res.ResourceConflict("gateway_account_cooldown_unavailable") from None
+        _require(not status["cooldownActive"],"gateway_account_cooldown")
+
+
 def begin(db, work, adapter, payload, now, *, environ, test_sqlite=False):
     """One durable intent per unit/attempt. Commit BEFORE any provider POST."""
     row, field, data, pin, entries = _load(db, work, now, environ, active=True,
@@ -174,6 +200,7 @@ def begin(db, work, adapter, payload, now, *, environ, test_sqlite=False):
     _require(all(v.get("state") == "imported" for v in entries.values()),
              "gateway_submission_reconciliation_required")
     _require(len(entries) < _MAX_ENTRIES, "gateway_submission_journal_full")
+    _provider_gate(db,work,pin,now,environ,fresh=True)
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
                                        ensure_ascii=False).encode()).hexdigest()
     item = {"lease": pin.to_record(), "worker": work.worker, "flow": work.flow,
@@ -380,15 +407,24 @@ def confirm_native_video_import(db, work, now, *, environ, test_sqlite=False):
         _save(db, row, field, data, entries)
 
 
-async def _provider_call(sessions, work, adapter, call, *, environ, clock, test_sqlite):
+async def _provider_call(sessions, work, adapter, call, *, environ, clock, test_sqlite,
+                         fresh=False):
     """Record observed account throttling, never infer a rejected submission.
 
     The existing shared cooldown state remains authoritative. Recheck the
     exact current owner and physical binding before persisting the 429.
     Do not reset the journal or release a resource on any transport error.
+    Network awaits occur outside the CAM transaction; no coroutine is
+    constructed until the gate has passed.
     """
+    now=clock()
+    with sessions() as db, db.begin():
+        _, _, _, pin, _ = _load(db,work,now,environ,active=fresh,
+                              test_sqlite=test_sqlite)
+        _require(pin.account_id==adapter.account_id,"gateway_submission_account_mismatch")
+        _provider_gate(db,work,pin,now,environ,fresh=fresh)
     try:
-        return await call
+        return await call()
     except TransportError as exc:
         if exc.status_code == 429:
             from .worker_accounts import WorkerAccountConfigError
@@ -424,8 +460,8 @@ async def submit_once(sessions, work, adapter, *, environ, clock=_epoch_now,
                else adapter.video_payload(**render))
     with sessions() as db, db.begin():
         begin(db, work, adapter, payload, clock(), environ=environ, test_sqlite=test_sqlite)
-    snapshot = await _provider_call(sessions,work,adapter,adapter._submit(work.flow,payload),
-        environ=environ,clock=clock,test_sqlite=test_sqlite)
+    snapshot = await _provider_call(sessions,work,adapter,lambda: adapter._submit(work.flow,payload),
+        environ=environ,clock=clock,test_sqlite=test_sqlite,fresh=True)
     with sessions() as db, db.begin():
         attach_task(db, work, snapshot, clock(), environ=environ, test_sqlite=test_sqlite)
         observe(db, work, snapshot, clock(), environ=environ, test_sqlite=test_sqlite)
@@ -437,13 +473,13 @@ async def poll_once(sessions, work, adapter, *, environ, clock=_epoch_now,
     """Read the recorded task only; optional download is not an import."""
     with sessions() as db, db.begin():
         ref = known_task(db, work, adapter, clock(), environ=environ, test_sqlite=test_sqlite)
-    snapshot = await _provider_call(sessions,work,adapter,adapter.poll(ref),
+    snapshot = await _provider_call(sessions,work,adapter,lambda: adapter.poll(ref),
             environ=environ,clock=clock,test_sqlite=test_sqlite)
     with sessions() as db, db.begin():
         observe(db, work, snapshot, clock(), environ=environ, test_sqlite=test_sqlite)
     if not fetch or snapshot.status != "succeeded":
         return snapshot, None
-    media = await _provider_call(sessions,work,adapter,adapter.fetch_media(snapshot),
+    media = await _provider_call(sessions,work,adapter,lambda: adapter.fetch_media(snapshot),
         environ=environ,clock=clock,test_sqlite=test_sqlite)
     with sessions() as db, db.begin():
         observe(db, work, snapshot, clock(), environ=environ, media_sha=media.sha256,
@@ -826,11 +862,11 @@ async def reconcile_completed_image(sessions, work, adapter, *, environ,
         _, _, _, pin, refs, digest = _completed_image_evidence(
             db, work, adapter, clock(), environ, test_sqlite)
     for ref in refs:
-        snapshot = await _provider_call(sessions,work,adapter,adapter.poll(ref),
+        snapshot = await _provider_call(sessions,work,adapter,lambda: adapter.poll(ref),
             environ=environ,clock=clock,test_sqlite=test_sqlite)
         _require(snapshot.ref == ref and snapshot.status == "succeeded",
                  "gateway_release_provider_task_unresolved")
-    _require(await _provider_call(sessions,work,adapter,adapter.ready(),
+    _require(await _provider_call(sessions,work,adapter,adapter.ready,
         environ=environ,clock=clock,test_sqlite=test_sqlite), "gateway_release_provider_not_idle")
     observed_at = clock()
     with sessions() as db, db.begin():
@@ -913,11 +949,11 @@ async def reconcile_completed_native_video(sessions, work, adapter, *, environ,
         _, _, _, _, pin, refs, digest = _completed_native_video_evidence(
             db, work, adapter, clock(), environ, test_sqlite)
     for ref in refs:
-        snapshot = await _provider_call(sessions,work,adapter,adapter.poll(ref),
+        snapshot = await _provider_call(sessions,work,adapter,lambda: adapter.poll(ref),
             environ=environ,clock=clock,test_sqlite=test_sqlite)
         _require(snapshot.ref == ref and snapshot.status == "succeeded",
                  "gateway_release_provider_task_unresolved")
-    _require(await _provider_call(sessions,work,adapter,adapter.ready(),
+    _require(await _provider_call(sessions,work,adapter,adapter.ready,
         environ=environ,clock=clock,test_sqlite=test_sqlite), "gateway_release_provider_not_idle")
     observed_at = clock()
     with sessions() as db, db.begin():
