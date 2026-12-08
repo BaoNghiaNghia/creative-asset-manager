@@ -77,29 +77,124 @@ def derive_alerts(report, now=None):
     return alerts
 
 
-def gateway_accounts(db, tenant, now=None):
-    """Four compact gateway slots, without inferring provider connectivity.
+def gateway_accounts(db, tenant, now=None, *, workers=()):
+    """Tenant-scoped lease and receipt evidence, never provider login proof.
 
-    Existing CAM worker diagnostics remain authoritative for legacy activity.
-    Only explicit protected bindings are associated with a physical account.
+    Account bindings come only from the protected registry. Read-only
+    diagnostics do not renew, allocate or release an account.
     """
     import os
-    from sqlalchemy import select
+    import re
+    from datetime import timedelta
+    from sqlalchemy import func, select
     from sqlalchemy.exc import SQLAlchemyError
     from app.modules.render_resources.model import RenderResource
+    from app.modules.render_resources import service as res
+    from app.modules.processing.model import ProcessingJobModel as Image
+    from app.modules.image_orchestrator import worker_driven as wd, slot_rerun as sr
+    from app.modules.image_orchestrator.identity import ImageIdentity
+    from .model import CamMuseCommand as Command, CamMuseJob as Video
     from .worker_accounts import (gateway_account_bindings, gateway_claim_binding,
                                   WorkerAccountConfigError)
+    from .worker_failover import cooldown_status
+    from .image_watch import stamp
+    from .gateway_submission import RELEASE_RECEIPT
     now = int(datetime.now(timezone.utc).timestamp()) if now is None else now
+    instant = datetime.fromtimestamp(now, timezone.utc)
+    since = instant - timedelta(hours=24)
+
     def slots(status):
-        return [{"accountId": f"muse-{n:02}", "image": status, "video": status}
+        return [{"accountId": f"muse-{n:02}", "image": status, "video": status,
+                 "providerConnection": "UNVERIFIED", "current": None,
+                 "completedImageJobs24h": None, "completedVideoJobs24h": None,
+                 "runnerHeartbeatAgeSeconds": None}
                 for n in range(1, 5)]
+
+    def safe_job_id(value):
+        return value if isinstance(value, str) and re.fullmatch(r"[a-f0-9-]{36}", value) else None
+
+    def heartbeat(value):
+        observed = stamp(value)
+        return observed.isoformat() if observed is not None and observed <= instant else None
+
+    def lease_expired(*values):
+        return any((d := stamp(value)) is None or d <= instant for value in values)
+
+    def current_work(binding, resource):
+        """Only a matching persisted business pin may identify the job."""
+        pin = res.BoundAccountLease(binding.account_id, binding.resource_id,
+                                   resource.epoch, binding.binding_sha256).to_record()
+        if resource.owner_flow == "image":
+            job = db.scalar(select(Image).where(Image.tenant_id == tenant,
+                Image.id == resource.owner_operation,
+                Image.job_type.in_((wd.TYPE, sr.TYPE))))
+            if (job is None or job.claimed_by != binding.image_worker_id
+                    or not isinstance(job.payload_json, dict)
+                    or job.payload_json.get(res.ACCOUNT_LEASE_KEY) != pin):
+                return None
+            data = job.payload_json
+            required = 1 if job.job_type == sr.TYPE else 13
+            if job.job_type == sr.TYPE:
+                receipt = data.get("stagedReceipt")
+                saved = int(isinstance(receipt, dict) and receipt.get("storageVerified") is True
+                            and receipt.get("published") is True)
+            else:
+                receipts = data.get("receipts", {})
+                saved = sum(isinstance(r, dict) and r.get("storageVerified") is True
+                            for key, r in receipts.items()
+                            if key in {str(n) for n in range(1,14)}) if isinstance(receipts, dict) else 0
+            return {"flow": "image", "jobId": safe_job_id(job.id),
+                    "heartbeatAtUtc": heartbeat(data.get("lastHeartbeatAt")),
+                    "saved": min(required, saved), "required": required,
+                    "errorObserved": bool(job.last_error_code),
+                    "leaseExpired": lease_expired(job.lease_expires_at),
+                    "businessClosed": job.status != "processing"}
+        command = db.get(Command, (tenant, resource.owner_operation))
+        if (command is None or command.phase != "create_video"
+                or not isinstance(command.details, dict)
+                or command.details.get("museWorkerOwner") != binding.video_worker_id
+                or command.details.get(res.ACCOUNT_LEASE_KEY) != pin):
+            return None
+        video = db.get(Video, (tenant, command.listing_key))
+        if (video is None or not isinstance(video.output_receipts, dict)
+                or video.output_receipts.get(res.ACCOUNT_LEASE_KEY) != pin
+                or video.output_receipts.get("museWorkerOwner") != binding.video_worker_id):
+            return None
+        from .router import _verified_video_ratios
+        scope = video.output_receipts.get("videoWorkScope")
+        if (not isinstance(scope, dict) or scope.get("commandId") != command.command_id
+                or scope.get("commandClaimAttempt") != command.attempts):
+            return None
+        ratios = scope.get("requiredVideoAspectRatios")
+        required = set(ratios) if isinstance(ratios, list) and all(
+            isinstance(r, str) and r in ("9:16", "16:9") for r in ratios) else set()
+        return {"flow": "video", "jobId": safe_job_id(command.command_id),
+                "heartbeatAtUtc": heartbeat(command.details.get("lastHeartbeatAt")),
+                "saved": len(_verified_video_ratios(video) & required) if required else None,
+                "required": len(required) if required else None,
+                "errorObserved": command.status == "failed",
+                "leaseExpired": lease_expired(command.lease_expires_at, video.lease_expires_at),
+                "businessClosed": command.status != "claimed" or video.status != "claimed"}
+
+    def count_releases(binding, model, payload, worker, *criteria):
+        # Counts are operations with exact account release receipts, not
+        # historical worker-name matches or fabricated media totals.
+        release = payload[RELEASE_RECEIPT]
+        return int(db.scalar(select(func.count()).select_from(model).where(
+            model.tenant_id == tenant, *criteria,
+            release["worker"].as_string() == worker,
+            release["lease"]["accountId"].as_string() == binding.account_id,
+            release["lease"]["resourceId"].as_string() == binding.resource_id,
+            release["lease"]["bindingSha256"].as_string() == binding.binding_sha256,
+            release["releasedAt"].as_integer() >= now-86400,
+            release["releasedAt"].as_integer() <= now)) or 0)
+
     result = slots("NOT_LINKED")
     try:
         bindings = gateway_account_bindings(os.environ, tenant)
         if not bindings:
             return result
-        # A missing migration or unavailable diagnostics must not abort the
-        # existing read-only monitor transaction.
+        worker_view = {w.get("workerId"): w for w in workers if isinstance(w, dict)}
         with db.begin_nested():
             resources = {r.resource_id: r for r in db.scalars(
                 select(RenderResource).where(RenderResource.tenant_id == tenant,
@@ -109,21 +204,57 @@ def gateway_accounts(db, tenant, now=None):
                 resource = resources.get(binding.resource_id)
                 active = gateway_claim_binding(os.environ, tenant, binding.video_worker_id, "video")
                 state = "PENDING"
+                signal = worker_view.get(binding.video_worker_id, {}).get("heartbeatAgeSeconds")
+                row["runnerHeartbeatAgeSeconds"] = signal if type(signal) is int and signal >= 0 else None
                 if active and resource and resource.integration_verified and resource.shared_with_video:
                     state = "FENCED"
                 row["image"] = row["video"] = state
                 if resource and resource.owner_flow:
                     expected = {"image": binding.image_worker_id,
                                 "video": binding.video_worker_id}.get(resource.owner_flow)
-                    if expected is None or resource.owner_worker != expected:
+                    if expected is None or resource.owner_worker != expected or state != "FENCED":
                         row["image"] = row["video"] = "RECONCILE"
                     else:
+                        work = current_work(binding, resource)
+                        row["current"] = work
                         row["image"] = row["video"] = "WAITING"
-                        row[resource.owner_flow] = ("BUSY" if resource.expires_at is not None
-                            and resource.expires_at > now else "RECONCILE")
+                        row[resource.owner_flow] = ("BUSY" if work is not None
+                            and not work["businessClosed"] and not work["errorObserved"]
+                            and not work["leaseExpired"]
+                            and resource.expires_at is not None and resource.expires_at > now
+                            else "RECONCILE")
                 elif resource and any(v is not None for v in
                         (resource.owner_worker, resource.owner_operation, resource.expires_at)):
                     row["image"] = row["video"] = "RECONCILE"
+                elif state == "FENCED":
+                    # Do not overwrite an active reservation with cooldown.
+                    # Independent file state is read-only; missing state is HOLD.
+                    try:
+                        video_cool = cooldown_status(os.environ, binding.video_worker_id,
+                                                     now=instant, read_only=True)
+                        image_health = wd.worker_health(db,
+                            ImageIdentity(tenant,binding.image_worker_id,"muse"),instant)
+                        image_block = res.claim_block_reason(db,tenant,binding.image_worker_id,
+                                                             "image",now,environ=os.environ)
+                        video_block = res.claim_block_reason(db,tenant,binding.video_worker_id,
+                                                             "video",now,environ=os.environ)
+                        for flow, block, cooling, healthy in (
+                            ("image", image_block, image_health["state"]=="cooldown",
+                             image_health["claimAllowed"]),
+                            ("video", video_block, video_cool["cooldownActive"], True)):
+                            if cooling or block=="gateway_account_cooldown":
+                                row[flow]="COOLDOWN"
+                            elif block or not healthy:
+                                row[flow]="HOLD"
+                    except (WorkerAccountConfigError, res.ResourceConflict):
+                        row["image"] = row["video"] = "HOLD"
+                if active:
+                    row["completedImageJobs24h"] = count_releases(binding, Image,
+                        Image.payload_json,binding.image_worker_id,Image.status=="completed",
+                        Image.job_type.in_((wd.TYPE,sr.TYPE)),Image.completed_at>=since)
+                    row["completedVideoJobs24h"] = count_releases(binding, Command,
+                        Command.details,binding.video_worker_id,Command.phase=="create_video",
+                        Command.status.in_(("receipt_submitted","completed")),Command.finished_at>=since)
         return result
     except (WorkerAccountConfigError, SQLAlchemyError, OSError):
         return slots("UNKNOWN")
@@ -140,7 +271,7 @@ def monitor_report(response, principal, db):
     result = muse.muse_automation_diagnostics(response, tenant=tenant, db=db)
     from .image_watch import safe_collect
     result["imageProgress"] = safe_collect(db,tenant)
-    result["gatewayAccounts"] = gateway_accounts(db, tenant)
+    result["gatewayAccounts"] = gateway_accounts(db, tenant, workers=result.get("workers", ()))
     result["alerts"] = derive_alerts(result)
     result["videoAspectPhase"] = muse._video_aspect_phase()
     result["readOnly"] = True

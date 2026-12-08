@@ -5,8 +5,13 @@ import "./MuseMonitor.css";
 
 type Event = {eventType: string; occurredAtUtc: string; receivedAtUtc: string; traceId: string | null; payload: Record<string, unknown>};
 type Worker = {workerId: string; status: string; heartbeatAgeSeconds: number | null; apiActivityAgeSeconds: number | null; lastHeartbeat?: Event | null; lastApiActivity?: Event | null; lastError?: Event | null; cooldown?: {cooldownActive: boolean; secondsRemaining?: number}; executionReadiness?: {ready: boolean; reason?: string | null}};
-type GatewayState = "NOT_LINKED" | "PENDING" | "FENCED" | "WAITING" | "BUSY" | "RECONCILE" | "UNKNOWN";
-type GatewayAccount = {accountId: string; image: GatewayState; video: GatewayState};
+type GatewayState = "NOT_LINKED" | "PENDING" | "FENCED" | "WAITING" | "BUSY" | "RECONCILE" | "UNKNOWN" | "COOLDOWN" | "HOLD";
+type GatewayWork = {flow: "image" | "video"; jobId: string | null; heartbeatAtUtc: string | null; saved: number | null; required: number | null; errorObserved: boolean; leaseExpired?: boolean; businessClosed: boolean};
+type GatewayAccount = {accountId: string; image: GatewayState; video: GatewayState;
+  providerConnection?: "UNVERIFIED"; current?: GatewayWork | null;
+  completedImageJobs24h?: number | null; completedVideoJobs24h?: number | null;
+  runnerHeartbeatAgeSeconds?: number | null;
+};
 type Counts = {byStatus: Record<string, number>; expiredClaims: number; missingLeaseExpiry: number};
 type Report = {
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
@@ -25,8 +30,11 @@ const labels: Record<string, string> = {
 };
 const gatewayLabels: Record<GatewayState, string> = {
   NOT_LINKED: "Not linked", PENDING: "Pending", FENCED: "Fenced",
-  WAITING: "Waiting", BUSY: "Reserved", RECONCILE: "Review", UNKNOWN: "Unknown",
+  WAITING: "Waiting", BUSY: "Reserved", RECONCILE: "Review required", UNKNOWN: "Unknown",
+  COOLDOWN: "Cooldown", HOLD: "Hold",
 };
+const gatewayTone = (state: GatewayState) =>
+  state === "BUSY" ? "good" : ["RECONCILE", "HOLD", "UNKNOWN"].includes(state) ? "bad" : "warn";
 const age = (seconds: number | null | undefined) => seconds == null ? "—" :
   seconds < 60 ? seconds + "s ago" : seconds < 3600 ? Math.floor(seconds / 60) + "m ago" :
   Math.floor(seconds / 3600) + "h ago";
@@ -93,15 +101,30 @@ export function MuseMonitor() {
         {data && <>
           {data.gatewayAccounts && <section aria-label="Muse gateway accounts">
             <h3>Muse Accounts</h3>
-            <div className="cam-muse-table-wrap"><table>
-              <thead><tr><th>Account</th><th>Image</th><th>Video</th></tr></thead>
-              <tbody>{data.gatewayAccounts.map(account => <tr key={account.accountId}>
-                <td><strong>{account.accountId.replace("muse-", "Muse ")}</strong></td>
-                <td>{gatewayLabels[account.image] ?? "Unknown"}</td>
-                <td>{gatewayLabels[account.video] ?? "Unknown"}</td>
-              </tr>)}</tbody>
-            </table></div>
-            <p className="cam-muse-foot">Gateway bindings and CAM leases only. Legacy worker activity is shown below; provider login is not verified here.</p>
+            <div className="cam-muse-account-grid">
+              {data.gatewayAccounts.map(account => <article key={account.accountId} className="cam-muse-account-card">
+                <div className="cam-muse-worker-head">
+                  <strong>{account.accountId.replace("muse-", "Muse ")}</strong>
+                  <small>Login unverified</small>
+                </div>
+                <div className="cam-muse-account-flows">
+                  <span>Image <strong className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</strong></span>
+                  <span>Video <strong className={gatewayTone(account.video)}>{gatewayLabels[account.video] ?? "Unknown"}</strong></span>
+                </div>
+                <dl>
+                  <dt>Current work</dt><dd>{account.current ? (account.current.flow === "image" ? "Image" : "Video") : "—"}</dd>
+                  <dt>Job</dt><dd title={account.current?.jobId ?? undefined}>{account.current?.jobId?.slice(0, 8) ?? "—"}</dd>
+                  <dt>Saved receipts</dt><dd>{account.current?.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "—"}</dd>
+                  <dt>Job heartbeat</dt><dd>{account.current?.heartbeatAtUtc ? dateText(account.current.heartbeatAtUtc) : "—"}</dd>
+                  <dt>Video signal</dt><dd>{age(account.runnerHeartbeatAgeSeconds)}</dd>
+                  <dt>Jobs closed · 24h</dt><dd>{account.completedImageJobs24h ?? "—"} image · {account.completedVideoJobs24h ?? "—"} video</dd>
+                </dl>
+                {account.current?.errorObserved && <p className="cam-muse-account-warning bad">Job error observed · reconcile</p>}
+                {account.current?.leaseExpired && !account.current?.businessClosed && <p className="cam-muse-account-warning bad">Business lease expired · reconcile</p>}
+                {account.current?.businessClosed && <p className="cam-muse-account-warning warn">Business closed · account release pending</p>}
+              </article>)}
+            </div>
+            <p className="cam-muse-foot">CAM leases and recorded receipts only. Closed jobs count exact Gateway release receipts in the last 24h, not files or visual QA. Fenced does not mean provider-ready. Run/Stop/Resume remain in existing flow controls.</p>
           </section>}
           <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
           <summary>Worker diagnostics</summary>
