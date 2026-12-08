@@ -623,7 +623,7 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
   overflow:hidden;font-size:10.5px;line-height:1.3;font-weight:760;color:#2e465f;
 }
-.etsy-title-meta{margin-top:3px;gap:6px}
+.etsy-product-copy .etsy-title-meta{display:flex;flex-direction:column;align-items:flex-start;flex-wrap:nowrap;margin-top:3px;gap:2px}
 .etsy-product-copy .etsy-title-meta small{margin:0!important;font-size:9px!important}
 .etsy-product-copy .etsy-title-meta small::before{display:none}
 .etsy-product-copy .etsy-title-meta a{font-size:9px}

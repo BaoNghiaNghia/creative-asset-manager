@@ -2117,15 +2117,20 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(review?.getAttribute("title")).toContain("not print-ready");
   });
 
-  it("shows SMS confirmation only when the Picked listing has a receipt", async () => {
+  it("hides normal SMS badges, retains actionable SMS states, and separates the Etsy link from the listing ID", async () => {
     await start();
     pickedKeys.add(listing.listingKey);
     await act(async () => {
       container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
       await new Promise(resolve => setTimeout(resolve, 70));
     });
-    expect(container?.querySelector(".etsy-sms-push-status")?.textContent)
-      .toContain("SMS chưa đồng bộ");
+    expect(container?.querySelector(".etsy-sms-push-status")).toBeNull();
+    const meta = container?.querySelector(".etsy-product-copy .etsy-title-meta");
+    expect(meta?.firstElementChild?.textContent).toBe("#" + listing.listingKey);
+    const etsyLink = meta?.querySelector("a");
+    expect(etsyLink?.previousElementSibling).toBe(meta?.firstElementChild);
+    expect(etsyLink?.textContent).toContain("View on Etsy");
+    expect(etsyLink?.getAttribute("href")).toBe(listing.url);
     smsProjection = { status: "pending" };
     await act(async () => {
       window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
@@ -2138,10 +2143,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
       await new Promise(resolve => setTimeout(resolve, 70));
     });
-    const badge = container?.querySelector(".etsy-sms-push-status.status-sent");
-    expect(badge?.textContent?.trim()).toBe("SMS");
-    expect(badge?.getAttribute("aria-label")).toContain("Đã có trên SMS");
-    expect(badge?.getAttribute("title")).toContain("307");
+    expect(container?.querySelector(".etsy-sms-push-status")).toBeNull();
   });
 
   it("moves a product with icon Pick into the Picked card and restores on Unpick", async () => {

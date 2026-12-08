@@ -521,8 +521,9 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
             <small>#{item.listingKey}</small>
             {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
           </div>
-          {item.picked && <span
-            className={"etsy-sms-push-status status-" + (item.smsPush?.status || "unknown")}
+          {item.picked && ["pending", "backfill_waiting", "retry_wait", "sending",
+            "blocked_auth", "needs_review", "failed", "needs_source"].includes(item.smsPush?.status || "") && <span
+            className={"etsy-sms-push-status status-" + item.smsPush?.status}
             title={item.smsPush?.status === "sent"
               ? "SMS Idea Inbox đã xác nhận" +
                 (item.smsPush.code ? " · " + item.smsPush.code : "") +
