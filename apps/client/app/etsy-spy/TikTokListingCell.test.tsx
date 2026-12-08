@@ -99,7 +99,11 @@ async function render(status: string, enabled = true, canManage = true,
   });
   vi.stubGlobal("fetch", fetchMock);
   await act(async () => {
-    root!.render(<table><tbody><tr><TikTokListingCell item={product(status)}
+    const item = product(status);
+    if (item.tiktokListing && evidence?.keywords) {
+      item.tiktokListing.ytrends_keywords_preview = evidence.keywords;
+    }
+    root!.render(<table><tbody><tr><TikTokListingCell item={item}
       canManage={canManage} optimizerEnabled={enabled} onQueued={onQueued}/></tr></tbody></table>);
   });
   return {fetchMock, onQueued, clipboardWrite};
@@ -121,8 +125,11 @@ describe("Picked TikTok Shop listing column", () => {
     expect(open?.textContent).not.toContain("Mountain Sunset Sweatshirt");
     expect(open?.textContent).not.toContain(draft.description);
     expect(open?.textContent).not.toContain("Cần duyệt");
-    expect(open?.textContent).toContain("Search terms");
-    expect(open?.textContent).toContain("2 gợi ý");
+    expect(open?.textContent).not.toContain("Search terms");
+    expect(open?.textContent).not.toContain("2 gợi ý");
+    expect(open?.querySelectorAll(".etsy-tiktok-term-row")).toHaveLength(2);
+    expect(Array.from(open?.querySelectorAll(".etsy-tiktok-term-count") || [], node => node.textContent))
+      .toEqual(["—", "—"]);
     expect(open?.textContent).not.toContain("Mở SEO");
     expect(open?.querySelector(".etsy-tiktok-open-hint")).toBeNull();
     expect(open?.querySelector(".etsy-tiktok-preview-footer")).toBeNull();
@@ -260,6 +267,13 @@ describe("Picked TikTok Shop listing column", () => {
     await act(async () => {
       document.querySelector<HTMLButtonElement>(".etsy-tiktok-listing-open")?.click();
     });
+    const rows = document.querySelectorAll(".etsy-tiktok-term-row");
+    expect(rows).toHaveLength(3);
+    expect(Array.from(rows, row => Array.from(row.children, cell => cell.textContent))).toEqual([
+      ["oh holy night", "—", "—"],
+      ["christmas sweatshirt", "11.245", "Rất cao"],
+      ["christmas crewneck", "3.373", "Cao"],
+    ]);
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog?.textContent).toContain("2/3 từ khóa có số liệu");
     expect(dialog?.textContent).toContain("Chưa có số liệu");

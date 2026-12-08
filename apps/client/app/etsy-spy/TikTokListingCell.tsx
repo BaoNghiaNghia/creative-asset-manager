@@ -11,6 +11,13 @@ const LABELS: Record<string, string> = {
 };
 const ACTIVE_STATUSES = ["pending", "retry", "processing"];
 
+function formatCompetition(value: string | null | undefined) {
+  return ({
+    very_high: "Rất cao", high: "Cao", medium: "Trung bình",
+    low: "Thấp", very_low: "Rất thấp",
+  }[value?.toLowerCase().replace(/[ -]/g, "_") ?? ""] || "—");
+}
+
 export function canQueueTikTokDraft(status: string | null | undefined): boolean {
   return !status || status === "not_queued" || status === "failed";
 }
@@ -99,6 +106,10 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const seoTerms = [...new Set((listing?.search_terms_preview ?? [])
     .filter((term): term is string => typeof term === "string")
     .map(term => term.trim()).filter(Boolean))].slice(0, 2);
+  const researchRows = (listing?.ytrends_keywords_preview ?? []).slice(0, 5);
+  const previewRows = researchRows.length ? researchRows : seoTerms.map(keyword => ({
+    keyword, status: "unavailable", listings: null, competition: null, as_of_date: null,
+  }));
   const canGenerate = canManage && optimizerEnabled && canQueueTikTokDraft(status);
   const loadDetail = useCallback(async () => {
     setLoading(true); setError("");
@@ -199,10 +210,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const verifiedKeywords = keywordRows.filter(row => row.status === "connected" &&
     typeof row.listings === "number" && Number.isFinite(row.listings) &&
     Boolean(row.as_of_date)).length;
-  const formatCompetition = (value: string | null | undefined) => ({
-    very_high: "Rất cao", high: "Cao", medium: "Trung bình",
-    low: "Thấp", very_low: "Rất thấp",
-  }[value?.toLowerCase().replace(/[ -]/g, "_") ?? ""] || "Chưa xác định");
+
   const detailStatus = detail?.status || status;
   const regenerate = async () => {
     if (!canManage || !optimizerEnabled || !detail?.can_regenerate ||
@@ -247,19 +255,28 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   return <td className="etsy-tiktok-listing-cell">
     <div className="etsy-tiktok-cell-stack">
       <button type="button" className={"etsy-tiktok-listing-open" +
-        (hasDraft || seoTerms.length > 0 ? " has-preview" : " is-empty")} ref={triggerRef}
-        title={seoTerms.length ? "Search terms TikTok: " + seoTerms.join(" · ")
-          : "Mở bản nháp TikTok SEO"}
+        (hasDraft || previewRows.length > 0 ? " has-preview" : " is-empty")} ref={triggerRef}
+        title={researchRows.length ? "YTrends · Etsy: từ khóa / số sản phẩm / mức cạnh tranh"
+          : seoTerms.length ? "Search terms TikTok: " + seoTerms.join(" · ") : "Mở bản nháp TikTok SEO"}
         aria-label={"Mở TikTok SEO cho " + item.pageTitle}
         onClick={() => setOpen(true)}>
-        {hasDraft || seoTerms.length > 0 ? <>
-          <span className="etsy-tiktok-search-heading">
-            <span>Search terms</span>
-            <small>{seoTerms.length ? seoTerms.length + " gợi ý" : "Bản nháp SEO"}</small>
-          </span>
-          {seoTerms.length > 0 ? <span className="etsy-tiktok-term-list">
-            {seoTerms.map(term => <span className="etsy-tiktok-term" key={term}
-              title={term}>{term}</span>)}
+        {hasDraft || previewRows.length > 0 ? <>
+          {previewRows.length > 0 ? <span className="etsy-tiktok-term-list">
+            {previewRows.map(row => {
+              const verified = row.status === "connected" && typeof row.listings === "number"
+                && Number.isFinite(row.listings) && Boolean(row.as_of_date);
+              const level = verified ? row.competition : null;
+              return <span className="etsy-tiktok-term-row" key={row.keyword}>
+                <span className="etsy-tiktok-term" title={row.keyword}>{row.keyword}</span>
+                <span className="etsy-tiktok-term-count" title={verified ? "Sản phẩm Etsy · " + row.as_of_date : "Chưa có số liệu xác minh"}>
+                  {verified ? row.listings!.toLocaleString("vi-VN") : "—"}
+                </span>
+                <span className={level ? "etsy-tiktok-competition is-" + level : "etsy-tiktok-muted"}
+                  title={level ? "Mức cạnh tranh Etsy · " + formatCompetition(level) : "Chưa xác định"}>
+                  {formatCompetition(level)}
+                </span>
+              </span>;
+            })}
           </span> : <span className="etsy-tiktok-empty-preview">
             Mở để xem nội dung SEO
           </span>}
