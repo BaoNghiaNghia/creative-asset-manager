@@ -38,7 +38,7 @@ from app.modules.etsy_spy.service import authenticate_agent
 from app.modules.etsy_spy.image_agent import _private_drive_design, _checked_design_media
 from .model import CamMuseJob, CamMuseCommand
 from app.modules.render_resources import service as account_resources
-from .command_queue import claimable_commands_query, project_gateway_video_offers, video_offer_id
+from .command_queue import claimable_commands_query, project_gateway_video_offers, video_offer_id, direct_video_offer_supported
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
     POLICY_VERSION, WORKER_IDS, WorkerAccountConfigError, authorize_worker,
@@ -6335,6 +6335,8 @@ def claim_muse_command(command_id: str, request: Request,
                 or _gateway_record(cmd.details) is not None
                 or _gateway_record(job.output_receipts) is not None):
             raise HTTPException(409,"gateway_video_offer_stale")
+        if not direct_video_offer_supported(_video_job_claim_contract(job)):
+            raise HTTPException(409,"gateway_video_offer_lineage_required")
     _assert_muse_executor_ready(request, review_only=phase == "review_artwork")
     account_pin = _reserve_gateway_command(db, tenant, request, cmd, job, _utc())
     if x_cam_gateway_offer_id is not None and account_pin is None:

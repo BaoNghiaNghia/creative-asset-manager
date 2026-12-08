@@ -373,8 +373,11 @@ class AtomicClaimTests(TestCase):
         with Session(self.engine) as db,db.begin():
             db.get(C,(TENANT,CID)).created_at=NOW-timedelta(minutes=5)
         with Session(self.engine) as db:
-            item=m._command_status(db.get(C,(TENANT,CID)))
-        payload={"ok":True,"items":[item,{**item,"phase":"review_artwork"}],"count":2}
+            item={**m._command_status(db.get(C,(TENANT,CID))),
+                  "videoJobClaim":m._video_job_claim_contract(db.get(J,(TENANT,LID)))}
+        payload={"ok":True,"items":[item,{**item,"phase":"review_artwork"},
+            {**item,"videoJobClaim":{"body":{"storyOutputContract":"CAM_STORY_12S_TWO_TAKE_V1"}}}],
+            "count":3}
         # Gate/discovery fixtures isolate the normalized wire projection; the
         # actual command and child grant HTTP receivers below remain real.
         with patch.object(m,"_muse_poll_gate",return_value=None),patch.object(
@@ -407,6 +410,15 @@ class AtomicClaimTests(TestCase):
         wrong=self.client.post(claim_path,headers={**self.headers(),
             "X-CAM-Gateway-Offer-Id":"video-"+CID+"-"+"0"*64})
         self.assertEqual(wrong.status_code,409,wrong.text)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(C,(TENANT,CID)).attempts,0)
+            self.assertEqual(db.get(Resource,(TENANT,"shared")).epoch,0)
+        with patch.object(m,"_video_job_claim_contract",return_value={"body":{
+                "storyOutputContract":"CAM_STORY_12S_TWO_TAKE_V1"}}):
+            strict=self.client.post(claim_path,headers={**self.headers(),
+                "X-CAM-Gateway-Offer-Id":offer["workId"]})
+        self.assertEqual(strict.status_code,409,strict.text)
+        self.assertEqual(strict.json()["detail"],"gateway_video_offer_lineage_required")
         with Session(self.engine) as db:
             self.assertEqual(db.get(C,(TENANT,CID)).attempts,0)
             self.assertEqual(db.get(Resource,(TENANT,"shared")).epoch,0)

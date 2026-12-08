@@ -100,14 +100,21 @@ class GatewayDispatchTests(TestCase):
         from datetime import datetime,timezone
         import uuid
         command=str(uuid.uuid4())
+        from app.modules.muse_bridge.story_lite import LITE_POLICY,LITE_OUTPUT,LITE_SOURCE
+        from app.modules.muse_bridge.story_prompts import STORY_VERSION
         item={"commandId":command,"listingId":"123456789","artworkSha256":"a"*64,
               "attempts":0,"phase":"create_video","status":"pending",
-              "createdAt":datetime.fromtimestamp(NOW-30,timezone.utc).isoformat()}
+              "createdAt":datetime.fromtimestamp(NOW-30,timezone.utc).isoformat(),
+              "videoJobClaim":{"creativePolicy":LITE_POLICY,"body":{
+                  "storyVersion":STORY_VERSION,"storyOutputContract":LITE_OUTPUT,
+                  "storySourceContract":LITE_SOURCE}}}
         def poll(wire):
             return {"gatewayOfferProtocol":"CAM_MUSE_GATEWAY_OFFER_V1","gatewayOffers":wire}
         def video(a):
             return q.project_gateway_video_offers([item,{**item,"phase":"review_artwork"},
-                   {**item,"status":"claimed"}],SimpleNamespace(account_id=a,
+                   {**item,"status":"claimed"},{**item,"videoJobClaim":{"body":{
+                       "storyOutputContract":"CAM_STORY_12S_TWO_TAKE_V1"}}}],
+                   SimpleNamespace(account_id=a,
                    video_worker_id=WORKERS[(a,"video")]),NOW)
         def image(a):
             return [{"accountId":a,"workerId":WORKERS[(a,"image")],"flow":"image",

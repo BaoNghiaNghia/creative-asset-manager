@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -547,12 +548,27 @@ async def advance_once(sessions, work, adapter, *, environ, render=None,
 
 
 @dataclass(frozen=True)
+class OwnedOperation:
+    tenant: str
+    worker: str
+    flow: str
+    operation: str
+    business_epoch: int
+
+    def matches(self,work):
+        return isinstance(work,Work) and (
+            work.tenant,work.worker,work.flow,work.operation,work.business_epoch
+        ) == (self.tenant,self.worker,self.flow,self.operation,self.business_epoch)
+
+
+@dataclass(frozen=True)
 class OwnedDispatch:
     """Bounded restart result, not a fresh work grant."""
     state: str
     work: Work | None = None
     step: DispatchStep | None = None
     release: dict | None = None
+    owner: OwnedOperation | None = None
 
 
 def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
@@ -620,13 +636,15 @@ def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
                            and _expiry(child.lease_expires_at) > now)
     if (data.get(res.ACCOUNT_LEASE_KEY) != pin or type(epoch) is not int or epoch <= 0):
         return held
+    owner=OwnedOperation(tenant,worker,flow,operation,epoch)
+    business_active=business_active and resource.expires_at is not None and resource.expires_at>now
     entries = data.get(JOURNAL, {})
     if not isinstance(entries, dict) or len(entries) > _MAX_ENTRIES:
         return held
     if not entries:
         # The existing business receiver/runner owns the next render contract.
         # A resource owner alone is never permission to reconstruct it.
-        return OwnedDispatch("await_render_contract") if business_active else held
+        return OwnedDispatch("await_render_contract",owner=owner) if business_active else held
     current = []
     pending = []
     for key, item in entries.items():
@@ -662,9 +680,9 @@ def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
             pending.append((work, item))
     if not pending:
         if not current:
-            return OwnedDispatch("await_render_contract") if business_active else held
+            return OwnedDispatch("await_render_contract",owner=owner) if business_active else held
         if business_active:
-            return OwnedDispatch("await_next_unit_or_release")
+            return OwnedDispatch("await_next_unit_or_release",owner=owner)
         if flow == "image" and row.status == "completed":
             return OwnedDispatch("release_completed_image", current[0])
         if (flow == "video" and row.status == "receipt_submitted"
@@ -747,6 +765,190 @@ async def resume_account_once(sessions, tenant, adapter, *, environ, clock=_epoc
     step = await advance_once(sessions, plan.work, adapter, environ=environ,
                               clock=clock, fetch=fetch, test_sqlite=test_sqlite)
     return OwnedDispatch(step.state, plan.work, step)
+
+
+@dataclass(frozen=True)
+class PreparedUnit:
+    """Exact render contract resolved by the existing admitted runner.
+
+    Never log or serialize reference bytes or prompt text from this object.
+    """
+    work: Work
+    render: dict = field(repr=False)
+
+
+async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare_unit,
+                                 import_media,test_sqlite=False,claimed=None):
+    """One bounded owner step, not a new scheduler or a public API.
+
+    prepare_unit and import_media are trusted existing-runner callbacks.
+    They resolve the real current business grant, reference/QA contract and
+    authenticated existing upload receiver; this module never invents these.
+    """
+    result=claimed if claimed is not None else await resume_account_once(
+        sessions,tenant,adapter,environ=environ,clock=clock,test_sqlite=test_sqlite)
+    if result.state in ("await_render_contract","await_next_unit_or_release"):
+        prepared=await prepare_unit(result.owner)
+        if prepared is None:
+            return result
+        _require(isinstance(prepared,PreparedUnit) and result.owner is not None
+                 and result.owner.matches(prepared.work) and isinstance(prepared.render,dict),
+                 "gateway_runner_scope_changed")
+        # This integration is direct-output only. Do not start a strict
+        # two-take job without its reviewed transformation/import contract.
+        if prepared.work.flow=="video" and not prepared.work.unit.endswith("/final"):
+            return OwnedDispatch("lineage_required",prepared.work)
+        step=await advance_once(sessions,prepared.work,adapter,environ=environ,
+                                render=prepared.render,clock=clock,test_sqlite=test_sqlite)
+        result=OwnedDispatch(step.state,prepared.work,step,owner=result.owner)
+    if result.state!="media_pending_import":
+        return result
+    work,step=result.work,result.step
+    _require(work is not None and step is not None and step.media is not None,
+             "gateway_runner_media_missing")
+    media=step.media
+    if ((work.flow=="image" and media.mime!="image/png")
+            or (work.flow=="video" and (media.mime!="video/mp4" or not work.unit.endswith("/final")))):
+        return OwnedDispatch("lineage_required",work)
+    with sessions() as db,db.begin():
+        # Readback after expiry is legal, starting a new upload is not.
+        _load(db,work,clock(),environ,active=True,test_sqlite=test_sqlite)
+        direct_import_work(db,work,media.sha256,clock(),environ=environ,test_sqlite=test_sqlite)
+    await import_media(work,media)
+    # Never accept a callback's claimed success as storage/QA proof.
+    with sessions() as db,db.begin():
+        confirmed=_confirm_existing_import(db,work,adapter,clock(),environ=environ,
+                                            test_sqlite=test_sqlite)
+    return (OwnedDispatch("imported",work,confirmed) if confirmed is not None
+            else OwnedDispatch("media_pending_import",work))
+
+
+def _matches_claimed_offer(db,tenant,adapter,offer,*,environ,now):
+    """Check the actual persisted grant, not a callback return or worker name."""
+    from .command_queue import video_offer_id
+    plan=discover_owned_dispatch(db,tenant,adapter.account_id,environ=environ,now=now)
+    owner=plan.owner
+    if (plan.state!="await_render_contract" or owner is None
+            or (owner.worker,owner.flow)!=(offer.worker_id,offer.flow)):
+        return None
+    if offer.flow=="image":
+        from app.modules.image_orchestrator.worker_driven import new_offer_id
+        row=db.scalar(select(ProcessingJobModel).where(
+            ProcessingJobModel.tenant_id==tenant,ProcessingJobModel.id==owner.operation))
+        if row is None:
+            return None
+        if offer.work_id.startswith("new-"):
+            return plan if (row.job_type=="cam_muse_image_worker_driven"
+                    and new_offer_id(row.entity_id,row.payload_json)==offer.work_id) else None
+        prefix="rerun-" if row.job_type=="cam_muse_image_slot_rerun" else "retry-"
+        return plan if offer.work_id==prefix+row.id else None
+    row=db.get(CamMuseCommand,(tenant,owner.operation))
+    if row is None:
+        return None
+    matched=video_offer_id({"phase":row.phase,"status":"pending",
+        "commandId":row.command_id,"listingId":row.listing_key,
+        "artworkSha256":row.artwork_sha256,"attempts":row.attempts-1})==offer.work_id
+    return plan if matched else None
+
+
+@dataclass(frozen=True)
+class RoundAccountResult:
+    account_id: str
+    state: str
+    operation: str | None = None
+
+
+async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,environ,
+                              claim_offer,prepare_unit,import_media,clock=_epoch_now,
+                              test_sqlite=False):
+    """One internal round for the existing independently admitted runner.
+
+    Inputs must be real authenticated discovery responses and per-account
+    adapters resolved from protected server config. The caller owns exclusive
+    runner admission, policy ACK, provider identity/readiness, actual business
+    claim/replay, reference preparation and QA. No timer, scheduler, new queue,
+    route or credential loading is installed by this function.
+
+    Recover before matching fresh work. Do not retry a failed callback within
+    the same round. An ambiguous claim is read from durable ownership next
+    round, never transferred. Errors are isolated by physical account.
+    """
+    from .command_queue import decode_gateway_polls, plan_gateway_dispatch
+    from .muse2api_adapter import INSTANCE_ORIGINS
+    _require(isinstance(adapters,dict) and 0<len(adapters)<=4
+             and set(adapters)<=set(INSTANCE_ORIGINS)
+             and all(a.account_id==key for key,a in adapters.items())
+             and isinstance(polls_by_account,dict)
+             and set(polls_by_account)<=set(adapters),
+             "gateway_runner_accounts_invalid")
+    async def guarded(account,call):
+        try:
+            result=await call()
+            op=result.work.operation if result.work else result.owner.operation if result.owner else None
+            return RoundAccountResult(account,result.state,op)
+        except res.ResourceConflict as exc:
+            # Fixed state categories only, never arbitrary callback messages.
+            state="cooldown" if str(exc)=="gateway_account_cooldown" else "hold"
+            return RoundAccountResult(account,state)
+        except TransportError as exc:
+            return RoundAccountResult(account,"cooldown" if exc.status_code==429 else "hold")
+        except Exception:
+            return RoundAccountResult(account,"runner_error")
+
+    async def owned(account):
+        return await _advance_owned_account(sessions,tenant,adapters[account],
+            environ=environ,clock=clock,prepare_unit=prepare_unit,import_media=import_media,
+            test_sqlite=test_sqlite)
+
+    keys=sorted(adapters)
+    results=dict(zip(keys,await asyncio.gather(*(guarded(a,lambda a=a:owned(a)) for a in keys))))
+    offers=[]
+    for account in keys:
+        if results[account].state!="idle":
+            continue
+        try:
+            polls=polls_by_account.get(account,())
+            _require(isinstance(polls,(tuple,list)) and len(polls)<=2,
+                     "gateway_runner_poll_invalid")
+            own=decode_gateway_polls(polls)
+            _require(all(o.account_id==account and o.ready_since<=clock() for o in own),
+                     "gateway_runner_poll_identity_changed")
+            offers.extend(own)
+        except (ValueError,res.ResourceConflict):
+            results[account]=RoundAccountResult(account,"poll_invalid")
+    # A conflicting snapshot must not allocate that job. Other independently
+    # eligible jobs and accounts remain available in this round.
+    metadata={}
+    conflicts=set()
+    for offer in offers:
+        prior=metadata.setdefault(offer.key,offer.metadata)
+        if prior!=offer.metadata:
+            conflicts.add(offer.key)
+    offers=[o for o in offers if o.key not in conflicts]
+    if not offers:
+        return tuple(results[a] for a in keys)
+    with sessions() as db:
+        selected=plan_gateway_dispatch(db,tenant,offers,clock(),environ=environ)
+
+    async def claim_and_advance(offer):
+        account=offer.account_id
+        adapter=adapters[account]
+        # Callback uses the existing exact-offer claim receiver, and must
+        # retain the actual grant/lease through the existing runner outbox.
+        await claim_offer(offer)
+        with sessions() as db:
+            claimed=_matches_claimed_offer(db,tenant,adapter,offer,environ=environ,now=clock())
+            _require(claimed is not None,"gateway_runner_claim_mismatch")
+        # Use the exact verified owner, not a second unrestricted discovery.
+        # A subsequent changed owner/epoch cannot authorize its provider call.
+        return await _advance_owned_account(sessions,tenant,adapter,environ=environ,
+            clock=clock,prepare_unit=prepare_unit,import_media=import_media,
+            test_sqlite=test_sqlite,claimed=claimed)
+
+    claimed=await asyncio.gather(*(guarded(o.account_id,lambda o=o:claim_and_advance(o))
+                                  for o in selected))
+    results.update({r.account_id:r for r in claimed})
+    return tuple(results[a] for a in keys)
 
 
 RELEASE_RECEIPT = "gatewayAccountRelease"

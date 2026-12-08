@@ -718,6 +718,214 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
 
+    def add_idle_gateway_accounts(self):
+        for i in (3,4):
+            account=f"muse-0{i}"
+            self.record["workers"][account]={"status":"active"}
+            self.record["gatewayAccountBindings"]["accounts"][account]={
+                "resourceId":f"shared-{i}","imageWorkerId":f"muse-image-0{i}",
+                "videoWorkerId":account,"providerIdentitySha256":str(i)*64,
+                "verificationReceiptSha256":str(i+2)*64}
+        bindings=accounts.gateway_account_bindings(self.env,TENANT)
+        for binding in bindings:
+            self.record["gatewayClaimActivation"][binding.account_id]={
+                "bindingSha256":binding.binding_sha256,"drainReceiptSha256":"a"*64,
+                "integrationReceiptSha256":"b"*64}
+        with self.sessions() as db,db.begin():
+            for i in (3,4):
+                db.add(R(tenant_id=TENANT,resource_id=f"shared-{i}",
+                         integration_verified=True,shared_with_video=True))
+
+    def round_image_offer(self,account,listing="123456793"):
+        from app.modules.image_orchestrator.worker_driven import new_offer_id
+        descriptor={"artworkSha256":"a"*64,"sourceSha256":"b"*64,
+                    "sourceJobId":"source-fixture","sourceAssetId":"asset-fixture"}
+        return {"accountId":account,"workerId":"muse-image-"+account[-2:],
+                "flow":"image","workId":new_offer_id(listing,descriptor),
+                "readySince":NOW-30,"priority":0,"rerun":False},descriptor
+
+    async def claim_round_image(self,offer,descriptor,listing,operation):
+        # Existing capacity fence and business pin, fixture-only claim
+        # callback; actual receiver HTTP paths have separate tests.
+        with self.sessions() as db,db.begin():
+            pin=res.reserve_claim_account(db,TENANT,offer.worker_id,"image",
+                operation,NOW,environ=self.env,**FLAGS)
+            db.add(P(id=operation,tenant_id=TENANT,job_type="cam_muse_image_worker_driven",
+                entity_type="cam_muse_image",entity_id=listing,
+                idempotency_key="round-"+operation,status="processing",claimed_by=offer.worker_id,
+                attempt_count=1,lease_expires_at=datetime.fromtimestamp(NOW+1800,timezone.utc),
+                payload_json={"protocol":"CAM_MUSE_IMAGE_WORKER_DRIVEN_V1","epoch":1,
+                              "receipts":{},**descriptor,res.ACCOUNT_LEASE_KEY:pin}))
+
+    @staticmethod
+    def round_poll(*offers):
+        return {"gatewayOfferProtocol":"CAM_MUSE_GATEWAY_OFFER_V1","gatewayOffers":list(offers)}
+
+    async def test_bounded_round_recovers_before_fresh_claim_and_isolates_other_failure(self):
+        self.add_idle_gateway_accounts()
+        a=self.completed_adapter()
+        await self.submit(a)
+        offered,descriptor=self.round_image_offer("muse-03")
+        image3="00000000-0000-4000-8000-000000000003"
+        provider_calls=[]
+        def handle(req):
+            provider_calls.append(req.method)
+            return httpx.Response(200,json=self.state("image","queued"))
+        adapters={"muse-01":a,"muse-02":self.adapter(
+            lambda req:self.fail("failed contract must not contact provider"),"muse-02"),
+            "muse-03":self.adapter(handle,"muse-03"),
+            "muse-04":self.adapter(lambda req:self.fail("invalid poll contacted provider"),"muse-04")}
+        claims=[]
+        async def claim(offer):
+            claims.append(offer.account_id)
+            await self.claim_round_image(offer,descriptor,"123456793",image3)
+        async def prepare(owner):
+            if owner.worker=="muse-02":
+                raise RuntimeError("private fixture error")
+            self.assertEqual(owner.operation,image3)
+            return g.PreparedUnit(g.Work(TENANT,owner.worker,"image",image3,1,"role-01"),
+                {"prompt":"exact pinned prompt","size":"1600x1600","references":(REFERENCE,)})
+        imports=[]
+        async def upload(work,media):
+            imports.append(work.operation)
+            receipt={"role":1,"storageVerified":True,"workerId":work.worker,"imageSha256":media.sha256}
+            with self.sessions() as db,db.begin():
+                row=db.get(P,work.operation)
+                row.payload_json={**row.payload_json,"receipts":{"1":receipt}}
+        def receipt_state(db,row):
+            return row.payload_json["receipts"],{},{}
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",side_effect=receipt_state):
+            result=await g.dispatch_round_once(self.sessions,TENANT,adapters,
+                {"muse-03":[self.round_poll(offered)],"muse-04":[{"bad":"fixture"}]},
+                environ=self.env,clock=self.clock,claim_offer=claim,prepare_unit=prepare,
+                import_media=upload,**FLAGS)
+        self.assertEqual({r.account_id:r.state for r in result},
+            {"muse-01":"imported","muse-02":"runner_error","muse-03":"submitted","muse-04":"poll_invalid"})
+        self.assertEqual(claims,["muse-03"])
+        self.assertEqual(imports,[IMAGE_ID])
+        self.assertEqual(provider_calls,["POST"])
+        self.assertEqual(self.item(self.image)["state"],"imported")
+        self.assertNotIn("private fixture error",str(result))
+        with self.sessions() as db:
+            self.assertIsNone(db.get(R,(TENANT,"shared-4")).owner_operation)
+            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+
+    async def test_round_allocates_four_concurrent_units_without_fixed_flow_partition(self):
+        import asyncio
+        from app.modules.muse_bridge.command_queue import video_offer_id
+        from app.modules.muse_bridge.story_lite import LITE_OUTPUT,LITE_SOURCE,LITE_POLICY,LITE_TARGET_SECONDS
+        from app.modules.muse_bridge.story_prompts import STORY_VERSION
+        from uuid import uuid4
+        self.add_idle_gateway_accounts()
+        # All four fixture slots start idle; the two setup grants have
+        # never made a provider request. This is not a production release.
+        with self.sessions() as db,db.begin():
+            for i,flow,worker,op in ((1,"image","muse-image-01",IMAGE_ID),
+                                      (2,"video","muse-02",VIDEO_ID)):
+                row=db.get(R,(TENANT,f"shared-{i}"))
+                res.release(db,TENANT,row.resource_id,flow,worker,op,row.epoch,
+                            verified_idle=True,**FLAGS)
+        ids=tuple(f"muse-{i:02d}" for i in range(1,5))
+        expiry=datetime.fromtimestamp(NOW+1800,timezone.utc)
+        command_id=str(uuid4())
+        listing_video="123456799"
+        video_item={"phase":"create_video","status":"pending","commandId":command_id,
+                    "listingId":listing_video,"artworkSha256":"a"*64,"attempts":0}
+        video_key=video_offer_id(video_item)
+        descriptors={}
+        polls={}
+        for account in ids:
+            images=[]
+            for listing in ("123456791","123456792","123456793"):
+                offer,desc=self.round_image_offer(account,listing)
+                descriptors[offer["workId"]]=(listing,desc)
+                images.append(offer)
+            video={"accountId":account,"workerId":account,"flow":"video",
+                   "workId":video_key,"commandId":command_id,"readySince":NOW-30,
+                   "priority":0,"rerun":False}
+            polls[account]=[self.round_poll(*images),self.round_poll(video)]
+        claims=[]
+        async def claim(offer):
+            claims.append((offer.account_id,offer.flow,offer.work_id))
+            if offer.flow=="image":
+                listing,desc=descriptors[offer.work_id]
+                await self.claim_round_image(offer,desc,listing,str(uuid4()))
+                return
+            with self.sessions() as db,db.begin():
+                pin=res.reserve_claim_account(db,TENANT,offer.worker_id,"video",
+                    command_id,NOW,environ=self.env,**FLAGS)
+                db.add(V(tenant_id=TENANT,listing_key=listing_video,picked_at=expiry,
+                    title="fixture",artwork_sha256="a"*64,source_state="ready_for_muse",
+                    status="claimed",attempts=1,lease_expires_at=expiry,
+                    output_receipts={"museWorkerOwner":offer.worker_id,res.ACCOUNT_LEASE_KEY:pin,
+                        "videoWorkScope":{"commandId":command_id,"commandClaimAttempt":1,
+                                          "requiredVideoAspectRatios":["9:16"]},
+                        "story_contract_v33":{"storyVersion":STORY_VERSION,"artworkSha256":"a"*64,
+                            "garmentSku":"C1717","storyOutputContract":LITE_OUTPUT,
+                            "storySourceContract":LITE_SOURCE,"creativePolicy":LITE_POLICY,
+                            "targetDurationSeconds":LITE_TARGET_SECONDS}}))
+                db.flush()
+                db.add(C(tenant_id=TENANT,command_id=command_id,listing_key=listing_video,
+                    artwork_sha256="a"*64,action="create_video",phase="create_video",
+                    request_id="round-video",status="claimed",attempts=1,lease_expires_at=expiry,
+                    details={"museWorkerOwner":offer.worker_id,res.ACCOUNT_LEASE_KEY:pin,
+                             "requiredVideoAspectRatios":["9:16"]}))
+        async def prepare(owner):
+            unit="role-01" if owner.flow=="image" else "9:16/final"
+            render=({"size":"1600x1600","references":(REFERENCE,)} if owner.flow=="image"
+                    else {"size":"720x1280","duration":6,"first_frame":REFERENCE})
+            return g.PreparedUnit(g.Work(TENANT,owner.worker,owner.flow,owner.operation,
+                                         owner.business_epoch,unit),
+                                  {"prompt":"exact pinned fixture",**render})
+        entered=[]
+        barrier=asyncio.Event()
+        async def handler(req):
+            self.assertEqual(req.method,"POST")
+            entered.append(req.url.port)
+            if len(entered)==4:
+                barrier.set()
+            await asyncio.wait_for(barrier.wait(),timeout=5)
+            flow="image" if req.url.path.endswith("/generations") else "video"
+            return httpx.Response(200,json=self.state(flow,"queued"))
+        adapters={a:self.adapter(handler,a) for a in ids}
+        async def unexpected(*args):
+            self.fail("fresh submit must not claim media receipt")
+        result=await g.dispatch_round_once(self.sessions,TENANT,adapters,polls,
+            environ=self.env,clock=self.clock,claim_offer=claim,prepare_unit=prepare,
+            import_media=unexpected,**FLAGS)
+        self.assertEqual([r.state for r in result],["submitted"]*4)
+        self.assertEqual(len({r.operation for r in result}),4)
+        self.assertEqual(set(entered),{18761,18762,18763,18764})
+        self.assertEqual([flow for _,flow,_ in claims].count("image"),3)
+        self.assertEqual([flow for _,flow,_ in claims].count("video"),1)
+        self.assertEqual(len({work for _,_,work in claims}),4)
+
+    async def test_round_does_not_submit_when_exact_claim_or_import_receipt_missing(self):
+        self.add_idle_gateway_accounts()
+        offered,descriptor=self.round_image_offer("muse-03")
+        image3="00000000-0000-4000-8000-000000000003"
+        never=self.adapter(lambda req:self.fail("mismatched claim contacted provider"),"muse-03")
+        async def wrong_claim(offer):
+            await self.claim_round_image(offer,descriptor,"123456794",image3)
+        async def unexpected(*args):
+            self.fail("unexpected callback")
+        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-03":never},
+            {"muse-03":[self.round_poll(offered)]},environ=self.env,clock=self.clock,
+            claim_offer=wrong_claim,prepare_unit=unexpected,import_media=unexpected,**FLAGS)
+        self.assertEqual(result[0].state,"hold")
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+            self.assertNotIn(g.JOURNAL,db.get(P,image3).payload_json)
+        a=self.completed_adapter()
+        await self.submit(a)
+        async def false_success(work,media):
+            return True  # Not a CAM receipt, must never be treated as import.
+        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-01":a},{},
+            environ=self.env,clock=self.clock,claim_offer=unexpected,
+            prepare_unit=unexpected,import_media=false_success,**FLAGS)
+        self.assertEqual(result[0].state,"media_pending_import")
+        self.assertEqual(self.item(self.image)["state"],"succeeded")
+
     async def test_active_account_cooldown_blocks_new_intent_and_known_task_network_only(self):
         from app.modules.muse_bridge.worker_failover import report_provider_cooldown
         now=datetime.fromtimestamp(NOW,timezone.utc)

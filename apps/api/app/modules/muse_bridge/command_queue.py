@@ -94,12 +94,29 @@ def video_offer_id(item):
     return "video-"+command+"-"+key
 
 
+def direct_video_offer_supported(claim):
+    """Direct-output candidate cannot acquire work requiring assembly.
+
+    Keep strict/legacy items in the original command discovery; never
+    silently convert their contracts for a Gateway offer.
+    """
+    from .story_lite import LITE_POLICY,LITE_OUTPUT,LITE_SOURCE
+    from .story_prompts import STORY_VERSION
+    if not isinstance(claim,dict) or claim.get("creativePolicy")!=LITE_POLICY:
+        return False
+    body=claim.get("body")
+    return (isinstance(body,dict) and body.get("storyVersion")==STORY_VERSION
+            and body.get("storyOutputContract")==LITE_OUTPUT
+            and body.get("storySourceContract")==LITE_SOURCE
+            and not body.get("storyActionContract") and not body.get("placementProofContract"))
+
+
 def project_gateway_video_offers(items, binding, now):
     """Project already gated command discovery, not a fresh eligibility query."""
     result=[]
     for item in items[:20]:
         key=video_offer_id(item)
-        if key is None:continue
+        if key is None or not direct_video_offer_supported(item.get("videoJobClaim")):continue
         try:
             dt=datetime.fromisoformat(item["createdAt"].replace("Z","+00:00"))
             if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
@@ -194,18 +211,15 @@ def plan_gateway_dispatch(db, tenant, offers, now, *, environ):
                  sorted(assigned.items(), key=lambda item: rank(item[1])))
 
 
-def plan_gateway_dispatch_from_polls(db,tenant,polls,now,*,environ):
-    """Consume the normalized results of existing authenticated polls.
+def decode_gateway_polls(polls):
+    """Decode normalized authenticated discovery responses; no grant."""
 
-    Internal caller owns authenticated per-worker discovery. This parser
-    cannot grant or claim work; the original policy rechecks the binding,
-    capacity and cooldown, and the receiver still verifies the exact offer.
-    """
     if not isinstance(polls,(tuple,list)) or len(polls)>8:
         raise ValueError("gateway_dispatch_polls_invalid")
     offers=[]
     required={"accountId","workerId","flow","workId","readySince","priority","rerun"}
     sources=set()
+    seen=set()
     for payload in polls:
         if (not isinstance(payload,dict)
                 or payload.get("gatewayOfferProtocol")!="CAM_MUSE_GATEWAY_OFFER_V1"
@@ -219,7 +233,13 @@ def plan_gateway_dispatch_from_polls(db,tenant,polls,now,*,environ):
             fields=required|({"commandId"} if flow=="video" else set())
             if set(wire)!=fields:raise ValueError("gateway_dispatch_offer_invalid")
             account,worker,work=wire["accountId"],wire["workerId"],wire["workId"]
-            if not all(isinstance(v,str) for v in (account,worker,flow,work)):
+            if (account not in ("muse-01","muse-02","muse-03","muse-04")
+                    or not all(isinstance(v,str) and _OFFER_ID.fullmatch(v)
+                               for v in (worker,flow,work))
+                    or type(wire["readySince"]) is not int or wire["readySince"]<0
+                    or type(wire["priority"]) is not int or not 0<=wire["priority"]<=2147483647
+                    or type(wire["rerun"]) is not bool
+                    or (wire["rerun"] and flow!="image")):
                 raise ValueError("gateway_dispatch_offer_invalid")
             if flow=="video":
                 command=wire["commandId"]
@@ -230,6 +250,9 @@ def plan_gateway_dispatch_from_polls(db,tenant,polls,now,*,environ):
             elif flow!="image":
                 raise ValueError("gateway_dispatch_offer_invalid")
             current=(account,worker,flow)
+            unique=(account,flow,work)
+            if unique in seen:raise ValueError("gateway_dispatch_offer_duplicate")
+            seen.add(unique)
             if identity is None:identity=current
             elif identity!=current:raise ValueError("gateway_dispatch_poll_identity_conflict")
             offers.append(DispatchOffer(account,worker,flow,work,wire["readySince"],
@@ -237,4 +260,9 @@ def plan_gateway_dispatch_from_polls(db,tenant,polls,now,*,environ):
         if identity is not None:
             if identity in sources:raise ValueError("gateway_dispatch_poll_duplicate")
             sources.add(identity)
-    return plan_gateway_dispatch(db,tenant,offers,now,environ=environ)
+    return tuple(offers)
+
+
+def plan_gateway_dispatch_from_polls(db,tenant,polls,now,*,environ):
+    """Consume existing authenticated polls; planner rechecks real capacity."""
+    return plan_gateway_dispatch(db,tenant,decode_gateway_polls(polls),now,environ=environ)
