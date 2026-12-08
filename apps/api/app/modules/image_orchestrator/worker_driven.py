@@ -47,6 +47,7 @@ PROTOCOL = "CAM_MUSE_IMAGE_WORKER_DRIVEN_V1"
 LEASE_RECOVERY = "CAM_IMAGE_LEASE_RECOVERY_V1"
 PREFIX = "/api/v1/muse-bridge/image-jobs"
 ROSTER = "muse-image-worker-driven-v1.json"
+PENDING_IMAGE_WORKERS = frozenset(("muse-image-03", "muse-image-04"))
 ROLE_IDS = set(range(1,13+1))
 LEASE_SECONDS = 1800
 PROGRESS_TIMEOUT_SECONDS = 600
@@ -220,7 +221,7 @@ def roster_path():
     return Path.cwd()/"ops"/ROSTER
 
 
-def read_roster():
+def read_roster(*, include_pending=False):
     """Private operator-owned fingerprints, read on each request."""
     try:
         fd=os.open(roster_path(),os.O_RDONLY|os.O_NOFOLLOW)
@@ -261,6 +262,14 @@ def read_roster():
         for ids in retired.values():
             check(isinstance(ids,list) and len(ids)<=700 and all(isinstance(j,str) and str(UUID(j))==j for j in ids)
                   and len(set(ids))==len(ids),"image_worker_registry_invalid",503)
+        check(not PENDING_IMAGE_WORKERS.intersection(retired),
+              "image_worker_registry_invalid",503)
+        # The additional identities are not part of any active policy, pool,
+        # claim, upload or reconciliation roster in this release.
+        if not include_pending:
+            raw["workers"]={k:v for k,v in raw["workers"].items()
+                            if k not in PENDING_IMAGE_WORKERS}
+            check(bool(raw["workers"]),"image_worker_registry_invalid",503)
         return raw
     except (OSError,ValueError,TypeError,KeyError,WorkerAccountConfigError):
         raise HTTPException(503,"image_worker_registry_invalid") from None
@@ -277,10 +286,9 @@ class RegisteredImageIdentity(ImageIdentity):
     fingerprint: str = field(repr=False)
 
 
-def identity(authorization:str|None=Header(default=None),
-             x_cam_image_agent_id:str|None=Header(default=None)):
+def _authenticate_image(authorization, x_cam_image_agent_id, *, include_pending=False):
     check(x_cam_image_agent_id is None,"image_worker_authentication_required",401)
-    raw=read_roster()
+    raw=read_roster(include_pending=True) if include_pending else read_roster()
     match=BEARER.fullmatch(authorization or "")
     check(raw is not None and match is not None,"image_worker_authentication_required",401)
     fp=digest(match.group(1))
@@ -292,7 +300,18 @@ def identity(authorization:str|None=Header(default=None),
     return RegisteredImageIdentity(raw["tenantId"],found,"muse",fp)
 
 
+def identity(authorization:str|None=Header(default=None),
+             x_cam_image_agent_id:str|None=Header(default=None)):
+    return _authenticate_image(authorization,x_cam_image_agent_id)
+
+
+def config_identity(authorization:str|None=Header(default=None),
+                    x_cam_image_agent_id:str|None=Header(default=None)):
+    return _authenticate_image(authorization,x_cam_image_agent_id,include_pending=True)
+
+
 Identity=Annotated[ImageIdentity,Depends(identity)]
+ConfigIdentity=Annotated[ImageIdentity,Depends(config_identity)]
 Operator=Annotated[str,Depends(_operator)]
 
 
@@ -923,8 +942,15 @@ def bind(db,job,who,request=None,*,final_infographic=False):
 
 
 @router.get("/config")
-def config(response:Response,who:Identity,db:Db):
+def config(response:Response,who:ConfigIdentity,db:Db):
     private(response)
+    if who.worker in PENDING_IMAGE_WORKERS:
+        return {"protocol":PROTOCOL,"workerId":who.worker,
+                "registrationStatus":"REGISTERED_PENDING_ACTIVATION",
+                "executionStatus":"PENDING_INTEGRATION_VERIFICATION",
+                "readOnlyPreflight":True,"claimAllowed":False,
+                "resumeAllowed":False,"imageClaimAllowed":False}
+
     from . import interrupted_upload
     state,workers=policy_state(who)
     transport=claim_enabled(db,who)

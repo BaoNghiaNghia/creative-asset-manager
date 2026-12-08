@@ -41,7 +41,7 @@ from .command_queue import claimable_commands_query
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
     POLICY_VERSION, WorkerAccountConfigError, authorize_worker,
-    authorize_preregistered_worker, load_roster, legacy_claims_draining,
+    authorize_preregistered_worker, authorize_pending_gateway_worker, load_roster, legacy_claims_draining,
     worker_execution_readiness, verify_lease_owner, worker_config,
 )
 from .worker_failover import (
@@ -90,7 +90,7 @@ class MuseObservedRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/v1/muse-bridge", tags=["muse-bridge"], route_class=MuseObservedRoute)
-BRIDGE_VERSION = "1.4.28"
+BRIDGE_VERSION = "1.4.29"
 HEX64 = re.compile(r"^[a-f0-9]{64}$")
 LISTING_ID = re.compile(r"^[0-9]{5,20}$")
 ARTWORK_PATH = re.compile(
@@ -1771,6 +1771,19 @@ def muse_worker_shared_config(
         identity = authorize_worker(
             authorization, environ=os.environ, legacy_token=token)
         preregistered = False
+        if identity is None:
+            pending = authorize_pending_gateway_worker(
+                authorization, environ=os.environ, legacy_token=token)
+            if pending is not None:
+                request.state.muse_worker_id = pending.id
+                request.state.muse_tenant_id = _tenant
+                return {"protocol": "CAM_MUSE_DUAL_WORKER_V1",
+                    "policyVersion": POLICY_VERSION, "bridgeVersion": BRIDGE_VERSION,
+                    "workerId": pending.id, "registrationStatus": "REGISTERED_PENDING_ACTIVATION",
+                    "executionStatus": "PENDING_INTEGRATION_VERIFICATION",
+                    "readOnlyPreflight": True, "claimAllowed": False,
+                    "videoClaimAllowed": False, "reviewClaimAllowed": False,
+                    "imageClaimAllowed": False, "resumeAllowed": False}
         if identity is None and not _muse_dual_enabled():
             # Stable root owned registry, not part of a public API or a release.
             registry = os.environ.get(

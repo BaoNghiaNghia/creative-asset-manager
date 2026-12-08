@@ -99,3 +99,46 @@ refunds just the current reservation atomically, never past attempts. If work
 was accepted, status is uncertain, receipts changed, the lease is stale, or
 the baseline is unavailable, use ordinary reconciliation; do not assert false
 evidence or release an active renderer. No provider quota is reset or bypassed.
+
+
+## Pending additional account enrollment (config-only backport, Bridge 1.4.29)
+
+This is a narrow backport of the Gateway V3 preflight concept to the exact
+existing production baseline. It is not a new dispatcher, admission gate or
+replacement worker. No migration, dependency, renderer, provider call,
+database/job write, or new public endpoint is required.
+
+After independent CI and security/release review, deploy the compatible
+immutable release **before** modifying either protected registry. Confirm the
+exact live commit and bridge version. Keep both original active accounts,
+activation metadata, policy, job leases, retired-job records, and credentials
+unchanged. Operator-owned pending Video additions to the existing registration
+file must each contain exactly a distinct token_sha256 and status
+pending_activation. Add only the corresponding separately fingerprinted Image
+credentials to the existing image registry workers mapping. Never store raw
+tokens in Git, logs, receipts, or registry files. The authorized operator must
+verify the four new fingerprints against the current registries and existing
+operator/legacy credentials before an atomic, ownership/mode-preserving update;
+do not add pending entries to an incompatible receiver.
+
+For each new worker, authenticated GET of its existing config endpoint must
+return the exact workerId, REGISTERED_PENDING_ACTIVATION, readOnlyPreflight
+true, claimAllowed false and resumeAllowed false. Normal worker auth denies
+these pending credentials, including policy ACK and all job/command routes.
+The active image roster excludes the two pending IDs. The active video roster
+remains exactly Muse-01 and Muse-02. A config-only success does not prove
+provider login, renderer availability, heartbeat, canary output or readiness.
+Keep automation and production admission OFF for Muse-03/04. The existing
+Gateway V3 reviewed binding, runtime proof, shared lease and activation gates
+remain necessary for actual additional-account dispatch.
+
+Rollback: first revoke only the newly staged pending Image and Video entries
+with guarded exact-snapshot operator updates; verify both existing active
+rosters and no pending/active new-account work. Do not overwrite concurrent
+valid registry changes or alter existing identities. The pre-1.4.29 receiver
+rejects an extended active Video registry, so never switch to the older
+backend with those pending entries present. Then use the existing reviewed
+backend rollback workflow and verify live revision, readiness and existing
+worker connectivity. No database rollback or queue reset is required for this
+backport. Existing operator utilities restricted to exactly two registered
+workers must not be used on an expanded registry.

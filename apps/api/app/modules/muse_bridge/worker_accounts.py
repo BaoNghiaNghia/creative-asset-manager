@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
 WORKER_IDS = ("muse-01", "muse-02")
+PENDING_WORKER_IDS = ("muse-03", "muse-04")
 PROTOCOL = "CAM_MUSE_DUAL_WORKER_V1"
 POLICY_VERSION = "2026-11-23.dual-worker.1"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -69,7 +70,7 @@ def read_registration(environ: Mapping[str, str]) -> dict | None:
     except FileNotFoundError:
         return None
     if (not path.is_file() or path.is_symlink()
-            or info.st_size < 50 or info.st_size > 4096
+            or info.st_size < 50 or info.st_size > 16384
             or (info.st_mode & 0o077)):
         raise WorkerAccountConfigError("Muse worker registry permissions invalid")
     try:
@@ -154,12 +155,66 @@ def load_roster(environ: Mapping[str, str]) -> dict[str, str] | None:
     if state.get("protocol") != PROTOCOL or state.get("policyVersion") != POLICY_VERSION:
         raise WorkerAccountConfigError("Muse registry policy version mismatched")
     members = record["workers"]
-    if set(members) != set(WORKER_IDS) or any(
+    if not set(WORKER_IDS) <= set(members) or any(
         not isinstance(members.get(i), dict) or members[i].get("status") != "active"
         for i in WORKER_IDS
     ):
         raise WorkerAccountConfigError("Muse registry worker activation incomplete")
-    return _validated_roster({i: members[i].get("token_sha256") for i in WORKER_IDS})
+    active = _validated_roster({i: members[i].get("token_sha256") for i in WORKER_IDS})
+    _pending_fingerprints(members, active, environ)
+    return active
+
+
+def _pending_fingerprints(members, active, environ):
+    pending = {}
+    for worker in set(members) - set(WORKER_IDS):
+        entry = members[worker]
+        if (worker not in PENDING_WORKER_IDS or not isinstance(entry, dict)
+                or entry.get("status") != "pending_activation"
+                or set(entry) != {"status", "token_sha256"}):
+            raise WorkerAccountConfigError("Invalid additional pending worker")
+        fp = entry["token_sha256"]
+        if not isinstance(fp, str) or not HEX64.fullmatch(fp):
+            raise WorkerAccountConfigError("Invalid pending fingerprint")
+        pending[worker] = fp
+    values = list(active.values()) + list(pending.values())
+    if len(values) != len(set(values)):
+        raise WorkerAccountConfigError("Duplicate Muse fingerprints")
+    reserved = {hashlib.sha256(environ[key].encode()).hexdigest()
+                for key in ("CAM_MUSE_BRIDGE_TOKEN", "CAM_MUSE_COMMAND_TOKEN")
+                if environ.get(key)}
+    if reserved.intersection(pending.values()):
+        raise WorkerAccountConfigError("Pending fingerprint collides with existing credential")
+    return pending
+
+
+def authorize_pending_gateway_worker(
+    authorization: str | None, *, environ: Mapping[str, str], legacy_token: str
+) -> WorkerIdentity | None:
+    """Backport: pending identities are admitted by config only, never job routes."""
+    match = BEARER.fullmatch(authorization or "")
+    if not match or environ.get("CAM_MUSE_DUAL_WORKERS_ENABLED", "false").lower() == "true":
+        return None
+    active = load_roster(environ)
+    record = read_registration(environ)
+    if active is None or record is None:
+        return None
+    members = record["workers"]
+    state = record.get("activation")
+    if (not isinstance(state, dict) or state.get("enabled") is not True
+            or state.get("protocol") != PROTOCOL or state.get("policyVersion") != POLICY_VERSION
+            or any(not isinstance(members.get(w), dict) or members[w].get("status") != "active"
+                   or members[w].get("token_sha256") != active[w] for w in WORKER_IDS)):
+        raise WorkerAccountConfigError("Worker registry changed during authentication")
+    pending = _pending_fingerprints(members, active, environ)
+    if hashlib.sha256(legacy_token.encode()).hexdigest() in pending.values():
+        raise WorkerAccountConfigError("Pending credential collides with legacy worker")
+    actual = hashlib.sha256(match.group(1).encode("ascii")).hexdigest()
+    selected = None
+    for worker, fp in pending.items():
+        if hmac.compare_digest(actual, fp):
+            selected = worker
+    return WorkerIdentity(selected) if selected else None
 
 
 def authorize_worker(

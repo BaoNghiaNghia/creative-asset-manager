@@ -1919,3 +1919,32 @@ def test_malformed_retirement_fence_fails_closed(env):
     c,eng,remote,art,write=env
     write(retired={"muse-image-02":["not-a-uuid"]})
     assert c.get(wd.PREFIX+"/config",headers=auth(T2)).status_code==503
+
+def test_extra_gateway_image_credentials_config_only(env):
+    c,eng,remote,art,write=env
+    t3="fixture_image03_"+"e"*48
+    t4="fixture_image04_"+"f"*48
+    active={"muse-image-01":wd.digest(T1),"muse-image-02":wd.digest(T2)}
+    extra={"muse-image-03":wd.digest(t3),"muse-image-04":wd.digest(t4)}
+    write(workers={**active,**extra})
+    assert wd.read_roster()["workers"]==active
+    for worker,token in (("muse-image-03",t3),("muse-image-04",t4)):
+        r=c.get(wd.PREFIX+"/config",headers=auth(token))
+        assert r.status_code==200,r.text
+        d=r.json()
+        assert d["workerId"]==worker and d["readOnlyPreflight"]
+        assert d["registrationStatus"]=="REGISTERED_PENDING_ACTIVATION"
+        assert not d["claimAllowed"] and not d["resumeAllowed"]
+        assert c.get(wd.sp.BASE,headers=auth(token)).status_code==401
+        assert claim(c,token).status_code==401
+        assert c.get(wd.PREFIX+"/config",headers={**auth(token),"X-CAM-Image-Agent-Id":"fake"}).status_code==401
+    with Session(eng) as db:
+        assert not db.scalars(select(Job).where(Job.job_type==wd.TYPE)).all()
+    remote.assert_not_called()
+    for token in (T1,T2):
+        assert c.get(wd.PREFIX+"/config",headers=auth(token)).json()["claimAllowed"]
+    first,_=grant(c,T1)
+    second,_=grant(c,T2)
+    assert first["jobId"]!=second["jobId"]
+    write(workers=active)
+    assert c.get(wd.PREFIX+"/config",headers=auth(t3)).status_code==401
