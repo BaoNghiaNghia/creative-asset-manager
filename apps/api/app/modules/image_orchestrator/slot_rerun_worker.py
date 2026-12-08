@@ -167,7 +167,8 @@ def bind(db, job, who, request, state):
     wd.set_data(job, epoch=epoch, leaseHash=wd.digest(token), activeClaimRequest=request[0],
         claimRequests=history, workerAcceptedAt=d.get("workerAcceptedAt") or now.isoformat(),
         sharedImagePolicy=d.get("sharedImagePolicy") or state["active"],
-        dispatchState="claimed", progressSeq=0,
+        dispatchState="claimed", progressSeq=0, lastHeartbeatAt=None,
+        lastProgressAt=now.isoformat(),
         **({wd.account_resources.ACCOUNT_LEASE_KEY: account_pin} if account_pin else {}))
     db.flush()
     result = job_view(job)
@@ -283,8 +284,10 @@ def heartbeat(jid: str, body: wd.Heartbeat, response: Response, who: wd.Identity
     # indefinitely. Only genuine monotonic progress renews this separate lease.
     if body.progressSeq > job.payload_json.get("progressSeq", 0):
         wd.check_gateway_claim(db, job, who, renew=True)
-        wd.set_data(job, progressSeq=body.progressSeq, dispatchState=body.state)
+        wd.set_data(job, progressSeq=body.progressSeq, dispatchState=body.state,
+                    lastProgressAt=now.isoformat())
         job.lease_expires_at = now + timedelta(seconds=wd.LEASE_SECONDS)
+    wd.set_data(job,lastHeartbeatAt=now.isoformat())
     db.commit()
     return {"status": "active", "leaseExpiresAt": wd.aware(job.lease_expires_at)}
 

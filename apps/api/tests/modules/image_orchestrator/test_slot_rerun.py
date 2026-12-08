@@ -61,6 +61,23 @@ def test_exact_slot_queue_and_replace(env,monkeypatch):
     assert job["missingRoles"]==[2] and job["garmentColor"]=="Blue Jean"
     assert claim(c,T1,**body).json()["lease"]==lease
     assert claim(c,T1).status_code==409
+    # Heartbeat is observed without extending the lease on repeated progress.
+    with Session(eng) as db:
+        original_expiry=db.get(Job,job["jobId"]).lease_expires_at
+    heart={"epoch":job["epoch"],"lease":lease,"state":"rendering","progressSeq":0}
+    response=c.post(job["heartbeatPath"],json=heart,headers=auth())
+    assert response.status_code==200,response.text
+    with Session(eng) as db:
+        active=db.get(Job,job["jobId"])
+        assert active.lease_expires_at==original_expiry
+        assert active.payload_json["lastHeartbeatAt"] is not None
+        before_progress=active.payload_json["lastProgressAt"]
+    response=c.post(job["heartbeatPath"],json={**heart,"progressSeq":1},headers=auth())
+    assert response.status_code==200,response.text
+    with Session(eng) as db:
+        active=db.get(Job,job["jobId"])
+        assert active.lease_expires_at>original_expiry
+        assert active.payload_json["lastProgressAt"]>=before_progress
     data=png(19)
     h=headers(job,lease,data,color="Blue Jean")
     assert c.put(job["uploadPath"],content=data,headers={**h,"X-CAM-Image-Role":"1"}).status_code==422
