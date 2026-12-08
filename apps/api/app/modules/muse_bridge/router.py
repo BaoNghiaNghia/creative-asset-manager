@@ -42,7 +42,7 @@ from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_en
 from .worker_accounts import (
     POLICY_VERSION, WorkerAccountConfigError, authorize_worker,
     authorize_preregistered_worker, authorize_pending_gateway_worker,
-    load_roster, legacy_claims_draining,
+    gateway_account_bindings, load_roster, legacy_claims_draining,
     worker_execution_readiness, verify_lease_owner, worker_config,
 )
 from .worker_failover import (
@@ -1778,12 +1778,17 @@ def muse_worker_shared_config(
             if pending is not None:
                 # Additional accounts may validate a CAM credential without
                 # gaining queue access, policy publication or renderer capacity.
+                binding = next((b for b in gateway_account_bindings(os.environ, _tenant)
+                                if b.video_worker_id == pending.id), None)
                 return {
                     "protocol": "CAM_MUSE_DUAL_WORKER_V1",
                     "policyVersion": POLICY_VERSION,
                     "workerId": pending.id,
                     "registrationStatus": "REGISTERED_PENDING_ACTIVATION",
-                    "executionStatus": "PENDING_ACCOUNT_BINDING",
+                    "accountBindingRegistered": binding is not None,
+                    "accountId": binding.account_id if binding else None,
+                    "executionStatus": ("PENDING_INTEGRATION_VERIFICATION" if binding
+                                        else "PENDING_ACCOUNT_BINDING"),
                     "readOnlyPreflight": True,
                     "plannedWorkerCount": 4,
                     "claimAllowed": False,

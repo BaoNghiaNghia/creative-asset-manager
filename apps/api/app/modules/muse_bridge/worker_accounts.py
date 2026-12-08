@@ -86,6 +86,87 @@ def read_registration(environ: Mapping[str, str]) -> dict | None:
     return raw
 
 
+@dataclass(frozen=True)
+class GatewayAccountBinding:
+    """Operator-owned mapping; not a provider session or admission grant."""
+    account_id: str
+    resource_id: str
+    image_worker_id: str
+    video_worker_id: str
+    provider_identity_sha256: str
+    verification_receipt_sha256: str
+
+    @property
+    def binding_sha256(self) -> str:
+        # Bind the lease to the actual registered provider identity as well
+        # as both worker IDs. A later registration edit cannot silently
+        # authorize a child render using the previous account's grant.
+        payload = [self.account_id, self.resource_id, self.image_worker_id,
+                   self.video_worker_id, self.provider_identity_sha256]
+        return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+
+
+def gateway_account_bindings(environ: Mapping[str, str], tenant: str):
+    """Read explicit mappings from the existing protected registration file.
+
+    Never derive a physical account from a worker-name suffix. A mapping
+    records an evidence reference; it is not independent proof that the
+    provider session is live or that all legacy renderers have drained.
+    """
+    record = read_registration(environ)
+    if record is None or "gatewayAccountBindings" not in record:
+        return ()
+    raw = record["gatewayAccountBindings"]
+    if (not isinstance(raw, dict) or set(raw) != {"tenantId", "accounts"}
+            or not tenant or raw["tenantId"] != tenant
+            or tenant != environ.get("CAM_MUSE_TENANT_ID")):
+        raise WorkerAccountConfigError("Gateway binding tenant or schema invalid")
+    accounts = raw["accounts"]
+    if not isinstance(accounts, dict) or not 1 <= len(accounts) <= 4:
+        raise WorkerAccountConfigError("Gateway account count invalid")
+    required = {"resourceId", "imageWorkerId", "videoWorkerId",
+                "providerIdentitySha256", "verificationReceiptSha256"}
+    image_ids = {f"muse-image-{n:02d}" for n in range(1, 5)}
+    result = []
+    seen = {"resourceId": set(), "imageWorkerId": set(),
+            "videoWorkerId": set(), "providerIdentitySha256": set()}
+    for account_id, item in sorted(accounts.items()):
+        if (account_id not in SUPPORTED_POLICY_WORKER_IDS
+                or not isinstance(item, dict) or set(item) != required
+                or any(not isinstance(item[key], str) for key in required)):
+            raise WorkerAccountConfigError("Gateway account binding invalid")
+        video = item["videoWorkerId"]
+        member = record["workers"].get(video)
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item["resourceId"])
+                or item["imageWorkerId"] not in image_ids
+                or video not in SUPPORTED_POLICY_WORKER_IDS
+                or not isinstance(member, dict)
+                or member.get("status") not in ("active", "pending_activation")
+                or not HEX64.fullmatch(item["providerIdentitySha256"])
+                or not HEX64.fullmatch(item["verificationReceiptSha256"])):
+            raise WorkerAccountConfigError("Gateway account binding evidence invalid")
+        for key, values in seen.items():
+            if item[key] in values:
+                raise WorkerAccountConfigError("Gateway account binding collision")
+            values.add(item[key])
+        result.append(GatewayAccountBinding(
+            account_id, item["resourceId"], item["imageWorkerId"], video,
+            item["providerIdentitySha256"], item["verificationReceiptSha256"]))
+    return tuple(result)
+
+
+def gateway_binding_for(environ: Mapping[str, str], tenant: str,
+                        worker: str, flow: str) -> GatewayAccountBinding:
+    """Resolve only after the caller authenticates the exact worker identity."""
+    if flow not in ("image", "video"):
+        raise WorkerAccountConfigError("Gateway flow invalid")
+    for binding in gateway_account_bindings(environ, tenant):
+        expected = binding.image_worker_id if flow == "image" else binding.video_worker_id
+        if expected == worker:
+            return binding
+    raise WorkerAccountConfigError("Gateway worker account binding missing")
+
+
 def worker_execution_readiness(
     environ: Mapping[str, str], worker_id: str
 ) -> dict[str, object]:

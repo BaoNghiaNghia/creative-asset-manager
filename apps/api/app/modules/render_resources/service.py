@@ -4,6 +4,7 @@ Do not expose integration_verified or idle proof as worker-controlled input.
 No automatic steal on expiration. All calls use the existing CAM DB transaction.
 """
 import re
+from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from .model import RenderResource
@@ -34,11 +35,17 @@ def _lock(db: Session, tenant: str, resource_id: str, test_sqlite: bool):
 
 
 def reserve(db: Session, tenant: str, resource_id: str, flow: str, worker: str,
-            operation: str, now: int, *, test_sqlite: bool = False) -> int:
+            operation: str, now: int, *, test_sqlite: bool = False,
+            require_shared: bool = False) -> int:
     _require(flow in ("image", "video") and all(isinstance(v, str) and _ID.fullmatch(v)
              for v in (worker, operation)), "resource_identity_invalid")
     r = _lock(db, tenant, resource_id, test_sqlite)
     _require(r.integration_verified, "resource_integration_unverified")
+    if require_shared:
+        _require(r.shared_with_video is True, "resource_not_shared")
+        if r.owner_flow is None:
+            _require(r.owner_worker is None and r.owner_operation is None
+                     and r.expires_at is None, "resource_reconciliation_required")
     _require(r.owner_flow is None, "resource_reconciliation_required"
              if r.expires_at is not None and r.expires_at <= now else "resource_busy")
     r.epoch += 1
@@ -74,3 +81,78 @@ def release(db: Session, tenant: str, resource_id: str, flow: str, worker: str,
     r.owner_flow = r.owner_worker = r.owner_operation = None
     r.expires_at = None
     db.flush()
+
+@dataclass(frozen=True)
+class BoundAccountLease:
+    """Persist these fields beside the exact business operation/attempt."""
+    account_id: str
+    resource_id: str
+    epoch: int
+    binding_sha256: str
+
+    def to_record(self):
+        return {"accountId": self.account_id, "resourceId": self.resource_id,
+                "resourceEpoch": self.epoch, "bindingSha256": self.binding_sha256}
+
+    @classmethod
+    def from_record(cls, record):
+        _require(isinstance(record, dict) and
+                 set(record) == {"accountId", "resourceId", "resourceEpoch", "bindingSha256"},
+                 "gateway_account_lease_invalid")
+        _require(all(isinstance(record[key], str) and _ID.fullmatch(record[key])
+                     for key in ("accountId", "resourceId"))
+                 and type(record["resourceEpoch"]) is int and record["resourceEpoch"] > 0
+                 and isinstance(record["bindingSha256"], str)
+                 and re.fullmatch(r"[a-f0-9]{64}", record["bindingSha256"]),
+                 "gateway_account_lease_invalid")
+        return cls(record["accountId"], record["resourceId"],
+                   record["resourceEpoch"], record["bindingSha256"])
+
+
+def reserve_bound_account(db: Session, tenant: str, worker: str, flow: str,
+                          operation: str, now: int, *, environ,
+                          test_sqlite: bool = False) -> BoundAccountLease:
+    """Use the existing resource row as the sole cross-flow transaction fence.
+
+    Called only after independent account-binding, drain and claim admission.
+    The caller must pin the returned lease and commit it with its business
+    claim in this SAME transaction. A missing or unverified shared row fails
+    closed; no row creation, implicit binding, or expiry-based stealing.
+    """
+    from app.modules.muse_bridge.worker_accounts import (
+        gateway_binding_for, WorkerAccountConfigError)
+    try:
+        binding = gateway_binding_for(environ, tenant, worker, flow)
+    except WorkerAccountConfigError as exc:
+        raise ResourceConflict("gateway_account_binding_invalid") from exc
+    epoch = reserve(db, tenant, binding.resource_id, flow, worker, operation,
+                    now, require_shared=True, test_sqlite=test_sqlite)
+    return BoundAccountLease(binding.account_id, binding.resource_id, epoch,
+                             binding.binding_sha256)
+
+
+def require_bound_account(db: Session, tenant: str, worker: str, flow: str,
+                          operation: str, lease: BoundAccountLease, now: int,
+                          *, environ, test_sqlite: bool = False):
+    """Validate a pinned grant on a child claim; never allocate another epoch.
+
+    A changed binding blocks additional rendering. Trusted reconciliation of
+    the original operation still uses the old pinned resource and exact owner.
+    """
+    from app.modules.muse_bridge.worker_accounts import (
+        gateway_binding_for, WorkerAccountConfigError)
+    try:
+        binding = gateway_binding_for(environ, tenant, worker, flow)
+    except WorkerAccountConfigError as exc:
+        raise ResourceConflict("gateway_account_binding_invalid") from exc
+    _require(isinstance(lease, BoundAccountLease)
+             and (lease.account_id, lease.resource_id, lease.binding_sha256) ==
+             (binding.account_id, binding.resource_id, binding.binding_sha256),
+             "gateway_account_binding_changed")
+    r = _lock(db, tenant, lease.resource_id, test_sqlite)
+    _require(r.integration_verified and r.shared_with_video,
+             "resource_integration_unverified")
+    _owned(r, flow, worker, operation, lease.epoch)
+    _require(r.expires_at is not None and r.expires_at > now,
+             "resource_lease_expired")
+    return r

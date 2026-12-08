@@ -51,6 +51,86 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
     def bearer(self, worker):
         return "Bearer " + self.tokens[worker]
 
+    def add_bindings(self):
+        # Deliberately cross the suffixes: registration, not naming, is authority.
+        rows = {}
+        for i in range(1, 5):
+            account = f"muse-{i:02d}"
+            rows[account] = {
+                "resourceId": f"provider-resource-{i}",
+                "imageWorkerId": f"muse-image-{5-i:02d}",
+                "videoWorkerId": account,
+                "providerIdentitySha256": str(i) * 64,
+                "verificationReceiptSha256": str(i+4) * 64,
+            }
+        self.record["gatewayAccountBindings"] = {
+            "tenantId": self.env["CAM_MUSE_TENANT_ID"], "accounts": rows}
+        self.write_record()
+        return rows
+
+    def test_four_explicit_bindings_and_flow_identity(self):
+        self.assertEqual(accounts.gateway_account_bindings(self.env, "test-tenant"), ())
+        self.add_bindings()
+        bindings = accounts.gateway_account_bindings(self.env, "test-tenant")
+        self.assertEqual(len(bindings), 4)
+        self.assertEqual(accounts.gateway_binding_for(
+            self.env, "test-tenant", "muse-image-04", "image"), bindings[0])
+        self.assertEqual(accounts.gateway_binding_for(
+            self.env, "test-tenant", "muse-01", "video"), bindings[0])
+        self.assertEqual(len({b.binding_sha256 for b in bindings}), 4)
+        # Verified mapping records alone never activate a pending worker.
+        self.assertIsNone(accounts.authorize_worker(self.bearer("muse-04"),
+            environ=self.env, legacy_token=self.legacy))
+
+    def test_binding_rejects_unknown_or_cross_flow_identity(self):
+        self.add_bindings()
+        for worker, flow in (("muse-image-05", "image"), ("muse-01", "image"),
+                             ("muse-image-01", "video"), ("legacy", "video"),
+                             ("muse-01", "other")):
+            with self.subTest(worker=worker, flow=flow):
+                with self.assertRaises(accounts.WorkerAccountConfigError):
+                    accounts.gateway_binding_for(self.env, "test-tenant", worker, flow)
+        with self.assertRaises(accounts.WorkerAccountConfigError):
+            accounts.gateway_account_bindings(self.env, "different-tenant")
+
+    def test_binding_collisions_and_bad_evidence_rejected(self):
+        for field in ("resourceId", "imageWorkerId", "videoWorkerId",
+                      "providerIdentitySha256"):
+            rows = self.add_bindings()
+            rows["muse-02"][field] = rows["muse-01"][field]
+            self.write_record()
+            with self.subTest(field=field), self.assertRaises(accounts.WorkerAccountConfigError):
+                accounts.gateway_account_bindings(self.env, "test-tenant")
+        rows = self.add_bindings()
+        rows["muse-01"]["verificationReceiptSha256"] = "unverified"
+        self.write_record()
+        with self.assertRaises(accounts.WorkerAccountConfigError):
+            accounts.gateway_account_bindings(self.env, "test-tenant")
+
+    def test_pending_preflight_reports_binding_without_granting_permission(self):
+        self.add_bindings()
+        with patch.dict(os.environ, self.env):
+            result = router.muse_worker_shared_config(
+                SimpleNamespace(state=SimpleNamespace()), Response(),
+                authorization=self.bearer("muse-03"))
+        self.assertTrue(result["accountBindingRegistered"])
+        self.assertEqual(result["accountId"], "muse-03")
+        self.assertEqual(result["executionStatus"], "PENDING_INTEGRATION_VERIFICATION")
+        for field in ("claimAllowed", "videoClaimAllowed",
+                      "reviewClaimAllowed", "imageClaimAllowed"):
+            self.assertFalse(result[field])
+        self.assertNotIn("providerIdentitySha256", result)
+        self.assertNotIn("verificationReceiptSha256", result)
+        self.assertNotIn("resourceId", result)
+
+    def test_binding_digest_changes_on_provider_reassignment(self):
+        rows = self.add_bindings()
+        before = accounts.gateway_binding_for(self.env, "test-tenant", "muse-01", "video")
+        rows["muse-01"]["providerIdentitySha256"] = "f" * 64
+        self.write_record()
+        after = accounts.gateway_binding_for(self.env, "test-tenant", "muse-01", "video")
+        self.assertNotEqual(before.binding_sha256, after.binding_sha256)
+
     def test_pending_workers_do_not_expand_active_authentication(self):
         self.assertEqual(set(accounts.load_roster(self.env)), set(accounts.WORKER_IDS))
         for worker in ("muse-01", "muse-02"):

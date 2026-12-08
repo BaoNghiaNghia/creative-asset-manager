@@ -207,6 +207,120 @@ class RepoTests(unittest.TestCase):
                 res.reserve(s,"foreign","shared","image","muse-01","image-1",NOW,**FLAGS)
 
 
+class BoundAccountLeaseTests(unittest.TestCase):
+    """Reuse the existing ephemeral unit fixture, not a deployment DB."""
+
+    def setUp(self):
+        RepoTests.setUp(self)
+        from app.modules.muse_bridge import worker_accounts as accounts
+        from unittest.mock import patch
+        self.record = {
+            "workers": {"muse-01": {"status": "active"},
+                        "muse-02": {"status": "active"}},
+            "gatewayAccountBindings": {"tenantId": TENANT, "accounts": {
+                "muse-01": {
+                    "resourceId": "shared", "imageWorkerId": "muse-image-02",
+                    "videoWorkerId": "muse-01",
+                    "providerIdentitySha256": "1"*64,
+                    "verificationReceiptSha256": "a"*64},
+                "muse-02": {
+                    "resourceId": "other", "imageWorkerId": "muse-image-01",
+                    "videoWorkerId": "muse-02",
+                    "providerIdentitySha256": "2"*64,
+                    "verificationReceiptSha256": "b"*64}}}}
+        self.env = {"CAM_MUSE_TENANT_ID": TENANT}
+        self.registry = patch.object(accounts, "read_registration", return_value=self.record)
+        self.registry.start()
+        self.addCleanup(self.registry.stop)
+        with Session(self.db) as db, db.begin():
+            db.get(RenderResource, (TENANT, "shared")).integration_verified = True
+            db.add(RenderResource(tenant_id=TENANT, resource_id="other",
+                                  integration_verified=True, shared_with_video=True))
+
+    def tearDown(self):
+        RepoTests.tearDown(self)
+
+    def acquire(self, flow, worker, operation, now=NOW):
+        with Session(self.db) as db, db.begin():
+            return res.reserve_bound_account(db, TENANT, worker, flow,
+                                             operation, now, environ=self.env, **FLAGS)
+
+    def test_cross_family_exclusion_and_independent_account(self):
+        video = self.acquire("video", "muse-01", "video-command")
+        self.assertEqual(video.resource_id, "shared")
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_busy"):
+            self.acquire("image", "muse-image-02", "image-pack")
+        image = self.acquire("image", "muse-image-01", "other-pack")
+        self.assertEqual(image.resource_id, "other")
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_reconciliation_required"):
+            self.acquire("image", "muse-image-02", "image-pack", NOW+3601)
+        with Session(self.db) as db, db.begin():
+            res.release(db, TENANT, video.resource_id, "video", "muse-01",
+                        "video-command", video.epoch, verified_idle=True, **FLAGS)
+        next_lease = self.acquire("image", "muse-image-02", "image-pack", NOW+3602)
+        self.assertEqual(next_lease.epoch, video.epoch+1)
+        # A late completion from the previous epoch cannot clear new work.
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_owner_mismatch"):
+            with Session(self.db) as db, db.begin():
+                res.release(db, TENANT, video.resource_id, "video", "muse-01",
+                            "video-command", video.epoch, verified_idle=True, **FLAGS)
+
+    def test_child_claim_keeps_epoch_and_rejects_changed_provider(self):
+        video = self.acquire("video", "muse-01", "video-command")
+        self.assertEqual(res.BoundAccountLease.from_record(video.to_record()), video)
+        for invalid in ({**video.to_record(), "resourceEpoch": True},
+                        {**video.to_record(), "bindingSha256": "wrong"},
+                        {**video.to_record(), "extra": "unexpected"}):
+            with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_lease_invalid"):
+                res.BoundAccountLease.from_record(invalid)
+        # Recovery reopens the exact serialized pin, never a fresh reservation.
+        video = res.BoundAccountLease.from_record(video.to_record())
+        with Session(self.db) as db, db.begin():
+            row = res.require_bound_account(db, TENANT, "muse-01", "video",
+                "video-command", video, NOW+1, environ=self.env, **FLAGS)
+            self.assertEqual(row.epoch, video.epoch)
+            self.assertEqual(row.owner_operation, "video-command")
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_owner_mismatch"):
+            with Session(self.db) as db, db.begin():
+                res.require_bound_account(db, TENANT, "muse-01", "video",
+                    "different-command", video, NOW+1, environ=self.env, **FLAGS)
+        self.record["gatewayAccountBindings"]["accounts"]["muse-01"]["providerIdentitySha256"] = "3"*64
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_binding_changed"):
+            with Session(self.db) as db, db.begin():
+                res.require_bound_account(db, TENANT, "muse-01", "video",
+                    "video-command", video, NOW+1, environ=self.env, **FLAGS)
+        # The original pin still permits trusted reconciliation; no re-binding.
+        with Session(self.db) as db, db.begin():
+            res.release(db, TENANT, video.resource_id, "video", "muse-01",
+                        "video-command", video.epoch, verified_idle=True, **FLAGS)
+
+    def test_same_transaction_rollback_and_unshared_resource_denial(self):
+        with self.assertRaisesRegex(RuntimeError, "business claim rejected"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_bound_account(db, TENANT, "muse-01", "video",
+                    "rolled-back", NOW, environ=self.env, **FLAGS)
+                raise RuntimeError("business claim rejected")
+        with Session(self.db) as db, db.begin():
+            row = db.get(RenderResource, (TENANT, "shared"))
+            self.assertIsNone(row.owner_flow)
+            self.assertEqual(row.epoch, 0)
+            row.shared_with_video = False
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_not_shared"):
+            self.acquire("video", "muse-01", "video-command")
+
+    def test_unverified_resource_and_invalid_binding_fail_closed(self):
+        with Session(self.db) as db, db.begin():
+            db.get(RenderResource, (TENANT, "shared")).integration_verified = False
+        with self.assertRaisesRegex(res.ResourceConflict, "resource_integration_unverified"):
+            self.acquire("image", "muse-image-02", "image-pack")
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_binding_invalid"):
+            self.acquire("image", "muse-01", "wrong-flow")
+        with self.assertRaisesRegex(res.ResourceConflict, "gateway_account_binding_invalid"):
+            with Session(self.db) as db, db.begin():
+                res.reserve_bound_account(db, "foreign", "muse-01", "video",
+                    "foreign-command", NOW, environ=self.env, **FLAGS)
+
+
 class MigrationTests(unittest.TestCase):
     def test_additive_schema_matches_models_and_empty_downgrade(self):
         from alembic.migration import MigrationContext
