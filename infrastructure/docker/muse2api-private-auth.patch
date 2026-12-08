@@ -1,0 +1,51 @@
+diff --git a/src/muse2api/api/deps.py b/src/muse2api/api/deps.py
+--- a/src/muse2api/api/deps.py
++++ b/src/muse2api/api/deps.py
+@@ -38,11 +38,6 @@
+ 
+ def require_api_key(request: Request) -> None:
+     """Accept the admin key, the legacy single ``api_key``, or any active stored key."""
+-    path = request.url.path
+-    if path.startswith("/muse-code/"):
+-        _identify(request, "muse-cli", "muse-cli")
+-        return
+-
+     svc = get_services(request)
+     s = svc.settings
+     provided = _bearer(request)
+@@ -60,12 +55,6 @@
+     if key is not None:
+         svc.keys.touch(key)
+         _identify(request, key.id, key.name)
+-        return
+-
+-    # Accept Meta CLI client tokens (starts with LLM_ or sent by Meta CLI user agent)
+-    ua = request.headers.get("user-agent", "")
+-    if provided.startswith("LLM_") or "muse-build" in ua:
+-        _identify(request, "meta-cli", "meta-cli")
+         return
+ 
+     raise Unauthorized(_INVALID_OR_MISSING_API_KEY)
+diff --git a/src/muse2api/api/routes/media.py b/src/muse2api/api/routes/media.py
+--- a/src/muse2api/api/routes/media.py
++++ b/src/muse2api/api/routes/media.py
+@@ -4,15 +4,14 @@
+ from fastapi.responses import FileResponse
+ 
+ from ...services.container import Services
+-from ..deps import get_services
++from ..deps import get_services, require_api_key
+ 
+-# Media URLs are unguessable (random names) and must be embeddable in clients that
+-# cannot send auth headers, so this route is intentionally public.
+-router = APIRouter(tags=["media"])
++# CAM fetches generated media through an authenticated private connection.
++router = APIRouter(tags=["media"], dependencies=[Depends(require_api_key)])
+ 
+ 
+ @router.get("/v1/media/{name}")
+ def get_media(name: str, svc: Annotated[Services, Depends(get_services)]) -> FileResponse:
+     path = svc.media.path_of(name)
+     return FileResponse(path, media_type=svc.media.mime_of(name),
+-                        headers={"Cache-Control": "public, max-age=86400"})
++                        headers={"Cache-Control": "private, no-store"})

@@ -210,7 +210,7 @@ class Muse2APIAdapter:
         except TransportError as exc:
             raise TransportError(exc.code, submission_uncertain=True) from None
 
-    async def submit_image(self, *, prompt: str, size: str, references: tuple[Reference, ...]):
+    def image_payload(self, *, prompt: str, size: str, references: tuple[Reference, ...]):
         self._prompt_size(prompt, size)
         if (not isinstance(references, tuple) or not 1 <= len(references) <= 4
                 or any(not isinstance(r, Reference) or not isinstance(r.data, bytes)
@@ -218,18 +218,26 @@ class Muse2APIAdapter:
                 or sum(len(r.data) for r in references) > _MAX_REFERENCE):
             raise TransportError("muse_reference_invalid")
         # No prompt rewriting, synthetic alpha or generic Native Master cutout.
-        return await self._submit("image", {
+        return {
             "model": "muse-image", "prompt": prompt, "size": size, "n": 1,
             "async": True, "response_format": "url",
-            "image": [r.data_url() for r in references]})
+            "image": [r.data_url() for r in references]}
 
-    async def submit_video(self, *, prompt: str, size: str, duration: int, first_frame: Reference):
+    async def submit_image(self, *, prompt: str, size: str, references: tuple[Reference, ...]):
+        return await self._submit("image", self.image_payload(
+            prompt=prompt, size=size, references=references))
+
+    def video_payload(self, *, prompt: str, size: str, duration: int, first_frame: Reference):
         self._prompt_size(prompt, size)
         if type(duration) is not int or not 1 <= duration <= 60 or not isinstance(first_frame, Reference):
             raise TransportError("muse_render_request_invalid")
-        return await self._submit("video", {
+        return {
             "model": "muse-video", "prompt": prompt, "size": size,
-            "duration": duration, "image": first_frame.data_url()})
+            "duration": duration, "image": first_frame.data_url()}
+
+    async def submit_video(self, *, prompt: str, size: str, duration: int, first_frame: Reference):
+        return await self._submit("video", self.video_payload(
+            prompt=prompt, size=size, duration=duration, first_frame=first_frame))
 
     def _check_ref(self, ref):
         if (not isinstance(ref, TaskRef) or ref.account_id != self.account_id

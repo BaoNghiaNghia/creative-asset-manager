@@ -1,0 +1,108 @@
+# Candidate only. No default service/profile. No real credentials in Git.
+# Each external network must already enforce independently verified
+# proxy-only approved egress and deny direct/provider access on proxy failure.
+name: cam-muse-gateway
+x-muse-common: &muse-common
+  image: "${CAM_MUSE_GATEWAY_IMAGE:?reviewed immutable image digest required}"
+  restart: unless-stopped
+  mem_limit: "${CAM_MUSE_INSTANCE_MEMORY_LIMIT:?measured per-instance memory limit required}"
+  shm_size: 512m
+  security_opt:
+    - no-new-privileges:true
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18610/healthz', timeout=3).close()"]
+    interval: 60s
+    timeout: 5s
+    retries: 3
+    start_period: 60s
+
+x-muse-env: &muse-env
+  MUSE2API_DRIVER: browser
+  MUSE2API_HEADLESS: "true"
+  MUSE2API_HOST: "0.0.0.0"
+  MUSE2API_PORT: "18610"
+  MUSE2API_DATA_DIR: /app/data
+  MUSE2API_CHROMIUM_PATH: /usr/bin/chromium
+  MUSE2API_BROWSER_PROFILE_DIR: /app/data/browser-profile
+  MUSE2API_ACCOUNT_MAX_CONCURRENCY: "1"
+  MUSE2API_MAX_FAILOVER: "0"
+  # Provider activity/keepalive only after explicit compatibility review.
+  MUSE2API_KEEPALIVE_ENABLED: "false"
+
+services:
+  muse-01:
+    <<: *muse-common
+    profiles: ["muse-01"]
+    env_file:
+      - /etc/cam/muse-gateway/muse-01.env
+    environment:
+      <<: *muse-env
+      MUSE2API_PUBLIC_BASE: "http://127.0.0.1:18761"
+    ports:
+      - "127.0.0.1:18761:18610"
+    volumes:
+      - muse-01-data:/app/data
+    networks:
+      - muse-01-egress
+  muse-02:
+    <<: *muse-common
+    profiles: ["muse-02"]
+    env_file:
+      - /etc/cam/muse-gateway/muse-02.env
+    environment:
+      <<: *muse-env
+      MUSE2API_PUBLIC_BASE: "http://127.0.0.1:18762"
+    ports:
+      - "127.0.0.1:18762:18610"
+    volumes:
+      - muse-02-data:/app/data
+    networks:
+      - muse-02-egress
+  muse-03:
+    <<: *muse-common
+    profiles: ["muse-03"]
+    env_file:
+      - /etc/cam/muse-gateway/muse-03.env
+    environment:
+      <<: *muse-env
+      MUSE2API_PUBLIC_BASE: "http://127.0.0.1:18763"
+    ports:
+      - "127.0.0.1:18763:18610"
+    volumes:
+      - muse-03-data:/app/data
+    networks:
+      - muse-03-egress
+  muse-04:
+    <<: *muse-common
+    profiles: ["muse-04"]
+    env_file:
+      - /etc/cam/muse-gateway/muse-04.env
+    environment:
+      <<: *muse-env
+      MUSE2API_PUBLIC_BASE: "http://127.0.0.1:18764"
+    ports:
+      - "127.0.0.1:18764:18610"
+    volumes:
+      - muse-04-data:/app/data
+    networks:
+      - muse-04-egress
+
+volumes:
+  muse-01-data: {}
+  muse-02-data: {}
+  muse-03-data: {}
+  muse-04-data: {}
+
+networks:
+  muse-01-egress:
+    external: true
+    name: cam-muse-egress-01
+  muse-02-egress:
+    external: true
+    name: cam-muse-egress-02
+  muse-03-egress:
+    external: true
+    name: cam-muse-egress-03
+  muse-04-egress:
+    external: true
+    name: cam-muse-egress-04
