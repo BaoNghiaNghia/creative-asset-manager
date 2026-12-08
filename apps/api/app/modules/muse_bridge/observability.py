@@ -36,7 +36,6 @@ RECOVERY_STALE_SECONDS = 360
 LOGGER = logging.getLogger("uvicorn.error")
 # Telemetry recognizes all supported identities; HTTP ingress authenticates
 # against the active protected roster before reaching this module.
-from .worker_accounts import SUPPORTED_POLICY_WORKER_IDS
 WORKERS = ("legacy", *SUPPORTED_POLICY_WORKER_IDS)
 INGRESS_LIMITER = ScoutTelemetryLimiter(rate=0.5, burst=8)
 API_WRITE_SLOTS = BoundedSemaphore(4)
