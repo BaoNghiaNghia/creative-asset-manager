@@ -38,7 +38,7 @@ from app.modules.etsy_spy.service import authenticate_agent
 from app.modules.etsy_spy.image_agent import _private_drive_design, _checked_design_media
 from .model import CamMuseJob, CamMuseCommand
 from app.modules.render_resources import service as account_resources
-from .command_queue import claimable_commands_query
+from .command_queue import claimable_commands_query, project_gateway_video_offers, video_offer_id
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
     POLICY_VERSION, WORKER_IDS, WorkerAccountConfigError, authorize_worker,
@@ -5919,6 +5919,25 @@ def _record_discovery_progress(request, items):
     }
 
 
+def _gateway_video_offer_binding(request,tenant):
+    if not _muse_dual_enabled() or not worker_driven_enabled(os.environ):
+        raise HTTPException(409,"gateway_video_offer_not_admitted")
+    try:
+        binding=account_resources._claim_binding(os.environ,tenant,_muse_identity(request),"video")
+    except account_resources.ResourceConflict as exc:
+        raise HTTPException(409,str(exc)) from None
+    if binding is None:
+        raise HTTPException(409,"gateway_video_offer_not_admitted")
+    return binding
+
+
+def _gateway_video_offer_view(payload,binding):
+    if binding is None:return payload
+    return {**payload,"gatewayOfferProtocol":"CAM_MUSE_GATEWAY_OFFER_V1",
+            "gatewayOffers":project_gateway_video_offers(
+                payload.get("items",[]),binding,int(_utc().timestamp()))}
+
+
 @router.get("/commands")
 def list_muse_commands(
     request: Request,
@@ -5926,17 +5945,19 @@ def list_muse_commands(
     limit: int = Query(default=10, ge=1, le=20),
     tenant: str = Depends(_muse),
     db: Session = Depends(get_db),
+    gatewayOffers: bool = False,
 ):
     """Authenticated read-only Muse command poll; never cache job instructions."""
     response.headers["Cache-Control"] = "private, no-store"
+    binding=_gateway_video_offer_binding(request,tenant) if gatewayOffers else None
     denied = _muse_poll_gate(request, tenant, db)
     if denied is not None:
-        return denied
+        return _gateway_video_offer_view(denied,binding)
     review_only = getattr(request.state, "muse_review_only", False)
     payload = (_muse_command_list_payload(limit, tenant, db, review_only=True)
                if review_only else _muse_command_list_payload(limit, tenant, db))
     _record_discovery_progress(request, payload.get("items", []))
-    return _bind_muse_claim_worker(payload, request)
+    return _gateway_video_offer_view(_bind_muse_claim_worker(payload, request),binding)
 
 
 def _read_muse_commands_for_long_poll(tenant: str, limit: int, review_only=False):
@@ -5954,6 +5975,7 @@ async def wait_muse_commands(
     limit: int = Query(default=1, ge=1, le=20),
     wait_seconds: int = Query(default=20, ge=0, le=20, alias="waitSeconds"),
     tenant: str = Depends(_muse),
+    gatewayOffers: bool = False,
 ):
     """Bounded long poll for a continuously running Muse dispatcher.
 
@@ -5961,23 +5983,24 @@ async def wait_muse_commands(
     Legacy scheduled polling remains compatible until Muse adopts this endpoint.
     """
     response.headers["Cache-Control"] = "private, no-store"
+    binding=await run_in_threadpool(_gateway_video_offer_binding,request,tenant) if gatewayOffers else None
     denied = await run_in_threadpool(_muse_poll_gate, request, tenant)
     if denied is not None:
-        return {**denied, "longPoll": True, "waitedSeconds": 0}
+        return {**_gateway_video_offer_view(denied,binding), "longPoll": True, "waitedSeconds": 0}
     loop = asyncio.get_running_loop()
     started = loop.time()
     deadline = started + wait_seconds
     while True:
         denied = await run_in_threadpool(_muse_poll_gate, request, tenant)
         if denied is not None:
-            return {**denied, "longPoll": True,
+            return {**_gateway_video_offer_view(denied,binding), "longPoll": True,
                     "waitedSeconds": round(loop.time() - started, 3)}
         args = (tenant, limit, True) if getattr(request.state, "muse_review_only", False) else (tenant, limit)
         result = await run_in_threadpool(_read_muse_commands_for_long_poll, *args)
         if result["items"] or loop.time() >= deadline:
             _record_discovery_progress(request, result["items"])
             return {
-                **_bind_muse_claim_worker(result, request),
+                **_gateway_video_offer_view(_bind_muse_claim_worker(result, request),binding),
                 "longPoll": True,
                 "waitedSeconds": round(loop.time() - started, 3),
             }
@@ -6164,9 +6187,12 @@ def claim_muse_command(command_id: str, request: Request,
                        x_cam_story_action_contract: str | None = Header(default=None),
                        x_cam_placement_proof_contract: str | None = Header(default=None),
                        tenant: str = Depends(_muse),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db),
+                       x_cam_gateway_offer_id: str | None = Header(default=None)):
     _assert_current_muse_policy(x_cam_muse_policy_version)
     _block_legacy_claims_during_cutover()
+    if x_cam_gateway_offer_id is not None:
+        _gateway_video_offer_binding(request,tenant)
     try:
         UUID(command_id)
     except ValueError:
@@ -6244,8 +6270,18 @@ def claim_muse_command(command_id: str, request: Request,
             ).limit(1))
             if competing is not None:
                 raise HTTPException(409, "Another Muse account owns this listing")
+    if x_cam_gateway_offer_id is not None:
+        if (phase!="create_video" or job is None
+                or video_offer_id({**_command_status(cmd),"phase":phase})!=x_cam_gateway_offer_id
+                or cmd.artwork_sha256!=job.artwork_sha256
+                or _gateway_record(cmd.details) is not None
+                or _gateway_record(job.output_receipts) is not None):
+            raise HTTPException(409,"gateway_video_offer_stale")
     _assert_muse_executor_ready(request, review_only=phase == "review_artwork")
     account_pin = _reserve_gateway_command(db, tenant, request, cmd, job, _utc())
+    if x_cam_gateway_offer_id is not None and account_pin is None:
+        db.rollback()
+        raise HTTPException(409,"gateway_video_offer_not_admitted")
     if account_pin is not None:
         cmd.details = {**(cmd.details or {}), account_resources.ACCOUNT_LEASE_KEY: account_pin}
     lease = secrets.token_urlsafe(36)

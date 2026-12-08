@@ -94,3 +94,33 @@ class GatewayDispatchTests(TestCase):
                        [one]*161):
             with self.subTest(offers=len(offers)), self.assertRaises(ValueError):
                 self.plan(offers)
+
+
+    def test_normalized_existing_poll_results_match_without_duplicate_jobs(self):
+        from datetime import datetime,timezone
+        import uuid
+        command=str(uuid.uuid4())
+        item={"commandId":command,"listingId":"123456789","artworkSha256":"a"*64,
+              "attempts":0,"phase":"create_video","status":"pending",
+              "createdAt":datetime.fromtimestamp(NOW-30,timezone.utc).isoformat()}
+        def poll(wire):
+            return {"gatewayOfferProtocol":"CAM_MUSE_GATEWAY_OFFER_V1","gatewayOffers":wire}
+        def video(a):
+            return q.project_gateway_video_offers([item,{**item,"phase":"review_artwork"},
+                   {**item,"status":"claimed"}],SimpleNamespace(account_id=a,
+                   video_worker_id=WORKERS[(a,"video")]),NOW)
+        def image(a):
+            return [{"accountId":a,"workerId":WORKERS[(a,"image")],"flow":"image",
+                     "workId":"rerun-image-test","readySince":NOW,"priority":100,"rerun":True}]
+        payloads=[poll(video(a)) for a in ACCOUNTS]+[poll(image(a)) for a in ACCOUNTS]
+        self.assertTrue(all(len(p["gatewayOffers"])==1 for p in payloads))
+        result=q.plan_gateway_dispatch_from_polls(None,"test",payloads,NOW,environ={})
+        self.assertEqual(len(result),2)
+        self.assertEqual({x.flow for x in result},{"image","video"})
+        self.assertNotEqual(result[0].account_id,result[1].account_id)
+        self.assertTrue(result[0].rerun)
+        with self.assertRaises(ValueError):
+            q.plan_gateway_dispatch_from_polls(None,"test",[payloads[0],payloads[0]],NOW,environ={})
+        malformed={**video(ACCOUNTS[0])[0],"commandId":str(uuid.uuid4())}
+        with self.assertRaises(ValueError):
+            q.plan_gateway_dispatch_from_polls(None,"test",[poll([malformed])],NOW,environ={})

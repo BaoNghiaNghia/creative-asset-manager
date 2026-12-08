@@ -367,6 +367,59 @@ class AtomicClaimTests(TestCase):
             "integrationReceiptSha256": "4"*64}}
         return res, RenderResource
 
+    def test_gateway_video_offer_existing_discovery_and_exact_claim(self):
+        from app.modules.muse_bridge.command_queue import video_offer_id
+        path=PREFIX+"/commands"
+        with Session(self.engine) as db,db.begin():
+            db.get(C,(TENANT,CID)).created_at=NOW-timedelta(minutes=5)
+        with Session(self.engine) as db:
+            item=m._command_status(db.get(C,(TENANT,CID)))
+        payload={"ok":True,"items":[item,{**item,"phase":"review_artwork"}],"count":2}
+        # Gate/discovery fixtures isolate the normalized wire projection; the
+        # actual command and child grant HTTP receivers below remain real.
+        with patch.object(m,"_muse_poll_gate",return_value=None),patch.object(
+                m,"_muse_command_list_payload",return_value=payload):
+            self.assertEqual(self.client.get(path+"?gatewayOffers=true",
+                headers=self.headers()).status_code,409)
+            res,Resource=self.activate_gateway_fixture()
+            self.assertNotIn("gatewayOffers",self.client.get(path,headers=self.headers()).json())
+            result=self.client.get(path+"?gatewayOffers=true",headers=self.headers())
+            self.assertEqual(result.status_code,200,result.text)
+            offers=result.json()["gatewayOffers"]
+        self.assertEqual(len(offers),1)
+        offer=offers[0]
+        self.assertEqual((offer["accountId"],offer["workerId"],offer["commandId"]),
+                         ("muse-01","muse-01",CID))
+        self.assertEqual(offer["workId"],video_offer_id(item))
+        self.assertEqual(offer["readySince"],int((NOW-timedelta(minutes=5)).timestamp()))
+        with patch.object(m,"_muse_poll_gate",return_value=None),patch.object(
+                m,"_read_muse_commands_for_long_poll",return_value=payload):
+            response=self.client.get(path+"/wait?waitSeconds=0&gatewayOffers=true",headers=self.headers())
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(response.json()["gatewayOffers"],offers)
+        with patch.object(m,"_muse_poll_gate",return_value={"ok":True,"items":[],"count":0,
+                                                           "blockedReason":"resource_busy"}):
+            blocked=self.client.get(path+"?gatewayOffers=true",headers=self.headers())
+            self.assertEqual(blocked.json()["gatewayOffers"],[])
+        claim_path=path+"/"+CID+"/claim"
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(Resource,(TENANT,"shared")).epoch,0)
+        wrong=self.client.post(claim_path,headers={**self.headers(),
+            "X-CAM-Gateway-Offer-Id":"video-"+CID+"-"+"0"*64})
+        self.assertEqual(wrong.status_code,409,wrong.text)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(C,(TENANT,CID)).attempts,0)
+            self.assertEqual(db.get(Resource,(TENANT,"shared")).epoch,0)
+        valid=self.client.post(claim_path,headers={**self.headers(),
+            "X-CAM-Gateway-Offer-Id":offer["workId"]})
+        self.assertEqual(valid.status_code,200,valid.text)
+        self.assert_video_response(self.video_claim(valid.json()["videoJobClaim"]["body"]))
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(C,(TENANT,CID)).attempts,1)
+            self.assertEqual(db.get(Resource,(TENANT,"shared")).owner_operation,CID)
+            self.assertEqual(db.get(C,(TENANT,CID)).details[res.ACCOUNT_LEASE_KEY],
+                             db.get(J,(TENANT,LID)).output_receipts[res.ACCOUNT_LEASE_KEY])
+
     def test_gateway_video_parent_child_pin_and_cross_flow_exclusion(self):
         res, Resource = self.activate_gateway_fixture()
         body = self.claimed_command_body()

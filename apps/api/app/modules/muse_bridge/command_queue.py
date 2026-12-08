@@ -7,7 +7,10 @@ by consuming the database-side LIMIT before eligibility is checked.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+import hashlib
+import json
+from uuid import UUID
 import re
 from collections.abc import Iterable
 
@@ -69,6 +72,46 @@ class DispatchOffer:
     @property
     def metadata(self):
         return self.ready_since, self.priority, self.rerun
+
+
+def video_offer_id(item):
+    """Stable exact command/artwork/attempt identity for a fresh video offer."""
+    if not isinstance(item,dict) or item.get("phase")!="create_video" or item.get("status")!="pending":
+        return None
+    command=item.get("commandId")
+    listing=item.get("listingId")
+    sha=item.get("artworkSha256")
+    attempt=item.get("attempts")
+    try:
+        if str(UUID(command))!=command:return None
+    except (TypeError,ValueError,AttributeError):return None
+    if (not isinstance(listing,str) or not re.fullmatch(r"[0-9]{5,20}",listing)
+            or not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{64}",sha)
+            or type(attempt) is not int or not 0<=attempt<5):
+        return None
+    key=hashlib.sha256(json.dumps([command,listing,sha,attempt],
+                       separators=(",",":")).encode()).hexdigest()
+    return "video-"+command+"-"+key
+
+
+def project_gateway_video_offers(items, binding, now):
+    """Project already gated command discovery, not a fresh eligibility query."""
+    result=[]
+    for item in items[:20]:
+        key=video_offer_id(item)
+        if key is None:continue
+        try:
+            dt=datetime.fromisoformat(item["createdAt"].replace("Z","+00:00"))
+            if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+            created=int(dt.timestamp())
+        except (AttributeError,TypeError,ValueError,KeyError,OverflowError):continue
+        if not 0<=created<=now:continue
+        # Existing video ordering remains the discovery authority. Assign
+        # only the shared age tier here, without inventing a provider score.
+        result.append({"accountId":binding.account_id,"workerId":binding.video_worker_id,
+            "flow":"video","workId":key,"readySince":created,"priority":0,"rerun":False,
+            "commandId":item["commandId"]})
+    return result
 
 
 def plan_gateway_dispatch(db, tenant, offers, now, *, environ):
@@ -149,3 +192,49 @@ def plan_gateway_dispatch(db, tenant, offers, now, *, environ):
             break
     return tuple(groups[key]["offers"][account] for account, key in
                  sorted(assigned.items(), key=lambda item: rank(item[1])))
+
+
+def plan_gateway_dispatch_from_polls(db,tenant,polls,now,*,environ):
+    """Consume the normalized results of existing authenticated polls.
+
+    Internal caller owns authenticated per-worker discovery. This parser
+    cannot grant or claim work; the original policy rechecks the binding,
+    capacity and cooldown, and the receiver still verifies the exact offer.
+    """
+    if not isinstance(polls,(tuple,list)) or len(polls)>8:
+        raise ValueError("gateway_dispatch_polls_invalid")
+    offers=[]
+    required={"accountId","workerId","flow","workId","readySince","priority","rerun"}
+    sources=set()
+    for payload in polls:
+        if (not isinstance(payload,dict)
+                or payload.get("gatewayOfferProtocol")!="CAM_MUSE_GATEWAY_OFFER_V1"
+                or not isinstance(payload.get("gatewayOffers"),list)
+                or len(payload["gatewayOffers"])>20):
+            raise ValueError("gateway_dispatch_poll_invalid")
+        identity=None
+        for wire in payload["gatewayOffers"]:
+            if not isinstance(wire,dict):raise ValueError("gateway_dispatch_offer_invalid")
+            flow=wire.get("flow")
+            fields=required|({"commandId"} if flow=="video" else set())
+            if set(wire)!=fields:raise ValueError("gateway_dispatch_offer_invalid")
+            account,worker,work=wire["accountId"],wire["workerId"],wire["workId"]
+            if not all(isinstance(v,str) for v in (account,worker,flow,work)):
+                raise ValueError("gateway_dispatch_offer_invalid")
+            if flow=="video":
+                command=wire["commandId"]
+                if (not isinstance(command,str)
+                        or not re.fullmatch(r"[a-f0-9-]{36}",command)
+                        or not re.fullmatch(r"video-"+re.escape(command)+r"-[a-f0-9]{64}",work)):
+                    raise ValueError("gateway_dispatch_offer_invalid")
+            elif flow!="image":
+                raise ValueError("gateway_dispatch_offer_invalid")
+            current=(account,worker,flow)
+            if identity is None:identity=current
+            elif identity!=current:raise ValueError("gateway_dispatch_poll_identity_conflict")
+            offers.append(DispatchOffer(account,worker,flow,work,wire["readySince"],
+                                        wire["priority"],wire["rerun"]))
+        if identity is not None:
+            if identity in sources:raise ValueError("gateway_dispatch_poll_duplicate")
+            sources.add(identity)
+    return plan_gateway_dispatch(db,tenant,offers,now,environ=environ)
