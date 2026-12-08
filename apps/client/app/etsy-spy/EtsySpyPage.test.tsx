@@ -1027,7 +1027,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
     expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(13);
-    expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas]")?.textContent).toBe("Listing Ideas");
+    expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ Listing Ideas I- 1742");
     expect(pickedTable?.querySelector("tbody tr:first-child .etsy-row-actions .etsy-listing-idea-status-stack")).toBeNull();
@@ -1044,6 +1044,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       ["Video UGC", "videoUgc", "desc"],
       ["Keyword SMS", "keywordSms", "asc"],
       ["Etsy Badge", "badge", "asc"],
+      ["Listing Ideas", "listingIdeas", "desc"],
       ["Observed", "observedAt", "desc"],
     ] as const;
     for (const [label, id, firstDir] of labels) {
@@ -1080,7 +1081,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     }
     const quickSort = container?.querySelector<HTMLSelectElement>("#etsy-quick-sort");
     expect(Array.from(quickSort?.options || [], option => option.value)).toEqual(
-      expect.arrayContaining(["design", "tiktokListing", "listingImage", "videoUgc", "keywordSms"]));
+      expect.arrayContaining(["design", "tiktokListing", "listingImage", "videoUgc", "keywordSms", "listingIdeas"]));
     expect(quickSort?.value).toBe("observedAt");
   }, 15_000);
 

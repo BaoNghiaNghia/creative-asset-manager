@@ -54,6 +54,7 @@ const SORTS: Record<VisibleSpyTab, readonly { id: string; text: string }[]> = {
     { id: "pageTitle", text: "Product / Etsy" }, { id: "keywordSms", text: "Keyword SMS" },
     { id: "badge", text: "Etsy Badge" },
     { id: "metrics", text: "Demand" }, { id: "observedAt", text: "Observed" },
+    { id: "listingIdeas", text: "Listing Ideas" },
   ],
   keywords: [
     { id: "keyword", text: "Keyword" }, { id: "depth", text: "Depth" },
@@ -1697,6 +1698,7 @@ export function EtsySpyPage() {
                 <option value="badge">Badge Etsy</option>
                 <option value="pageTitle">Tên sản phẩm</option>
                 <option value="keywordSms">Keyword SMS · A–Z</option>
+                <option value="listingIdeas">Listing Ideas · mã Idea</option>
                 {options.pickState !== "later" && <option value="design">Design · job hoàn tất</option>}
                 {options.pickState === "picked" && <>
                   <option value="tiktokListing">TikTok SEO · trạng thái</option>
@@ -1881,7 +1883,6 @@ export function EtsySpyPage() {
           {activeTab === "products" && <colgroup>
             {selectable && <col className="etsy-col-select" />}
             {columns.map(col => <col key={col.id} className={"etsy-col-" + col.id} />)}
-            <col className="etsy-col-listingIdeas" />
             <col className="etsy-col-action" />
           </colgroup>}
           <thead><tr>
@@ -1940,6 +1941,7 @@ export function EtsySpyPage() {
                   : col.id === "listingImage" ? "Media: sắp xếp theo số ảnh Listing Image đã lưu"
                   : col.id === "videoUgc" ? "Video UGC: sắp xếp theo số video đã xác minh và lưu (0–2)"
                   : col.id === "keywordSms" ? "Sắp xếp theo keyword SMS đầu tiên (A–Z/Z–A)"
+                  : col.id === "listingIdeas" ? "Sắp xếp theo mã Idea lớn nhất; sản phẩm chưa có Idea luôn ở cuối"
                   : "Bấm để sắp xếp tăng dần hoặc giảm dần"}>
                 <span className="etsy-column-sort-label">{col.text}</span>
                 <span className={"etsy-column-sort-icon" + (options.sort === col.id ? " active" : "")}
@@ -1948,10 +1950,7 @@ export function EtsySpyPage() {
               </button>
             </th>)}
             {activeTab === "logs" && <th>Message / Stack</th>}
-            {activeTab === "products" && <>
-              <th data-etsy-col="listingIdeas">Listing Ideas</th>
-              <th className="etsy-action-header" data-etsy-col="action">Action</th>
-            </>}
+            {activeTab === "products" && <th className="etsy-action-header" data-etsy-col="action">Action</th>}
           </tr></thead><tbody>
             {activeTab === "products" ? <ObservedClock>{(rows.items as Listing[]).map(item =>
               <ProductRow key={item.listingKey}
