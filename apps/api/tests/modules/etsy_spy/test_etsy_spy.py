@@ -1222,6 +1222,36 @@ def test_daily_topic_badges_count_unique_listings_and_filter_by_day(scenario):
                       params={"day": day}).json()["items"] == []
 
 
+def test_valentine_occasion_badge_filters_real_daily_listings(scenario):
+    client, db, _principal = scenario
+    agent, headers = pair(client, db)
+    vn = ZoneInfo("Asia/Ho_Chi_Minh")
+    today = datetime.now(vn).date()
+    observed = (datetime.combine(today, time(6), tzinfo=vn)
+                + timedelta(hours=1)).astimezone(timezone.utc).isoformat()
+    payload = batch("valentine-occasion")
+    payload["records"]["listings"] = [
+        {**product(title="Valentine Cat Shirt", keyword="Valentine shirt"),
+         "listingKey": "1234567890",
+         "url": "https://www.etsy.com/listing/1234567890/test",
+         "observedAt": observed, "updatedAt": observed},
+        {**product(title="Cat Shirt", keyword="Cat shirt"),
+         "listingKey": "1234567891",
+         "url": "https://www.etsy.com/listing/1234567891/test",
+         "observedAt": observed, "updatedAt": observed},
+    ]
+    assert sync(client, agent, headers, payload).status_code == 200
+    path = "/api/v1/etsy-spy/listings"
+    groups = client.get(path + "/observed-day-groups", params={"day": today.isoformat()})
+    assert groups.status_code == 200
+    assert {g["key"]: g["count"] for g in groups.json()["items"]} == {
+        "valentine": 1, "animals": 1,
+    }
+    filtered = client.get(path, params={"observed_day": today.isoformat(), "group": "valentine"})
+    assert filtered.status_code == 200
+    assert {row["listingKey"] for row in filtered.json()["items"]} == {"1234567890"}
+
+
 def test_picked_and_later_date_groups_follow_parent_state_and_action_time(scenario):
     """Parent -> day -> theme -> listing must use one consistent scoped dataset."""
     client, db, principal = scenario
