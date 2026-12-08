@@ -19,6 +19,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
 WORKER_IDS = ("muse-01", "muse-02")
+# Policy protocol compatibility is separate from the active auth roster.
+# New workers must not claim until account binding and fencing are verified.
+SUPPORTED_POLICY_WORKER_IDS = (*WORKER_IDS, "muse-03", "muse-04")
 PROTOCOL = "CAM_MUSE_DUAL_WORKER_V1"
 POLICY_VERSION = "2026-11-23.dual-worker.1"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -134,6 +137,57 @@ def legacy_claims_draining(environ: Mapping[str, str]) -> bool:
     return isinstance(state, dict) and state.get("drainLegacyClaims") is True
 
 
+def _pending_gateway_fingerprints(members, active_roster):
+    """Allow only explicitly pending 03/04 in the existing private registry.
+
+    A configuration preflight must never extend the active bearer roster.
+    """
+    if not isinstance(members, dict):
+        raise WorkerAccountConfigError("Invalid Muse worker registry")
+    extras = set(members) - set(WORKER_IDS)
+    if not extras <= set(SUPPORTED_POLICY_WORKER_IDS) - set(WORKER_IDS):
+        raise WorkerAccountConfigError("Unknown pending Muse worker")
+    pending = {}
+    for worker in sorted(extras):
+        entry = members[worker]
+        if not isinstance(entry, dict) or entry.get("status") != "pending_activation":
+            raise WorkerAccountConfigError("Additional Muse workers must remain pending")
+        fp = entry.get("token_sha256")
+        if not isinstance(fp, str) or not HEX64.fullmatch(fp):
+            raise WorkerAccountConfigError("Invalid pending Muse fingerprint")
+        pending[worker] = fp
+    all_fingerprints = [*active_roster.values(), *pending.values()]
+    if len(set(all_fingerprints)) != len(all_fingerprints):
+        raise WorkerAccountConfigError("Muse worker fingerprints must be distinct")
+    return pending
+
+
+def authorize_pending_gateway_worker(
+    authorization: str | None, *, environ: Mapping[str, str], legacy_token: str
+) -> WorkerIdentity | None:
+    """Authenticate pending 03/04 for config-only preflight, never job routes."""
+    match = BEARER.fullmatch(authorization or "")
+    if match is None:
+        return None
+    active = load_roster(environ)
+    if active is None:
+        return None
+    record = read_registration(environ)
+    if record is None:
+        return None
+    pending = _pending_gateway_fingerprints(record["workers"], active)
+    # Reject a legacy credential accidentally assigned to a pending identity.
+    legacy_fp = hashlib.sha256(legacy_token.encode()).hexdigest()
+    if any(hmac.compare_digest(fp, legacy_fp) for fp in pending.values()):
+        raise WorkerAccountConfigError("Pending credential collides with legacy worker")
+    actual = hashlib.sha256(match.group(1).encode("ascii")).hexdigest()
+    selected = None
+    for worker, fp in pending.items():
+        if hmac.compare_digest(actual, fp):
+            selected = worker
+    return WorkerIdentity(selected) if selected else None
+
+
 def load_roster(environ: Mapping[str, str]) -> dict[str, str] | None:
     """Dual account roster, from env or the protected persistent CAM registry.
 
@@ -154,12 +208,14 @@ def load_roster(environ: Mapping[str, str]) -> dict[str, str] | None:
     if state.get("protocol") != PROTOCOL or state.get("policyVersion") != POLICY_VERSION:
         raise WorkerAccountConfigError("Muse registry policy version mismatched")
     members = record["workers"]
-    if set(members) != set(WORKER_IDS) or any(
+    if not set(WORKER_IDS) <= set(members) or any(
         not isinstance(members.get(i), dict) or members[i].get("status") != "active"
         for i in WORKER_IDS
     ):
         raise WorkerAccountConfigError("Muse registry worker activation incomplete")
-    return _validated_roster({i: members[i].get("token_sha256") for i in WORKER_IDS})
+    active = _validated_roster({i: members[i].get("token_sha256") for i in WORKER_IDS})
+    _pending_gateway_fingerprints(members, active)
+    return active
 
 
 def authorize_worker(

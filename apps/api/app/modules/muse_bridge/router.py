@@ -41,7 +41,8 @@ from .command_queue import claimable_commands_query
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
     POLICY_VERSION, WorkerAccountConfigError, authorize_worker,
-    authorize_preregistered_worker, load_roster, legacy_claims_draining,
+    authorize_preregistered_worker, authorize_pending_gateway_worker,
+    load_roster, legacy_claims_draining,
     worker_execution_readiness, verify_lease_owner, worker_config,
 )
 from .worker_failover import (
@@ -1771,6 +1772,26 @@ def muse_worker_shared_config(
         identity = authorize_worker(
             authorization, environ=os.environ, legacy_token=token)
         preregistered = False
+        if identity is None and _muse_dual_enabled():
+            pending = authorize_pending_gateway_worker(
+                authorization, environ=os.environ, legacy_token=token)
+            if pending is not None:
+                # Additional accounts may validate a CAM credential without
+                # gaining queue access, policy publication or renderer capacity.
+                return {
+                    "protocol": "CAM_MUSE_DUAL_WORKER_V1",
+                    "policyVersion": POLICY_VERSION,
+                    "workerId": pending.id,
+                    "registrationStatus": "REGISTERED_PENDING_ACTIVATION",
+                    "executionStatus": "PENDING_ACCOUNT_BINDING",
+                    "readOnlyPreflight": True,
+                    "plannedWorkerCount": 4,
+                    "claimAllowed": False,
+                    "videoClaimAllowed": False,
+                    "reviewClaimAllowed": False,
+                    "imageClaimAllowed": False,
+                    "serverCanRenderVideo": False,
+                }
         if identity is None and not _muse_dual_enabled():
             # Stable root owned registry, not part of a public API or a release.
             registry = os.environ.get(

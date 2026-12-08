@@ -30,6 +30,53 @@ class SharedVideoPolicyTests(unittest.TestCase):
         return lite_story_spec(build_story_spec(title="Garden T-shirt", listing_key="4404376054",
                              artwork_sha256="a"*64, garment_code="C1717"))
 
+    def test_four_identity_policy_readback_and_revision_fence(self):
+        from app.modules.muse_bridge import worker_accounts
+        self.assertEqual(worker_accounts.WORKER_IDS, ("muse-01", "muse-02"))
+        before = policy.active()
+        body = policy.Ack(revision=before["revision"], sha256=before["sha256"],
+                          runnerVersion="test-v3")
+        self.assertEqual(set(policy.config()["workerAcks"]), {"muse-01", "muse-02"})
+        for worker in worker_accounts.SUPPORTED_POLICY_WORKER_IDS:
+            result = policy.ack(worker, body)
+            self.assertEqual(result["workerId"], worker)
+            self.assertTrue(policy.config(worker)["workerAcknowledged"])
+        self.assertEqual(set(policy.config()["workerAcks"]),
+                         set(worker_accounts.SUPPORTED_POLICY_WORKER_IDS))
+        self.assertEqual(policy.ack("muse-04", body), policy.ack("muse-04", body))
+        proposal = policy.propose("muse-03", self.change(expressionStyle="warm"))
+        self.assertEqual(proposal["status"], "PENDING_OPERATOR_APPROVAL")
+        self.assertEqual(policy.active(), before)
+        after = policy.decide(policy.DecisionRequest(expectedRevision=1,
+            action="approve", proposalId=proposal["proposalId"]))["active"]
+        self.assertEqual(after["revision"], 2)
+        self.assertEqual(policy.registry()["acks"], {})
+        with self.assertRaises(HTTPException) as err:
+            policy.ack("muse-04", body)
+        self.assertEqual(err.exception.status_code, 409)
+        self.assertEqual(policy._validate_snapshot(before), before)
+        rolled = policy.decide(policy.DecisionRequest(expectedRevision=2,
+            action="rollback", rollbackRevision=1))["active"]
+        self.assertEqual(rolled["revision"], 3)
+        self.assertEqual(rolled["settings"], before["settings"])
+
+    def test_policy_identity_boundary_and_wrong_digest(self):
+        snapshot = policy.active()
+        body = policy.Ack(revision=1, sha256=snapshot["sha256"], runnerVersion="test-v3")
+        for worker in ("muse-image-01", "muse-05", "legacy", "operator"):
+            with self.assertRaises(HTTPException) as err:
+                policy.ack(worker, body)
+            self.assertEqual(err.exception.status_code, 403)
+        for worker in ("muse-image-01", "muse-05", "operator"):
+            with self.assertRaises(HTTPException) as err:
+                policy.propose(worker, self.change(expressionStyle="warm"))
+            self.assertEqual(err.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as err:
+            policy.ack("muse-04", policy.Ack(revision=1, sha256="0"*64,
+                                             runnerVersion="test-v3"))
+        self.assertEqual(err.exception.status_code, 409)
+        self.assertEqual(policy.registry().get("acks", {}), {})
+
     def test_default_and_deterministic_profiles(self):
         a = policy.active()
         self.assertEqual(a["revision"], 1)

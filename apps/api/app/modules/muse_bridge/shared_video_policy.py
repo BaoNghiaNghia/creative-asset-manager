@@ -18,7 +18,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from .worker_accounts import registration_file
+from .worker_accounts import WORKER_IDS, SUPPORTED_POLICY_WORKER_IDS, registration_file
 from . import adult_subject
 
 VERSION = "CAM_MUSE_VIDEO_SHARED_POLICY_V1"
@@ -157,14 +157,14 @@ def _read(path):
     if not isinstance(state["proposals"], list) or len(state["proposals"]) > MAX_PROPOSALS:
         raise ValueError("Shared policy proposals invalid")
     for p in state["proposals"]:
-        if (not isinstance(p, dict) or p.get("workerId") not in ("muse-01", "muse-02", "legacy")
+        if (not isinstance(p, dict) or p.get("workerId") not in (*SUPPORTED_POLICY_WORKER_IDS, "legacy")
                 or p.get("expectedRevision") != state["active"]["revision"]):
             raise ValueError("Shared policy proposal invalid")
         change = ChangeRequest.model_validate({"expectedRevision": p["expectedRevision"], "changes": p["changes"]})
         if p.get("proposalId") != _proposal_id(p["workerId"], change):
             raise ValueError("Shared policy proposal identity invalid")
     acks=state.get("acks",{})
-    if not isinstance(acks,dict) or not set(acks)<= {"muse-01","muse-02"}:
+    if not isinstance(acks,dict) or not set(acks) <= set(SUPPORTED_POLICY_WORKER_IDS):
         raise ValueError("Invalid shared video policy acknowledgments")
     for value in acks.values():
         if not isinstance(value,dict) or set(value)!={"revision","sha256","runnerVersion","appliedAtUtc"}:
@@ -241,7 +241,7 @@ def _proposal_id(worker, request):
                     "changes": _changes(request)})[:32]
 
 def propose(worker, request):
-    if worker not in ("muse-01", "muse-02", "legacy"):
+    if worker not in (*SUPPORTED_POLICY_WORKER_IDS, "legacy"):
         raise HTTPException(403, "Video worker identity required")
     changes = _changes(request)
     pid = _proposal_id(worker, request)
@@ -305,7 +305,7 @@ def decide(request):
     return _mutate(request.expectedRevision, apply)
 
 def ack(worker,body):
-    if worker not in ("muse-01","muse-02"):
+    if worker not in SUPPORTED_POLICY_WORKER_IDS:
         raise HTTPException(403,"Dedicated video worker required")
     def apply(state):
         if body.sha256!=state["active"]["sha256"]:
@@ -334,7 +334,9 @@ def config(worker=None):
                     "CAM_MUSE_NATURAL_MOTION_REPAIR_V4"]} if v4 else {}),
             "ackPath":BASE+"/ack",
             "workerAcknowledged":worker in state.get("acks",{}),
-            "workerAcks":{w:state.get("acks",{}).get(w) for w in ("muse-01","muse-02")},
+            "workerAcks":{w:state.get("acks",{}).get(w) for w in WORKER_IDS + tuple(
+                w for w in SUPPORTED_POLICY_WORKER_IDS if w not in WORKER_IDS
+                and (w == worker or w in state.get("acks", {})))},
             "acknowledgmentAuthority":"worker_reported",
             "ackRequiredForClaim":False,
             "proposalPath": BASE + "/proposals",
