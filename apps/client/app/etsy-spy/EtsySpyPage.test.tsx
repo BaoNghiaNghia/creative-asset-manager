@@ -872,7 +872,14 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-stage-canvas > .etsy-spy-topbar .etsy-spy-context")?.textContent).toBe("Product Intelligence");
     expect(container?.querySelector(".etsy-stat-total[aria-pressed='true']")).toBeTruthy();
     expect(container?.querySelectorAll(".etsy-observed-day")).toHaveLength(28);
-    expect(container?.querySelector(".etsy-pager select[aria-label='Rows per page']")).toBeTruthy();
+    const pager = container?.querySelector(".etsy-pager");
+    expect(pager?.firstElementChild?.matches(".etsy-footer-occasions")).toBe(true);
+    expect(pager?.lastElementChild?.matches(".etsy-pager-right")).toBe(true);
+    expect(pager?.querySelector(".etsy-pager-right .etsy-page-range")).toBeTruthy();
+    expect(pager?.querySelector(".etsy-pager-right .etsy-page-controls")).toBeTruthy();
+    expect(pager?.querySelector(".etsy-pager-right select[aria-label='Rows per page']")).toBeTruthy();
+    expect(container?.querySelectorAll(".etsy-day-groups")).toHaveLength(1);
+    expect(container?.querySelector(".etsy-facet-explorer .etsy-day-groups")).toBeNull();
     expect(container?.querySelector(".etsy-page-size")?.textContent).toContain("Dòng");
     expect(container?.querySelector(".etsy-pager button[aria-label='Previous page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='Next page']")).toBeTruthy();

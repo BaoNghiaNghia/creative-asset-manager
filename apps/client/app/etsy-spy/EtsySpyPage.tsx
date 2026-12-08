@@ -1773,34 +1773,6 @@ export function EtsySpyPage() {
               })}
             </ObservedDayCarousel>
           </section>
-          <section className="etsy-day-groups" aria-label={"Nhóm " + facetScope + " ngày " + (facetDay ?? "tất cả")}>
-            <span className="etsy-day-groups-title">Nhóm · {
-              !facetDay ? "Tất cả ngày" :
-              facetDay === clockDay ? "Hôm nay" :
-              facetDay === recentObservedDays(clockDay)[1] ? "Hôm qua" :
-              facetDay.slice(8, 10) + "/" + facetDay.slice(5, 7)
-            }</span>
-            {!facetDay ? <span className="etsy-day-groups-empty">Chọn một ngày phía trên để xem nhóm {facetScope}.</span>
-              : dayGroups?.day === facetDay && dayGroups.pick_state === facetScope ? (
-              dayGroups.total > 0 ? <div className="etsy-day-groups-list">
-                {[{key: "", label: "Tất cả", count: dayGroups.total}, ...dayGroups.items]
-                  .map(item => {
-                    const pressed = options.observedDay === facetDay && options.group === item.key;
-                    return <button type="button" key={item.key || "all"}
-                      className={"etsy-day-group" + (pressed ? " active" : "")}
-                      aria-pressed={pressed}
-                      title={"Lọc " + facetScope + " · " + item.label + " trong ngày " + facetDay}
-                      onClick={() => update({
-                        group: item.key === options.group && pressed ? "" : item.key,
-                      })}>
-                      <span>{item.label}</span><strong>{item.count.toLocaleString("vi-VN")}</strong>
-                    </button>;
-                  })}
-              </div> : <span className="etsy-day-groups-empty">Không có sản phẩm {facetScope} trong ngày này</span>
-            ) : <span className="etsy-day-groups-empty">
-              {dayGroupError ? "Chưa tải được nhóm" : "Đang tải nhóm…"}
-            </span>}
-          </section>
           </div>
         </section>}
     {activeTab === "products" && options.pickState === "later" && !isBlacklistView && !isWinKeywordsView &&
@@ -1972,7 +1944,38 @@ export function EtsySpyPage() {
               : (rows.items as SpyLog[]).map(item => <LogRow key={item.eventId} item={item} />)}
           </tbody></table>
         </EtsyTableViewport>}
-      <div className="etsy-pager" aria-label="Phân trang dữ liệu">
+      <div className="etsy-pager etsy-pager-with-occasions" aria-label="Phân trang dữ liệu">
+        {showProductFacets && (
+          <section className="etsy-day-groups etsy-footer-occasions" aria-label={"Nhóm " + facetScope + " ngày " + (facetDay ?? "tất cả")}>
+            <span className="etsy-day-groups-title">Occasion · {
+              !facetDay ? "Tất cả ngày" :
+              facetDay === clockDay ? "Hôm nay" :
+              facetDay === recentObservedDays(clockDay)[1] ? "Hôm qua" :
+              facetDay.slice(8, 10) + "/" + facetDay.slice(5, 7)
+            }</span>
+            {!facetDay ? <span className="etsy-day-groups-empty">Chọn một ngày phía trên để xem nhóm {facetScope}.</span>
+              : dayGroups?.day === facetDay && dayGroups.pick_state === facetScope ? (
+              dayGroups.total > 0 ? <div className="etsy-day-groups-list">
+                {[{key: "", label: "Tất cả", count: dayGroups.total}, ...dayGroups.items]
+                  .map(item => {
+                    const pressed = options.observedDay === facetDay && options.group === item.key;
+                    return <button type="button" key={item.key || "all"}
+                      className={"etsy-day-group" + (pressed ? " active" : "")}
+                      aria-pressed={pressed}
+                      title={"Lọc " + facetScope + " · " + item.label + " trong ngày " + facetDay}
+                      onClick={() => update({
+                        group: item.key === options.group && pressed ? "" : item.key,
+                      })}>
+                      <span>{item.label}</span><strong>{item.count.toLocaleString("vi-VN")}</strong>
+                    </button>;
+                  })}
+              </div> : <span className="etsy-day-groups-empty">Không có sản phẩm {facetScope} trong ngày này</span>
+            ) : <span className="etsy-day-groups-empty">
+              {dayGroupError ? "Chưa tải được nhóm" : "Đang tải nhóm…"}
+            </span>}
+          </section>
+        )}
+        <div className="etsy-pager-right">
         <span className="etsy-page-range">{rows?.items.length
           ? ((options.page - 1) * options.pageSize + 1).toLocaleString("vi-VN") : 0}–{rows?.items.length
           ? Math.min((options.page - 1) * options.pageSize + rows.items.length, rows.total).toLocaleString("vi-VN")
@@ -1989,6 +1992,7 @@ export function EtsySpyPage() {
             {[50, 100, 200].map(n => <option value={n} key={n}>{n}</option>)}
           </select>
         </label>
+        </div>
       </div>
         </div>
         {inspectedListing && <div className="etsy-v2-inspector-layer">
