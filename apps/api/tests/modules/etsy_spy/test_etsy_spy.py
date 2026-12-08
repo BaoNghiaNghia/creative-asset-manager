@@ -895,6 +895,61 @@ def test_picked_special_columns_sort_across_pages_without_cross_tenant_leak(scen
                 assert tuple(page_keys) == tuple(reversed(descending)), (column, page_keys)
 
 
+def test_sms_listing_ideas_numeric_sort_across_pages(scenario):
+    from app.modules.etsy_spy.listing_sms_sync import RECEIPT_KEY
+
+    client, db, _ = scenario
+    agent, headers = pair(client, db)
+    keys = tuple(f"12345009{i:02d}" for i in range(1, 7))
+    payload = batch("sort-listing-ideas")
+    payload["records"]["listings"] = [
+        {**product(title="Rudolph Shirt"), "listingKey": key,
+         "url": f"https://www.etsy.com/listing/{key}/test"} for key in keys
+    ]
+    result = sync(client, agent, headers, payload)
+    assert result.status_code == 200, result.text
+    for i, key in enumerate(keys):
+        draft = None
+        if i == 2:
+            draft = {RECEIPT_KEY: {"etsy_id": key, "idea_id": "00000000-0000-4000-8000-000000000022",
+                                  "idea_code": "I100"}}
+        elif i == 4:
+            draft = {RECEIPT_KEY: {"etsy_id": key, "idea_id": "invalid",
+                                  "idea_code": "I999999"}}
+        db.add(EtsySpyPicked(tenant_id="boostgame", listing_key=key, listing_idea_draft=draft))
+    now = datetime.now(timezone.utc)
+    for tenant, key, n, status, uid in [
+        ("boostgame", keys[0], 9, "open", 1),
+        ("boostgame", keys[1], 11, "discarded", 2),
+        ("boostgame", keys[1], 1742, "deleted", 3),
+        ("boostgame", keys[5], 999999999999, "open", 4),
+        ("other-tenant", keys[3], 999999999999, "open", 5),
+    ]:
+        db.add(EtsySpyListingIdeaLifecycle(
+            tenant_id=tenant, listing_key=key,
+            idea_id=f"00000000-0000-4000-8000-{uid:012d}",
+            idea_code=f"I{n}", status=status, workflow="idea",
+            observed_at=now, evidence="test",
+        ))
+    db.commit()
+    expected = {
+        "asc": [keys[0], keys[2], keys[1], keys[5], keys[3], keys[4]],
+        "desc": [keys[5], keys[1], keys[2], keys[0], keys[3], keys[4]],
+    }
+    for direction, order in expected.items():
+        result_keys = []
+        for page in range(1, 7):
+            response = client.get("/api/v1/etsy-spy/listings", params={
+                "pick_state": "picked", "sort": "listingIdeas", "dir": direction,
+                "page_size": 1, "page": page,
+            })
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["total"] == 6
+            result_keys.append(result["items"][0]["listingKey"])
+        assert result_keys == order
+
+
 def test_media_source_sort_counts_all_saved_images_across_pages(scenario):
     client, db, _ = scenario
     agent, headers = pair(client, db)

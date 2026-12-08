@@ -751,6 +751,11 @@ def _listings_query(
             column = func.lower(func.coalesce(first_keyword, root.title))
     query = select(root, Trademark).outerjoin(Trademark, joined)
     total = select(func.count()).select_from(root).outerjoin(Trademark, joined)
+    if sort == "listingIdeas":
+        from .sms_listing_idea_lifecycle import sort_keys as sms_idea_sort_keys
+        idea_keys = sms_idea_sort_keys(tenant)
+        query = query.outerjoin(idea_keys, idea_keys.c.listing_key == root.listing_key)
+        column = idea_keys.c.idea_number
     if pick_state in {"later", "picked"}:
         query = query.where(rank_filter)
         total = total.where(rank_filter)

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from urllib.parse import urlsplit
 import re
-from sqlalchemy import select
+from sqlalchemy import BigInteger, case, cast, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .listing_sms_sync import RECEIPT_KEY, LISTING, UUID, SMS_CODE, valid, SHOP
@@ -49,6 +49,48 @@ def project(db, tenant, keys):
         if receipt and not any(x["ideaId"] == receipt["ideaId"] for x in result[key]):
             result[key].append(receipt)
     return dict(result)
+
+
+def sort_keys(tenant):
+    """One numeric maximum per listing, matching the visible lifecycle/receipt union.
+
+    The caller joins this tenant-scoped aggregate only for Listing Ideas sort.
+    Missing or invalid codes are NULL, not zero. BIGINT covers all valid codes.
+    """
+    model = EtsySpyListingIdeaLifecycle
+    picked = EtsySpyPicked
+    receipt = picked.listing_idea_draft[RECEIPT_KEY]
+    legacy_code = receipt["idea_code"].as_string()
+    legacy_id = receipt["idea_id"].as_string()
+
+    def number(code):
+        return case(
+            (code.regexp_match("^I[0-9]{1,12}$"), cast(func.substr(code, 2), BigInteger)),
+            else_=None,
+        )
+
+    current = select(
+        model.listing_key.label("listing_key"),
+        number(model.idea_code).label("idea_number"),
+    ).where(model.tenant_id == tenant)
+    legacy = select(
+        picked.listing_key.label("listing_key"),
+        number(legacy_code).label("idea_number"),
+    ).where(
+        picked.tenant_id == tenant,
+        receipt["etsy_id"].as_string() == picked.listing_key,
+        legacy_id.regexp_match("^" + UUID.pattern + "$"),
+        ~select(model.idea_id).where(
+            model.tenant_id == tenant,
+            model.listing_key == picked.listing_key,
+            model.idea_id == legacy_id,
+        ).correlate(picked).exists(),
+    )
+    combined = current.union_all(legacy).subquery("sms_idea_numbers")
+    return select(
+        combined.c.listing_key,
+        func.max(combined.c.idea_number).label("idea_number"),
+    ).group_by(combined.c.listing_key).subquery("sms_idea_sort_keys")
 
 
 def known_links(db, tenant):
