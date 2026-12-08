@@ -900,6 +900,101 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([flow for _,flow,_ in claims].count("video"),1)
         self.assertEqual(len({work for _,_,work in claims}),4)
 
+    async def test_round_claim_timeout_keeps_committed_grant_for_next_recovery(self):
+        import asyncio
+        self.add_idle_gateway_accounts()
+        offered,descriptor=self.round_image_offer("muse-03")
+        image3="00000000-0000-4000-8000-000000000003"
+        never=self.adapter(lambda req:self.fail("timeout caused provider submission"),"muse-03")
+        claims=[]
+        async def claim(offer):
+            claims.append(offer.work_id)
+            await self.claim_round_image(offer,descriptor,"123456793",image3)
+            await asyncio.Event().wait()
+        async def unexpected(*args):
+            self.fail("unexpected callback")
+        args=(self.sessions,TENANT,{"muse-03":never},{"muse-03":[self.round_poll(offered)]})
+        kw=dict(environ=self.env,clock=self.clock,claim_offer=claim,
+                prepare_unit=unexpected,import_media=unexpected,
+                timeouts=g.RoundTimeouts(claim=.05),**FLAGS)
+        result=await g.dispatch_round_once(*args,**kw)
+        self.assertEqual(result[0].state,"callback_timeout")
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+            self.assertNotIn(g.JOURNAL,db.get(P,image3).payload_json)
+        async def prepare(owner):
+            self.assertEqual(owner.operation,image3)
+            return None
+        kw["prepare_unit"]=prepare
+        recovered=await g.dispatch_round_once(*args,**kw)
+        self.assertEqual(recovered[0].state,"await_render_contract")
+        self.assertEqual(claims,[offered["workId"]])
+
+    async def test_round_upload_timeout_recovers_existing_receipt_without_duplicate_upload(self):
+        import asyncio
+        a=self.completed_adapter()
+        await self.submit(a)
+        imports=[]
+        async def upload(work,media):
+            imports.append(work.operation)
+            receipt={"role":1,"storageVerified":True,"workerId":work.worker,
+                     "imageSha256":media.sha256}
+            with self.sessions() as db,db.begin():
+                row=db.get(P,work.operation)
+                row.payload_json={**row.payload_json,"receipts":{"1":receipt}}
+            await asyncio.Event().wait()
+        async def unexpected(*args):
+            self.fail("unexpected callback")
+        args=(self.sessions,TENANT,{"muse-01":a},{})
+        kw=dict(environ=self.env,clock=self.clock,claim_offer=unexpected,
+                prepare_unit=unexpected,import_media=upload,
+                timeouts=g.RoundTimeouts(upload=.05),**FLAGS)
+        def receipt_state(db,row):
+            return row.payload_json["receipts"],{},{}
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",side_effect=receipt_state):
+            first=await g.dispatch_round_once(*args,**kw)
+            self.assertEqual(first[0].state,"callback_timeout")
+            self.assertEqual(self.item(self.image)["state"],"succeeded")
+            calls=list(self.calls)
+            second=await g.dispatch_round_once(*args,**kw)
+        self.assertEqual(second[0].state,"imported")
+        self.assertEqual(self.item(self.image)["state"],"imported")
+        self.assertEqual(imports,[IMAGE_ID])
+        self.assertEqual(self.calls,calls)
+
+    async def test_prepare_timeout_isolated_from_other_account_and_preserves_pin(self):
+        import asyncio
+        offered,descriptor=self.round_image_offer("muse-03")
+        self.add_idle_gateway_accounts()
+        image3="00000000-0000-4000-8000-000000000003"
+        async def prepare(owner):
+            if owner.operation==IMAGE_ID:
+                # Even if a callback suppresses cancellation and returns a
+                # render contract, the elapsed deadline cannot grant submit.
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    pass
+                return g.PreparedUnit(self.image,{"prompt":"must not submit",
+                    "size":"1600x1600","references":(REFERENCE,)})
+            return g.PreparedUnit(g.Work(TENANT,owner.worker,"image",image3,1,"role-01"),
+                {"prompt":"exact fixture","size":"1600x1600","references":(REFERENCE,)})
+        async def claim(offer):
+            await self.claim_round_image(offer,descriptor,"123456793",image3)
+        async def unexpected(*args):
+            self.fail("unexpected callback")
+        a=self.adapter(lambda req:self.fail("expired prepare caused submit"))
+        b=self.adapter(lambda req:httpx.Response(200,json=self.state("image","queued")),"muse-03")
+        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-01":a,"muse-03":b},
+            {"muse-03":[self.round_poll(offered)]},environ=self.env,clock=self.clock,
+            claim_offer=claim,prepare_unit=prepare,import_media=unexpected,
+            timeouts=g.RoundTimeouts(prepare=.05),**FLAGS)
+        self.assertEqual([r.state for r in result],["callback_timeout","submitted"])
+        self.assertIsNone(self.item(self.image))
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+
     async def test_round_does_not_submit_when_exact_claim_or_import_receipt_missing(self):
         self.add_idle_gateway_accounts()
         offered,descriptor=self.round_image_offer("muse-03")

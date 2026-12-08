@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import asyncio
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -777,8 +778,41 @@ class PreparedUnit:
     render: dict = field(repr=False)
 
 
+@dataclass(frozen=True)
+class RoundTimeouts:
+    """Internal cooperating callback deadlines, never a lease or retry grant."""
+    claim: float = 30
+    prepare: float = 90
+    upload: float = 180
+
+    def validate(self):
+        _require(all(type(v) in (int,float) and math.isfinite(v) and 0<v<=300
+                     for v in (self.claim,self.prepare,self.upload)),
+                 "gateway_runner_deadline_invalid")
+
+
+class RunnerCallbackDeadline(RuntimeError):
+    """Sanitized local state; a timed-out callback may have committed."""
+
+
+async def _bounded_callback(callback, seconds, *args):
+    # Trusted existing-runner callbacks must use cancellation-cooperative
+    # async I/O. Cancellation does not revoke a remote write or a lease.
+    deadline=asyncio.timeout(seconds)
+    try:
+        async with deadline:
+            value=await callback(*args)
+    except TimeoutError:
+        raise RunnerCallbackDeadline("gateway_runner_callback_timeout") from None
+    # A callback that suppresses cancellation is not authority to advance.
+    if deadline.expired():
+        raise RunnerCallbackDeadline("gateway_runner_callback_timeout")
+    return value
+
+
 async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare_unit,
-                                 import_media,test_sqlite=False,claimed=None):
+                                 import_media,test_sqlite=False,claimed=None,
+                                 timeouts=RoundTimeouts()):
     """One bounded owner step, not a new scheduler or a public API.
 
     prepare_unit and import_media are trusted existing-runner callbacks.
@@ -788,7 +822,7 @@ async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare
     result=claimed if claimed is not None else await resume_account_once(
         sessions,tenant,adapter,environ=environ,clock=clock,test_sqlite=test_sqlite)
     if result.state in ("await_render_contract","await_next_unit_or_release"):
-        prepared=await prepare_unit(result.owner)
+        prepared=await _bounded_callback(prepare_unit,timeouts.prepare,result.owner)
         if prepared is None:
             return result
         _require(isinstance(prepared,PreparedUnit) and result.owner is not None
@@ -814,7 +848,7 @@ async def _advance_owned_account(sessions,tenant,adapter,*,environ,clock,prepare
         # Readback after expiry is legal, starting a new upload is not.
         _load(db,work,clock(),environ,active=True,test_sqlite=test_sqlite)
         direct_import_work(db,work,media.sha256,clock(),environ=environ,test_sqlite=test_sqlite)
-    await import_media(work,media)
+    await _bounded_callback(import_media,timeouts.upload,work,media)
     # Never accept a callback's claimed success as storage/QA proof.
     with sessions() as db,db.begin():
         confirmed=_confirm_existing_import(db,work,adapter,clock(),environ=environ,
@@ -860,7 +894,7 @@ class RoundAccountResult:
 
 async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,environ,
                               claim_offer,prepare_unit,import_media,clock=_epoch_now,
-                              test_sqlite=False):
+                              test_sqlite=False,timeouts=RoundTimeouts()):
     """One internal round for the existing independently admitted runner.
 
     Inputs must be real authenticated discovery responses and per-account
@@ -881,6 +915,8 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
              and isinstance(polls_by_account,dict)
              and set(polls_by_account)<=set(adapters),
              "gateway_runner_accounts_invalid")
+    _require(isinstance(timeouts,RoundTimeouts),"gateway_runner_deadline_invalid")
+    timeouts.validate()
     async def guarded(account,call):
         try:
             result=await call()
@@ -892,13 +928,15 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
             return RoundAccountResult(account,state)
         except TransportError as exc:
             return RoundAccountResult(account,"cooldown" if exc.status_code==429 else "hold")
+        except RunnerCallbackDeadline:
+            return RoundAccountResult(account,"callback_timeout")
         except Exception:
             return RoundAccountResult(account,"runner_error")
 
     async def owned(account):
         return await _advance_owned_account(sessions,tenant,adapters[account],
             environ=environ,clock=clock,prepare_unit=prepare_unit,import_media=import_media,
-            test_sqlite=test_sqlite)
+            test_sqlite=test_sqlite,timeouts=timeouts)
 
     keys=sorted(adapters)
     results=dict(zip(keys,await asyncio.gather(*(guarded(a,lambda a=a:owned(a)) for a in keys))))
@@ -935,7 +973,7 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
         adapter=adapters[account]
         # Callback uses the existing exact-offer claim receiver, and must
         # retain the actual grant/lease through the existing runner outbox.
-        await claim_offer(offer)
+        await _bounded_callback(claim_offer,timeouts.claim,offer)
         with sessions() as db:
             claimed=_matches_claimed_offer(db,tenant,adapter,offer,environ=environ,now=clock())
             _require(claimed is not None,"gateway_runner_claim_mismatch")
@@ -943,7 +981,7 @@ async def dispatch_round_once(sessions,tenant,adapters,polls_by_account,*,enviro
         # A subsequent changed owner/epoch cannot authorize its provider call.
         return await _advance_owned_account(sessions,tenant,adapter,environ=environ,
             clock=clock,prepare_unit=prepare_unit,import_media=import_media,
-            test_sqlite=test_sqlite,claimed=claimed)
+            test_sqlite=test_sqlite,claimed=claimed,timeouts=timeouts)
 
     claimed=await asyncio.gather(*(guarded(o.account_id,lambda o=o:claim_and_advance(o))
                                   for o in selected))

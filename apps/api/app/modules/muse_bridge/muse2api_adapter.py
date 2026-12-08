@@ -10,6 +10,7 @@ review before any real instance is connected. This module is not activated.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -40,6 +41,10 @@ _PATH = {"image": "/v1/images/generations", "video": "/v1/videos"}
 _OBJECT = {"image": "image.task", "video": "video"}
 _STATES = frozenset(("queued", "running", "succeeded", "failed", "cancelled"))
 _MAX_REFERENCE = 32 * 1024 * 1024
+# HTTPX limits individual socket operations; these limits also bound a
+# cooperating async response that continuously delivers slow chunks.
+REQUEST_DEADLINE_SECONDS = 60
+MEDIA_DEADLINE_SECONDS = 180
 
 
 class TransportError(RuntimeError):
@@ -142,7 +147,8 @@ class Muse2APIAdapter:
     async def _request(self, method, path, *, body=None, max_bytes=1024*1024):
         uncertain = method == "POST"
         try:
-            async with httpx.AsyncClient(
+            deadline = MEDIA_DEADLINE_SECONDS if path.startswith("/v1/media/") else REQUEST_DEADLINE_SECONDS
+            async with asyncio.timeout(deadline), httpx.AsyncClient(
                 base_url=self._origin, trust_env=False, follow_redirects=False,
                 timeout=httpx.Timeout(30.0, connect=5.0), transport=self._transport,
                 headers={"Authorization": "Bearer " + self._key.get_secret_value(),
@@ -163,7 +169,7 @@ class Muse2APIAdapter:
                         content.extend(chunk)
                     mime = response.headers.get("content-type", "").split(";", 1)[0].strip()
                     return bytes(content), mime
-        except httpx.HTTPError:
+        except (httpx.HTTPError, TimeoutError):
             raise TransportError("muse_submission_uncertain" if uncertain else "muse_read_failed",
                                  submission_uncertain=uncertain) from None
 

@@ -65,6 +65,24 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                                   first_frame=IMAGE)
         self.assertEqual(task.ref, TaskRef("muse-02", "video", TASK))
 
+    async def test_total_request_deadline_keeps_post_uncertain_and_read_non_mutating(self):
+        import asyncio
+        from unittest.mock import patch
+        from app.modules.muse_bridge import muse2api_adapter as module
+        calls=[]
+        async def never(req):
+            calls.append(req.method)
+            await asyncio.Event().wait()
+        a=self.adapter(never)
+        with patch.object(module,"REQUEST_DEADLINE_SECONDS",.05):
+            with self.assertRaises(TransportError) as post:
+                await a.submit_image(prompt="exact",size="1600x1600",references=(IMAGE,))
+            self.assertTrue(post.exception.submission_uncertain)
+            with self.assertRaises(TransportError) as read:
+                await a.poll(TaskRef("muse-01","image",TASK))
+            self.assertFalse(read.exception.submission_uncertain)
+        self.assertEqual(calls,["POST","GET"])
+
     async def test_uncertain_submit_never_retries(self):
         for failure in ("timeout", "503", "invalid_json", "invalid_identity", "redirect"):
             calls=[]
