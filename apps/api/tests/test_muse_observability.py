@@ -59,6 +59,21 @@ class ObservabilityTests(TestCase):
         self.assertEqual(obs.aware(row.expires_at),NOW+timedelta(days=7))
         self.assertFalse(self.db.scalar(select(LogApplicationModel)).active)
 
+    def test_additional_authenticated_worker_telemetry_is_isolated(self):
+        e = event()
+        self.assertEqual(self.report(e, worker="muse-03")["accepted"], [e["eventId"]])
+        self.assertEqual(self.report(e, worker="muse-04")["accepted"], [e["eventId"]])
+        self.assertEqual(self.report(e, worker="muse-03")["duplicates"], [e["eventId"]])
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as caught:
+            self.report(e, worker="muse-05")
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(ApplicationLogModel)), 2)
+        d = obs.diagnostics(self.db, TENANT, recovery_enabled=True,
+            worker_ids=("muse-03", "muse-04"), now=NOW)
+        self.assertEqual([w["status"] for w in d["workers"]], ["HEARTBEAT_RECENT"] * 2)
+        self.assertEqual(self.diag()["workers"][0]["status"], "NOT_OBSERVED")
+
     def test_diagnostics_separate_workers_and_tenants(self):
         self.report(event())
         self.report(event(state="rendering"),worker="muse-02",tenant="other")
