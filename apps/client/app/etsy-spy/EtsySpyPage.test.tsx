@@ -1029,7 +1029,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(13);
     expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
-    expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ Listing Ideas I- 1742");
+    expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ I-1742");
     expect(pickedTable?.querySelector("tbody tr:first-child .etsy-row-actions .etsy-listing-idea-status-stack")).toBeNull();
     expect(pickedTable?.querySelectorAll("tbody tr:first-child td[data-etsy-col=redesign]")).toHaveLength(1);
     expect(pickedTable?.querySelector("th[data-etsy-col=redesign]")?.textContent).toBe("Redesign");
