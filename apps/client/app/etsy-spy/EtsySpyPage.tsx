@@ -36,6 +36,7 @@ import "./EtsySpyViewportFit.css";
 import { pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
 import { TikTokListingCell, canQueueTikTokDraft } from "./TikTokListingCell";
 import { SmsSyncReceipts } from "./SmsSyncReceipts";
+import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 
 // Keep the service workflows and handlers intact, but hide these four admin panels
 // from Etsy Spy. Actions remain available through the rest of CAM and APIs.
@@ -561,6 +562,9 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
     {showDesign && <td className="etsy-design-cell"><DesignCell item={item}
       canRetry={canPick && item.picked} onRetryQueued={onListingQueued}
       onPreviewStart={() => setImagePreview(null)} /></td>}
+    {showDesign && <td className="etsy-redesign-cell" data-etsy-col="redesign">
+      <span className="etsy-redesign-placeholder" title="Chưa có dữ liệu Redesign riêng">—</span>
+    </td>}
     {item.picked && <TikTokListingCell item={item} canManage={canPick}
       optimizerEnabled={optimizerEnabled} onQueued={onListingQueued} />}
     {item.picked && <ListingImageCell item={item} canDelete={canPick} sourceSort={mediaSort}
@@ -642,6 +646,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           <span>Later</span>
         </button>
       </div>
+      <SmsListingIdeasStatus ideas={item.smsListingIdeas} />
     </td>
     </tr>
     {imagePreview && previewSource && createPortal(
@@ -1353,11 +1358,11 @@ export function EtsySpyPage() {
   const columns = useMemo(() => {
     if (options.tab === "products") return options.pickState === "picked"
       ? [SORTS.products[0], { id: "design", text: "Design" },
-         { id: "tiktokListing", text: "TikTok SEO" },
+         { id: "redesign", text: "Redesign" }, { id: "tiktokListing", text: "TikTok SEO" },
          { id: "listingImage", text: "Media" },
          { id: "videoUgc", text: "Video UGC" }, ...SORTS.products.slice(1)]
       : options.pickState === "eligible"
-        ? [SORTS.products[0], { id: "design", text: "Design" }, ...SORTS.products.slice(1)]
+        ? [SORTS.products[0], { id: "design", text: "Design" }, { id: "redesign", text: "Redesign" }, ...SORTS.products.slice(1)]
         : SORTS.products;
     if (options.tab === "keywords") return SORTS.keywords;
     return SORTS.logs;
@@ -1927,7 +1932,7 @@ export function EtsySpyPage() {
                   {MEDIA_SORTS.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
                 </select>
               </div>
-            </th> : <th key={col.id}
+            </th> : col.id === "redesign" ? <th key={col.id} data-etsy-col="redesign">Redesign</th> : <th key={col.id}
               data-etsy-col={col.id}
               className={options.sort === col.id ? "etsy-header-sorted" : undefined}
               aria-sort={options.sort === col.id ? (options.dir === "asc" ? "ascending" : "descending") : undefined}>

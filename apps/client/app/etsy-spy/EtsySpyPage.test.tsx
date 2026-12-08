@@ -806,10 +806,10 @@ describe("Etsy Spy native CAM dashboard", () => {
       .map(x => x.getAttribute("data-etsy-col") === "metrics" ? "Demand" : x.querySelector(".etsy-column-sort-label")?.textContent ??
         (x.textContent || "").trim());
     expect(headings).toEqual([
-      "Product / Etsy", "Design", "Keyword SMS", "Etsy Badge",
+      "Product / Etsy", "Design", "Redesign", "Keyword SMS", "Etsy Badge",
       "Demand", "Observed", "Action",
     ]);
-    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(8);
+    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(9);
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout=\'eligible\'] .etsy-design-cell")).toBeTruthy();
     expect(container?.querySelector(".etsy-select-header input[type='checkbox']")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products .etsy-keyword-cell")).toBeNull();
@@ -874,7 +874,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-pager button[aria-label='Next page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='First page']")).toBeNull();
     expect(container?.querySelector(".etsy-pager button[aria-label='Last page']")).toBeNull();
-    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(8);
+    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(9);
     expect(container?.querySelector(".etsy-product-glyph")?.textContent).toBe("E");
     expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeTruthy();
     expect(container?.querySelector(".etsy-title-meta a[href*='etsy.com/listing']")).toBeTruthy();
@@ -1022,7 +1022,9 @@ describe("Etsy Spy native CAM dashboard", () => {
     const pickedTable = container?.querySelector<HTMLTableElement>(
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
-    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(11);
+    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(12);
+    expect(pickedTable?.querySelectorAll("tbody tr:first-child td[data-etsy-col=redesign]")).toHaveLength(1);
+    expect(pickedTable?.querySelector("th[data-etsy-col=redesign]")?.textContent).toBe("Redesign");
     expect(pickedTable?.querySelector("col.etsy-col-metrics")).toBeTruthy();
     expect(pickedTable?.querySelector("col.etsy-col-videoUgc")).toBeTruthy();
     expect(pickedTable?.querySelector("col.etsy-col-badge")).toBeTruthy();

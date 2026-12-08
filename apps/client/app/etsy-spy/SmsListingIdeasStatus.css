@@ -1,0 +1,23 @@
+.etsy-spy-page .etsy-listing-idea-status-stack {display:flex;flex-direction:column;gap:3px;align-items:flex-end;margin-top:4px;max-width:100%;}
+.etsy-spy-page .etsy-listing-idea-status {display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 4px;max-width:100%;border:1px solid #d9e1ea;border-radius:5px;padding:2px 5px;background:#f5f7fa;color:#4b596e;font-size:10px;line-height:1.25;font-weight:650;text-align:right;}
+.etsy-spy-page .etsy-listing-idea-status small {font-size:9px;font-weight:500;}
+.etsy-spy-page .etsy-listing-idea-status.status-open {color:#176a49;background:#eef8f2;border-color:#badcc8;}
+.etsy-spy-page .etsy-listing-idea-status.status-discarded {color:#86551b;background:#fff8e9;border-color:#e8d5a8;}
+.etsy-spy-page .etsy-listing-idea-status.status-deleted {color:#9a3c3c;background:#fff1f1;border-color:#efc7c7;}
+.etsy-spy-page .etsy-redesign-cell {text-align:center;min-width:70px;}
+.etsy-spy-page .etsy-redesign-placeholder {color:#8290a2;font-size:11px;}
+@container etsyTableFit (min-width: 1120px) {
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-redesign {width:6%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-pageTitle {width:calc(29% - var(--etsy-demand-column) - var(--etsy-observed-column));}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-design {width:7.8%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-tiktokListing {width:9.5%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-listingImage {width:9%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-keywordSms {width:7.2%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-badge {width:10.5%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-redesign {width:6%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-pageTitle {width:calc(34% - var(--etsy-demand-column) - var(--etsy-observed-column));}
+}
+@media(max-width:680px) {
+  .etsy-spy-page .etsy-v2-results-layout .etsy-product-row td[data-etsy-col="redesign"] {display:flex!important;grid-column:1/-1!important;align-items:center;justify-content:space-between;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-product-row td[data-etsy-col="redesign"]::before {content:"Redesign"!important;}
+}

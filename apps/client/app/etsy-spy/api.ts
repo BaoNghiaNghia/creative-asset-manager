@@ -176,7 +176,13 @@ export type VideoUgcView = {
   contentQa?: string | null; artworkSha256?: string | null;
   regeneratingAspectRatios?: VideoUgcItem["aspectRatio"][];
 };
+export type SmsListingIdea = {
+  ideaId: string; ideaCode: string;
+  status: "open" | "discarded" | "deleted" | "unverified" | "reported";
+  workflow: string | null; observedAt: string | null; evidence: string;
+};
 export type Listing = {
+  smsListingIdeas?: SmsListingIdea[];
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
   picked: boolean;
   designs?: DesignAsset[];
