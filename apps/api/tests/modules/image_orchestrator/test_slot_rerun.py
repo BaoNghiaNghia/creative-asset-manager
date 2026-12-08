@@ -157,3 +157,32 @@ def test_closed_attempt_limit_pack_can_replace_saved_role_only(env,monkeypatch):
         assert saved["2"]["imageSha256"]==wd.digest(png(2))
         assert db.get(Gallery,(TENANT,L1,pack["packId"],1)).output_sha256==wd.digest(png(1))
         assert db.get(Gallery,(TENANT,L1,pack["packId"],2)).output_sha256==wd.digest(data)
+
+
+def test_gateway_rerun_offer_claims_exact_slot_not_sibling(env,monkeypatch):
+    from test_worker_driven import enable_gateway_offer_fixture
+    c,eng,remote,art,_=env
+    create_rows(eng,art)
+    c.app.include_router(sw.router,prefix=wd.PREFIX)
+    enable_gateway_offer_fixture(env,monkeypatch)
+    a,b=request(eng,1),request(eng,2)
+    result=c.get(wd.PREFIX+"?gatewayOffers=true",headers=auth())
+    assert result.status_code==200,result.text
+    offers=result.json()["gatewayOffers"]
+    reruns=[x for x in offers if x["rerun"]]
+    assert {x["workId"] for x in reruns}=={"rerun-"+a["jobId"],"rerun-"+b["jobId"]}
+    body={"slotRerunProtocol":sr.PROTOCOL,"claimRequestId":str(uuid4()),
+          "claimSecret":"a"*64,"gatewayOfferId":"rerun-"+b["jobId"]}
+    result=claim(c,**body)
+    assert result.status_code==200,result.text
+    granted=result.json()
+    assert granted["job"]["jobId"]==b["jobId"]
+    assert granted["job"]["requiredRoles"]==[2]
+    assert claim(c,**body).json()["lease"]==granted["lease"]
+    stale=claim(c,T2,**{**body,"claimRequestId":str(uuid4()),
+                        "gatewayOfferId":"rerun-"+a["jobId"]})
+    assert stale.status_code==409
+    with Session(eng) as db:
+        assert db.get(Job,a["jobId"]).status=="pending"
+        assert db.get(Job,b["jobId"]).status=="processing"
+    remote.assert_not_called()

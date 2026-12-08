@@ -200,6 +200,120 @@ def test_gateway_claim_receiver_pin_heartbeat_and_reconciled_hold(env, monkeypat
                 "video-command", int(wd.utc().timestamp()), environ=wd.os.environ)
 
 
+def enable_gateway_offer_fixture(env,monkeypatch):
+    from app.modules.muse_bridge import worker_accounts as accounts
+    from app.modules.render_resources import service as res
+    from app.modules.render_resources.model import RenderResource
+    c,eng,_,_,_=env
+    RenderResource.__table__.create(eng,checkfirst=True)
+    record={"workers":{f"muse-0{i}":{"status":"active"} for i in (1,2)},
+        "gatewayAccountBindings":{"tenantId":TENANT,"accounts":{
+            f"muse-0{i}":{"resourceId":f"shared-{i}","imageWorkerId":f"muse-image-0{i}",
+                "videoWorkerId":f"muse-0{i}","providerIdentitySha256":str(i)*64,
+                "verificationReceiptSha256":str(i+2)*64} for i in (1,2)}}}
+    monkeypatch.setattr(accounts,"read_registration",lambda _:record)
+    bindings=accounts.gateway_account_bindings(wd.os.environ,TENANT)
+    record["gatewayClaimActivation"]={b.account_id:{"bindingSha256":b.binding_sha256,
+        "drainReceiptSha256":"a"*64,"integrationReceiptSha256":"b"*64} for b in bindings}
+    with Session(eng) as db,db.begin():
+        for binding in bindings:
+            db.add(RenderResource(tenant_id=TENANT,resource_id=binding.resource_id,
+                integration_verified=True,shared_with_video=True))
+    lock=res._lock
+    monkeypatch.setattr(res,"_lock",lambda db,tenant,rid,test_sqlite:lock(db,tenant,rid,True))
+    return record
+
+
+def test_gateway_offers_exact_fresh_selection_no_fallback_and_idempotent_replay(env,monkeypatch):
+    from uuid import uuid4
+    from app.modules.render_resources import service as res
+    from app.modules.render_resources.model import RenderResource
+    c,eng,remote,art,_=env
+    assert c.get(wd.PREFIX+"?gatewayOffers=true",headers=auth()).status_code==409
+    assert "gatewayOffers" not in c.get(wd.PREFIX,headers=auth()).json()
+    enable_gateway_offer_fixture(env,monkeypatch)
+    def offers(token=T1):
+        response=c.get(wd.PREFIX+"?gatewayOffers=true",headers=auth(token))
+        assert response.status_code==200,response.text
+        return response.json()["gatewayOffers"]
+    first,second=offers(),offers(T2)
+    assert len(first)==len(second)==3
+    assert {x["workId"] for x in first}=={x["workId"] for x in second}
+    assert all(x["accountId"]=="muse-01" and x["flow"]=="image" for x in first)
+    target=next(x["workId"] for x in first if x["workId"].startswith("new-"+L2+"-"))
+    request={"claimRequestId":str(uuid4()),"claimSecret":"a"*64,"gatewayOfferId":target}
+    with Session(eng) as db:
+        assert db.scalar(wd.jobs(TENANT)) is None
+        assert db.get(RenderResource,(TENANT,"shared-1")).epoch==0
+    response=claim(c,**request)
+    assert response.status_code==200,response.text
+    granted=response.json()
+    assert granted["job"]["listingId"]==L2
+    assert claim(c,**request).json()["lease"]==granted["lease"]
+    assert offers()==[]
+    changed=claim(c,**{**request,"gatewayOfferId":first[0]["workId"] if first[0]["workId"]!=target else first[-1]["workId"]})
+    assert changed.status_code==409
+    stale=claim(c,T2,**{**request,"claimRequestId":str(uuid4())})
+    assert stale.status_code==409,stale.text
+    assert stale.json()["detail"]=="image_gateway_offer_stale"
+    fake=claim(c,T2,**{**request,"claimRequestId":str(uuid4()),
+                      "gatewayOfferId":"new-"+L3+"-"+"0"*64})
+    assert fake.status_code==409
+    with Session(eng) as db:
+        assert db.get(RenderResource,(TENANT,"shared-2")).epoch==0
+        assert len(list(db.scalars(wd.jobs(TENANT))))==1
+        pin=db.get(Job,granted["job"]["jobId"]).payload_json[res.ACCOUNT_LEASE_KEY]
+        assert pin["accountId"]=="muse-01"
+    remote.assert_not_called()
+
+
+def test_gateway_retry_offer_keeps_worker_exclusion_and_no_fallback(env,monkeypatch):
+    from uuid import uuid4
+    c,eng,remote,art,_=env
+    # Create an old unpinned normal job, then simulate a reconciled retry.
+    original,_=grant(c)
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,original["jobId"])
+        row.status="retry"
+        row.claimed_by=None
+        row.lease_expires_at=None
+        row.next_attempt_at=wd.utc()-timedelta(seconds=10)
+        row.payload_json={**row.payload_json,"activeClaimRequest":None,"leaseHash":None,
+            "poolUnusedRecovery":{"at":wd.utc().isoformat(),"previousWorker":"muse-image-01"}}
+    enable_gateway_offer_fixture(env,monkeypatch)
+    target="retry-"+original["jobId"]
+    def offers(token):
+        response=c.get(wd.PREFIX+"?gatewayOffers=true",headers=auth(token))
+        assert response.status_code==200,response.text
+        return {x["workId"] for x in response.json()["gatewayOffers"]}
+    assert target not in offers(T1)
+    assert target in offers(T2)
+    body={"claimRequestId":str(uuid4()),"claimSecret":"b"*64,"gatewayOfferId":target}
+    assert claim(c,T1,**body).status_code==409
+    granted=claim(c,T2,**{**body,"claimRequestId":str(uuid4())})
+    assert granted.status_code==200,granted.text
+    assert granted.json()["job"]["jobId"]==original["jobId"]
+    remote.assert_not_called()
+
+
+def test_gateway_offers_pagination_and_source_change(env,monkeypatch):
+    from uuid import uuid4
+    c,eng,remote,art,_=env
+    enable_gateway_offer_fixture(env,monkeypatch)
+    response=c.get(wd.PREFIX+"?gatewayOffers=true&gatewayAfter="+L1,headers=auth())
+    assert response.status_code==200
+    offered=response.json()["gatewayOffers"]
+    assert {x["workId"].split("-")[1] for x in offered}=={L2,L3}
+    target=offered[0]["workId"]
+    with Session(eng) as db,db.begin():
+        db.delete(db.get(Picked,(TENANT,target.split("-")[1])))
+    result=claim(c,claimRequestId=str(uuid4()),claimSecret="b"*64,gatewayOfferId=target)
+    assert result.status_code==409
+    with Session(eng) as db:
+        assert db.scalar(wd.jobs(TENANT)) is None
+    remote.assert_not_called()
+
+
 def test_two_workers_claim_distinct_picked_jobs_and_auth(env):
     c,eng,remote,art,write=env
     assert c.get(wd.PREFIX+"/config",headers=auth(VIDEO)).status_code==401

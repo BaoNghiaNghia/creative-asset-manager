@@ -150,18 +150,19 @@ def queue_request(db, principal, listing, pack, slot, sha):
     return request_view(job)
 
 
-def ordered_pending(db, tenant, now, *, limit=20):
+def ordered_pending(db, tenant, now, *, limit=20, lock=True, only=None):
     """The explicit rerun lane sorts before ordinary eligible pack work.
 
     Only a Muse client which negotiates the single-slot protocol may consume
     this list. This is a read/selection primitive, not a renderer grant.
     """
-    return list(db.scalars(query(tenant).where(
+    q=query(tenant).where(
         Job.status.in_(("pending", "retry")), Job.claimed_by.is_(None),
         Job.cancellation_requested.is_(False), Job.next_attempt_at <= now,
-        Job.attempt_count < Job.max_attempts,
-    ).order_by(Job.priority.desc(), Job.created_at, Job.id).limit(limit)
-      .with_for_update()))
+        Job.attempt_count < Job.max_attempts)
+    if only is not None:q=q.where(Job.id==only)
+    q=q.order_by(Job.priority.desc(),Job.created_at,Job.id).limit(limit)
+    return list(db.scalars(q.with_for_update() if lock else q))
 
 
 @router.post("/listings/{listing_key}/listing-images/{pack_id}/{slot}/rerun")

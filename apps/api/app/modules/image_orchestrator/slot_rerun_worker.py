@@ -80,10 +80,10 @@ def get_job(db, who, jid, *, lock=True):
     return job
 
 
-def current_target(db, job):
+def current_target(db, job, *, lock=True):
     d = job.payload_json
     row = sr.target(db, job.tenant_id, job.entity_id, d["packId"], d["slot"],
-                    d["previousSha256"], lock=True)
+                    d["previousSha256"], lock=lock)
     wd.check(sr.exact_render_spec(db, row) == d["renderSpec"],
              "image_rerun_source_or_color_changed")
     wd.check(row.source_job_id == d.get("previousSourceJobId"),
@@ -219,11 +219,13 @@ def existing(db, who, body, request):
     return bind(db, job, who, request, state)
 
 
-def claim_due(db, who, body, request, state, now):
+def claim_due(db, who, body, request, state, now, *, only=None):
     if body.slotRerunProtocol != sr.PROTOCOL:
         return None
     wd.check(request is not None, "image_rerun_claim_replay_required", 422)
-    for job in sr.ordered_pending(db, who.tenant, now):
+    for job in sr.ordered_pending(db, who.tenant, now, only=only):
+        if only is not None and (job.id in wd.retired_job_ids(who) or
+                job.payload_json.get(wd.account_resources.ACCOUNT_LEASE_KEY) is not None):continue
         if conflicting_pack(db, job):
             continue
         try:
@@ -231,6 +233,7 @@ def claim_due(db, who, body, request, state, now):
         except HTTPException as exc:
             if exc.status_code not in (404, 409):
                 raise
+            if only is not None:raise HTTPException(409,"image_gateway_offer_stale") from None
             job.status = "failed"
             job.completed_at = now
             job.last_error_code = "image_rerun_source_or_color_changed"

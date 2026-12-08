@@ -70,6 +70,7 @@ UPLOAD_FENCE_SECONDS = 600
 MAX_CLAIMS = 5
 FINAL_INFOGRAPHIC_REPAIR = "CAM_IMAGE_FINAL_INFOGRAPHIC_REPAIR_V1"
 CLAIM_SCAN_LIMIT = 500
+GATEWAY_OFFER_SCAN_LIMIT = 100
 SHA = r"^[a-f0-9]{64}$"
 WORKER = re.compile(r"muse-image-[0-9]{2,3}\Z")
 BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{48,128})\Z")
@@ -80,7 +81,7 @@ _DIAGNOSTIC_FIELDS=frozenset(("expectedEpoch","expectedLeaseExpiresAt",
     "expectedCompletedRoles","priorWorkReconciled","rendererIdle","outboxResolved",
     "retryAfterSeconds","providerCooldownSeconds","lease","holdReason","epoch",
     "outcome","errorCode","providerCooldown","state","progressSeq","resumeJobId",
-    "claimRequestId","claimSecret","recoverUnstarted","repairFinalInfographic","colorPlanProtocol","after"))
+    "claimRequestId","claimSecret","recoverUnstarted","repairFinalInfographic","colorPlanProtocol","after","gatewayOfferId"))
 
 from fastapi.routing import APIRoute
 
@@ -715,6 +716,7 @@ class Claim(BaseModel):
     colorPlanProtocol:Literal["CAM_SMS_COLOR_PLAN_V1"]|None=None
     slotRerunProtocol:Literal["CAM_MUSE_IMAGE_SLOT_RERUN_V1"]|None=None
     after:str=Field(default="",pattern=r"^([0-9]{5,20})?$")
+    gatewayOfferId:str|None=Field(default=None,max_length=100,pattern=r"^(?:(?:retry|rerun)-[a-f0-9-]{36}|new-[0-9]{5,20}-[a-f0-9]{64})$")
     resumeJobId:str|None=Field(default=None,max_length=36)
     priorWorkReconciled:bool=False
     claimRequestId:str|None=Field(default=None,pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
@@ -744,6 +746,11 @@ def claim_request(who,body):
     else:
         check(body.expectedEpoch is None and not body.rendererIdle and not body.outboxResolved,
               "image_unstarted_recovery_fields_invalid",422)
+    if body.gatewayOfferId is not None:
+        check(body.claimRequestId and not body.after and not body.resumeJobId
+              and not body.priorWorkReconciled and not body.recoverUnstarted
+              and not body.repairFinalInfographic,
+              "image_gateway_offer_requires_exact_fresh_claim",422)
     if body.claimRequestId is None:return None
     secret=body.claimSecret.get_secret_value()
     check(re.fullmatch(r"[a-f0-9]{64}",secret) is not None,"image_claim_secret_invalid",422)
@@ -755,6 +762,7 @@ def claim_request(who,body):
         "expectedEpoch":body.expectedEpoch,"rendererIdle":body.rendererIdle,
         **({"repairFinalInfographic":True} if body.repairFinalInfographic else {}),
         "outboxResolved":body.outboxResolved,
+        **({"gatewayOfferId":body.gatewayOfferId} if body.gatewayOfferId else {}),
         **({"colorPlanProtocol":body.colorPlanProtocol} if body.colorPlanProtocol else {}),
         **({"slotRerunProtocol":body.slotRerunProtocol} if body.slotRerunProtocol else {})
         },sort_keys=True,separators=(",",":")))
@@ -877,7 +885,7 @@ class Finish(Lease):
     errorCode:str=Field(default="worker_retry",pattern=r"^[a-z0-9_]{1,80}$")
 
 
-def candidate_keys(db,tenant,after):
+def candidate_keys(db,tenant,after,*,only=None):
     old=exists(select(Job.id).where(Job.tenant_id==tenant,
         Job.entity_id==Picked.listing_key,Job.job_type.in_((TYPE,LITE_TYPE))))
     from .slot_rerun import TYPE as RERUN_TYPE
@@ -887,9 +895,10 @@ def candidate_keys(db,tenant,after):
         ImagePack.listing_key==Picked.listing_key))
     deleted=exists(select(Deleted.slot).where(Deleted.tenant_id==tenant,
         Deleted.listing_key==Picked.listing_key))
-    return list(db.scalars(select(Picked.listing_key).where(Picked.tenant_id==tenant,
+    q=select(Picked.listing_key).where(Picked.tenant_id==tenant,
         Picked.listing_key>after,~old,~central,~deleted,~rerun)
-        .order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
+    if only is not None:q=q.where(Picked.listing_key==only)
+    return list(db.scalars(q.order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
 
 def gateway_claim_block(db, who, now):
@@ -1024,8 +1033,114 @@ def config(response:Response,who:Identity,db:Db):
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
 
 
+def gateway_offer_binding(who):
+    # Existing authenticated worker identity and protected activation are the
+    # only admission authorities. An offer is not a lease.
+    try:
+        binding=account_resources._claim_binding(os.environ,who.tenant,who.worker,"image")
+    except account_resources.ResourceConflict as exc:
+        raise HTTPException(409,str(exc)) from None
+    check(binding is not None,"image_gateway_offer_not_admitted")
+    return binding
+
+
+def retry_candidates(db,who,now,retired,*,lock=False,only=None):
+    q=jobs(who.tenant).where(Job.id.notin_(retired),Job.status=="retry",
+        Job.claimed_by.is_(None),Job.next_attempt_at<=now,
+        Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
+    if only is not None:q=q.where(Job.id==only)
+    q=q.order_by(Job.next_attempt_at,Job.id).limit(20)
+    if lock:q=q.with_for_update()
+    retry=list(db.scalars(q))
+    if pool_enabled():
+        retry.sort(key=lambda j:(-len(j.payload_json.get("receipts",{})),
+                                 aware(j.next_attempt_at),j.id))
+    return retry
+
+
+def retry_worker_eligible(job,who,now):
+    released=job.payload_json.get("poolUnusedRecovery") or {}
+    initial=job.payload_json.get("poolAutoRecovery") or {}
+    if not released and initial.get("reason")=="unused_grant_stalled":
+        released=initial
+    released_at=parse_stamp(released.get("at"))
+    return not (pool_enabled() and released.get("previousWorker")==who.worker
+                and released_at and released_at+timedelta(minutes=15)>now)
+
+
+def new_offer_id(listing,item):
+    # Bind the exact selected Native Master, not merely the listing ID.
+    identity=[item.get(k) for k in ("artworkSha256","sourceSha256","sourceJobId",
+                                   "sourceAssetId","legacyPreviewSnapshot")]
+    return "new-"+listing+"-"+digest(json.dumps(identity,sort_keys=True,separators=(",",":")))
+
+
+def fresh_candidate(db,who,listing):
+    if not p._LISTING.fullmatch(listing):return None
+    item=candidate_discovery.inspect_worker_listing(db,who.tenant,listing)
+    if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":return None
+    title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
+        Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
+    if not title:return None
+    pack="sp-"+digest("cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"])[:40]
+    preview=item.get("legacyPreviewSnapshot")
+    if preview is not None and pack in preview["packIds"]:return None
+    return item,title,pack,preview
+
+
+def gateway_image_offers(db,who,now,retired,*,after=""):
+    from . import slot_rerun as sr, slot_rerun_worker as reruns
+    binding=gateway_offer_binding(who)
+    # Never advertise fresh work while any owned retry/reservation is unresolved.
+    if (db.scalar(jobs(who.tenant).where(Job.claimed_by==who.worker,
+            Job.status.in_(("processing","retry"))).limit(1)) is not None
+            or db.scalar(sr.query(who.tenant).where(Job.claimed_by==who.worker,
+            Job.status.in_(("processing","retry"))).limit(1)) is not None):
+        return [],None
+    offers=[]
+    def add(work_id,ready,priority=0,rerun=False):
+        offers.append({"accountId":binding.account_id,"workerId":who.worker,
+            "flow":"image","workId":work_id,"readySince":max(0,min(int(now.timestamp()),
+                 int(aware(ready).timestamp()))),"priority":max(0,min(2147483647,priority)),
+            "rerun":rerun})
+    for job in sr.ordered_pending(db,who.tenant,now,lock=False):
+        if (job.id in retired or job.payload_json.get(account_resources.ACCOUNT_LEASE_KEY)
+                is not None or reruns.conflicting_pack(db,job)):continue
+        try:reruns.current_target(db,job,lock=False)
+        except HTTPException as exc:
+            if exc.status_code not in (404,409):raise
+            continue
+        add("rerun-"+job.id,job.created_at,job.priority,True)
+    for job in retry_candidates(db,who,now,retired):
+        if (job.payload_json.get(account_resources.ACCOUNT_LEASE_KEY) is not None
+                or not retry_worker_eligible(job,who,now)):continue
+        try:source(db,job);receipts(db,job)
+        except HTTPException as exc:
+            if exc.status_code not in (404,409):raise
+            continue
+        add("retry-"+job.id,job.next_attempt_at,job.priority)
+    # Include normal candidates even when many reruns exist. The bounded
+    # age ordering is shared with the dual-flow matching policy.
+    keys=candidate_keys(db,who.tenant,after)
+    scanned=0
+    for listing in keys[:GATEWAY_OFFER_SCAN_LIMIT]:
+        if sum(x["workId"].startswith("new-") for x in offers)>=20:break
+        scanned+=1
+        fresh=fresh_candidate(db,who,listing)
+        if fresh is None:continue
+        picked=db.get(Picked,(who.tenant,listing))
+        add(new_offer_id(listing,fresh[0]),picked.picked_at)
+    from app.modules.muse_bridge.command_queue import GATEWAY_AGE_SECONDS
+    def rank(o):
+        tier=(int(now.timestamp())-o["readySince"])//GATEWAY_AGE_SECONDS+int(o["rerun"])
+        return (-tier,not o["rerun"],-o["priority"],o["readySince"],o["workId"])
+    next_after=keys[scanned-1] if scanned and len(keys)>scanned else None
+    return sorted(offers,key=rank)[:20],next_after
+
+
 @router.get("")
-def work(response:Response,who:Identity,db:Db):
+def work(response:Response,who:Identity,db:Db,gatewayOffers:bool=False,
+         gatewayAfter:str=""):
     private(response);lock_tenant(db,who.tenant)
     retired=retired_job_ids(who)
     rows=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.claimed_by==who.worker,
@@ -1041,7 +1156,18 @@ def work(response:Response,who:Identity,db:Db):
     transport=claim_enabled(db,who)
     health=worker_health(db,who)
     gateway_block=gateway_claim_block(db,who,utc())
-    return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker) and health["claimAllowed"] and not gateway_block,
+    allowed=transport and sp.synchronized(state,who.worker) and health["claimAllowed"] and not gateway_block
+    offers=[]
+    next_after=None
+    if gatewayOffers:
+        gateway_offer_binding(who)
+        check(re.fullmatch(r"(?:[0-9]{5,20})?",gatewayAfter) is not None,
+              "image_gateway_offer_cursor_invalid",422)
+        if allowed and not rows and not isolated:
+            offers,next_after=gateway_image_offers(db,who,utc(),retired,after=gatewayAfter)
+    return {"protocol":PROTOCOL,"claimAllowed":allowed,
+        **({"gatewayOffers":offers,"gatewayNextAfter":next_after,
+            "gatewayOfferProtocol":"CAM_MUSE_GATEWAY_OFFER_V1"} if gatewayOffers else {}),
         **({"gatewayClaimBlockedReason":gateway_block} if gateway_block else {}),
         "workerHealth":health,
         "resumeAllowed":transport,"policySyncRequired":not sp.synchronized(state,who.worker),
@@ -1177,52 +1303,49 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     if gateway_block:
         db.rollback()
         raise HTTPException(409,gateway_block)
-    rerun=reruns.claim_due(db,who,body,request,state,now)
-    if rerun is not None:return rerun
-    retry=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.status=="retry",
-        Job.claimed_by.is_(None),Job.next_attempt_at<=now,
-        Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
-        .order_by(Job.next_attempt_at,Job.id).limit(20).with_for_update()))
-    if pool_enabled():
-        # Oldest due window remains bounded; prefer packs with more saved
-        # roles within it, not an unbounded sort over every historical pack.
-        retry.sort(key=lambda j:(-len(j.payload_json.get("receipts",{})),
-                                 aware(j.next_attempt_at),j.id))
+    offer=body.gatewayOfferId
+    if offer:
+        gateway_offer_binding(who)
+        check(db.scalar(jobs(who.tenant).where(Job.claimed_by==who.worker,
+            Job.id.notin_(retired),or_(
+                (Job.status=="failed") & (Job.last_error_code=="image_reconciliation_required"),
+                (Job.status=="completed") &
+                (Job.payload_json["camReceiptCompletion"]["localReconciliationPending"].as_boolean().is_(True))
+            )).limit(1)) is None,"image_gateway_offer_reconciliation_required")
+    if offer is None or offer.startswith("rerun-"):
+        rerun=reruns.claim_due(db,who,body,request,state,now,
+                               only=offer[6:] if offer else None)
+        if rerun is not None:return rerun
+        if offer:raise HTTPException(409,"image_gateway_offer_stale")
+    retry=(retry_candidates(db,who,now,retired,lock=True,only=offer[6:] if offer else None)
+           if offer is None or offer.startswith("retry-") else [])
     for j in retry:
         # A worker that just lost a provably unused recovered grant must
         # advance to other work rather than immediately consume its last
         # claim on the same pack. Another ready worker may claim at once.
         # The exclusion is bounded so a single healthy worker cannot starve
         # this listing indefinitely.
-        released=j.payload_json.get("poolUnusedRecovery") or {}
-        initial=j.payload_json.get("poolAutoRecovery") or {}
-        if not released and initial.get("reason")=="unused_grant_stalled":
-            released=initial
-        released_at=parse_stamp(released.get("at"))
-        if (pool_enabled() and released.get("previousWorker")==who.worker
-                and released_at and released_at+timedelta(minutes=15)>now):
-            continue
+        if not retry_worker_eligible(j,who,now):continue
+        if offer and j.payload_json.get(account_resources.ACCOUNT_LEASE_KEY) is not None:continue
         try:
             source(db,j)
             receipts(db,j)
         except HTTPException as e:
             if e.status_code not in (404,409):raise
+            if offer:raise HTTPException(409,"image_gateway_offer_stale") from None
             j.status="failed";j.completed_at=now;j.last_error_code="image_source_or_slot_changed"
             continue
         return bind(db,j,who,request)
-    keys=candidate_keys(db,who.tenant,body.after)
+    if offer and not offer.startswith("new-"):
+        raise HTTPException(409,"image_gateway_offer_stale")
+    keys=(candidate_keys(db,who.tenant,body.after,only=offer.split("-")[1])
+          if offer else candidate_keys(db,who.tenant,body.after))
     for listing in keys[:CLAIM_SCAN_LIMIT]:
-        if not p._LISTING.fullmatch(listing):continue
-        item=candidate_discovery.inspect_worker_listing(db,who.tenant,listing)
-        if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":continue
-        title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
-            Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
-        if not title:continue
+        fresh=fresh_candidate(db,who,listing)
+        if fresh is None:continue
+        item,title,pack,preview=fresh
+        if offer and offer!=new_offer_id(listing,item):continue
         jid=str(uuid4())
-        pack="sp-"+digest("cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"])[:40]
-        preview=item.get("legacyPreviewSnapshot")
-        if preview is not None and pack in preview["packIds"]:
-            continue
         payload={"protocol":PROTOCOL,"packId":pack,"title":title,"epoch":0,
             **({"legacyPreviewSnapshot":preview} if preview is not None else {}),
             "sharedImagePolicy":state["active"],
@@ -1243,6 +1366,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             provider_scope="external",concurrency_accounted=False,max_attempts=MAX_CLAIMS)
         db.add(job);db.flush()
         return bind(db,job,who,request)
+    if offer:raise HTTPException(409,"image_gateway_offer_stale")
     db.commit()
     return {"status":"empty","nextAfter":keys[CLAIM_SCAN_LIMIT-1] if len(keys)>CLAIM_SCAN_LIMIT else None}
 
