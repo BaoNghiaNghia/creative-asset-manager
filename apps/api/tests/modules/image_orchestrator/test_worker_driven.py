@@ -295,6 +295,37 @@ def test_gateway_image_upload_holds_ambiguous_journal_before_storage(env,monkeyp
         assert row.payload_json["intents"]=={}
 
 
+def test_extra_image_credentials_preflight_without_claiming_or_affecting_existing_workers(env,monkeypatch):
+    from app.modules.muse_bridge import worker_accounts as accounts
+    c,eng,remote,art,write=env
+    monkeypatch.setattr(accounts,"read_registration",lambda _:None)
+    new_tokens={"muse-image-03":"fixture_image03_"+"e"*48,
+                "muse-image-04":"fixture_image04_"+"f"*48}
+    write(workers={"muse-image-01":wd.digest(T1),"muse-image-02":wd.digest(T2),
+                   **{worker:wd.digest(token) for worker,token in new_tokens.items()}})
+    for worker,token in new_tokens.items():
+        response=c.get(wd.PREFIX+"/config",headers=auth(token))
+        assert response.status_code==200,response.text
+        config=response.json()
+        assert config["workerId"]==worker
+        assert config["claimAllowed"] is False
+        assert config["gatewayClaimBlockedReason"]=="gateway_claim_activation_invalid"
+        policy=c.get(wd.sp.BASE,headers=auth(token)).json()
+        response=c.post(wd.sp.BASE+"/ack",headers=auth(token),json={
+            "revision":policy["revision"],"sha256":policy["sha256"],"runnerVersion":"fixture-v1"})
+        assert response.status_code==200,response.text
+        assert c.get(wd.PREFIX+"/config",headers=auth(token)).json()["claimAllowed"] is False
+        denied=claim(c,token)
+        assert denied.status_code==409,denied.text
+    with Session(eng) as db:
+        assert db.scalar(wd.jobs(TENANT)) is None
+    for token in (T1,T2):
+        assert c.get(wd.PREFIX+"/config",headers=auth(token)).json()["claimAllowed"] is True
+    job,lease=grant(c)
+    assert job["listingId"]==L1
+    remote.assert_not_called()
+
+
 def test_gateway_offers_exact_fresh_selection_no_fallback_and_idempotent_replay(env,monkeypatch):
     from uuid import uuid4
     from app.modules.render_resources import service as res

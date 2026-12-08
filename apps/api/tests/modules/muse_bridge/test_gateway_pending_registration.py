@@ -281,6 +281,22 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
             service.check_claim_account(None,"test-tenant","muse-04","video",
                 "command",None,0,environ=self.env)
 
+    def test_unbound_extra_image_id_is_preflight_only(self):
+        from app.modules.render_resources import service
+        for record in (None, self.record):
+            with patch.object(accounts,"read_registration",return_value=record):
+                for worker in ("muse-image-03","muse-image-04"):
+                    for fn,args in (
+                        (service.claim_block_reason,(None,"test-tenant",worker,"image",0)),
+                        (service.reserve_claim_account,(None,"test-tenant",worker,"image","pack",0)),
+                        (service.reject_unfenced_claim,("test-tenant",worker,"image")),
+                    ):
+                        with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
+                            fn(*args,environ=self.env)
+                for worker in ("muse-image-01","muse-image-02"):
+                    self.assertIsNone(service.claim_block_reason(None,"test-tenant",
+                        worker,"image",0,environ=self.env))
+
     def test_additional_mapped_image_cannot_claim_unpinned_before_activation(self):
         from app.modules.render_resources import service
         self.add_bindings()

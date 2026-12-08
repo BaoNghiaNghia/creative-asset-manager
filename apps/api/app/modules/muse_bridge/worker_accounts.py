@@ -186,14 +186,24 @@ def gateway_claim_binding(environ: Mapping[str, str], tenant: str,
 def _gateway_claim_binding(record, environ, tenant, worker, flow):
     if flow not in ("image", "video"):
         raise WorkerAccountConfigError("Gateway flow invalid")
+    # Reserve the two new enrollment identities without deriving their
+    # physical account from a suffix. Until an explicit mapping exists,
+    # their credentials can authenticate config but cannot get a legacy
+    # unpinned Image grant. Preserve already mapped base-account drain.
+    extra_image = flow == "image" and worker in ("muse-image-03", "muse-image-04")
     if record is None:
+        if extra_image:
+            raise WorkerAccountConfigError("Additional gateway Image account requires binding")
         return None
     # Additional mapped physical accounts are never legacy Image grants.
     # Match the explicit binding rather than assuming the worker suffix.
     # Existing two-account mappings can continue their reviewed legacy drain.
     pending_image = None
-    if flow == "image" and "gatewayAccountBindings" in record:
-        pending_image = next((b for b in _gateway_account_bindings(record, environ, tenant)
+    if flow == "image":
+        mappings = _gateway_account_bindings(record, environ, tenant)
+        if extra_image and not any(b.image_worker_id == worker for b in mappings):
+            raise WorkerAccountConfigError("Additional gateway Image account requires binding")
+        pending_image = next((b for b in mappings
             if worker in (b.image_worker_id, b.video_worker_id)
             and (b.account_id not in WORKER_IDS or b.video_worker_id not in WORKER_IDS)), None)
     if "gatewayClaimActivation" not in record:
