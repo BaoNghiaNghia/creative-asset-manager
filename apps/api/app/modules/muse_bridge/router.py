@@ -186,7 +186,8 @@ def _assert_muse_executor_ready(
         raise HTTPException(409, "Muse 02 is standby until Muse 01 cooldown")
 
 
-def _muse_poll_gate(request: Request) -> dict | None:
+def _muse_poll_gate(request: Request, tenant: str | None = None,
+                    db: Session | None = None) -> dict | None:
     """Never offer queue work to an account unable to execute or in cooldown."""
     if not _muse_dual_enabled():
         return None
@@ -205,12 +206,28 @@ def _muse_poll_gate(request: Request) -> dict | None:
     request.state.muse_review_only = review_only
     if (capable and (not cooldown["cooldownActive"] or review_only)
             and routing_allows_worker(route, identity)):
-        return None
-    reason = (
-        "account_cooldown" if cooldown["cooldownActive"] else
-        "worker_runtime_or_renderer_not_verified" if not capable else
-        "primary_worker_active"
-    )
+        if tenant is None:
+            return None
+        try:
+            if db is not None:
+                reason = account_resources.claim_block_reason(
+                    db, tenant, identity, "video", int(_utc().timestamp()), environ=os.environ)
+            else:
+                # The long-poll caller runs this short read in a threadpool;
+                # no connection/transaction is held while waiting.
+                with SessionLocal() as session:
+                    reason = account_resources.claim_block_reason(
+                        session, tenant, identity, "video", int(_utc().timestamp()), environ=os.environ)
+        except account_resources.ResourceConflict as exc:
+            reason = str(exc)
+        if reason is None:
+            return None
+    else:
+        reason = (
+            "account_cooldown" if cooldown["cooldownActive"] else
+            "worker_runtime_or_renderer_not_verified" if not capable else
+            "primary_worker_active"
+        )
     return {
         "ok": True, "items": [], "count": 0,
         "pollAfterSeconds": max(20, min(cooldown["secondsRemaining"] or 60, 300)),
@@ -2508,7 +2525,7 @@ def missing_video_work(
     if request is not None:
         if response is not None:
             response.headers["Cache-Control"] = "private, no-store"
-        denied = _muse_poll_gate(request)
+        denied = _muse_poll_gate(request, tenant, db)
         if denied is not None:
             return denied
         review_only = getattr(request.state, "muse_review_only", False)
@@ -5897,7 +5914,7 @@ def list_muse_commands(
 ):
     """Authenticated read-only Muse command poll; never cache job instructions."""
     response.headers["Cache-Control"] = "private, no-store"
-    denied = _muse_poll_gate(request)
+    denied = _muse_poll_gate(request, tenant, db)
     if denied is not None:
         return denied
     review_only = getattr(request.state, "muse_review_only", False)
@@ -5929,14 +5946,14 @@ async def wait_muse_commands(
     Legacy scheduled polling remains compatible until Muse adopts this endpoint.
     """
     response.headers["Cache-Control"] = "private, no-store"
-    denied = _muse_poll_gate(request)
+    denied = await run_in_threadpool(_muse_poll_gate, request, tenant)
     if denied is not None:
         return {**denied, "longPoll": True, "waitedSeconds": 0}
     loop = asyncio.get_running_loop()
     started = loop.time()
     deadline = started + wait_seconds
     while True:
-        denied = _muse_poll_gate(request)
+        denied = await run_in_threadpool(_muse_poll_gate, request, tenant)
         if denied is not None:
             return {**denied, "longPoll": True,
                     "waitedSeconds": round(loop.time() - started, 3)}

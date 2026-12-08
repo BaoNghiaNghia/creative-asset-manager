@@ -50,7 +50,7 @@ class LongPollStdlibTests(unittest.TestCase):
             "asyncio": asyncio,
             "run_in_threadpool": in_thread,
             "_read_muse_commands_for_long_poll": read,
-            "_muse_poll_gate": lambda request: None,
+            "_muse_poll_gate": lambda request, *args: None,
             "_record_discovery_progress": lambda request, items: None,
             "_bind_muse_claim_worker": lambda payload, request: payload,
         }
@@ -82,7 +82,7 @@ class LongPollStdlibTests(unittest.TestCase):
             return {"items": [], "count": 0}
         namespace = {
             "_muse_command_list_payload": read,
-            "_muse_poll_gate": lambda request: None,
+            "_muse_poll_gate": lambda request, *args: None,
             "_record_discovery_progress": lambda request, items: None,
             "_bind_muse_claim_worker": lambda payload, request: payload,
         }
@@ -98,8 +98,11 @@ class LongPollStdlibTests(unittest.TestCase):
         denied = {"ok": False, "reason": "worker_not_ready"}
         def unexpected_read(*args):
             self.fail("A denied worker must not read the queue")
+        async def in_thread(fn, *args):
+            return fn(*args)
         fn = isolated_callable("wait_muse_commands", {
-            "_muse_poll_gate": lambda request: denied,
+            "_muse_poll_gate": lambda request, *args: denied,
+            "run_in_threadpool": in_thread,
             "_read_muse_commands_for_long_poll": unexpected_read,
         })
         response = SimpleNamespace(headers={})

@@ -291,3 +291,143 @@ async def poll_once(sessions, work, adapter, *, environ, clock=_epoch_now,
         observe(db, work, snapshot, clock(), environ=environ, media_sha=media.sha256,
                 test_sqlite=test_sqlite)
     return snapshot, media
+
+
+RELEASE_RECEIPT = "gatewayAccountRelease"
+
+
+def _completed_image_evidence(db, work, adapter, now, environ, test_sqlite):
+    """Read the exact immutable completion scope under the business/resource locks.
+
+    This is deliberately limited to completed Image jobs with directly
+    attributable output bytes. No worker-provided rendererIdle flag is proof.
+    A verified, exclusive CAM-owned provider transport is a prerequisite.
+    """
+    _require(work.flow == "image", "gateway_release_scope_unsupported")
+    row, field, data, pin, entries = _load(db, work, now, environ, active=False,
+                                          test_sqlite=test_sqlite)
+    binding = res._claim_binding(environ, work.tenant, work.worker, work.flow)
+    _require(binding is not None and binding.binding_sha256 == pin.binding_sha256
+             and binding.account_id == pin.account_id == adapter.account_id
+             and binding.resource_id == pin.resource_id,
+             "gateway_release_binding_changed")
+    _require(row.status == "completed" and row.completed_at is not None
+             and row.lease_expires_at is None and not row.cancellation_requested
+             and row.claimed_by == work.worker
+             and not (data.get("camReceiptCompletion") or {}).get("localReconciliationPending"),
+             "gateway_release_business_not_reconciled")
+    _require(entries and all(item.get("state") == "imported" for item in entries.values()),
+             "gateway_release_journal_unresolved")
+    if row.job_type == "cam_muse_image_worker_driven":
+        from app.modules.image_orchestrator import worker_driven as wd
+        saved, retired, tombstones = wd.receipt_state(db, row)
+        intents = data.get("intents", {})
+        _require(set(saved) == {str(n) for n in range(1,14)}
+                 and not retired and not tombstones and set(intents) == set(saved)
+                 and all(isinstance(v, dict) and v.get("busyUntil") == 0
+                         and v.get("imageSha256") == saved[k].get("imageSha256")
+                         for k, v in intents.items()),
+                 "gateway_release_outbox_unresolved")
+    else:
+        from app.modules.image_orchestrator import slot_rerun as sr
+        receipt, intent, storage = (data.get("stagedReceipt"), data.get("intent"),
+                                    data.get("stagedStorage"))
+        role = data.get("slot")
+        _require(type(role) is int and 1 <= role <= 13 and isinstance(receipt, dict)
+                 and isinstance(intent, dict) and isinstance(storage, dict)
+                 and receipt.get("published") is True
+                 and receipt.get("role") == role
+                 and receipt.get("storageVerified") is True
+                 and receipt.get("workerId") == work.worker
+                 and intent.get("busyUntil") == 0
+                 and isinstance(receipt.get("imageSha256"), str)
+                 and _SHA.fullmatch(receipt["imageSha256"])
+                 and intent.get("imageSha256") == receipt["imageSha256"],
+                 "gateway_release_outbox_unresolved")
+        gallery = sr.target(db, work.tenant, row.entity_id, data["packId"], role,
+                            receipt["imageSha256"], lock=True)
+        _require(gallery.source_job_id == "cam-image-rerun-" + row.id
+                 and isinstance(storage.get("drive_file_id"), str)
+                 and bool(storage["drive_file_id"])
+                 and gallery.drive_file_id == storage["drive_file_id"]
+                 and gallery.native_width == receipt.get("width")
+                 and gallery.native_height == receipt.get("height"),
+                 "gateway_release_receipt_changed")
+        saved = {str(role): receipt}
+    refs = []
+    roles = set()
+    for key, entry in sorted(entries.items()):
+        # Older imported epochs remain in the journal. Only the current
+        # resource epoch/attempt can be used as evidence for releasing this lease.
+        if not key.startswith(str(work.business_epoch) + ":"):
+            continue
+        unit = key.split(":", 1)[1]
+        _require(_ROLE.fullmatch(unit) and entry.get("lease") == pin.to_record()
+                 and entry.get("worker") == work.worker and entry.get("flow") == "image"
+                 and isinstance(entry.get("taskId"), str) and _TASK.fullmatch(entry["taskId"])
+                 and isinstance(entry.get("mediaSha256"), str) and _SHA.fullmatch(entry["mediaSha256"]),
+                 "gateway_release_journal_unresolved")
+        role = str(int(unit[-2:]))
+        receipt = saved.get(role)
+        _require(isinstance(receipt, dict) and receipt.get("storageVerified") is True
+                 and receipt.get("workerId") == work.worker
+                 and receipt.get("imageSha256") == entry["mediaSha256"],
+                 "gateway_release_receipt_changed")
+        roles.add(role)
+        refs.append(TaskRef(pin.account_id, "image", entry["taskId"]))
+    _require(refs and len(set(refs)) == len(refs) and len(roles) == len(refs),
+             "gateway_release_journal_unresolved")
+    # Include the receipt/outbox and exact journal in the CAS. No network
+    # access while holding CAM database locks.
+    snapshot = {
+        "lease": pin.to_record(), "businessEpoch": work.business_epoch,
+        "worker": work.worker, "operation": work.operation,
+        "completedAt": row.completed_at.isoformat(),
+        "receipts": saved, "journal": entries,
+        "bindingReceiptSha256": binding.verification_receipt_sha256,
+        "outbox": data.get("intents") if row.job_type == "cam_muse_image_worker_driven"
+                  else data.get("intent"),
+    }
+    digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=False).encode()).hexdigest()
+    return row, field, data, pin, tuple(refs), digest
+
+
+async def reconcile_completed_image(sessions, work, adapter, *, environ,
+                                    clock=_epoch_now, test_sqlite=False):
+    """Internal exact-image release after provider readback and ledger CAS.
+
+    Requires a previously verified exclusive dispatcher/account binding.
+    Not a route, not a way to release legacy work from a raw idle report,
+    and not evidence for composited images or two-take video. Missing/failed
+    upstream tasks or unavailable readiness retain the original owner.
+    """
+    with sessions() as db, db.begin():
+        _, _, _, pin, refs, digest = _completed_image_evidence(
+            db, work, adapter, clock(), environ, test_sqlite)
+    for ref in refs:
+        snapshot = await adapter.poll(ref)
+        _require(snapshot.ref == ref and snapshot.status == "succeeded",
+                 "gateway_release_provider_task_unresolved")
+    _require(await adapter.ready(), "gateway_release_provider_not_idle")
+    observed_at = clock()
+    with sessions() as db, db.begin():
+        row, field, data, current, current_refs, current_digest = _completed_image_evidence(
+            db, work, adapter, clock(), environ, test_sqlite)
+        _require((current, current_refs, current_digest) == (pin, refs, digest),
+                 "gateway_release_evidence_changed")
+        res.release(db, work.tenant, pin.resource_id, work.flow, work.worker,
+                    work.operation, pin.epoch, verified_idle=True, test_sqlite=test_sqlite)
+        # Keep the original account/epoch and all provider/asset receipts.
+        # Remove only the active pin after the exact resource owner was cleared.
+        updated = dict(data)
+        updated.pop(res.ACCOUNT_LEASE_KEY)
+        updated[RELEASE_RECEIPT] = {
+            "lease": pin.to_record(), "businessEpoch": work.business_epoch,
+            "worker": work.worker, "evidenceSha256": digest,
+            "providerTaskIds": [ref.task_id for ref in refs],
+            "providerObservedAt": observed_at, "releasedAt": clock(),
+        }
+        setattr(row, field, updated)
+        db.flush()
+        return updated[RELEASE_RECEIPT]

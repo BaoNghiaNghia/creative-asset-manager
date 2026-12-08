@@ -241,6 +241,107 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.item(later)["state"],"submitting")
         self.assertNotIn("taskId",self.item(later))
 
+    async def completed_image_fixture(self, adapter):
+        await self.submit(adapter)
+        _, media = await self.poll(adapter, fetch=True)
+        saved = {str(n): {"role": n, "storageVerified": True,
+                         "workerId": "muse-image-01",
+                         "imageSha256": media.sha256 if n == 1 else hashlib.sha256(
+                             str(n).encode()).hexdigest()} for n in range(1,14)}
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                   return_value=(saved,{},{})):
+            with self.sessions() as db, db.begin():
+                g.confirm_image_import(db,self.image,NOW,environ=self.env,**FLAGS)
+        with self.sessions() as db, db.begin():
+            row=db.get(P,IMAGE_ID)
+            row.status="completed"
+            row.completed_at=datetime.fromtimestamp(NOW,timezone.utc)
+            row.lease_expires_at=None
+            row.payload_json={**row.payload_json,"receipts":saved,
+                "intents":{k:{"busyUntil":0,"imageSha256":v["imageSha256"]}
+                           for k,v in saved.items()}}
+        return saved
+
+    def completed_adapter(self):
+        def handler(req):
+            self.calls.append((req.method,req.url.path))
+            if req.method=="POST":
+                return httpx.Response(200,json=self.state("image","queued"))
+            if req.url.path.endswith(TASK):
+                return httpx.Response(200,json=self.state("image","succeeded",
+                    result={"data":[{"url":ORIGIN+"/v1/media/image.png"}]}))
+            return httpx.Response(200,content=MEDIA,headers={"Content-Type":"image/png"})
+        return self.adapter(handler)
+
+    async def test_exact_completed_image_release_preserves_history_and_allows_next_flow(self):
+        a=self.completed_adapter()
+        saved=await self.completed_image_fixture(a)
+        with (patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                    return_value=(saved,{},{})),
+              patch.object(a,"ready",return_value=True)):
+            receipt=await g.reconcile_completed_image(self.sessions,self.image,a,
+                environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(receipt["providerTaskIds"],[TASK])
+        self.assertEqual(self.calls.count(("POST","/v1/images/generations")),1)
+        with self.sessions() as db, db.begin():
+            row=db.get(P,IMAGE_ID)
+            self.assertNotIn(res.ACCOUNT_LEASE_KEY,row.payload_json)
+            self.assertEqual(row.payload_json[g.RELEASE_RECEIPT],receipt)
+            self.assertEqual(row.payload_json["receipts"],saved)
+            self.assertEqual(row.payload_json[g.JOURNAL]["1:role-01"]["state"],"imported")
+            resource=db.get(R,(TENANT,"shared-1"))
+            self.assertIsNone(resource.owner_operation)
+            next_pin=res.reserve_claim_account(db,TENANT,"muse-01","video",
+                "next-command",NOW,environ=self.env,**FLAGS)
+            self.assertEqual(next_pin["resourceEpoch"],receipt["lease"]["resourceEpoch"]+1)
+        with self.assertRaises(res.ResourceConflict):
+            await g.reconcile_completed_image(self.sessions,self.image,a,
+                environ=self.env,clock=self.clock,**FLAGS)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,"next-command")
+
+    async def test_completed_image_release_retains_owner_when_provider_busy(self):
+        a=self.completed_adapter()
+        saved=await self.completed_image_fixture(a)
+        with (patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                    return_value=(saved,{},{})),
+              patch.object(a,"ready",return_value=False)):
+            with self.assertRaisesRegex(res.ResourceConflict,"provider_not_idle"):
+                await g.reconcile_completed_image(self.sessions,self.image,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+            self.assertNotIn(g.RELEASE_RECEIPT,db.get(P,IMAGE_ID).payload_json)
+
+    async def test_completed_image_release_requires_resolved_outbox_and_cas(self):
+        a=self.completed_adapter()
+        saved=await self.completed_image_fixture(a)
+        def change_evidence():
+            with self.sessions() as db, db.begin():
+                row=db.get(P,IMAGE_ID)
+                entries=dict(row.payload_json[g.JOURNAL])
+                entries["1:role-01"]={**entries["1:role-01"],"observedAt":NOW+1}
+                row.payload_json={**row.payload_json,g.JOURNAL:entries}
+            return True
+        with (patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                    return_value=(saved,{},{})),
+              patch.object(a,"ready",side_effect=change_evidence)):
+            with self.assertRaisesRegex(res.ResourceConflict,"evidence_changed"):
+                await g.reconcile_completed_image(self.sessions,self.image,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+        with self.sessions() as db, db.begin():
+            row=db.get(P,IMAGE_ID)
+            intents=dict(row.payload_json["intents"])
+            intents["1"]={**intents["1"],"busyUntil":NOW+100}
+            row.payload_json={**row.payload_json,"intents":intents}
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                   return_value=(saved,{},{})):
+            with self.assertRaisesRegex(res.ResourceConflict,"outbox_unresolved"):
+                await g.reconcile_completed_image(self.sessions,self.image,a,
+                    environ=self.env,clock=self.clock,**FLAGS)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+
     async def test_exact_task_poll_can_reconcile_expired_lease_but_not_resubmit(self):
         a=self.adapter(lambda req: httpx.Response(200,json=self.state("image","queued")))
         await self.submit(a)

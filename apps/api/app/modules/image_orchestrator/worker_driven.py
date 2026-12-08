@@ -892,6 +892,14 @@ def candidate_keys(db,tenant,after):
         .order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
 
+def gateway_claim_block(db, who, now):
+    try:
+        return account_resources.claim_block_reason(
+            db, who.tenant, who.worker, "image", int(now.timestamp()), environ=os.environ)
+    except account_resources.ResourceConflict as exc:
+        return str(exc)
+
+
 def reserve_gateway_claim(db, job, who, now):
     """Same transaction as the worker-driven business grant."""
     try:
@@ -960,6 +968,7 @@ def config(response:Response,who:Identity,db:Db):
     transport=claim_enabled(db,who)
     sync=sp.synchronized(state,who.worker)
     health=worker_health(db,who)
+    gateway_block=gateway_claim_block(db,who,utc())
     return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
         "sharedImagePolicy":sp.describe(state,who.worker,workers),
         "policySyncRequired":not sync,"resumeAllowed":transport,
@@ -971,7 +980,9 @@ def config(response:Response,who:Identity,db:Db):
             "instructions":"Follow locked roleColors; when selection is required, review exact Native Master and SMS reference images and submit nine distinct allowed colors before rendering. Do not select randomly. Existing jobs keep their original contract."},
         "progressTimeoutSeconds":PROGRESS_TIMEOUT_SECONDS,
         "stallReleaseRequiresWorkerReconciliation":True,
-        "claimAllowed":transport and sync and health["claimAllowed"],"rendererManagedBy":"muse",
+        "claimAllowed":transport and sync and health["claimAllowed"] and not gateway_block,
+        **({"gatewayClaimBlockedReason":gateway_block} if gateway_block else {}),
+        "rendererManagedBy":"muse",
         "workerHealth":health,
         "autonomousPool":{"protocol":POOL_PROTOCOL,"enabled":pool_enabled(),
             "releaseReconciledPath":PREFIX+"/{jobId}/release-reconciled",
@@ -1029,7 +1040,9 @@ def work(response:Response,who:Identity,db:Db):
     state,_=policy_state(who)
     transport=claim_enabled(db,who)
     health=worker_health(db,who)
-    return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker) and health["claimAllowed"],
+    gateway_block=gateway_claim_block(db,who,utc())
+    return {"protocol":PROTOCOL,"claimAllowed":transport and sp.synchronized(state,who.worker) and health["claimAllowed"] and not gateway_block,
+        **({"gatewayClaimBlockedReason":gateway_block} if gateway_block else {}),
         "workerHealth":health,
         "resumeAllowed":transport,"policySyncRequired":not sp.synchronized(state,who.worker),
         "items":[view(db,j) for j in rows],
@@ -1160,6 +1173,10 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     check(sp.synchronized(state,who.worker),"image_policy_sync_required")
     # User-requested exact-slot work precedes normal pack retries/fresh work,
     # but only for a runner which explicitly negotiates the new contract.
+    gateway_block=gateway_claim_block(db,who,now)
+    if gateway_block:
+        db.rollback()
+        raise HTTPException(409,gateway_block)
     rerun=reruns.claim_due(db,who,body,request,state,now)
     if rerun is not None:return rerun
     retry=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.status=="retry",

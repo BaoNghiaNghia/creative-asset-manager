@@ -235,3 +235,29 @@ def reject_unfenced_claim(tenant, worker, flow, *, environ):
     """Stop only new claims through a legacy receiver without shared pins."""
     _require(_claim_binding(environ, tenant, worker, flow) is None,
              "gateway_legacy_claim_disabled")
+
+
+def claim_block_reason(db, tenant, worker, flow, now, *, environ):
+    """Read-only capacity hint for the existing discovery loops.
+
+    Never reserve or clear a resource here. The transaction in reserve()
+    remains authoritative even if another flow claims after this read.
+    An unactivated worker retains its existing scheduling contract.
+    """
+    binding = _claim_binding(environ, tenant, worker, flow)
+    if binding is None:
+        return None
+    row = db.scalar(select(RenderResource).where(
+        RenderResource.tenant_id == tenant,
+        RenderResource.resource_id == binding.resource_id
+    ).execution_options(populate_existing=True))
+    if row is None:
+        return "resource_unknown"
+    if not row.integration_verified or not row.shared_with_video:
+        return "resource_integration_unverified"
+    if row.owner_flow is not None:
+        return ("resource_busy" if row.expires_at is not None and row.expires_at > now
+                else "resource_reconciliation_required")
+    if any(v is not None for v in (row.owner_worker, row.owner_operation, row.expires_at)):
+        return "resource_reconciliation_required"
+    return None

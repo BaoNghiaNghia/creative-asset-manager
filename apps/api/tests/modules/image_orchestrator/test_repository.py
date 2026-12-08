@@ -254,6 +254,35 @@ class BoundAccountLeaseTests(unittest.TestCase):
             "drainReceiptSha256": "c"*64,
             "integrationReceiptSha256": "d"*64}}
 
+    def test_discovery_capacity_hint_never_changes_owner_or_epoch(self):
+        def hint(worker, flow, now=NOW):
+            with Session(self.db) as db:
+                return res.claim_block_reason(db, TENANT, worker, flow,
+                                              now, environ=self.env)
+        self.assertIsNone(hint("muse-01", "video"))
+        self.activate()
+        with Session(self.db) as db, db.begin():
+            db.get(RenderResource, (TENANT, "shared")).shared_with_video = False
+        self.assertEqual(hint("muse-01", "video"), "resource_integration_unverified")
+        with Session(self.db) as db, db.begin():
+            db.get(RenderResource, (TENANT, "shared")).shared_with_video = True
+        self.assertIsNone(hint("muse-image-02", "image"))
+        with Session(self.db) as db, db.begin():
+            pin = res.reserve_claim_account(db, TENANT, "muse-01", "video",
+                                            "parent", NOW, environ=self.env, **FLAGS)
+        self.assertEqual(hint("muse-image-02", "image"), "resource_busy")
+        self.assertEqual(hint("muse-01", "video"), "resource_busy")
+        self.assertIsNone(hint("muse-02", "video"))
+        self.assertEqual(hint("muse-image-02", "image", NOW+3600),
+                         "resource_reconciliation_required")
+        with Session(self.db) as db:
+            row = db.get(RenderResource, (TENANT, "shared"))
+            self.assertEqual((row.owner_operation, row.epoch), ("parent", pin["resourceEpoch"]))
+        with Session(self.db) as db, db.begin():
+            res.release(db, TENANT, "shared", "video", "muse-01", "parent",
+                        pin["resourceEpoch"], verified_idle=True, **FLAGS)
+        self.assertIsNone(hint("muse-image-02", "image"))
+
     def test_receiver_activation_is_explicit_and_scoped(self):
         with Session(self.db) as db, db.begin():
             self.assertIsNone(res.reserve_claim_account(db, TENANT, "muse-01", "video",
