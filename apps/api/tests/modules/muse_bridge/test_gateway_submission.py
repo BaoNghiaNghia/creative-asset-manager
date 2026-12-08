@@ -695,6 +695,22 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-2")).owner_operation,VIDEO_ID)
 
+    async def test_readback_refuses_changed_physical_binding_before_provider_contact(self):
+        a=self.completed_adapter()
+        await self.submit(a)
+        original=self.item(self.image)
+        self.record["gatewayAccountBindings"]["accounts"]["muse-01"]["providerIdentitySha256"]="9"*64
+        binding=accounts.gateway_account_bindings(self.env,TENANT)[0]
+        self.record["gatewayClaimActivation"]["muse-01"]["bindingSha256"]=binding.binding_sha256
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_binding_changed"):
+            await self.poll(self.adapter(lambda req:self.fail("changed binding contacted provider")))
+        with self.assertRaisesRegex(res.ResourceConflict,"gateway_account_binding_changed"):
+            await g.advance_once(self.sessions,self.image,a,environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(self.item(self.image),original)
+        self.assertEqual(self.calls,[("POST","/v1/images/generations")])
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+
     async def test_exact_task_poll_can_reconcile_expired_lease_but_not_resubmit(self):
         a=self.adapter(lambda req: httpx.Response(200,json=self.state("image","queued")))
         await self.submit(a)

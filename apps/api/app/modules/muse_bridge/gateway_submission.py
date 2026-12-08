@@ -128,7 +128,16 @@ def _load(db, work, now, environ, *, active, test_sqlite=False):
     else:
         # Keep collecting exact-attempt evidence after a timeout, without
         # granting rendering permission or extending the expired lease.
+        # Readback is still an external account operation. A new physical
+        # identity on the same slot/port must never see the old task ID.
+        binding = res._claim_binding(environ, work.tenant, work.worker, work.flow)
+        _require(binding is not None and
+                 (binding.account_id,binding.resource_id,binding.binding_sha256) ==
+                 (pin.account_id,pin.resource_id,pin.binding_sha256),
+                 "gateway_account_binding_changed")
         resource = res._lock(db, work.tenant, pin.resource_id, test_sqlite)
+        _require(resource.integration_verified and resource.shared_with_video,
+                 "resource_integration_unverified")
         res._owned(resource, work.flow, work.worker, work.operation, pin.epoch)
     entries = data.get(JOURNAL, {})
     _require(isinstance(entries, dict) and len(entries) <= _MAX_ENTRIES
