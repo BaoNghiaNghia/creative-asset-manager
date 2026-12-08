@@ -70,5 +70,6 @@ timeout 15m "$PYTHON_BIN" -m unittest \
   tests.integration.test_postgresql \
   tests.integration.test_ai_operations_postgresql \
   tests.integration.test_inventory_postgresql \
+  tests.integration.test_muse_gateway_postgresql \
   tests.integration.test_elasticsearch \
   tests.integration.test_pipeline_e2e -v 2>&1 | tee "$ARTIFACT_DIR/test.log"

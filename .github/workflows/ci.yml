@@ -329,7 +329,7 @@ jobs:
         working-directory: apps/api
         run: |
           set -o pipefail
-          timeout 10m python -m unittest tests.integration.test_postgresql tests.integration.test_ai_operations_postgresql tests.integration.test_inventory_postgresql -v 2>&1 | tee ../../artifacts/postgres/tests.log
+          timeout 10m python -m unittest tests.integration.test_postgresql tests.integration.test_ai_operations_postgresql tests.integration.test_inventory_postgresql tests.integration.test_muse_gateway_postgresql -v 2>&1 | tee ../../artifacts/postgres/tests.log
           timeout 10m python -m pytest tests/integration/test_public_review_postgresql.py -q 2>&1 | tee -a ../../artifacts/postgres/tests.log
       - name: 0206 bridge rejects weakened future 0207 schemas
         working-directory: apps/api
