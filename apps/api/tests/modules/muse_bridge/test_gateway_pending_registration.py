@@ -206,6 +206,110 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
             accounts.authorize_pending_gateway_worker(
                 "Bearer " + self.legacy, environ=self.env, legacy_token=self.legacy)
 
+    def activate_additional(self, worker):
+        if "gatewayAccountBindings" not in self.record:
+            self.add_bindings()
+        binding = accounts.gateway_binding_for(self.env, "test-tenant", worker, "video")
+        self.record["workers"][worker].update({
+            "status": "active",
+            "persistentRunnerVerified": True, "rendererVerified": True,
+            "scheduledRendererSelfTestVerified": True,
+            "canaryOutputContractVerified": True, "canaryUploadReceiptVerified": True,
+        })
+        self.record.setdefault("gatewayClaimActivation", {})[binding.account_id] = {
+            "bindingSha256": binding.binding_sha256,
+            "drainReceiptSha256": "a"*64, "integrationReceiptSha256": "b"*64,
+        }
+        self.write_record()
+
+    def test_explicit_additional_admission_and_independent_authentication(self):
+        self.activate_additional("muse-03")
+        self.assertEqual(set(accounts.load_roster(self.env)), {"muse-01","muse-02","muse-03"})
+        self.assertTrue(accounts.worker_execution_readiness(self.env,"muse-03")["ready"])
+        self.assertFalse(accounts.worker_execution_readiness(self.env,"muse-04")["ready"])
+        self.assertIsNone(accounts.authorize_pending_gateway_worker(
+            self.bearer("muse-03"), environ=self.env, legacy_token=self.legacy))
+        self.activate_additional("muse-04")
+        roster = accounts.load_roster(self.env)
+        self.assertEqual(set(roster), set(self.tokens))
+        for worker in self.tokens:
+            identity = accounts.authorize_worker(self.bearer(worker),
+                environ=self.env, legacy_token=self.legacy)
+            self.assertEqual(identity.id, worker)
+            self.assertTrue(accounts.verify_lease_owner(
+                {"museWorkerOwner":worker}, worker, enabled=True, active_workers=roster))
+            for other in set(roster)-{worker}:
+                self.assertFalse(accounts.verify_lease_owner(
+                    {"museWorkerOwner":other}, worker, enabled=True, active_workers=roster))
+        config = accounts.worker_config(identity, v33_enabled=True, v33_pilots=0,
+                                        active_workers=roster)
+        self.assertEqual(config["workerCount"],4)
+        self.assertEqual(set(config["failoverPreference"]),set(roster))
+
+    def test_additional_admission_requires_all_runtime_and_binding_evidence(self):
+        self.activate_additional("muse-03")
+        worker = self.record["workers"]["muse-03"]
+        for field in ("persistentRunnerVerified","rendererVerified",
+                      "scheduledRendererSelfTestVerified","canaryOutputContractVerified",
+                      "canaryUploadReceiptVerified"):
+            worker[field] = False
+            self.write_record()
+            with self.assertRaises(accounts.WorkerAccountConfigError):
+                accounts.load_roster(self.env)
+            worker[field] = True
+        self.record["gatewayClaimActivation"]["muse-03"]["bindingSha256"] = "0"*64
+        self.write_record()
+        with self.assertRaises(accounts.WorkerAccountConfigError):
+            accounts.load_roster(self.env)
+
+    def test_environment_roster_never_implicitly_expands(self):
+        self.activate_additional("muse-03")
+        env = {**self.env,"CAM_MUSE_DUAL_WORKERS_ENABLED":"true",
+               "CAM_MUSE_WORKER_TOKEN_HASHES_JSON":json.dumps({
+                   w:fingerprint(self.tokens[w]) for w in accounts.WORKER_IDS})}
+        self.assertEqual(set(accounts.load_roster(env)),set(accounts.WORKER_IDS))
+        self.assertIsNone(accounts.authorize_worker(self.bearer("muse-03"),
+            environ=env, legacy_token=self.legacy))
+
+    def test_additional_claim_never_falls_back_without_activation(self):
+        from app.modules.render_resources import service
+        self.add_bindings()
+        with self.assertRaisesRegex(service.ResourceConflict, "gateway_account_activation_required"):
+            service.reserve_claim_account(None,"test-tenant","muse-03","video",
+                "command",0,environ=self.env)
+        with self.assertRaisesRegex(service.ResourceConflict, "gateway_account_activation_required"):
+            service.check_claim_account(None,"test-tenant","muse-04","video",
+                "command",None,0,environ=self.env)
+
+    def test_four_account_video_routing_and_separate_cooldown(self):
+        from app.modules.muse_bridge import worker_failover as routing
+        from datetime import datetime, timezone
+        self.activate_additional("muse-03")
+        self.activate_additional("muse-04")
+        self.record["workers"]["muse-02"].update({
+            "persistentRunnerVerified":True,"rendererVerified":True})
+        self.write_record()
+        state = Path(self.tmp.name)/"state"
+        state.mkdir()
+        env = {**self.env,"STATE_DIRECTORY":str(state)}
+        now = datetime(2026,12,8,tzinfo=timezone.utc)
+        before = routing.failover_status(env, now=now)
+        self.assertEqual(set(before["eligibleWorkers"]),set(self.tokens))
+        routing.report_provider_cooldown(env,"muse-03",provider_status=429,
+            retry_after_seconds=600, now=now)
+        after = routing.failover_status(env, now=now)
+        self.assertEqual(set(after["eligibleWorkers"]),{"muse-01","muse-02","muse-04"})
+        self.assertTrue(routing.cooldown_status(env,"muse-03",now=now)["cooldownActive"])
+        self.assertFalse(routing.cooldown_status(env,"muse-04",now=now)["cooldownActive"])
+        self.assertFalse(routing.routing_allows_worker(after,"muse-05"))
+        for w in ("muse-01","muse-02"):
+            routing.report_provider_cooldown(env,w,provider_status=429,
+                retry_after_seconds=600,now=now)
+        standby = routing.failover_status({**env,"CAM_MUSE_VIDEO_WORKER_DRIVEN_ENABLED":"false"},now=now)
+        self.assertEqual(standby["eligibleWorkers"],["muse-04"])
+        self.assertTrue(routing.routing_allows_worker(standby,"muse-04"))
+        self.assertFalse(routing.routing_allows_worker(standby,"muse-03"))
+
     def test_existing_two_worker_registry_still_supported(self):
         del self.record["workers"]["muse-03"]
         del self.record["workers"]["muse-04"]

@@ -164,9 +164,16 @@ ACCOUNT_LEASE_KEY = "gatewayAccountLease"
 
 def _claim_binding(environ, tenant, worker, flow):
     from app.modules.muse_bridge.worker_accounts import (
-        gateway_claim_binding, WorkerAccountConfigError)
+        gateway_claim_binding, WorkerAccountConfigError, WORKER_IDS,
+        SUPPORTED_POLICY_WORKER_IDS)
     try:
-        return gateway_claim_binding(environ, tenant, worker, flow)
+        binding = gateway_claim_binding(environ, tenant, worker, flow)
+        # An additional authenticated Video identity never falls back to
+        # the legacy unpinned claim protocol, including on config races.
+        if (flow == "video" and worker in SUPPORTED_POLICY_WORKER_IDS
+                and worker not in WORKER_IDS and binding is None):
+            raise ResourceConflict("gateway_account_activation_required")
+        return binding
     except WorkerAccountConfigError as exc:
         raise ResourceConflict("gateway_claim_activation_invalid") from exc
 

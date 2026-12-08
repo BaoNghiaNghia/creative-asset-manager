@@ -41,7 +41,7 @@ from app.modules.render_resources import service as account_resources
 from .command_queue import claimable_commands_query
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
-    POLICY_VERSION, WorkerAccountConfigError, authorize_worker,
+    POLICY_VERSION, WORKER_IDS, WorkerAccountConfigError, authorize_worker,
     authorize_preregistered_worker, authorize_pending_gateway_worker,
     gateway_account_bindings, load_roster, legacy_claims_draining,
     worker_execution_readiness, verify_lease_owner, worker_config,
@@ -239,8 +239,16 @@ def _muse_poll_gate(request: Request, tenant: str | None = None,
 
 
 def _assert_muse_owner(request: Request, details: dict | None) -> None:
+    enabled = _muse_dual_enabled()
+    identity = _muse_identity(request)
+    workers = WORKER_IDS
+    if enabled and identity not in WORKER_IDS:
+        try:
+            workers = tuple(load_roster(os.environ) or ())
+        except WorkerAccountConfigError as exc:
+            raise HTTPException(503, "Muse worker roster is not configured") from exc
     if not verify_lease_owner(
-        details, _muse_identity(request), enabled=_muse_dual_enabled()
+        details, identity, enabled=enabled, active_workers=workers
     ):
         raise HTTPException(403, "This Muse worker does not own the lease")
 
@@ -1859,9 +1867,13 @@ def muse_worker_shared_config(
     request.state.muse_worker_id = identity.id
     request.state.muse_tenant_id = _tenant
     active_dual = _muse_dual_enabled()
+    try:
+        active_workers = tuple(load_roster(os.environ) or ()) if active_dual else WORKER_IDS
+    except WorkerAccountConfigError as exc:
+        raise HTTPException(503, "Muse worker roster is not configured") from exc
     config = worker_config(
         identity, v33_enabled=_story_v33_enabled(),
-        v33_pilots=len(_story_v33_pilot_listings()))
+        v33_pilots=len(_story_v33_pilot_listings()), active_workers=active_workers)
     config["dualEnabled"] = active_dual
     config["v33BulkEnabled"] = _story_v33_bulk_enabled()
     config["v33BulkAutoContinuousOptIn"] = bool(
@@ -5738,7 +5750,7 @@ def report_muse_events(
 def read_muse_events(
     response: Response, limit: int = Query(default=100, ge=1, le=200),
     commandId: UUID | None = None,
-    workerId: Literal["legacy", "muse-01", "muse-02"] | None = None,
+    workerId: Literal["legacy", "muse-01", "muse-02", "muse-03", "muse-04"] | None = None,
     tenant: str = Depends(_muse), db: Session = Depends(get_db),
 ):
     response.headers["Cache-Control"] = "private, no-store"
@@ -5767,7 +5779,10 @@ def muse_automation_diagnostics(
     db: Session = Depends(get_db),
 ):
     response.headers["Cache-Control"] = "private, no-store"
-    workers = ("muse-01", "muse-02") if _muse_dual_enabled() else ("legacy",)
+    try:
+        workers = tuple(load_roster(os.environ) or ()) if _muse_dual_enabled() else ("legacy",)
+    except WorkerAccountConfigError as exc:
+        raise HTTPException(503, "Muse worker roster is not configured") from exc
     report = obs.diagnostics(db, tenant, recovery_enabled=smart_queue_enabled(),
                              worker_ids=workers, now=_utc())
     report["bridgeVersion"] = BRIDGE_VERSION

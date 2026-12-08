@@ -25,6 +25,7 @@ from app.core.database import SessionLocal
 from app.core.scout_log_ingress import ScoutTelemetryLimiter
 from app.modules.application_logs.model import ApplicationLogModel, LogApplicationModel
 from .model import CamMuseCommand, CamMuseJob
+from .worker_accounts import SUPPORTED_POLICY_WORKER_IDS
 
 POLICY = "CAM_MUSE_OBSERVABILITY_V2"
 SLUG = "cam-muse-observability-v2"
@@ -33,7 +34,10 @@ HEARTBEAT_SECONDS = 60
 STALE_SECONDS = 180
 RECOVERY_STALE_SECONDS = 360
 LOGGER = logging.getLogger("uvicorn.error")
-WORKERS = ("legacy", "muse-01", "muse-02")
+# Telemetry recognizes all supported identities; HTTP ingress authenticates
+# against the active protected roster before reaching this module.
+from .worker_accounts import SUPPORTED_POLICY_WORKER_IDS
+WORKERS = ("legacy", *SUPPORTED_POLICY_WORKER_IDS)
 INGRESS_LIMITER = ScoutTelemetryLimiter(rate=0.5, burst=8)
 API_WRITE_SLOTS = BoundedSemaphore(4)
 

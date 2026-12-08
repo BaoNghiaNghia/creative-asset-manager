@@ -17,8 +17,8 @@ import tempfile
 from typing import Mapping
 
 from .worker_accounts import (
-    WORKER_IDS, WorkerAccountConfigError, registration_file,
-    worker_execution_readiness,
+    WORKER_IDS, SUPPORTED_POLICY_WORKER_IDS, WorkerAccountConfigError, registration_file,
+    worker_execution_readiness, load_roster,
 )
 
 MIN_BACKOFF_SECONDS = 60
@@ -71,7 +71,7 @@ def _directory(env: Mapping[str, str], *, create: bool = True) -> Path:
 
 
 def _state_file(directory: Path, worker_id: str) -> Path:
-    if worker_id not in WORKER_IDS:
+    if worker_id not in SUPPORTED_POLICY_WORKER_IDS:
         raise WorkerAccountConfigError("Unknown Muse worker for cooldown")
     return directory / (worker_id + ".json")
 
@@ -159,11 +159,13 @@ def report_provider_cooldown(
     retry_after_seconds: int, reason: str = "provider_rate_limit",
     now: datetime | None = None, cooldown_until: datetime | None = None,
 ) -> dict:
-    if (worker_id not in WORKER_IDS or provider_status != 429
+    if (worker_id not in SUPPORTED_POLICY_WORKER_IDS or provider_status != 429
             or type(retry_after_seconds) is not int
             or not MIN_BACKOFF_SECONDS <= retry_after_seconds <= MAX_BACKOFF_SECONDS
             or reason not in {"provider_rate_limit", "video_daily_budget_exhausted"}):
         raise ValueError("A valid per-worker provider HTTP 429 and Retry-After are required")
+    if worker_id not in WORKER_IDS and worker_id not in (load_roster(env) or {}):
+        raise WorkerAccountConfigError("Gateway worker is not admitted")
     current = now or _now()
     if current.tzinfo is None:
         raise ValueError("Timezone-aware timestamp required")
@@ -239,43 +241,43 @@ def worker_driven_enabled(env: Mapping[str, str]) -> bool:
 
 def routing_allows_worker(route: dict, worker_id: str) -> bool:
     # Callers must still enforce their own authenticated readiness and cooldown.
+    if worker_id == "legacy":
+        return True  # legacy callers retain the pre-gateway compatibility path
+    if worker_id not in WORKER_IDS:
+        return (worker_id in route.get("registeredWorkers", ())
+                and (route.get("dispatchMode") == "worker_driven"
+                     or route.get("preferredWorker") == worker_id))
     return (route.get("dispatchMode") == "worker_driven"
-            or worker_id != "muse-02"
-            or route.get("preferredWorker") == "muse-02")
+            or worker_id == "muse-01"
+            or route.get("preferredWorker") == worker_id)
 
 
 def failover_status(env: Mapping[str, str],
                     *, now: datetime | None = None) -> dict:
     current = now or _now()
-    a = cooldown_status(env, "muse-01", now=current)
-    b = cooldown_status(env, "muse-02", now=current)
-    ready_a = bool(worker_execution_readiness(env, "muse-01")["ready"])
-    ready_b = bool(worker_execution_readiness(env, "muse-02")["ready"])
-    eligible_a = ready_a and not a["cooldownActive"]
-    eligible_b = ready_b and not b["cooldownActive"]
+    roster = load_roster(env)
+    workers = tuple(roster) if roster else WORKER_IDS
+    cooldowns = {w: cooldown_status(env, w, now=current) for w in workers}
+    ready = {w: bool(worker_execution_readiness(env, w)["ready"]) for w in workers}
+    eligible = [w for w in workers if ready[w] and not cooldowns[w]["cooldownActive"]]
+    selected = eligible[0] if eligible else None
     parallel = worker_driven_enabled(env)
-    if eligible_a:
-        route = "PRIMARY_READY"
-        selected = "muse-01"
-    elif eligible_b:
-        route = "FAILOVER_TO_MUSE_02"
-        selected = "muse-02"
-    else:
-        route = "WAITING_FOR_AVAILABLE_RENDERER"
-        selected = None
-    eligible = [worker for worker, available in
-                (("muse-01", eligible_a), ("muse-02", eligible_b)) if available]
+    route = ("PRIMARY_READY" if selected == "muse-01" else
+             "FAILOVER_TO_" + selected.upper().replace("-", "_") if selected else
+             "WAITING_FOR_AVAILABLE_RENDERER")
     if not parallel:
         eligible = [selected] if selected else []
     return {
-        # Keep legacy mode/preference readable by existing runners.
+        # Preserve legacy projection; additional identities are visible only
+        # after exact protected registry admission.
         "mode": route,
-        "parallelReady": parallel and len(eligible) == 2,
+        "parallelReady": parallel and len(eligible) >= 2,
         "dispatchMode": "worker_driven" if parallel else "primary_standby",
         "preferredWorker": selected,
         "eligibleWorkers": eligible,
-        "muse01Cooldown": a["cooldownActive"],
-        "muse02Cooldown": b["cooldownActive"],
-        "muse02Executable": ready_b,
+        "registeredWorkers": list(workers),
+        "muse01Cooldown": cooldowns["muse-01"]["cooldownActive"],
+        "muse02Cooldown": cooldowns["muse-02"]["cooldownActive"],
+        "muse02Executable": ready["muse-02"],
         "noDuplicateTakeover": True,
     }

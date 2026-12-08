@@ -1,4 +1,4 @@
-"""Optional two-account Muse protocol. Disabled by default; no quotas bypassed.
+"""Dedicated Muse identities, with opt-in verified gateway enrollment.
 
 Every account authenticates with its own random bearer secret. CAM stores only
 SHA-256 fingerprints supplied through its protected environment. Separate
@@ -180,9 +180,12 @@ def gateway_claim_binding(environ: Mapping[str, str], tenant: str,
     Evidence hashes are references to reviewed receipts, not proof by themselves.
     Never change or remove an activation entry before drain/reconciliation.
     """
+    return _gateway_claim_binding(read_registration(environ), environ, tenant, worker, flow)
+
+
+def _gateway_claim_binding(record, environ, tenant, worker, flow):
     if flow not in ("image", "video"):
         raise WorkerAccountConfigError("Gateway flow invalid")
-    record = read_registration(environ)
     if record is None or "gatewayClaimActivation" not in record:
         return None
     activation = record["gatewayClaimActivation"]
@@ -194,6 +197,7 @@ def gateway_claim_binding(environ: Mapping[str, str], tenant: str,
         binding = by_account.get(account)
         if (binding is None or not isinstance(evidence, dict)
                 or set(evidence) != {"bindingSha256", "drainReceiptSha256", "integrationReceiptSha256"}
+                or record["workers"][binding.video_worker_id].get("status") != "active"
                 or evidence["bindingSha256"] != binding.binding_sha256
                 or any(not isinstance(value, str) or not HEX64.fullmatch(value)
                        for value in evidence.values())):
@@ -230,9 +234,12 @@ def worker_execution_readiness(
     if worker_id == "muse-01":
         return {"ready": True, "persistentRunnerVerified": True,
                 "rendererVerified": False, "reason": None}
-    if worker_id != "muse-02":
+    if worker_id not in SUPPORTED_POLICY_WORKER_IDS:
         return {"ready": False, "persistentRunnerVerified": False,
                 "rendererVerified": False, "reason": "unknown_worker"}
+    if worker_id not in WORKER_IDS and worker_id not in (load_roster(environ) or {}):
+        return {"ready": False, "persistentRunnerVerified": False,
+                "rendererVerified": False, "reason": "gateway_worker_not_admitted"}
     registered = read_registration(environ)
     member = (registered.get("workers", {}).get(worker_id)
               if isinstance(registered, dict) else None)
@@ -265,29 +272,46 @@ def legacy_claims_draining(environ: Mapping[str, str]) -> bool:
     return isinstance(state, dict) and state.get("drainLegacyClaims") is True
 
 
-def _pending_gateway_fingerprints(members, active_roster):
-    """Allow only explicitly pending 03/04 in the existing private registry.
+def _extra_gateway_fingerprints(record, environ, base_roster, *, allow_active):
+    """Validate additional members using the same protected registry snapshot.
 
-    A configuration preflight must never extend the active bearer roster.
+    Pending credentials remain config-only. Additional active identities
+    require an explicit exact binding, reviewed activation references and all
+    existing runtime/canary flags. This cannot enroll an account by itself.
+    The legacy environment roster never widens implicitly.
     """
+    members = record.get("workers")
     if not isinstance(members, dict):
         raise WorkerAccountConfigError("Invalid Muse worker registry")
     extras = set(members) - set(WORKER_IDS)
     if not extras <= set(SUPPORTED_POLICY_WORKER_IDS) - set(WORKER_IDS):
-        raise WorkerAccountConfigError("Unknown pending Muse worker")
-    pending = {}
+        raise WorkerAccountConfigError("Unknown additional Muse worker")
+    active, pending = {}, {}
     for worker in sorted(extras):
         entry = members[worker]
-        if not isinstance(entry, dict) or entry.get("status") != "pending_activation":
-            raise WorkerAccountConfigError("Additional Muse workers must remain pending")
+        if not isinstance(entry, dict):
+            raise WorkerAccountConfigError("Additional Muse worker invalid")
         fp = entry.get("token_sha256")
         if not isinstance(fp, str) or not HEX64.fullmatch(fp):
-            raise WorkerAccountConfigError("Invalid pending Muse fingerprint")
-        pending[worker] = fp
-    all_fingerprints = [*active_roster.values(), *pending.values()]
-    if len(set(all_fingerprints)) != len(all_fingerprints):
+            raise WorkerAccountConfigError("Invalid additional Muse fingerprint")
+        if entry.get("status") == "pending_activation":
+            pending[worker] = fp
+            continue
+        if (not allow_active or entry.get("status") != "active"
+                or not all(entry.get(field) is True for field in (
+                    "persistentRunnerVerified", "rendererVerified",
+                    "scheduledRendererSelfTestVerified", "canaryOutputContractVerified",
+                    "canaryUploadReceiptVerified"))):
+            raise WorkerAccountConfigError("Additional Muse worker not admitted")
+        tenant = environ.get("CAM_MUSE_TENANT_ID", "")
+        binding = _gateway_claim_binding(record, environ, tenant, worker, "video")
+        if binding is None:
+            raise WorkerAccountConfigError("Additional Muse worker requires verified account activation")
+        active[worker] = fp
+    fingerprints = [*base_roster.values(), *active.values(), *pending.values()]
+    if len(set(fingerprints)) != len(fingerprints):
         raise WorkerAccountConfigError("Muse worker fingerprints must be distinct")
-    return pending
+    return active, pending
 
 
 def authorize_pending_gateway_worker(
@@ -303,7 +327,12 @@ def authorize_pending_gateway_worker(
     record = read_registration(environ)
     if record is None:
         return None
-    pending = _pending_gateway_fingerprints(record["workers"], active)
+    base = {i: active[i] for i in WORKER_IDS}
+    additional, pending = _extra_gateway_fingerprints(
+        record, environ, base,
+        allow_active=environ.get("CAM_MUSE_DUAL_WORKERS_ENABLED", "false").lower() != "true")
+    if {**base, **additional} != active:
+        raise WorkerAccountConfigError("Muse worker registry changed during authorization")
     # Reject a legacy credential accidentally assigned to a pending identity.
     legacy_fp = hashlib.sha256(legacy_token.encode()).hexdigest()
     if any(hmac.compare_digest(fp, legacy_fp) for fp in pending.values()):
@@ -342,8 +371,8 @@ def load_roster(environ: Mapping[str, str]) -> dict[str, str] | None:
     ):
         raise WorkerAccountConfigError("Muse registry worker activation incomplete")
     active = _validated_roster({i: members[i].get("token_sha256") for i in WORKER_IDS})
-    _pending_gateway_fingerprints(members, active)
-    return active
+    additional, _ = _extra_gateway_fingerprints(record, environ, active, allow_active=True)
+    return {**active, **additional}
 
 
 def authorize_worker(
@@ -360,8 +389,12 @@ def authorize_worker(
                                     hashlib.sha256(legacy_token.encode()).hexdigest())
         return WorkerIdentity("legacy", True) if valid else None
     selected = None
-    # Both comparisons run regardless of match to avoid short-circuiting.
-    for worker_id in WORKER_IDS:
+    # All comparisons run regardless of match to avoid short-circuiting.
+    legacy_hash = hashlib.sha256(legacy_token.encode()).hexdigest()
+    if any(hmac.compare_digest(fp, legacy_hash) for worker_id, fp in roster.items()
+           if worker_id not in WORKER_IDS):
+        raise WorkerAccountConfigError("Additional credential collides with legacy worker")
+    for worker_id in roster:
         if hmac.compare_digest(candidate_hash, roster[worker_id]):
             selected = worker_id
     return WorkerIdentity(selected) if selected else None
@@ -404,22 +437,24 @@ def authorize_preregistered_worker(
     return WorkerIdentity("muse-02") if hmac.compare_digest(actual, expected) else None
 
 
-def verify_lease_owner(details: dict | None, worker_id: str, *, enabled: bool) -> bool:
+def verify_lease_owner(details: dict | None, worker_id: str, *, enabled: bool,
+                       active_workers=WORKER_IDS) -> bool:
     """Legacy leases remain valid only when dual account rollout is disabled."""
     if not enabled:
         return True
     return (isinstance(details, dict)
             and details.get("museWorkerOwner") == worker_id
-            and worker_id in WORKER_IDS)
+            and worker_id in active_workers
+            and worker_id in SUPPORTED_POLICY_WORKER_IDS)
 
 
 def worker_config(identity: WorkerIdentity, *, v33_enabled: bool,
-                  v33_pilots: int) -> dict:
+                  v33_pilots: int, active_workers=WORKER_IDS) -> dict:
     return {
         "protocol": PROTOCOL,
         "policyVersion": POLICY_VERSION,
         "workerId": identity.id,
-        "workerCount": 1 if identity.legacy else 2,
+        "workerCount": 1 if identity.legacy else len(active_workers),
         "dualEnabled": not identity.legacy,
         "pollPath": "/api/v1/muse-bridge/commands/wait?waitSeconds=20&limit=1",
         "workPath": "/api/v1/muse-bridge/video-work?limit=3",
@@ -433,7 +468,7 @@ def worker_config(identity: WorkerIdentity, *, v33_enabled: bool,
         "yieldUnstartedCommandPath": "/api/v1/muse-bridge/commands/{commandId}/yield",
         "cooldownRequiresProviderBackoff": True,
         "failoverRevision": "2026-11-23.cooldown-failover.1",
-        "failoverPreference": ["muse-01", "muse-02"],
+        "failoverPreference": list(active_workers),
         "preserveClaimedVideoLeaseOnCooldown": True,
         "pollDuringCooldown": False,
         "v33Enabled": v33_enabled,
@@ -461,7 +496,7 @@ def record_cooldown(
     now: datetime, reason: str = "provider_quota"
 ) -> CooldownState:
     """Independent account throttle; never alters a peer's state or limits."""
-    if state.worker_id not in WORKER_IDS or status_code != 429:
+    if state.worker_id not in SUPPORTED_POLICY_WORKER_IDS or status_code != 429:
         raise ValueError("Cooldown requires a real per-account HTTP 429")
     if not 60 <= retry_after_seconds <= 86400:
         raise ValueError("Retry-After must be a bounded documented interval")
@@ -475,7 +510,7 @@ def record_cooldown(
 
 def load_cooldown_state(file: str | Path, *, worker_id: str) -> CooldownState:
     """Read only THIS Muse account's durable quota state after a restart."""
-    if worker_id not in WORKER_IDS:
+    if worker_id not in SUPPORTED_POLICY_WORKER_IDS:
         raise WorkerAccountConfigError("Unknown Muse worker ID")
     path = Path(file)
     if not path.exists():
@@ -499,7 +534,7 @@ def load_cooldown_state(file: str | Path, *, worker_id: str) -> CooldownState:
 
 def save_cooldown_state(file: str | Path, state: CooldownState) -> None:
     """No tokens, cookies or model data are ever serialized."""
-    if state.worker_id not in WORKER_IDS:
+    if state.worker_id not in SUPPORTED_POLICY_WORKER_IDS:
         raise WorkerAccountConfigError("Unknown Muse worker ID")
     path = Path(file)
     path.parent.mkdir(parents=True, exist_ok=True)
