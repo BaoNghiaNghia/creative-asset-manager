@@ -1,6 +1,22 @@
 /* Desktop product workspace: one viewport, one table scroller. Let flex
    sizing subtract the real header, filter, selection and pager heights.
    Short displays and phones keep the normal document-flow layout. */
+/* Product table is edge-to-edge on desktop. Keep a small inset only for
+   command controls, not for the carousel, table or its scroll container. */
+@media (min-width:1025px) {
+  .etsy-spy-page.etsy-product-viewport {
+    width:100%;
+    max-width:none;
+    margin:0;
+    padding:0!important;
+  }
+  .etsy-spy-page.etsy-product-viewport > .etsy-stage-canvas {
+    padding:0 0 4px!important;
+  }
+  .etsy-spy-page.etsy-product-viewport .etsy-stage-canvas > .etsy-spy-topbar {
+    padding:0 10px 3px;
+  }
+}
 @media (min-width:1025px) and (min-height:480px) {
   .etsy-spy-page.etsy-product-viewport {
     display:flex;
