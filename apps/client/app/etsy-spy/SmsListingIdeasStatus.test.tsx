@@ -5,7 +5,7 @@ import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 import type { SmsListingIdea } from "./api";
 
 describe("SMS listing ideas status", () => {
-  it("shows only the status symbol and compact idea code, preserving source identities and tooltip", () => {
+  it("shows status symbol, compact idea code and trailing SMS icon in each badge", () => {
     const ideas: SmsListingIdea[] = [
       {ideaId:"idea-1", ideaCode:"I1672", status:"open", workflow:"idea", observedAt:null, evidence:"sms_open_list"},
       {ideaId:"idea-2", ideaCode:"I1673", status:"discarded", workflow:"idea", observedAt:null, evidence:"sms_discarded_list"},
@@ -17,6 +17,15 @@ describe("SMS listing ideas status", () => {
     host.innerHTML = renderToStaticMarkup(<SmsListingIdeasStatus ideas={ideas}/>);
     const strip = host.querySelector(".etsy-listing-idea-status-stack");
     expect(strip?.querySelectorAll(".etsy-listing-idea-status")).toHaveLength(5);
+    for (const badge of Array.from(strip?.querySelectorAll(".etsy-listing-idea-status") ?? [])) {
+      const icon = badge.lastElementChild;
+      expect(icon?.tagName).toBe("IMG");
+      expect(icon?.getAttribute("src")).toBe("/brands/sms-favicon.png");
+      expect(icon?.getAttribute("alt")).toBe("");
+      expect(icon?.getAttribute("width")).toBe("12");
+      expect(icon?.getAttribute("height")).toBe("12");
+      expect(icon?.previousElementSibling?.tagName).toBe("STRONG");
+    }
     expect(strip?.querySelector(".status-open")?.textContent).toBe("✓ I-1672");
     expect(strip?.querySelector(".status-discarded")?.textContent).toBe("✘ I-1673");
     expect(strip?.querySelector(".status-deleted")?.textContent).toBe("✘ I-1812");

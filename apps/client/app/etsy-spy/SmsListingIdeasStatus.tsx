@@ -33,6 +33,7 @@ export function SmsListingIdeasStatus({ ideas }: { ideas?: SmsListingIdea[] }) {
       ].filter(Boolean).join(" · ")}
       aria-label={labels[idea.status] + " " + formatIdeaCode(idea.ideaCode)}>
       <span aria-hidden="true">{symbols[idea.status]}</span>{" "}<strong className="etsy-listing-idea-code">{formatIdeaCode(idea.ideaCode)}</strong>
+      <img className="etsy-listing-idea-brand" src="/brands/sms-favicon.png" width={12} height={12} alt="" aria-hidden="true" decoding="async" />
     </span>)}
   </div>;
 }

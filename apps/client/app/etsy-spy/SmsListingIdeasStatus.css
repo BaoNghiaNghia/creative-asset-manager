@@ -1,6 +1,7 @@
 .etsy-spy-page .etsy-listing-idea-status-stack {display:inline-flex;flex-flow:row nowrap;align-items:center;gap:4px;min-width:0;max-width:100%;margin:0;overflow-x:auto;scrollbar-width:thin;vertical-align:middle;}
 .etsy-spy-page .etsy-listing-idea-status {display:inline-flex;flex:0 0 auto;flex-wrap:nowrap;align-items:center;gap:4px;white-space:nowrap;border:1px solid #d9e1ea;border-radius:5px;padding:4px 6px;min-height:24px;box-sizing:border-box;background:#f5f7fa;color:#4b596e;font-size:10px;line-height:1.25;font-weight:650;}
 .etsy-spy-page .etsy-listing-idea-code {font-size:10px;font-weight:750;white-space:nowrap;}
+.etsy-spy-page .etsy-listing-idea-brand {display:block;flex:0 0 12px;width:12px;height:12px;object-fit:contain;}
 .etsy-spy-page .etsy-listing-idea-status.status-open {color:#176a49;background:#eef8f2;border-color:#badcc8;}
 .etsy-spy-page .etsy-listing-idea-status.status-discarded {color:#86551b;background:#fff8e9;border-color:#e8d5a8;}
 .etsy-spy-page .etsy-listing-idea-status.status-deleted {color:#9a3c3c;background:#fff1f1;border-color:#efc7c7;}
