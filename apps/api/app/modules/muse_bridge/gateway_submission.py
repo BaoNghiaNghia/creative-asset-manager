@@ -420,6 +420,209 @@ async def advance_once(sessions, work, adapter, *, environ, render=None,
     return DispatchStep(state, snapshot.ref, snapshot, media)
 
 
+@dataclass(frozen=True)
+class OwnedDispatch:
+    """Bounded restart result, not a fresh work grant."""
+    state: str
+    work: Work | None = None
+    step: DispatchStep | None = None
+    release: dict | None = None
+
+
+def discover_owned_dispatch(db, tenant, account_id, *, environ, now=None):
+    """Recover the exact journaled unit using the existing resource owner.
+
+    Never guess a next role/aspect, obtain a new lease, select another
+    account or authorize submission. A read-only snapshot is followed by
+    advance_once's transactional exact-owner checks before a known-task GET.
+    """
+    from .worker_accounts import (gateway_account_bindings, gateway_claim_binding,
+                                  WorkerAccountConfigError)
+    from app.modules.render_resources.model import RenderResource
+
+    held = OwnedDispatch("reconciliation_required")
+    now = _epoch_now() if now is None else now
+    try:
+        binding = next((b for b in gateway_account_bindings(environ, tenant)
+                        if b.account_id == account_id), None)
+        if binding is None or gateway_claim_binding(
+                environ, tenant, binding.video_worker_id, "video") != binding:
+            return OwnedDispatch("not_admitted")
+    except WorkerAccountConfigError:
+        return held
+    resource = db.get(RenderResource, (tenant, binding.resource_id), populate_existing=True)
+    if resource is None or not resource.integration_verified or not resource.shared_with_video:
+        return held
+    if resource.owner_flow is None:
+        return (OwnedDispatch("idle") if all(v is None for v in
+                (resource.owner_worker, resource.owner_operation, resource.expires_at)) else held)
+    flow = resource.owner_flow
+    worker = {"image": binding.image_worker_id, "video": binding.video_worker_id}.get(flow)
+    if (worker is None or resource.owner_worker != worker or not resource.owner_operation
+            or resource.epoch <= 0):
+        return held
+    operation = resource.owner_operation
+    pin = res.BoundAccountLease(binding.account_id, binding.resource_id, resource.epoch,
+                                binding.binding_sha256).to_record()
+    if flow == "image":
+        row = db.scalar(select(ProcessingJobModel).where(
+            ProcessingJobModel.tenant_id == tenant,
+            ProcessingJobModel.id == operation).execution_options(populate_existing=True))
+        if (row is None or row.job_type not in _IMAGE_TYPES or row.claimed_by != worker
+                or not isinstance(row.payload_json, dict)
+                or row.payload_json.get("protocol") != _IMAGE_TYPES[row.job_type]):
+            return held
+        data = row.payload_json
+        epoch = data.get("epoch")
+        business_active = (row.status == "processing" and not row.cancellation_requested
+                           and _expiry(row.lease_expires_at) > now)
+    else:
+        row = db.get(CamMuseCommand, (tenant, operation), populate_existing=True)
+        if (row is None or row.phase != "create_video" or not isinstance(row.details, dict)
+                or row.details.get("museWorkerOwner") != worker):
+            return held
+        data, epoch = row.details, row.attempts
+        child = db.get(CamMuseJob, (tenant, row.listing_key), populate_existing=True)
+        receipts = child.output_receipts if child is not None else None
+        scope = receipts.get("videoWorkScope") if isinstance(receipts, dict) else None
+        if (not isinstance(scope, dict) or receipts.get(res.ACCOUNT_LEASE_KEY) != pin
+                or receipts.get("museWorkerOwner") != worker
+                or scope.get("commandId") != operation or scope.get("commandClaimAttempt") != epoch):
+            return held
+        business_active = (row.status == child.status == "claimed"
+                           and _expiry(row.lease_expires_at) > now
+                           and _expiry(child.lease_expires_at) > now)
+    if (data.get(res.ACCOUNT_LEASE_KEY) != pin or type(epoch) is not int or epoch <= 0):
+        return held
+    entries = data.get(JOURNAL, {})
+    if not isinstance(entries, dict) or len(entries) > _MAX_ENTRIES:
+        return held
+    if not entries:
+        # The existing business receiver/runner owns the next render contract.
+        # A resource owner alone is never permission to reconstruct it.
+        return OwnedDispatch("await_render_contract") if business_active else held
+    current = []
+    pending = []
+    for key, item in entries.items():
+        if not isinstance(key, str) or not isinstance(item, dict):
+            return held
+        prefix, sep, unit = key.partition(":")
+        if not sep or not re.fullmatch(r"[1-9][0-9]{0,9}",prefix) or int(prefix) > epoch:
+            return held
+        if int(prefix) != epoch:
+            if item.get("state") != "imported":
+                return held
+            continue
+        work = Work(tenant, worker, flow, operation, epoch, unit)
+        try:
+            work.validate()
+            _entry(work, res.BoundAccountLease.from_record(pin), entries)
+        except res.ResourceConflict:
+            return held
+        if flow == "image" and row.job_type == "cam_muse_image_slot_rerun":
+            if data.get("slot") != int(unit[-2:]):
+                return held
+        if flow == "video":
+            ratios = scope.get("requiredVideoAspectRatios")
+            if not isinstance(ratios, list) or unit.split("/")[0] not in ratios:
+                return held
+        current.append(work)
+        state = item.get("state")
+        if state == "imported":
+            if (not isinstance(item.get("mediaSha256"), str)
+                    or not _SHA.fullmatch(item["mediaSha256"])):
+                return held
+        else:
+            pending.append((work, item))
+    if not pending:
+        if not current:
+            return OwnedDispatch("await_render_contract") if business_active else held
+        if business_active:
+            return OwnedDispatch("await_next_unit_or_release")
+        if flow == "image" and row.status == "completed":
+            return OwnedDispatch("release_completed_image", current[0])
+        if (flow == "video" and row.status == "receipt_submitted"
+                and all(w.unit.endswith("/final") for w in current)):
+            return OwnedDispatch("release_completed_native_video", current[0])
+        return held
+    if len(pending) != 1:
+        return held
+    work, item = pending[0]
+    state, task = item.get("state"), item.get("taskId")
+    if (state not in ("accepted", "queued", "running", "succeeded")
+            or not isinstance(task, str) or not _TASK.fullmatch(task)):
+        return OwnedDispatch("reconciliation_required", work)
+    return OwnedDispatch("poll_known_task", work)
+
+
+def _confirm_existing_import(db, work, adapter, now, *, environ, test_sqlite=False):
+    """Recover an already persisted exact receipt without a second upload.
+
+    Missing receipt leaves the known task pollable. A present but conflicting
+    receipt is never permission to overwrite. Transformed/two-take lineage
+    must use its own independently verified import contract.
+    """
+    row, _, data, pin, entries = _load(db, work, now, environ, active=False,
+                                      test_sqlite=test_sqlite)
+    item = _entry(work, pin, entries)
+    _require(adapter.account_id == pin.account_id, "gateway_submission_account_mismatch")
+    if item.get("state") not in ("succeeded", "imported"):
+        return None
+    if not isinstance(item.get("mediaSha256"), str) or not _SHA.fullmatch(item["mediaSha256"]):
+        return None
+    if work.flow == "image":
+        if row.job_type == "cam_muse_image_slot_rerun":
+            saved = data.get("stagedReceipt")
+        else:
+            receipts = data.get("receipts", {})
+            _require(isinstance(receipts, dict), "gateway_submission_import_unverified")
+            saved = receipts.get(str(int(work.unit[-2:])))
+        if saved is None:
+            return None
+        confirm_image_import(db, work, now, environ=environ, test_sqlite=test_sqlite)
+    elif work.unit.endswith("/final"):
+        _, receipts, _, _ = _native_video_receipts(db, work, row, data, pin)
+        uploads = receipts.get("drive_uploads") or {}
+        _require(isinstance(uploads,dict), "gateway_video_import_unverified")
+        if uploads.get(work.unit.split("/")[0]) is None:
+            return None
+        confirm_native_video_import(db, work, now, environ=environ, test_sqlite=test_sqlite)
+    else:
+        return None
+    return DispatchStep("imported", TaskRef(pin.account_id, work.flow, item["taskId"]))
+
+
+async def resume_account_once(sessions, tenant, adapter, *, environ, clock=_epoch_now,
+                              fetch=True, test_sqlite=False):
+    """One admitted existing-account recovery tick; never submit fresh work.
+
+    Resume the exact known task, recover an already committed direct receipt,
+    or invoke the existing strict terminal reconciliation. The caller must
+    already be the independently verified exclusive dispatcher.
+    """
+    with sessions() as db, db.begin():
+        plan = discover_owned_dispatch(db, tenant, adapter.account_id,
+                                       environ=environ, now=clock())
+        if plan.state == "poll_known_task":
+            imported = _confirm_existing_import(db,plan.work,adapter,clock(),
+                                                 environ=environ,test_sqlite=test_sqlite)
+            if imported is not None:
+                return OwnedDispatch("imported", plan.work, imported)
+    if plan.state == "release_completed_image":
+        release = await reconcile_completed_image(sessions, plan.work, adapter,
+                    environ=environ, clock=clock, test_sqlite=test_sqlite)
+        return OwnedDispatch("released", plan.work, release=release)
+    if plan.state == "release_completed_native_video":
+        release = await reconcile_completed_native_video(sessions, plan.work, adapter,
+                    environ=environ, clock=clock, test_sqlite=test_sqlite)
+        return OwnedDispatch("released", plan.work, release=release)
+    if plan.state != "poll_known_task":
+        return plan
+    step = await advance_once(sessions, plan.work, adapter, environ=environ,
+                              clock=clock, fetch=fetch, test_sqlite=test_sqlite)
+    return OwnedDispatch(step.state, plan.work, step)
+
+
 RELEASE_RECEIPT = "gatewayAccountRelease"
 
 

@@ -182,6 +182,108 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
 
+    async def test_restart_discovers_current_owner_without_new_render_arguments(self):
+        never=lambda req: self.fail("unknown unit must not contact provider")
+        idle=await g.resume_account_once(self.sessions,TENANT,self.adapter(never),
+                                         environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(idle.state,"await_render_contract")
+        self.assertIsNone(idle.work)
+        other=await g.resume_account_once(self.sessions,TENANT,self.adapter(never,"muse-03"),
+                                          environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(other.state,"not_admitted")
+        await self.submit(self.completed_adapter())
+        # Expired business lease is not a fresh grant, but exact known-task
+        # readback is still permitted while the resource remains fenced.
+        with self.sessions() as db, db.begin():
+            db.get(P,IMAGE_ID).lease_expires_at=datetime.fromtimestamp(NOW-1,timezone.utc)
+        resumed=await g.resume_account_once(self.sessions,TENANT,self.completed_adapter(),
+                                            environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(resumed.state,"media_pending_import")
+        self.assertEqual(resumed.work,self.image)
+        self.assertEqual(resumed.step.media.sha256,hashlib.sha256(MEDIA).hexdigest())
+        self.assertEqual(self.calls,[("POST","/v1/images/generations"),
+            ("GET","/v1/images/generations/"+TASK),("GET","/v1/media/image.png")])
+        with self.sessions() as db,db.begin():
+            image=db.get(P,IMAGE_ID)
+            image.payload_json={**image.payload_json,res.ACCOUNT_LEASE_KEY:{
+                **image.payload_json[res.ACCOUNT_LEASE_KEY],"resourceEpoch":2}}
+        held=await g.resume_account_once(self.sessions,TENANT,self.adapter(never),
+                                         environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(held.state,"reconciliation_required")
+        self.assertIsNone(held.work)
+
+    async def test_restart_confirms_existing_receipt_without_second_fetch(self):
+        a=self.completed_adapter()
+        await self.submit(a)
+        _,media=await self.poll(a,fetch=True)
+        receipt={"role":1,"storageVerified":True,"workerId":"muse-image-01",
+                 "imageSha256":"a"*64}
+        with self.sessions() as db,db.begin():
+            image=db.get(P,IMAGE_ID)
+            image.payload_json={**image.payload_json,"receipts":{"1":receipt}}
+        never=lambda req: self.fail("receipt readback must not contact provider")
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                   return_value=({"1":receipt},{},{})):
+            with self.assertRaisesRegex(res.ResourceConflict,"import_unverified"):
+                await g.resume_account_once(self.sessions,TENANT,self.adapter(never),
+                                             environ=self.env,clock=self.clock,**FLAGS)
+            receipt["imageSha256"]=media.sha256
+            with self.sessions() as db,db.begin():
+                image=db.get(P,IMAGE_ID)
+                image.payload_json={**image.payload_json,"receipts":{"1":receipt}}
+            imported=await g.resume_account_once(self.sessions,TENANT,self.adapter(never),
+                                                  environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(imported.state,"imported")
+        self.assertEqual(self.item(self.image)["state"],"imported")
+        waiting=await g.resume_account_once(self.sessions,TENANT,self.adapter(never),
+                                             environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(waiting.state,"await_next_unit_or_release")
+
+    async def test_restart_releases_only_completed_exact_image_with_provider_idle(self):
+        a=self.completed_adapter()
+        saved=await self.completed_image_fixture(a)
+        with (patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                    return_value=(saved,{},{})),
+              patch.object(a,"ready",return_value=False)):
+            with self.assertRaisesRegex(res.ResourceConflict,"provider_not_idle"):
+                await g.resume_account_once(self.sessions,TENANT,a,environ=self.env,
+                                             clock=self.clock,**FLAGS)
+        with (patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                    return_value=(saved,{},{})),patch.object(a,"ready",return_value=True)):
+            result=await g.resume_account_once(self.sessions,TENANT,a,environ=self.env,
+                                                clock=self.clock,**FLAGS)
+        self.assertEqual(result.state,"released")
+        self.assertEqual(result.release["providerTaskIds"],[TASK])
+        with self.sessions() as db:
+            self.assertIsNone(db.get(R,(TENANT,"shared-1")).owner_operation)
+        idle=await g.resume_account_once(self.sessions,TENANT,
+            self.adapter(lambda req:self.fail("idle must not contact provider")),
+            environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(idle.state,"idle")
+
+    async def test_restart_preserves_unknown_video_submission_and_exact_aspect(self):
+        def timeout(req):
+            self.calls.append(req.method)
+            raise httpx.ReadTimeout("fixture",request=req)
+        with self.assertRaises(TransportError):
+            await self.submit(self.adapter(timeout,"muse-02"),self.video)
+        never=lambda req: self.fail("ambiguous submission cannot be resent")
+        result=await g.resume_account_once(self.sessions,TENANT,self.adapter(never,"muse-02"),
+                                          environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(result.state,"reconciliation_required")
+        self.assertEqual(result.work,self.video)
+        self.assertEqual(self.calls,["POST"])
+        with self.sessions() as db,db.begin():
+            job=db.get(V,(TENANT,"123456790"))
+            job.output_receipts={**job.output_receipts,"videoWorkScope":{
+                **job.output_receipts["videoWorkScope"],"requiredVideoAspectRatios":["16:9"]}}
+        held=await g.resume_account_once(self.sessions,TENANT,self.adapter(never,"muse-02"),
+                                         environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(held.state,"reconciliation_required")
+        self.assertIsNone(held.work)
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-2")).owner_operation,VIDEO_ID)
+
     async def test_dispatch_step_ambiguous_and_failed_units_keep_original_account(self):
         def timeout(req):
             self.calls.append(req.method)
@@ -550,8 +652,10 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
                 await g.reconcile_completed_native_video(self.sessions,work,a,
                     environ=self.env,clock=self.clock,**FLAGS)
         with patch.object(a,"ready",return_value=True):
-            release=await g.reconcile_completed_native_video(self.sessions,work,a,
+            resumed=await g.resume_account_once(self.sessions,TENANT,a,
                     environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(resumed.state,"released")
+        release=resumed.release
         self.assertEqual(set(release["providerTaskIds"]),{"task_0000000000000001","task_0000000000000002"})
         with self.sessions() as db, db.begin():
             cmd=db.get(C,(TENANT,VIDEO_ID))
