@@ -21,6 +21,8 @@ CATEGORY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("halloween", "Halloween", (
         "halloween", "spooky", "pumpkin", "trick or treat", "witchy",
         "haunted", "ghost", "hocus pocus")),
+    ("valentine", "Valentine", (
+        "valentine", "valentines", "galentine", "galentines")),
     ("sports", "Sports", (
         "football", "baseball", "basketball", "soccer", "hockey", "rugby",
         "volleyball", "buffalo bills", "bulldogs")),
