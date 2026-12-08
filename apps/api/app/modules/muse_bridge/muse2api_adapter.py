@@ -21,6 +21,15 @@ import httpx
 from pydantic import SecretStr
 
 UPSTREAM_REVISION = "e316a463756422d078cd30e493306ed86247e3a9"
+# Deployment instance IDs, NOT worker IDs or inferred provider identities.
+# These exact loopback origins are the reviewed Compose instance slots.
+# A separately verified registry binding still establishes physical ownership.
+INSTANCE_ORIGINS = {
+    "muse-01": "http://127.0.0.1:18761",
+    "muse-02": "http://127.0.0.1:18762",
+    "muse-03": "http://127.0.0.1:18763",
+    "muse-04": "http://127.0.0.1:18764",
+}
 _TASK = re.compile(r"task_[a-f0-9]{16}\Z")
 _SIZE = re.compile(r"[1-9][0-9]{0,3}x[1-9][0-9]{0,3}\Z")
 _MEDIA = re.compile(r"/v1/media/[A-Za-z0-9_-]+\.[A-Za-z0-9]{2,5}\Z")
@@ -96,7 +105,8 @@ class Muse2APIAdapter:
                      and url.path in ("", "/") and not url.query and not url.fragment)
         except (ValueError, TypeError, AttributeError):
             valid = False
-        if not valid or not isinstance(account_id, str) or not re.fullmatch(r"muse-0[1-4]", account_id):
+        if (not valid or not isinstance(account_id, str)
+                or endpoint.rstrip("/") != INSTANCE_ORIGINS.get(account_id)):
             raise TransportError("muse_endpoint_invalid")
         if (not isinstance(api_key, SecretStr)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", api_key.get_secret_value())

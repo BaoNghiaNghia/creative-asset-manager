@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.muse_bridge import gateway_submission as g, worker_accounts as accounts
 from app.modules.muse_bridge.model import CamMuseCommand as C, CamMuseJob as V
-from app.modules.muse_bridge.muse2api_adapter import Muse2APIAdapter, Reference, TransportError
+from app.modules.muse_bridge.muse2api_adapter import INSTANCE_ORIGINS, Muse2APIAdapter, Reference, TransportError
 from app.modules.processing.model import ProcessingJobModel as P
 from app.modules.etsy_spy.model import EtsySpyPicked as Picked, EtsySpyListingImage as Gallery
 from app.modules.render_resources.model import RenderResource as R
@@ -87,7 +87,8 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         self.calls = []
 
     def adapter(self, handler, account="muse-01"):
-        return Muse2APIAdapter(account, ORIGIN, KEY, transport=httpx.MockTransport(handler))
+        return Muse2APIAdapter(account, INSTANCE_ORIGINS[account], KEY,
+                               transport=httpx.MockTransport(handler))
 
     def item(self, work):
         with self.sessions() as db:
@@ -424,7 +425,7 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
             if req.url.path.startswith("/v1/videos/"):
                 return httpx.Response(200,json={**self.state("video","succeeded"),
                     "id":req.url.path.rsplit("/",1)[1],
-                    "result":{"url":ORIGIN+"/v1/media/video.mp4"}})
+                    "result":{"url":INSTANCE_ORIGINS["muse-02"]+"/v1/media/video.mp4"}})
             return httpx.Response(200,content=MEDIA,headers={"Content-Type":"video/mp4"})
         return self.adapter(handler,"muse-02")
 

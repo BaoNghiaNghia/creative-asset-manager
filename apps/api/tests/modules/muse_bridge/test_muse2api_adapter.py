@@ -7,7 +7,7 @@ import httpx
 from pydantic import SecretStr
 
 from app.modules.muse_bridge.muse2api_adapter import (
-    Muse2APIAdapter, Reference, TaskRef, TransportError,
+    INSTANCE_ORIGINS, Muse2APIAdapter, Reference, TaskRef, TransportError,
 )
 
 ORIGIN = "http://127.0.0.1:18761"
@@ -23,7 +23,8 @@ def response(flow="image", status="queued", **extra):
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
     def adapter(self, handler, account="muse-01"):
-        return Muse2APIAdapter(account, ORIGIN, KEY, transport=httpx.MockTransport(handler))
+        return Muse2APIAdapter(account, INSTANCE_ORIGINS[account], KEY,
+                               transport=httpx.MockTransport(handler))
 
     async def test_exact_image_submit_poll_fetch(self):
         requests = []
@@ -135,6 +136,18 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200,json={"data":[{"id":"muse-image"},{"id":"muse-video"}]})
             self.assertEqual(await self.adapter(handle).ready(),expected)
             self.assertEqual("/v1/models" in paths,expected)
+
+    def test_instance_slot_never_accepts_another_local_service(self):
+        for account, origin in INSTANCE_ORIGINS.items():
+            for other, endpoint in INSTANCE_ORIGINS.items():
+                with self.subTest(account=account, endpoint=endpoint):
+                    if other == account:
+                        self.assertEqual(Muse2APIAdapter(account, origin, KEY).account_id, account)
+                    else:
+                        with self.assertRaisesRegex(TransportError, "muse_endpoint_invalid"):
+                            Muse2APIAdapter(account, endpoint, KEY)
+            with self.assertRaisesRegex(TransportError, "muse_endpoint_invalid"):
+                Muse2APIAdapter(account, "http://127.0.0.1:18888", KEY)
 
     def test_only_local_server_and_dedicated_key(self):
         for endpoint in ("https://example.invalid","http://localhost:18761",
