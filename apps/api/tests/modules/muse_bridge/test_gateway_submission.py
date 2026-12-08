@@ -149,6 +149,76 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls,[("POST","/v1/images/generations"),
             ("GET","/v1/images/generations/"+TASK),("GET","/v1/media/image.png")])
 
+    async def test_dispatch_step_restarts_use_exact_task_and_verified_import(self):
+        a=self.completed_adapter()
+        params={"prompt":"exact pinned prompt","size":"1600x1600","references":(REFERENCE,)}
+        async def advance(adapter, render=None):
+            return await g.advance_once(self.sessions,self.image,adapter,environ=self.env,
+                                        clock=self.clock,render=render,**FLAGS)
+        with self.assertRaisesRegex(res.ResourceConflict,"render_required"):
+            await advance(a)
+        step=await advance(a,params)
+        self.assertEqual(step.state,"submitted")
+        self.assertEqual(step.task.task_id,TASK)
+        # A new instance simulates the dispatcher restart. Stale parameters
+        # do not become another POST, and no QA or import state is invented.
+        restarted=self.completed_adapter()
+        step=await advance(restarted,{"prompt":"ignored on restart"})
+        self.assertEqual(step.state,"media_pending_import")
+        self.assertEqual(step.media.sha256,hashlib.sha256(MEDIA).hexdigest())
+        self.assertEqual(self.item(self.image)["state"],"succeeded")
+        saved={"1":{"role":1,"storageVerified":True,"workerId":"muse-image-01",
+                    "imageSha256":step.media.sha256}}
+        with patch("app.modules.image_orchestrator.worker_driven.receipt_state",
+                   return_value=(saved,{},{})):
+            with self.sessions() as db,db.begin():
+                g.confirm_image_import(db,self.image,NOW,environ=self.env,**FLAGS)
+        done=await advance(restarted)
+        self.assertEqual(done.state,"imported")
+        self.assertEqual(done.task,step.task)
+        self.assertIsNone(done.media)
+        self.assertEqual(self.calls,[("POST","/v1/images/generations"),
+            ("GET","/v1/images/generations/"+TASK),("GET","/v1/media/image.png")])
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+
+    async def test_dispatch_step_ambiguous_and_failed_units_keep_original_account(self):
+        def timeout(req):
+            self.calls.append(req.method)
+            raise httpx.ReadTimeout("fixture",request=req)
+        params={"prompt":"exact","size":"1600x1600","references":(REFERENCE,)}
+        with self.assertRaises(TransportError):
+            await g.advance_once(self.sessions,self.image,self.adapter(timeout),
+                                 environ=self.env,clock=self.clock,render=params,**FLAGS)
+        no_network=lambda req: self.fail("unexpected retry")
+        held=await g.advance_once(self.sessions,self.image,self.adapter(no_network),
+                                 environ=self.env,clock=self.clock,render=params,**FLAGS)
+        self.assertEqual(held.state,"reconciliation_required")
+        self.assertIsNone(held.task)
+        with self.assertRaisesRegex(res.ResourceConflict,"account_mismatch"):
+            await g.advance_once(self.sessions,self.image,self.adapter(no_network,"muse-02"),
+                                 environ=self.env,clock=self.clock,**FLAGS)
+        def video(req):
+            self.calls.append(req.method)
+            return httpx.Response(200,json=self.state("video",
+                "queued" if req.method=="POST" else "failed"))
+        v=self.adapter(video,"muse-02")
+        params={"prompt":"exact","size":"720x1280","duration":6,"first_frame":REFERENCE}
+        first=await g.advance_once(self.sessions,self.video,v,environ=self.env,
+                                   clock=self.clock,render=params,**FLAGS)
+        self.assertEqual(first.state,"submitted")
+        failed=await g.advance_once(self.sessions,self.video,v,environ=self.env,
+                                    clock=self.clock,**FLAGS)
+        self.assertEqual(failed.state,"reconciliation_required")
+        again=await g.advance_once(self.sessions,self.video,self.adapter(no_network,"muse-02"),
+                                   environ=self.env,clock=self.clock,**FLAGS)
+        self.assertEqual(again.state,"reconciliation_required")
+        self.assertEqual(again.task,failed.task)
+        self.assertEqual(self.calls,["POST","POST","GET"])
+        with self.sessions() as db:
+            self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
+            self.assertEqual(db.get(R,(TENANT,"shared-2")).owner_operation,VIDEO_ID)
+
     async def test_ambiguous_post_and_crash_before_post_are_not_retried(self):
         def handler(req):
             self.calls.append(req.method)

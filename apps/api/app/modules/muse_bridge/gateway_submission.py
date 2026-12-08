@@ -16,7 +16,7 @@ from sqlalchemy import select
 from app.modules.processing.model import ProcessingJobModel
 from app.modules.render_resources import service as res
 from .model import CamMuseCommand, CamMuseJob
-from .muse2api_adapter import TaskRef, TransportError
+from .muse2api_adapter import Media, TaskRef, TaskSnapshot, TransportError
 
 JOURNAL = "gatewayProviderSubmissions"
 _IMAGE_TYPES = {"cam_muse_image_worker_driven": "CAM_MUSE_IMAGE_WORKER_DRIVEN_V1",
@@ -359,6 +359,65 @@ async def poll_once(sessions, work, adapter, *, environ, clock=_epoch_now,
         observe(db, work, snapshot, clock(), environ=environ, media_sha=media.sha256,
                 test_sqlite=test_sqlite)
     return snapshot, media
+
+
+@dataclass(frozen=True)
+class DispatchStep:
+    """One bounded outcome; downloaded bytes are not a verified import."""
+    state: str
+    task: TaskRef | None = None
+    snapshot: TaskSnapshot | None = None
+    media: Media | None = None
+
+
+async def advance_once(sessions, work, adapter, *, environ, render=None,
+                       clock=_epoch_now, fetch=True, test_sqlite=False):
+    """Advance an exact already-claimed unit through the existing journal.
+
+    The admitted runner supplies the existing CAM-pinned render parameters
+    only for a fresh unit. There is no new claim, queue, retry loop, or
+    account fallback here. Repeated calls after a restart use the journaled
+    task ID, never the supplied render payload. An ambiguous POST must
+    remain held even if the provider later reports itself idle.
+    """
+    with sessions() as db, db.begin():
+        _, _, _, pin, entries = _load(db, work, clock(), environ, active=False,
+                                     test_sqlite=test_sqlite)
+        _require(adapter.account_id == pin.account_id,
+                 "gateway_submission_account_mismatch")
+        if _key(work) in entries:
+            item = _entry(work, pin, entries)
+            state = item.get("state")
+            task = item.get("taskId")
+            if state == "submitting":
+                _require(task is None, "gateway_submission_state_invalid")
+                return DispatchStep("reconciliation_required")
+            _require(isinstance(task, str) and _TASK.fullmatch(task),
+                     "gateway_submission_reconciliation_required")
+            ref = TaskRef(pin.account_id, work.flow, task)
+            if state == "imported":
+                _require(isinstance(item.get("mediaSha256"), str)
+                         and _SHA.fullmatch(item["mediaSha256"]),
+                         "gateway_submission_import_unverified")
+                return DispatchStep("imported", ref)
+            if state in ("failed", "cancelled"):
+                return DispatchStep("reconciliation_required", ref)
+            _require(state in ("accepted", "queued", "running", "succeeded"),
+                     "gateway_submission_state_invalid")
+        else:
+            ref = None
+    if ref is None:
+        _require(isinstance(render, dict), "gateway_submission_render_required")
+        # begin() reacquires the exact business and account locks and
+        # refuses an already-journaled or unresolved unit before POST.
+        snapshot = await submit_once(sessions, work, adapter, environ=environ,
+                                     clock=clock, test_sqlite=test_sqlite, **render)
+        return DispatchStep("submitted", snapshot.ref, snapshot)
+    snapshot, media = await poll_once(sessions, work, adapter, environ=environ,
+                                      clock=clock, fetch=fetch, test_sqlite=test_sqlite)
+    state = ("reconciliation_required" if snapshot.needs_reconciliation else
+             "media_pending_import" if media is not None else snapshot.status)
+    return DispatchStep(state, snapshot.ref, snapshot, media)
 
 
 RELEASE_RECEIPT = "gatewayAccountRelease"
