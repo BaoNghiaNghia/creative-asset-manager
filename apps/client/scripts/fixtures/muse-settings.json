@@ -1,0 +1,245 @@
+{
+  "identity": {
+    "user_id": "qa-muse",
+    "actor_id": "qa-muse",
+    "active_tenant_id": "qa-tenant",
+    "available_tenants": [
+      {
+        "id": "qa-tenant",
+        "name": "QA Studio",
+        "slug": "qa-studio"
+      }
+    ],
+    "roles": [
+      "viewer"
+    ],
+    "permissions": [
+      "etsy_spy.read"
+    ],
+    "authorization_source": "tenant_rbac",
+    "application_auth_provider": "google",
+    "display_name": "QA Muse",
+    "email": "qa.muse@example.test",
+    "avatar_url": null
+  },
+  "providerSession": {
+    "authenticated": true,
+    "user": {
+      "id": "qa-google-muse",
+      "name": "QA Muse",
+      "email": "qa.muse@example.test"
+    }
+  },
+  "sources": [],
+  "folders": {},
+  "apiRoutes": [
+    {
+      "path": "/api/v1/etsy-spy/summary",
+      "method": "GET",
+      "body": {
+        "keywords": 0,
+        "listings": 0,
+        "sessions": 0,
+        "search": 0,
+        "shop": 0,
+        "trademarks": 0,
+        "tm_pending": 0,
+        "errors": 0,
+        "warnings": 0,
+        "online_agents": 0,
+        "agent_count": 0,
+        "source_status": "offline",
+        "last_synced_at": "2026-12-09T00:00:00Z",
+        "picked": 0,
+        "later": 0,
+        "picked_images": {
+          "checked": 0,
+          "complete": 0,
+          "missing": 0
+        }
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/listings/observed-days",
+      "method": "GET",
+      "body": {
+        "items": [],
+        "timezone": "Asia/Ho_Chi_Minh",
+        "start_hour": 6
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/listings/observed-day-groups",
+      "method": "GET",
+      "body": {
+        "items": [],
+        "total": 0,
+        "timezone": "Asia/Ho_Chi_Minh",
+        "start_hour": 6
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/listings",
+      "method": "GET",
+      "body": {
+        "items": [],
+        "page": 1,
+        "page_size": 50,
+        "total": 0,
+        "pages": 0,
+        "last_synced_at": "2026-12-09T00:00:00Z",
+        "source_status": "offline"
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/keywords",
+      "method": "GET",
+      "body": {
+        "items": [],
+        "page": 1,
+        "page_size": 50,
+        "total": 0,
+        "pages": 0,
+        "last_synced_at": "2026-12-09T00:00:00Z",
+        "source_status": "offline"
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/parent-keywords",
+      "method": "GET",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/win-keywords",
+      "method": "GET",
+      "body": {
+        "keywords": [],
+        "count": 0
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/blacklist",
+      "method": "GET",
+      "body": {
+        "phrases": []
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/agents",
+      "method": "GET",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/image-agents",
+      "method": "GET",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/sessions",
+      "method": "GET",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/image-agents/overview",
+      "method": "GET",
+      "body": {
+        "enabled": false,
+        "daily_cap": 200,
+        "claimed_today": 0,
+        "remaining_today": 200,
+        "queued": 0,
+        "processing": 0,
+        "completed_today": 0,
+        "needs_review_today": 0,
+        "needs_ai_today": 0,
+        "failed_today": 0,
+        "timezone": "Asia/Ho_Chi_Minh",
+        "storage": {
+          "ready": false
+        }
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/tiktok-listings/overview",
+      "method": "GET",
+      "body": {
+        "enabled": false,
+        "counts": {
+          "completed": 0,
+          "pending": 0,
+          "processing": 0,
+          "failed": 0
+        }
+      }
+    },
+    {
+      "path": "/api/v1/etsy-spy/muse-monitor",
+      "method": "GET",
+      "body": {
+        "bridgeVersion": "1.4.29",
+        "asOfUtc": "2026-12-09T00:00:00Z",
+        "videoAspectPhase": "vertical_first",
+        "workers": [],
+        "commands": {
+          "byStatus": {
+            "pending": 0
+          },
+          "expiredClaims": 0,
+          "missingLeaseExpiry": 0
+        },
+        "jobs": {
+          "byStatus": {},
+          "expiredClaims": 0,
+          "missingLeaseExpiry": 0
+        },
+        "queueRecovery": {
+          "enabled": true,
+          "status": "RECENT",
+          "lastSweepAgeSeconds": 1,
+          "lastSweep": null
+        },
+        "recentEvents": [],
+        "alerts": [],
+        "gatewayAccounts": [
+          {
+            "accountId": "muse-01",
+            "image": "BUSY",
+            "video": "WAITING",
+            "current": {
+              "flow": "image",
+              "jobId": "fixture-job",
+              "heartbeatAtUtc": "2026-12-09T00:00:00Z",
+              "saved": 5,
+              "required": 13,
+              "errorObserved": false,
+              "businessClosed": false
+            }
+          },
+          {
+            "accountId": "muse-02",
+            "image": "FENCED",
+            "video": "FENCED"
+          },
+          {
+            "accountId": "muse-03",
+            "image": "PENDING",
+            "video": "PENDING"
+          },
+          {
+            "accountId": "muse-04",
+            "image": "NOT_LINKED",
+            "video": "NOT_LINKED"
+          }
+        ]
+      }
+    }
+  ]
+}

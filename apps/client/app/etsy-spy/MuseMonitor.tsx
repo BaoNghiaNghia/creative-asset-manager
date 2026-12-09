@@ -5,10 +5,18 @@ import "./MuseMonitor.css";
 
 type Event = {eventType: string; occurredAtUtc: string; receivedAtUtc: string; traceId: string | null; payload: Record<string, unknown>};
 type Worker = {workerId: string; status: string; heartbeatAgeSeconds: number | null; apiActivityAgeSeconds: number | null; lastHeartbeat?: Event | null; lastApiActivity?: Event | null; lastError?: Event | null; cooldown?: {cooldownActive: boolean; secondsRemaining?: number}; executionReadiness?: {ready: boolean; reason?: string | null}};
+type GatewayState = "NOT_LINKED" | "PENDING" | "FENCED" | "WAITING" | "BUSY" | "RECONCILE" | "UNKNOWN" | "COOLDOWN" | "HOLD";
+type GatewayWork = {flow: "image" | "video"; jobId: string | null; heartbeatAtUtc: string | null; saved: number | null; required: number | null; errorObserved: boolean; leaseExpired?: boolean; businessClosed: boolean};
+type GatewayAccount = {accountId: string; image: GatewayState; video: GatewayState;
+  providerConnection?: "UNVERIFIED"; current?: GatewayWork | null;
+  completedImageJobs24h?: number | null; completedVideoJobs24h?: number | null;
+  runnerHeartbeatAgeSeconds?: number | null;
+};
 type Counts = {byStatus: Record<string, number>; expiredClaims: number; missingLeaseExpiry: number};
 type Report = {
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
   workers: Worker[]; commands: Counts; jobs: Counts;
+  gatewayAccounts?: GatewayAccount[];
   queueRecovery: {enabled: boolean; status: string; lastSweepAgeSeconds: number | null; lastSweep: Event | null};
   rendererCircuit?: {state: string; retryAfterSeconds: number; retryAtUtc?: string | null};
   recentEvents: Event[]; alerts: {id: string; severity: string; message: string}[];
@@ -20,6 +28,13 @@ const labels: Record<string, string> = {
   NOT_OBSERVED: "Not observed",
   RECENT: "Running", STALE: "Stale", LAST_SWEEP_FAILED: "Last sweep failed", DISABLED: "Disabled",
 };
+const gatewayLabels: Record<GatewayState, string> = {
+  NOT_LINKED: "Lease not linked", PENDING: "Pending activation", FENCED: "Lease verified",
+  WAITING: "Waiting", BUSY: "Reserved", RECONCILE: "Review required", UNKNOWN: "Unknown",
+  COOLDOWN: "Cooldown", HOLD: "Hold",
+};
+const gatewayTone = (state: GatewayState) =>
+  state === "BUSY" ? "good" : ["RECONCILE", "HOLD", "UNKNOWN"].includes(state) ? "bad" : "warn";
 const age = (seconds: number | null | undefined) => seconds == null ? "—" :
   seconds < 60 ? seconds + "s ago" : seconds < 3600 ? Math.floor(seconds / 60) + "m ago" :
   Math.floor(seconds / 3600) + "h ago";
@@ -33,6 +48,15 @@ const dateText = (value: string) => {
 };
 const errorEvent = (e: Event) => Boolean(e.payload.errorCode) && e.payload.errorCode !== "NONE" || e.eventType === "CAM_RECOVERY_FAILED";
 const tone = (status: string) => ["HEARTBEAT_RECENT", "RECENT", "closed"].includes(status) ? "good" : ["NO_RECENT_SIGNAL", "LAST_SWEEP_FAILED", "STALE"].includes(status) ? "bad" : "warn";
+
+const ACCOUNT_IDS = ["muse-01", "muse-02", "muse-03", "muse-04"] as const;
+
+export function gatewayAccountSlots(accounts?: GatewayAccount[]): GatewayAccount[] {
+  return ACCOUNT_IDS.map(accountId => {
+    const account = accounts?.find(row => row.accountId === accountId);
+    return account ?? {accountId, image: "UNKNOWN", video: "UNKNOWN", providerConnection: "UNVERIFIED"};
+  });
+}
 
 export function MuseMonitor() {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -69,21 +93,52 @@ export function MuseMonitor() {
   function closed() { setOpen(false); setBusy(false); trigger.current?.focus(); }
   const events = data?.recentEvents.filter(e => (worker === "all" || e.payload.workerId === worker) && (!errorsOnly || errorEvent(e))) ?? [];
   return <>
-    <button type="button" className="cam-muse-monitor-trigger" ref={trigger} onClick={show}>Muse Monitor</button>
+    <button type="button" className="cam-muse-monitor-trigger" ref={trigger} onClick={show}>Muse Settings · 4</button>
     {createPortal(<dialog ref={dialog} onClose={closed} className="cam-muse-monitor" aria-labelledby="cam-muse-monitor-title">
       <header className="cam-muse-monitor-head">
-        <div><h2 id="cam-muse-monitor-title">CAM · Muse Monitor</h2>
+        <div><h2 id="cam-muse-monitor-title">CAM · Muse Settings</h2>
           <small>{data ? "Bridge " + data.bridgeVersion + " · " + dateText(data.asOfUtc) + " GMT+7" : "Live diagnostics · read only"}</small>
         </div>
         <div className="cam-muse-actions">
           <button type="button" onClick={() => setRefresh(x => x + 1)} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>
-          <button type="button" aria-label="Close Muse Monitor" onClick={() => dialog.current?.close()}>×</button>
+          <button type="button" aria-label="Close Muse Settings" onClick={() => dialog.current?.close()}>×</button>
         </div>
       </header>
       <div className="cam-muse-monitor-body">
         {error && <p role="alert" className="cam-muse-notice bad">{error}</p>}
         {!data && !error && <p role="status">Loading CAM diagnostics…</p>}
         {data && <>
+          <section aria-label="Muse gateway accounts">
+            <h3>Muse Accounts · 4 slots</h3>
+            {!data.gatewayAccounts && <p className="cam-muse-notice">Shared account status is not available from this backend. Unknown does not mean offline.</p>}
+            <div className="cam-muse-account-grid">
+              {gatewayAccountSlots(data.gatewayAccounts).map(account => <article key={account.accountId} className="cam-muse-account-card">
+                <div className="cam-muse-worker-head">
+                  <strong>{account.accountId.replace("muse-", "Muse ")}</strong>
+                  <small>Provider not verified</small>
+                </div>
+                <div className="cam-muse-account-flows">
+                  <span>Image <strong className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</strong></span>
+                  <span>Video <strong className={gatewayTone(account.video)}>{gatewayLabels[account.video] ?? "Unknown"}</strong></span>
+                </div>
+                <dl>
+                  <dt>Current work</dt><dd>{account.current ? (account.current.flow === "image" ? "Image" : "Video") : "—"}</dd>
+                  <dt>Job</dt><dd title={account.current?.jobId ?? undefined}>{account.current?.jobId?.slice(0, 8) ?? "—"}</dd>
+                  <dt>Saved receipts</dt><dd>{account.current?.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "—"}</dd>
+                  <dt>Job heartbeat</dt><dd>{account.current?.heartbeatAtUtc ? dateText(account.current.heartbeatAtUtc) : "—"}</dd>
+                  <dt>Video signal</dt><dd>{age(account.runnerHeartbeatAgeSeconds ?? data.workers.find(w => w.workerId === account.accountId)?.heartbeatAgeSeconds)}</dd>
+                  <dt>Legacy Video</dt><dd>{labels[data.workers.find(w => w.workerId === account.accountId)?.status ?? ""] ?? "Not observed"}</dd>
+                  <dt>Jobs closed · 24h</dt><dd>{account.completedImageJobs24h ?? "—"} image · {account.completedVideoJobs24h ?? "—"} video</dd>
+                </dl>
+                {account.current?.errorObserved && <p className="cam-muse-account-warning bad">Job error observed · reconcile</p>}
+                {account.current?.leaseExpired && !account.current?.businessClosed && <p className="cam-muse-account-warning bad">Business lease expired · reconcile</p>}
+                {account.current?.businessClosed && <p className="cam-muse-account-warning warn">Business closed · account release pending</p>}
+              </article>)}
+            </div>
+            <p className="cam-muse-foot">Shared account lease status is separate from existing worker registration. Pending or unlinked accounts cannot receive new Gateway claims. Run/Stop/Resume remain in existing flow controls. Closed jobs count verified Gateway release receipts, not files or visual QA.</p>
+          </section>
+          <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
+          <summary>Worker diagnostics</summary>
           <div className="cam-muse-metrics">
             <div><small>Queue recovery</small><strong className={tone(data.queueRecovery.status)}>{labels[data.queueRecovery.status] ?? data.queueRecovery.status}</strong><small>{age(data.queueRecovery.lastSweepAgeSeconds)}</small></div>
             <div><small>Renderer circuit</small><strong className={tone(data.rendererCircuit?.state ?? "")}>{data.rendererCircuit?.state ?? "Unknown"}</strong><small>{data.rendererCircuit?.retryAfterSeconds ? "Retry in " + data.rendererCircuit.retryAfterSeconds + "s" : "CAM-side policy"}</small></div>
@@ -116,6 +171,7 @@ export function MuseMonitor() {
             <tbody>{events.map((e,i)=><tr key={(e.traceId ?? e.receivedAtUtc)+":"+i}><td>{dateText(e.occurredAtUtc)}</td><td>{field(e,"workerId") === "—" ? "CAM" : field(e,"workerId")}</td><td>{e.eventType}<small>{field(e,"route")}</small></td><td>{field(e,"listingId")}</td><td>{field(e,"httpStatus")} / {field(e,"outcome")}</td><td className={errorEvent(e) ? "bad" : ""}>{field(e,"errorCode")}</td></tr>)}
             {!events.length && <tr><td colSpan={6}>No matching recent events.</td></tr>}</tbody></table></div>
           <p className="cam-muse-foot">CAM API activity is not proof of a live renderer or successful output. Alerts here are read-only; no manual retry or lease release. Refreshes every 15 seconds while open.</p>
+          </details>
         </>}
       </div>
     </dialog>, document.body)}

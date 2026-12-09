@@ -1,0 +1,55 @@
+{
+  "viewports": [
+    "desktop",
+    "tabletPortrait",
+    "mobile"
+  ],
+  "steps": [
+    {
+      "name": "settings-open",
+      "click": ".cam-muse-monitor-trigger",
+      "waitFor": ".cam-muse-account-card",
+      "assertions": [
+        {
+          "type": "count",
+          "selector": ".cam-muse-account-card",
+          "value": 4
+        },
+        {
+          "type": "text-includes",
+          "selector": ".cam-muse-account-grid",
+          "value": "Muse 04"
+        },
+        {
+          "type": "text-includes",
+          "selector": ".cam-muse-account-grid",
+          "value": "Pending activation"
+        },
+        {
+          "type": "no-horizontal-overflow",
+          "selector": ".cam-muse-monitor-body",
+          "maxPx": 1
+        },
+        {
+          "type": "no-viewport-overflow",
+          "selector": "html",
+          "maxPx": 1
+        }
+      ]
+    },
+    {
+      "name": "settings-close",
+      "click": "[aria-label='Close Muse Settings']",
+      "assertions": [
+        {
+          "type": "hidden",
+          "selector": ".cam-muse-monitor"
+        },
+        {
+          "type": "visible",
+          "selector": ".cam-muse-monitor-trigger"
+        }
+      ]
+    }
+  ]
+}
