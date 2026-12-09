@@ -227,6 +227,38 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(row["video"],"RECONCILE")
                 self.assertIsNone(row["current"])
 
+    def test_registration_summary_distinguishes_pending_from_missing_binding(self):
+        import hashlib
+        from app.modules.muse_bridge import worker_accounts as wa
+        from app.modules.image_orchestrator import worker_driven as wd
+        hashes={f"muse-{n:02}":hashlib.sha256(f"video-fixture-{n}".encode()).hexdigest() for n in range(1,5)}
+        record={"activation":{"enabled":True,"protocol":wa.PROTOCOL,"policyVersion":wa.POLICY_VERSION},
+                "workers":{wid:{"status":"active" if wid in wa.WORKER_IDS else "pending_activation",
+                                "token_sha256":fp} for wid,fp in hashes.items()}}
+        image_hashes={f"muse-image-{n:02}":hashlib.sha256(f"image-fixture-{n}".encode()).hexdigest() for n in range(1,5)}
+        image={"tenantId":"tenant-a","enabled":True,"workers":image_hashes}
+        admitted={**image,"workers":{k:v for k,v in image_hashes.items() if k.endswith(("01","02"))}}
+        with patch.dict("os.environ",{"CAM_MUSE_TENANT_ID":"tenant-a","CAM_MUSE_DUAL_WORKERS_ENABLED":"false"}),patch.object(wa,"read_registration",return_value=record),patch.object(wd,"read_roster",side_effect=lambda include_pending=False: image if include_pending else admitted):
+            result=monitor.worker_registration_summary("tenant-a")
+            for n in range(1,5):
+                expected="REGISTERED" if n<=2 else "CONFIG_ONLY"
+                self.assertEqual(result["video"][f"muse-{n:02}"],expected)
+                self.assertEqual(result["image"][f"muse-image-{n:02}"],expected)
+            self.assertNotIn(hashes["muse-03"],str(result))
+            self.assertNotIn(image_hashes["muse-image-03"],str(result))
+            self.assertTrue(all(v=="UNKNOWN" for f in monitor.worker_registration_summary("foreign").values() for v in f.values()))
+            record["workers"]["muse-03"]["token_sha256"]=hashes["muse-01"]
+            invalid=monitor.worker_registration_summary("tenant-a")
+            self.assertTrue(all(v=="UNKNOWN" for v in invalid["video"].values()))
+
+    def test_registration_summary_unavailable_is_not_offline(self):
+        from app.modules.muse_bridge import worker_accounts as wa
+        from app.modules.image_orchestrator import worker_driven as wd
+        from fastapi import HTTPException
+        with patch.dict("os.environ",{"CAM_MUSE_TENANT_ID":"tenant-a"}),patch.object(wa,"load_roster",side_effect=wa.WorkerAccountConfigError("invalid")),patch.object(wd,"read_roster",side_effect=HTTPException(503,"invalid")):
+            result=monitor.worker_registration_summary("tenant-a")
+        self.assertTrue(all(v=="UNKNOWN" for family in result.values() for v in family.values()))
+
     def test_worker_state_is_not_faked(self):
         a=monitor.derive_alerts(make_report(),NOW)
         ids={x["id"] for x in a}

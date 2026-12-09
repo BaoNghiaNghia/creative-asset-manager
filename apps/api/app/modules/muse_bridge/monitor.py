@@ -206,6 +206,8 @@ def gateway_accounts(db, tenant, now=None, *, workers=()):
                 state = "PENDING"
                 signal = worker_view.get(binding.video_worker_id, {}).get("heartbeatAgeSeconds")
                 row["runnerHeartbeatAgeSeconds"] = signal if type(signal) is int and signal >= 0 else None
+                row["imageWorkerId"] = binding.image_worker_id
+                row["videoWorkerId"] = binding.video_worker_id
                 if active and resource and resource.integration_verified and resource.shared_with_video:
                     state = "FENCED"
                 row["image"] = row["video"] = state
@@ -260,6 +262,61 @@ def gateway_accounts(db, tenant, now=None, *, workers=()):
         return slots("UNKNOWN")
 
 
+def worker_registration_summary(tenant):
+    """Report registration, not runtime readiness or physical account binding."""
+    import os
+    from fastapi import HTTPException
+    from . import worker_accounts as wa
+    from app.modules.image_orchestrator import worker_driven as wd
+
+    video_ids = tuple(f"muse-{n:02}" for n in range(1, 5))
+    image_ids = tuple(f"muse-image-{n:02}" for n in range(1, 5))
+    video = dict.fromkeys(video_ids, "UNKNOWN")
+    image = dict.fromkeys(image_ids, "UNKNOWN")
+    if not tenant or tenant != os.environ.get("CAM_MUSE_TENANT_ID"):
+        return {"video": video, "image": image}
+    try:
+        roster = wa.load_roster(os.environ)
+        if roster is not None:
+            pending = {}
+            if os.environ.get("CAM_MUSE_DUAL_WORKERS_ENABLED", "false").lower() != "true":
+                record = wa.read_registration(os.environ)
+                state = record.get("activation") if record else None
+                if (not isinstance(state, dict) or state.get("enabled") is not True
+                        or state.get("protocol") != wa.PROTOCOL
+                        or state.get("policyVersion") != wa.POLICY_VERSION):
+                    raise wa.WorkerAccountConfigError("Registry changed during observation")
+                base = {wid: roster[wid] for wid in wa.WORKER_IDS}
+                if any(record["workers"].get(wid, {}).get("status") != "active"
+                       or record["workers"].get(wid, {}).get("token_sha256") != base[wid]
+                       for wid in wa.WORKER_IDS):
+                    raise wa.WorkerAccountConfigError("Registry changed during observation")
+                additional, pending = wa._extra_gateway_fingerprints(
+                    record, os.environ, base, allow_active=True)
+                if {**base, **additional} != roster:
+                    raise wa.WorkerAccountConfigError("Registry changed during observation")
+            video = {wid: ("REGISTERED" if wid in roster else
+                           "CONFIG_ONLY" if wid in pending else "NOT_REGISTERED")
+                     for wid in video_ids}
+    except (wa.WorkerAccountConfigError, OSError, TypeError, KeyError, AttributeError):
+        pass
+    try:
+        configured = wd.read_roster(include_pending=True)
+        active = wd.read_roster()
+        if configured and active and configured["tenantId"] == active["tenantId"] == tenant:
+            all_workers, admitted = configured["workers"], active["workers"]
+            if (configured["enabled"] != active["enabled"] or
+                    any(all_workers.get(wid) != fp for wid, fp in admitted.items())):
+                raise ValueError("Registry changed during observation")
+            image = {wid: ("NOT_REGISTERED" if wid not in all_workers else
+                           "CONFIG_ONLY" if wid not in admitted else
+                           "REGISTERED" if configured["enabled"] else "DISABLED")
+                     for wid in image_ids}
+    except (HTTPException, wa.WorkerAccountConfigError, OSError, ValueError, TypeError, KeyError):
+        pass
+    return {"video": video, "image": image}
+
+
 def monitor_report(response, principal, db):
     """Require the CAM permission dependency in the public route, and scope to the configured tenant."""
     from fastapi import HTTPException
@@ -272,6 +329,7 @@ def monitor_report(response, principal, db):
     from .image_watch import safe_collect
     result["imageProgress"] = safe_collect(db,tenant)
     result["gatewayAccounts"] = gateway_accounts(db, tenant, workers=result.get("workers", ()))
+    result["workerRegistrations"] = worker_registration_summary(tenant)
     result["alerts"] = derive_alerts(result)
     result["videoAspectPhase"] = muse._video_aspect_phase()
     result["readOnly"] = True
