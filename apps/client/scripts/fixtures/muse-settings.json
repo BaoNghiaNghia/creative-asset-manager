@@ -187,7 +187,20 @@
         "bridgeVersion": "1.4.29",
         "asOfUtc": "2026-12-09T00:00:00Z",
         "videoAspectPhase": "vertical_first",
-        "workers": [],
+        "workers": [
+          {
+            "workerId": "muse-01",
+            "status": "HEARTBEAT_RECENT",
+            "heartbeatAgeSeconds": 51,
+            "apiActivityAgeSeconds": 4
+          },
+          {
+            "workerId": "muse-02",
+            "status": "HEARTBEAT_RECENT",
+            "heartbeatAgeSeconds": 55,
+            "apiActivityAgeSeconds": 5
+          }
+        ],
         "commands": {
           "byStatus": {
             "pending": 0
@@ -211,34 +224,43 @@
         "gatewayAccounts": [
           {
             "accountId": "muse-01",
-            "image": "BUSY",
-            "video": "WAITING",
-            "current": {
-              "flow": "image",
-              "jobId": "fixture-job",
-              "heartbeatAtUtc": "2026-12-09T00:00:00Z",
-              "saved": 5,
-              "required": 13,
-              "errorObserved": false,
-              "businessClosed": false
-            }
+            "image": "NOT_LINKED",
+            "video": "NOT_LINKED",
+            "current": null
           },
           {
             "accountId": "muse-02",
-            "image": "FENCED",
-            "video": "FENCED"
+            "image": "NOT_LINKED",
+            "video": "NOT_LINKED",
+            "current": null
           },
           {
             "accountId": "muse-03",
-            "image": "PENDING",
-            "video": "PENDING"
+            "image": "NOT_LINKED",
+            "video": "NOT_LINKED",
+            "current": null
           },
           {
             "accountId": "muse-04",
             "image": "NOT_LINKED",
-            "video": "NOT_LINKED"
+            "video": "NOT_LINKED",
+            "current": null
           }
-        ]
+        ],
+        "workerRegistrations": {
+          "image": {
+            "muse-image-01": "REGISTERED",
+            "muse-image-02": "REGISTERED",
+            "muse-image-03": "CONFIG_ONLY",
+            "muse-image-04": "CONFIG_ONLY"
+          },
+          "video": {
+            "muse-01": "REGISTERED",
+            "muse-02": "REGISTERED",
+            "muse-03": "CONFIG_ONLY",
+            "muse-04": "CONFIG_ONLY"
+          }
+        }
       }
     }
   ]

@@ -7,7 +7,10 @@ type Event = {eventType: string; occurredAtUtc: string; receivedAtUtc: string; t
 type Worker = {workerId: string; status: string; heartbeatAgeSeconds: number | null; apiActivityAgeSeconds: number | null; lastHeartbeat?: Event | null; lastApiActivity?: Event | null; lastError?: Event | null; cooldown?: {cooldownActive: boolean; secondsRemaining?: number}; executionReadiness?: {ready: boolean; reason?: string | null}};
 type GatewayState = "NOT_LINKED" | "PENDING" | "FENCED" | "WAITING" | "BUSY" | "RECONCILE" | "UNKNOWN" | "COOLDOWN" | "HOLD";
 type GatewayWork = {flow: "image" | "video"; jobId: string | null; heartbeatAtUtc: string | null; saved: number | null; required: number | null; errorObserved: boolean; leaseExpired?: boolean; businessClosed: boolean};
+type Registration = "REGISTERED" | "CONFIG_ONLY" | "NOT_REGISTERED" | "DISABLED" | "UNKNOWN";
+type Registrations = Record<"image" | "video", Record<string, Registration>>;
 type GatewayAccount = {accountId: string; image: GatewayState; video: GatewayState;
+  imageWorkerId?: string; videoWorkerId?: string;
   providerConnection?: "UNVERIFIED"; current?: GatewayWork | null;
   completedImageJobs24h?: number | null; completedVideoJobs24h?: number | null;
   runnerHeartbeatAgeSeconds?: number | null;
@@ -17,6 +20,7 @@ type Report = {
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
   workers: Worker[]; commands: Counts; jobs: Counts;
   gatewayAccounts?: GatewayAccount[];
+  workerRegistrations?: Registrations;
   queueRecovery: {enabled: boolean; status: string; lastSweepAgeSeconds: number | null; lastSweep: Event | null};
   rendererCircuit?: {state: string; retryAfterSeconds: number; retryAtUtc?: string | null};
   recentEvents: Event[]; alerts: {id: string; severity: string; message: string}[];
@@ -34,7 +38,7 @@ const gatewayLabels: Record<GatewayState, string> = {
   COOLDOWN: "Cooldown", HOLD: "Hold",
 };
 const gatewayTone = (state: GatewayState) =>
-  state === "BUSY" ? "good" : ["RECONCILE", "HOLD", "UNKNOWN"].includes(state) ? "bad" : "warn";
+  ["BUSY", "FENCED"].includes(state) ? "good" : ["RECONCILE", "HOLD", "UNKNOWN"].includes(state) ? "bad" : "warn";
 const age = (seconds: number | null | undefined) => seconds == null ? "—" :
   seconds < 60 ? seconds + "s ago" : seconds < 3600 ? Math.floor(seconds / 60) + "m ago" :
   Math.floor(seconds / 3600) + "h ago";
@@ -56,6 +60,43 @@ export function gatewayAccountSlots(accounts?: GatewayAccount[]): GatewayAccount
     const account = accounts?.find(row => row.accountId === accountId);
     return account ?? {accountId, image: "UNKNOWN", video: "UNKNOWN", providerConnection: "UNVERIFIED"};
   });
+}
+
+const registrationLabels: Record<Registration, string> = {
+  REGISTERED: "Registered", CONFIG_ONLY: "Pending activation", NOT_REGISTERED: "Not registered",
+  DISABLED: "Disabled", UNKNOWN: "Unknown",
+};
+
+export function workerSlot(account: GatewayAccount, flow: "image" | "video", report: Pick<Report, "workers" | "gatewayAccounts" | "workerRegistrations">) {
+  const key = flow === "image" ? "imageWorkerId" : "videoWorkerId";
+  const nominal = flow === "image" ? account.accountId.replace("muse-", "muse-image-") : account.accountId;
+  const explicit = account[key];
+  // A nominal slot is not evidence that two worker IDs share a physical login.
+  // Never attribute another account's explicitly bound worker to this slot.
+  const workerId = explicit ?? ((report.gatewayAccounts ?? []).some(a => a.accountId !== account.accountId && a[key] === nominal) ? null : nominal);
+  const registration = workerId ? report.workerRegistrations?.[flow]?.[workerId] ?? "UNKNOWN" : "UNKNOWN";
+  const signal = workerId ? report.workers.find(w => w.workerId === workerId) : undefined;
+  const status = !workerId ? "Assigned elsewhere" :
+    registration === "CONFIG_ONLY" || registration === "NOT_REGISTERED" || registration === "DISABLED" ? registrationLabels[registration] :
+    signal?.status === "HEARTBEAT_RECENT" ? "Heartbeat OK" :
+    signal?.status === "API_ACTIVE_HEARTBEAT_UNCONFIRMED" ? "CAM API active" :
+    signal?.status === "NO_RECENT_SIGNAL" ? "No recent signal" :
+    registrationLabels[registration];
+  return {workerId, registration, status, signal, tone: status === "Heartbeat OK" ? "good" :
+    registration === "DISABLED" || status === "No recent signal" ? "bad" : registration === "CONFIG_ONLY" ? "warn" : "neutral"};
+}
+
+function WorkerStatus({account, flow, report}: {account: GatewayAccount; flow: "image" | "video"; report: Report}) {
+  const slot = workerSlot(account, flow, report);
+  return <div className="cam-muse-flow">
+    <div className="cam-muse-flow-title"><strong>{flow === "image" ? "Image" : "Video"}</strong><small>{slot.workerId ?? "—"}</small></div>
+    <strong className={slot.tone}>{slot.status}</strong>
+    <small>{slot.registration === "CONFIG_ONLY" ? "Config only · claims disabled" :
+      slot.signal?.heartbeatAgeSeconds != null ? "Heartbeat: " + age(slot.signal.heartbeatAgeSeconds) :
+      slot.signal?.apiActivityAgeSeconds != null ? "Last API: " + age(slot.signal.apiActivityAgeSeconds) :
+      slot.registration === "REGISTERED" ? "Runner signal not confirmed" : "No verified runner signal"}</small>
+    {slot.signal?.executionReadiness?.ready === false && slot.registration !== "CONFIG_ONLY" && <small className="warn">Execution not cleared</small>}
+  </div>;
 }
 
 export function MuseMonitor() {
@@ -115,27 +156,30 @@ export function MuseMonitor() {
               {gatewayAccountSlots(data.gatewayAccounts).map(account => <article key={account.accountId} className="cam-muse-account-card">
                 <div className="cam-muse-worker-head">
                   <strong>{account.accountId.replace("muse-", "Muse ")}</strong>
-                  <small>Provider not verified</small>
+                  <small>Provider login unverified</small>
                 </div>
                 <div className="cam-muse-account-flows">
-                  <span>Image <strong className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</strong></span>
-                  <span>Video <strong className={gatewayTone(account.video)}>{gatewayLabels[account.video] ?? "Unknown"}</strong></span>
+                  <WorkerStatus account={account} flow="image" report={data}/>
+                  <WorkerStatus account={account} flow="video" report={data}/>
                 </div>
-                <dl>
-                  <dt>Current work</dt><dd>{account.current ? (account.current.flow === "image" ? "Image" : "Video") : "—"}</dd>
-                  <dt>Job</dt><dd title={account.current?.jobId ?? undefined}>{account.current?.jobId?.slice(0, 8) ?? "—"}</dd>
-                  <dt>Saved receipts</dt><dd>{account.current?.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "—"}</dd>
-                  <dt>Job heartbeat</dt><dd>{account.current?.heartbeatAtUtc ? dateText(account.current.heartbeatAtUtc) : "—"}</dd>
-                  <dt>Video signal</dt><dd>{age(account.runnerHeartbeatAgeSeconds ?? data.workers.find(w => w.workerId === account.accountId)?.heartbeatAgeSeconds)}</dd>
-                  <dt>Legacy Video</dt><dd>{labels[data.workers.find(w => w.workerId === account.accountId)?.status ?? ""] ?? "Not observed"}</dd>
-                  <dt>Jobs closed · 24h</dt><dd>{account.completedImageJobs24h ?? "—"} image · {account.completedVideoJobs24h ?? "—"} video</dd>
-                </dl>
+                <div className="cam-muse-lease-summary">
+                  <small>Shared account lease</small>
+                  {account.image === account.video ? <strong className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</strong> :
+                    <strong>Image: <span className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</span> · Video: <span className={gatewayTone(account.video)}>{gatewayLabels[account.video] ?? "Unknown"}</span></strong>}
+                </div>
+                {account.current && <dl>
+                  <dt>Gateway work</dt><dd>{account.current.flow === "image" ? "Image" : "Video"}</dd>
+                  <dt>Job</dt><dd title={account.current.jobId ?? undefined}>{account.current.jobId?.slice(0,8) ?? "—"}</dd>
+                  <dt>Saved receipts</dt><dd>{account.current.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "—"}</dd>
+                  <dt>Job heartbeat</dt><dd>{account.current.heartbeatAtUtc ? dateText(account.current.heartbeatAtUtc) : "—"}</dd>
+                </dl>}
+                {(account.completedImageJobs24h != null || account.completedVideoJobs24h != null) && <p className="cam-muse-account-totals">Gateway closed · 24h: {account.completedImageJobs24h ?? "—"} image · {account.completedVideoJobs24h ?? "—"} video</p>}
                 {account.current?.errorObserved && <p className="cam-muse-account-warning bad">Job error observed · reconcile</p>}
                 {account.current?.leaseExpired && !account.current?.businessClosed && <p className="cam-muse-account-warning bad">Business lease expired · reconcile</p>}
                 {account.current?.businessClosed && <p className="cam-muse-account-warning warn">Business closed · account release pending</p>}
               </article>)}
             </div>
-            <p className="cam-muse-foot">Shared account lease status is separate from existing worker registration. Pending or unlinked accounts cannot receive new Gateway claims. Run/Stop/Resume remain in existing flow controls. Closed jobs count verified Gateway release receipts, not files or visual QA.</p>
+            <p className="cam-muse-foot">Worker registration and heartbeat are independent of shared account leases. Unlinked worker IDs are nominal slots, not verified provider pairings. Pending workers cannot claim jobs. Existing workers may continue their current flows; Run/Stop/Resume remain in those controls. Provider login is not verified by heartbeat.</p>
           </section>
           <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
           <summary>Worker diagnostics</summary>

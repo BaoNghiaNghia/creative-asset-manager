@@ -42,7 +42,14 @@
 .cam-muse-account-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
 .cam-muse-account-card{min-width:0;border:1px solid #e0e5ea;border-radius:8px;padding:12px}
 .cam-muse-account-flows{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
-.cam-muse-account-flows>span{display:flex;flex-direction:column;gap:4px;border-radius:5px;background:#f6f8fa;padding:7px;min-width:0;font-size:11px;color:#475569}
+.cam-muse-account-flows>.cam-muse-flow{display:flex;flex-direction:column;gap:4px;border-radius:6px;background:#f6f8fa;padding:9px;min-width:0;font-size:12px;color:#475569;overflow-wrap:anywhere}
+.cam-muse-flow-title{display:flex;flex-direction:column;gap:3px}
+.cam-muse-flow-title small,.cam-muse-flow>small{font-size:11px;line-height:1.35}
+.cam-muse-lease-summary{display:flex;flex-direction:column;gap:4px;border-top:1px solid #e0e5ea;margin-top:10px;padding-top:10px;font-size:12px}
+.cam-muse-account-totals{font-size:12px;margin:9px 0 0;color:#475569}
+.cam-muse-monitor .neutral{color:#475569}
+@media(min-width:1000px){.cam-muse-account-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(min-width:721px) and (max-width:999px){.cam-muse-account-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cam-muse-account-flows strong{font-size:12px;overflow-wrap:anywhere}
 .cam-muse-account-card dl{display:grid;grid-template-columns:100px minmax(0,1fr);gap:6px;margin:10px 0 0}
 .cam-muse-account-card dd{margin:0;overflow-wrap:anywhere;font-size:12px}
