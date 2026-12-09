@@ -256,3 +256,34 @@ class GatewayVideoDiscoveryLimitTests(TestCase):
             self.assertEqual([i["phase"] for i in review["items"]],["review_artwork"])
         db.commit.assert_not_called()
         db.add.assert_not_called()
+
+    def test_gateway_sql_scan_budget_excludes_non_offer_commands(self):
+        from datetime import datetime, timezone
+        from unittest.mock import Mock
+        from app.modules.muse_bridge import router as mr
+        now=datetime.fromtimestamp(NOW,timezone.utc)
+        db=Mock()
+        db.scalars.return_value.all.return_value=[]
+        model=mr.CamMuseCommand
+        def has(query, predicate):
+            return any(x.compare(predicate) for x in query.whereclause.get_children())
+        with patch.object(mr,"_utc",return_value=now), \
+             patch.object(mr,"_story_v33_enabled",return_value=True), \
+             patch.object(mr,"smart_queue_enabled",return_value=False), \
+             patch.object(mr,"renderer_circuit",return_value={"open":False,"probeRequired":False}), \
+             patch.object(mr.latest_artwork,"prime"):
+            mr._muse_command_list_payload(1,"tenant-a",db,gateway_only=True)
+            query=db.scalars.call_args.args[0]
+            self.assertTrue(has(query,model.action.in_(("create_video",))))
+            self.assertTrue(has(query,model.status=="pending"))
+            self.assertEqual(query._limit_clause.value,2000)
+            self.assertTrue(has(query,model.tenant_id=="tenant-a"))
+            self.assertTrue(has(query,model.attempts<5))
+            mr._muse_command_list_payload(1,"tenant-a",db)
+            legacy=db.scalars.call_args.args[0]
+            self.assertFalse(has(legacy,model.action.in_(("create_video",))))
+            self.assertFalse(has(legacy,model.status=="pending"))
+            mr._muse_command_list_payload(1,"tenant-a",db,review_only=True)
+            self.assertTrue(legacy.compare(db.scalars.call_args.args[0]))
+        db.commit.assert_not_called()
+        db.add.assert_not_called()

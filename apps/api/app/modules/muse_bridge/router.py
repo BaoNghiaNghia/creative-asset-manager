@@ -5703,9 +5703,15 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
         (CamMuseCommand.action == "create_video", 2),
         else_=3,
     )
+    query = claimable_commands_query(tenant, _utc())
+    if gateway_only:
+        # These are necessary conditions of video_offer_id and the
+        # Gateway command contract, not a replacement for eligibility.
+        # Exclude other commands before consuming the bounded SQL scan.
+        query = query.where(CamMuseCommand.action.in_(("create_video",)),
+                            CamMuseCommand.status == "pending")
     rows = db.scalars(
-        claimable_commands_query(tenant, _utc())
-        .order_by(None)
+        query.order_by(None)
         .order_by(
             priority, CamMuseCommand.created_at.asc(),
             CamMuseCommand.command_id.asc(),
