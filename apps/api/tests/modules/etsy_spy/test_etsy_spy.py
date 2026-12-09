@@ -4088,3 +4088,68 @@ def test_shop_review_discovery_preserves_explicit_source_and_existing_demand_gat
     assert eligible["1234567890"]["shopPosition"] is None
     assert eligible["1234567890"]["shopReviewDiscovery"] == {"version": 1, "page": 3, "stars": 5}
     assert eligible["8234567890"]["shopReviewDiscovery"]["stars"] == 4
+
+def test_gemini_web_dedicated_worker_provider_and_lease_fence(scenario, monkeypatch, tmp_path):
+    from uuid import uuid4
+    from app.modules.etsy_spy import image_agent as image_agent_module
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED", "1")
+    monkeypatch.delenv("CAM_ETSY_GEMINI_WEB_ENABLED", raising=False)
+    monkeypatch.delenv("CAM_AGENT_HARNESS_EXECUTOR_SESSION_FENCE_ENABLED", raising=False)
+    monkeypatch.setattr(image_agent_module, "design_storage_capacity",
+                        lambda: {"ready": True, "reason": "test_drive_configured"})
+    client, db, _ = scenario
+    scout, headers = pair(client, db)
+    original = batch("gemini-web-contract")
+    original["records"]["listings"][0]["fullImageUrl"] = "https://i.etsystatic.com/123/il_fullxfull.art.jpg"
+    assert sync(client, scout, headers, original).status_code == 200
+    assert client.put("/api/v1/etsy-spy/listings/1234567890/pick", json={"picked": True}).status_code == 200
+    def device(label):
+        a = client.post("/api/v1/etsy-spy/image-agents", json={"name": label}).json()
+        return "/api/v1/etsy-spy/image-agents/" + a["agent_id"], {"Authorization": "Bearer " + a["token"]}
+    route, auth = device("DESKTOP-3FR0LF0-Gemini-Web")
+    other_route, other_auth = device("ChatGPT worker")
+    session = str(uuid4())
+    gemini = {**auth, "X-CAM-Image-Worker": "gemini-web-v1", "X-CAM-Executor-Session": session}
+    other = {**other_auth, "X-CAM-Image-Worker": "orchestrator-v1"}
+    probe = client.get(route + "/probe", headers=auth).json()
+    assert probe["gemini_web_supported"] is True and probe["gemini_web_contract"] == "v1"
+    assert probe["gemini_web_claim_ready"] is False
+    assert client.get(other_route + "/probe", headers=other_auth).json()["gemini_web_supported"] is False
+    assert client.post(route + "/claim", headers=gemini).json()["pause_reason"] == "gemini_web_not_enabled"
+    assert client.post(route + "/claim", headers=auth).status_code == 403
+    assert client.post(other_route + "/claim", headers={**other, "X-CAM-Image-Worker": "gemini-web-v1"}).status_code == 403
+    monkeypatch.setenv("CAM_ETSY_GEMINI_WEB_ENABLED", "1")
+    assert client.get(route + "/probe", headers=auth).json()["gemini_web_claim_ready"] is True
+    assert client.post(route + "/claim", headers={**auth, "X-CAM-Image-Worker": "gemini-web-v1"}).status_code == 422
+    response = client.post(route + "/claim", headers=gemini)
+    assert response.status_code == 200, response.text
+    claim = response.json()
+    assert claim["task"]["execution_provider"] == "gemini_web"
+    assert claim["task"]["execution_mode"] == "orchestrator_v1"
+    job_id = claim["task"]["id"]
+    assert client.post(route + "/claim", headers=gemini).json()["lease_token"] == claim["lease_token"]
+    wrong_session = {**gemini, "X-CAM-Executor-Session": str(uuid4())}
+    assert client.post(route + "/claim", headers=wrong_session).json()["pause_reason"] == "executor_session_conflict"
+    job = db.get(ProcessingJobModel, job_id)
+    job.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    assert client.post(other_route + "/claim", headers=other).json()["task"] is None
+    repeated = client.post(route + "/claim", headers=gemini).json()
+    assert repeated["lease_token"] == claim["lease_token"]
+    assert repeated["task"]["attempt_count"] == claim["task"]["attempt_count"]
+    receipt = {"job_id": job_id, "lease_token": claim["lease_token"],
+               "status": "needs_ai", "engine": "ai_review",
+               "source_sha256": "a" * 64, "reason": "gemini_web_review"}
+    assert client.post(route + "/check-job", headers=wrong_session, json=receipt).status_code == 409
+    assert client.post(route + "/check-job", headers=gemini, json=receipt).json()["status"] == "processing"
+    assert client.post(route + "/result", headers=gemini, json={**receipt, "engine": "chatgpt_assisted"}).status_code == 422
+    assert client.post(route + "/result", headers=gemini, json={**receipt, "source_sha256": ""}).status_code == 422
+    accepted = client.post(route + "/result", headers=gemini, json=receipt)
+    assert accepted.status_code == 200, accepted.text
+    assert client.post(route + "/result", headers=gemini, json=receipt).json() == accepted.json()
+    assert client.post(route + "/result", headers=gemini, json={**receipt, "source_sha256": "b" * 64}).status_code == 409
+    db.refresh(job)
+    assert job.payload_json["result"]["execution_provider"] == "gemini_web"
+    assert job.payload_json["result"]["print_ready"] is False

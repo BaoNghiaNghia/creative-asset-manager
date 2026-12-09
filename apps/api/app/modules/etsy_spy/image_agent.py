@@ -198,6 +198,26 @@ def orchestrator_enabled() -> bool:
     return os.getenv("CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED", "0") == "1"
 
 
+GEMINI_WEB_PROVIDER = "gemini_web"
+GEMINI_WEB_WORKER_HEADER = "gemini-web-v1"
+
+
+def _gemini_web_agent(agent: EtsySpyAgent) -> bool:
+    # Dedicated, authenticated pairing role. A client header alone is not authorization.
+    return bool(re.fullmatch(
+        re.escape(IMAGE_AGENT_NAME_PREFIX) + r"[A-Za-z0-9_-]{3,48}-Gemini-Web",
+        agent.name or "",
+    ))
+
+
+def gemini_web_enabled() -> bool:
+    return os.getenv("CAM_ETSY_GEMINI_WEB_ENABLED", "0") == "1"
+
+
+def _gemini_web_job(payload: Any) -> bool:
+    return isinstance(payload, dict) and payload.get("execution_provider") == GEMINI_WEB_PROVIDER
+
+
 def _enabled() -> None:
     if not transport_enabled():
         raise HTTPException(503, "Etsy extraction worker transport is disabled")
@@ -270,6 +290,8 @@ def _task(job: ProcessingJobModel, agent: EtsySpyAgent) -> dict:
             "source_scope": payload.get("source_scope", "picked"),
             "rights_status": "unverified",
             "manual_qa_required": True,
+            **({"execution_provider": GEMINI_WEB_PROVIDER}
+               if _gemini_web_job(payload) else {}),
             **({"execution_mode": "orchestrator_v1"}
                if payload.get("execution_mode") == "orchestrator_v1" else {}),
         },
@@ -519,6 +541,10 @@ def probe_image_agent(
         "orchestrator_contract": "v1",
         "native_master_supported": True,
         "native_master_contract": "native_master_v2",
+        "gemini_web_supported": _gemini_web_agent(agent),
+        "gemini_web_contract": "v1" if _gemini_web_agent(agent) else None,
+        "gemini_web_claim_ready": bool(_gemini_web_agent(agent) and gemini_web_enabled()
+                                       and transport_enabled() and orchestrator_enabled()),
         "harness_heartbeat_supported": True,
         "harness_heartbeat_ready": bool(
             external_heartbeat_enabled() and external_heartbeat_signing_key()
@@ -593,8 +619,11 @@ def claim_image_job(
 ):
     agent = _authenticate(db, agent_id, authorization)
     _enabled()
-    requested_orchestrator = x_cam_image_worker == "orchestrator-v1"
-    require_session = requested_orchestrator and executor_session_fence_enabled()
+    requested_gemini = x_cam_image_worker == GEMINI_WEB_WORKER_HEADER
+    if requested_gemini != _gemini_web_agent(agent):
+        raise HTTPException(403, "Gemini Web requires its dedicated paired worker and header")
+    requested_orchestrator = requested_gemini or x_cam_image_worker == "orchestrator-v1"
+    require_session = requested_gemini or (requested_orchestrator and executor_session_fence_enabled())
     session_id = (
         normalized_executor_session(x_cam_executor_session)
         if require_session else None
@@ -634,13 +663,17 @@ def claim_image_job(
     previous = owned[0] if owned else None
     if previous is not None:
         payload = previous.payload_json if isinstance(previous.payload_json, dict) else {}
+        if _gemini_web_job(payload) != requested_gemini:
+            return {"task": None, "pause_reason": "existing_provider_task_requires_completion"}
         if (payload.get("execution_mode") == "orchestrator_v1") != requested_orchestrator:
             return {"task": None, "pause_reason": "existing_mode_task_requires_completion"}
         expires = previous.lease_expires_at
         if expires is None:
             return {"task": None, "pause_reason": "existing_lease_missing"}
         expires = expires.replace(tzinfo=timezone.utc) if expires.tzinfo is None else expires.astimezone(timezone.utc)
-        if expires > now:
+        # Gemini never creates a new browser attempt after lease expiry.
+        # The exact owner/session can recover the SAME lease via /check-job.
+        if expires > now or requested_gemini:
             if not session_fence_matches(
                 previous.payload_json, tenant_id=agent.tenant_id,
                 agent_id=agent.id, job_id=previous.id,
@@ -649,6 +682,8 @@ def claim_image_job(
             ):
                 return {"task": None, "pause_reason": "executor_session_conflict"}
             return _task(previous, agent)
+    if requested_gemini and not gemini_web_enabled():
+        return {"task": None, "pause_reason": "gemini_web_not_enabled"}
     if requested_orchestrator and not orchestrator_enabled():
         return {"task": None, "pause_reason": "orchestrator_not_enabled"}
     if orchestrator_enabled() and not requested_orchestrator:
@@ -713,10 +748,18 @@ def claim_image_job(
                     and_(
                         ProcessingJobModel.status == "processing",
                         ProcessingJobModel.lease_expires_at <= now,
+                        not requested_gemini,
+                        # A sent Gemini attempt must not be stolen on timeout.
+                        ProcessingJobModel.payload_json["execution_provider"].as_string()
+                        .is_distinct_from(GEMINI_WEB_PROVIDER),
                     ),
                 ),
                 ProcessingJobModel.cancellation_requested.is_(False),
                 ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
+                # Retrying a Gemini row also requires explicit reconciliation;
+                # never silently reroute an ambiguous provider result.
+                ProcessingJobModel.payload_json["execution_provider"].as_string()
+                .is_distinct_from(GEMINI_WEB_PROVIDER),
                 extraction_access_condition(agent.tenant_id),
             )
             .order_by(desc(ProcessingJobModel.priority), ProcessingJobModel.created_at)
@@ -738,6 +781,8 @@ def claim_image_job(
         updated_payload = dict(payload)
         if requested_orchestrator:
             updated_payload["execution_mode"] = "orchestrator_v1"
+        if requested_gemini:
+            updated_payload["execution_provider"] = GEMINI_WEB_PROVIDER
         job.payload_json = bind_session_fence(
             updated_payload, tenant_id=agent.tenant_id, agent_id=agent.id,
             job_id=job.id, attempt_count=job.attempt_count,
@@ -930,6 +975,11 @@ async def check_and_renew_image_job(
     if (job is None or job.tenant_id != agent.tenant_id or
         job.job_type != EXTRACTION_JOB_TYPE):
         raise HTTPException(404, "Image job not found")
+    gemini_job = _gemini_web_job(job.payload_json)
+    if gemini_job != _gemini_web_agent(agent):
+        raise HTTPException(403, "Extraction provider identity mismatch")
+    if gemini_job and job.claimed_by != "etsy-image:" + agent.id:
+        raise HTTPException(409, "Gemini job is no longer owned by this device")
     lease = str(body.get("lease_token") or "")
     if not hmac.compare_digest(lease, _lease_token(agent, job)):
         raise HTTPException(409, "Stale image job lease")
@@ -947,6 +997,9 @@ async def check_and_renew_image_job(
             "status": "completed", "job_id": job.id,
             "receipt_id": result.get("receipt_id"),
             "result_status": result.get("status"),
+            **({"execution_provider": result.get("execution_provider"),
+                "source_sha256": result.get("source_sha256"),
+                "reason": result.get("reason")} if gemini_job else {}),
             "output_sha256": result.get("output_sha256"),
         }
     if job.status == "failed":
@@ -983,6 +1036,11 @@ async def submit_image_result(
     engine = data.get("engine")
     orchestrated = (isinstance(job.payload_json, dict) and
                     job.payload_json.get("execution_mode") == "orchestrator_v1")
+    gemini_job = _gemini_web_job(job.payload_json)
+    if gemini_job != _gemini_web_agent(agent):
+        raise HTTPException(403, "Extraction provider identity mismatch")
+    if gemini_job and (engine != "ai_review" or status not in {"needs_ai", "failed"}):
+        raise HTTPException(422, "Gemini uses the review-only native master mapping contract")
     allowed_engines = ({"fast_cpu", "ai_review", "chatgpt_assisted"}
                        if orchestrated else {"fast_cpu", "ai_review"})
     if engine not in allowed_engines:
@@ -1003,6 +1061,8 @@ async def submit_image_result(
     ):
         raise HTTPException(409, "Executor session does not own this lease")
     source_sha256 = str(data.get("source_sha256") or "")
+    if gemini_job and not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
+        raise HTTPException(422, "Gemini source SHA256 required")
     if source_sha256 and not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
         raise HTTPException(422, "Invalid source hash")
     reason, qa = (_validated_orchestrator_evidence(data, status, engine)
@@ -1013,9 +1073,15 @@ async def submit_image_result(
     ):
         raise HTTPException(422, "Orchestrated source SHA256 required")
     previous = (job.payload_json or {}).get("result")
+    if gemini_job and job.claimed_by != "etsy-image:" + agent.id:
+        raise HTTPException(409, "Gemini job is no longer owned by this device")
     if job.status == "completed" and isinstance(previous, dict):
         if (previous.get("status") == status and
-            previous.get("output_sha256") == data.get("output_sha256")):
+            previous.get("output_sha256") == data.get("output_sha256") and
+            (not gemini_job or (
+                previous.get("source_sha256") == source_sha256 and
+                previous.get("execution_provider") == GEMINI_WEB_PROVIDER and
+                previous.get("reason") == reason))):
             return {"ok": True, "receipt_id": previous["receipt_id"],
                     "output_sha256": previous.get("output_sha256")}
         raise HTTPException(409, "A different result was already accepted")
@@ -1074,6 +1140,7 @@ async def submit_image_result(
     ).hexdigest()[:40]
     result = {
         "status": status, "engine": engine, "source_sha256": source_sha256,
+        **({"execution_provider": GEMINI_WEB_PROVIDER} if gemini_job else {}),
         "output_sha256": output_hash, "receipt_id": receipt_id,
         "print_ready": False, "manual_qa_required": True,
         "rights_status": "unverified", "finished_at": utcnow().isoformat(),
@@ -1152,6 +1219,8 @@ async def submit_review_candidate(
         raise HTTPException(404, "Extraction job not found")
     payload = job.payload_json if isinstance(job.payload_json, dict) else {}
     original = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+    if _gemini_web_job(payload) or _gemini_web_agent(agent):
+        raise HTTPException(422, "Gemini uses only the native master mapping contract")
     if (job.status != "completed" or original.get("status") != "needs_ai" or
         job.claimed_by != "etsy-image:" + agent.id or
         job.cancellation_requested or
@@ -1281,6 +1350,7 @@ def _checked_design_media(
 @image_router.post("/{agent_id}/source-review")
 async def report_extraction_source_review(
     agent_id: str, request: Request, authorization: str | None = Header(None),
+    x_cam_executor_session: str | None = Header(None),
     db: Session = Depends(get_db),
 ):
     """Record a source-bound provider HOLD without replacing the original receipt."""
@@ -1294,7 +1364,9 @@ async def report_extraction_source_review(
     prompt_sha = str(data.get("prompt_sha256") or "")
     if (not re.fullmatch(r"[0-9a-f-]{36}", job_id, re.I)
         or not re.fullmatch(r"[0-9]{5,20}", listing_key)
-        or not re.fullmatch(r"or-[0-9a-f]{40}", browser_job)
+        or not (re.fullmatch(r"or-[0-9a-f]{40}", browser_job) or
+                (_gemini_web_agent(agent) and re.fullmatch(
+                    r"gemini-pilot-[0-9a-f-]{36}(?:-target-[1-6])?", browser_job)))
         or any(not re.fullmatch(r"[0-9a-f]{64}", value)
                for value in (source_sha, target_sha, prompt_sha))
         or data.get("reason") != "watermark_protected_source"
@@ -1318,13 +1390,21 @@ async def report_extraction_source_review(
         or original.get("engine") != "ai_review"
         or original.get("source_sha256") != source_sha):
         raise HTTPException(409, "Source review does not match original extraction")
+    gemini_job = _gemini_web_job(payload)
+    if gemini_job != _gemini_web_agent(agent):
+        raise HTTPException(403, "Source review provider identity mismatch")
+    if gemini_job and (original.get("execution_provider") != GEMINI_WEB_PROVIDER or
+        not session_fence_matches(payload, tenant_id=agent.tenant_id, agent_id=agent.id,
+            job_id=job.id, attempt_count=job.attempt_count, presented_session=x_cam_executor_session)):
+        raise HTTPException(409, "Gemini source review session mismatch")
     evidence = {
         "schema": "cam-source-review-v1", "status": "hold",
         "reason": "watermark_protected_source",
         "source_sha256": source_sha, "target_source_sha256": target_sha,
         "browser_job_id": browser_job, "prompt_sha256": prompt_sha,
         "original_send_preserved": True, "no_retry": True,
-        "requires_authorized_source": True, "reported_by": "chatgpt_assisted",
+        "requires_authorized_source": True,
+        "reported_by": GEMINI_WEB_PROVIDER if gemini_job else "chatgpt_assisted",
     }
     previous = payload.get("source_review")
     if previous is not None:
@@ -1343,6 +1423,7 @@ async def report_extraction_source_review(
 @image_router.post("/{agent_id}/designs")
 async def upload_design_mapping(
     agent_id: str, request: Request, authorization: str | None = Header(None),
+    x_cam_executor_session: str | None = Header(None),
     db: Session = Depends(get_db),
 ):
     """Map up to 12 immutable, position-specific PNGs to one completed Picked job.
@@ -1370,6 +1451,13 @@ async def upload_design_mapping(
     result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
     if result.get("status") not in {"needs_review", "needs_ai"}:
         raise HTTPException(409, "Only completed extraction jobs accept design mappings")
+    gemini_job = _gemini_web_job(payload)
+    if gemini_job != _gemini_web_agent(agent):
+        raise HTTPException(403, "Design provider identity mismatch")
+    if gemini_job and (result.get("execution_provider") != GEMINI_WEB_PROVIDER or
+        not session_fence_matches(payload, tenant_id=agent.tenant_id, agent_id=agent.id,
+            job_id=job.id, attempt_count=job.attempt_count, presented_session=x_cam_executor_session)):
+        raise HTTPException(409, "Gemini design session mismatch")
     source_review = payload.get("source_review")
     if (isinstance(source_review, dict)
         and source_review.get("reason") == "watermark_protected_source"
@@ -1403,6 +1491,13 @@ async def upload_design_mapping(
     except (binascii.Error, ValueError):
         raise HTTPException(422, "Invalid design base64") from None
     artwork_kind = data.get("artwork_kind", "print_png_v1")
+    if gemini_job and (method != "imagegen" or artwork_kind != "native_master_v2"
+                       or inventory_v3 is None or position == "unknown"):
+        raise HTTPException(422, "Gemini requires verified source placement")
+    if gemini_job and data.get("execution_provider") != GEMINI_WEB_PROVIDER:
+        raise HTTPException(422, "Gemini design provider evidence required")
+    if not gemini_job and data.get("execution_provider") == GEMINI_WEB_PROVIDER:
+        raise HTTPException(422, "Gemini requires native master with source inventory evidence")
     if artwork_kind not in {"print_png_v1", "native_master_v2"}:
         raise HTTPException(422, "Unsupported design artwork kind")
     if artwork_kind == "print_png_v1":
@@ -1419,6 +1514,8 @@ async def upload_design_mapping(
                     (inventory_v3 is not None and current.get("inventory_v3") != inventory_v3)):
                 raise HTTPException(409, "Position/variant already has another immutable PNG or inventory")
             return {"ok": True, "job_id": job.id, "design_id": current["id"],
+                    **({"execution_provider": GEMINI_WEB_PROVIDER, "output_sha256": digest}
+                       if gemini_job else {}),
                     "status": "needs_review", "already_mapped": True}
     if len(assets) >= MAX_DESIGNS_PER_JOB:
         raise HTTPException(409, "Maximum design versions reached")
@@ -1444,7 +1541,11 @@ async def upload_design_mapping(
     payload = job.payload_json if isinstance(job.payload_json, dict) else {}
     result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
     if (result.get("status") not in {"needs_ai", "needs_review"} or
-        result.get("source_sha256") != source_sha):
+        result.get("source_sha256") != source_sha or
+        _gemini_web_job(payload) != gemini_job or
+        (gemini_job and (result.get("execution_provider") != GEMINI_WEB_PROVIDER or
+            not session_fence_matches(payload, tenant_id=agent.tenant_id, agent_id=agent.id,
+                job_id=job.id, attempt_count=job.attempt_count, presented_session=x_cam_executor_session)))):
         raise HTTPException(409, "Original extraction changed during Drive upload")
     assets = payload.get("design_assets") if isinstance(payload.get("design_assets"), list) else []
     for current in assets:
@@ -1454,12 +1555,15 @@ async def upload_design_mapping(
                 raise HTTPException(409, "Drive mapping identity changed")
             db.commit()
             return {"ok": True, "job_id": task_id, "design_id": current["id"],
+                    **({"execution_provider": GEMINI_WEB_PROVIDER, "output_sha256": digest}
+                       if gemini_job else {}),
                     "status": "needs_review", "already_mapped": True}
     if len(assets) >= MAX_DESIGNS_PER_JOB:
         raise HTTPException(409, "Drive mapping limit reached")
     entry = {**storage,
         "id": asset_id, "position": position, "variant": variant,
         "method": method, "output_sha256": digest,
+        **({"execution_provider": GEMINI_WEB_PROVIDER} if gemini_job else {}),
         "source_sha256": source_sha, "position_verified": position != "unknown",
         **({"inventory_v3": inventory_v3} if inventory_v3 is not None else {}),
         "status": "needs_review", "created_at": utcnow().isoformat(),
@@ -1469,6 +1573,8 @@ async def upload_design_mapping(
     agent.last_seen_at = utcnow()
     db.commit()
     return {"ok": True, "job_id": job.id, "design_id": asset_id,
+            **({"execution_provider": GEMINI_WEB_PROVIDER, "output_sha256": digest}
+               if gemini_job else {}),
             "status": "needs_review", "already_mapped": False,
             "print_ready": False, "rights_status": "unverified"}
 

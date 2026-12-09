@@ -249,6 +249,8 @@ def project_design_assets(job: Any) -> list[dict]:
             asset_id, raw["position"], raw["variant"], "mapped",
             digest, raw["method"], "needs_review", raw.get("created_at"),
         )
+        if raw.get("execution_provider") == "gemini_web":
+            mapped["execution_provider"] = "gemini_web"
         if raw.get("artwork_kind") == "native_master_v2":
             mapped["artwork_kind"] = "native_master_v2"
             for key in ("native_width", "native_height"):

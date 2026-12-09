@@ -647,6 +647,11 @@ class ProcessingRepository:
             .where(
                 ProcessingJobModel.status == JobStatus.PROCESSING.value,
                 ProcessingJobModel.job_type.notin_(("cam_muse_image_worker_driven", "cam_muse_image_slot_rerun")),
+                # An externally sent Gemini Web attempt must be reconciled
+                # by its original device/session; timeout is not send evidence.
+                or_(ProcessingJobModel.job_type != "etsy_design_extract",
+                    ProcessingJobModel.payload_json["execution_provider"].as_string()
+                    .is_distinct_from("gemini_web")),
                 ProcessingJobModel.lease_expires_at <= now,
                 ProcessingJobModel.attempt_count >= ProcessingJobModel.max_attempts,
             )
