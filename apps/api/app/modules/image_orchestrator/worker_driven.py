@@ -1107,7 +1107,13 @@ def new_offer_id(listing,item):
 
 def fresh_candidate(db,who,listing):
     if not p._LISTING.fullmatch(listing):return None
-    item=candidate_discovery.inspect_worker_listing(db,who.tenant,listing)
+    try:
+        item=candidate_discovery.inspect_worker_listing(db,who.tenant,listing)
+    except HTTPException as exc:
+        # Pick/Later can change between the bounded listing scan and inspection.
+        # Only the exact missing-candidate response is an ordinary stale offer.
+        if exc.status_code==404 and exc.detail=="image_candidate_not_found":return None
+        raise
     if item.get("reason")!="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE":return None
     title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
         Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
@@ -1159,6 +1165,7 @@ def gateway_image_offers(db,who,now,retired,*,after=""):
         fresh=fresh_candidate(db,who,listing)
         if fresh is None:continue
         picked=db.get(Picked,(who.tenant,listing))
+        if picked is None:continue
         add(new_offer_id(listing,fresh[0]),picked.picked_at)
     from app.modules.muse_bridge.command_queue import GATEWAY_AGE_SECONDS
     def rank(o):

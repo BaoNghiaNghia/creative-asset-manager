@@ -131,3 +131,59 @@ class GatewayDispatchTests(TestCase):
         malformed={**video(ACCOUNTS[0])[0],"commandId":str(uuid.uuid4())}
         with self.assertRaises(ValueError):
             q.plan_gateway_dispatch_from_polls(None,"test",[poll([malformed])],NOW,environ={})
+
+class GatewayImageDiscoveryRaceTests(TestCase):
+    """Mock-only race regressions; no database, renderer or account calls."""
+
+    def test_fresh_candidate_ignores_only_exact_missing_picked_listing(self):
+        from fastapi import HTTPException
+        from app.modules.image_orchestrator import worker_driven as wd
+        from unittest.mock import Mock
+        db = Mock()
+        who = SimpleNamespace(tenant="tenant-a", worker="muse-image-01")
+        for status, detail in ((404, "image_candidate_not_found"),
+                               (404, "different_missing_resource"),
+                               (409, "source_revision_changed"),
+                               (503, "storage_unavailable")):
+            with self.subTest(status=status, detail=detail), patch.object(
+                    wd.candidate_discovery, "inspect_worker_listing",
+                    side_effect=HTTPException(status, detail)) as inspect:
+                if detail == "image_candidate_not_found":
+                    self.assertIsNone(wd.fresh_candidate(db, who, "1234567890"))
+                else:
+                    with self.assertRaises(HTTPException) as failure:
+                        wd.fresh_candidate(db, who, "1234567890")
+                    self.assertEqual((failure.exception.status_code,
+                                      failure.exception.detail), (status, detail))
+                inspect.assert_called_once_with(db, who.tenant, "1234567890")
+        db.scalar.assert_not_called()
+
+    def test_gateway_poll_skips_removed_picked_row_and_retains_other_offer(self):
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import Mock
+        from app.modules.image_orchestrator import worker_driven as wd, slot_rerun as sr
+        who = SimpleNamespace(tenant="tenant-a", worker="muse-image-01")
+        now = datetime.fromtimestamp(NOW, timezone.utc)
+        db = Mock()
+        db.scalar.return_value = None
+        missing, valid, later = "1234567890", "1234567891", "1234567892"
+        item = {"artworkSha256": "a"*64, "sourceSha256": "b"*64,
+                "sourceJobId": "job", "sourceAssetId": "asset"}
+        db.get.side_effect = [None, SimpleNamespace(picked_at=now-timedelta(seconds=10))]
+        with patch.object(wd, "gateway_offer_binding",
+                          return_value=SimpleNamespace(account_id="muse-01")), \
+             patch.object(sr, "ordered_pending", return_value=[]), \
+             patch.object(wd, "retry_candidates", return_value=[]), \
+             patch.object(wd, "GATEWAY_OFFER_SCAN_LIMIT", 2), \
+             patch.object(wd, "candidate_keys", return_value=[missing, valid, later]), \
+             patch.object(wd, "fresh_candidate",
+                          return_value=(item, "title", "pack", None)):
+            offers, cursor = wd.gateway_image_offers(db, who, now, set())
+        self.assertEqual(cursor, valid)
+        self.assertEqual(len(offers), 1)
+        self.assertEqual(offers[0]["workId"], wd.new_offer_id(valid, item))
+        self.assertEqual(offers[0]["readySince"], NOW-10)
+        self.assertEqual(offers[0]["accountId"], "muse-01")
+        self.assertEqual(offers[0]["workerId"], who.worker)
+        db.commit.assert_not_called()
+        db.add.assert_not_called()
