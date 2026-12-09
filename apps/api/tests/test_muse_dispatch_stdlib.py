@@ -121,3 +121,31 @@ class LongPollStdlibTests(unittest.TestCase):
                   and node.name == "wait_muse_commands")
         self.assertIn("/commands/wait", ast.unparse(fn.decorator_list))
         self.assertIn("Depends(_muse)", ast.unparse(fn.args.defaults))
+
+
+    def test_gateway_long_poll_uses_direct_view_and_preserves_review_only(self):
+        calls = []
+        binding = SimpleNamespace(account_id="muse-01")
+        async def in_thread(fn, *args):
+            return fn(*args)
+        def read(*args):
+            calls.append(args)
+            return {"items": [], "count": 0}
+        fn = isolated_callable("wait_muse_commands", {
+            "asyncio": asyncio, "run_in_threadpool": in_thread,
+            "_gateway_video_offer_binding": lambda request, tenant: binding,
+            "_gateway_video_offer_view": lambda payload, selected: {
+                **payload, "gatewayOffers": [], "binding": selected},
+            "_read_muse_commands_for_long_poll": read,
+            "_muse_poll_gate": lambda request, *args: None,
+            "_record_discovery_progress": lambda request, items: None,
+            "_bind_muse_claim_worker": lambda payload, request: payload,
+        })
+        request = SimpleNamespace(state=SimpleNamespace())
+        response = SimpleNamespace(headers={})
+        result = asyncio.run(fn(request,response,2,0,"tenant-a",True))
+        self.assertIs(result["binding"], binding)
+        self.assertEqual(calls, [("tenant-a",2,False,True)])
+        request.state.muse_review_only = True
+        asyncio.run(fn(request,response,2,0,"tenant-a",True))
+        self.assertEqual(calls[-1], ("tenant-a",2,True))

@@ -5684,7 +5684,7 @@ def _fair_muse_discovery_order(items: list[dict], tenant: str, db: Session) -> l
     return result + other
 
 
-def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only=False):
+def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only=False, gateway_only=False):
     """Read-only tenant-scoped command discovery; never claims a command."""
     # VIDEO-FIRST for the CAM Auto Video scheduler. A stale execute_task
     # command must not starve all video production when clients poll limit=1.
@@ -5722,7 +5722,7 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
                 or _aware(cmd.lease_expires_at) > _utc())):
             continue
         if cmd.action == "execute_task":
-            if review_only:
+            if review_only or gateway_only:
                 continue
             d = cmd.details if isinstance(cmd.details, dict) else {}
             items.append({
@@ -5744,6 +5744,20 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
         if (phase is None or (phase == "create_video" and circuit["open"])
                 or (review_only and phase != "review_artwork")):
             continue
+        # Opt-in Gateway discovery budgets its limit on actual direct-output
+        # offers, not review, legacy, expired-claim or already-owned work.
+        # The ordinary command view and review-only path stay unchanged.
+        gateway_claim = None
+        if gateway_only:
+            if (phase != "create_video"
+                    or cmd.artwork_sha256 != job.artwork_sha256
+                    or _gateway_record(cmd.details) is not None
+                    or _gateway_record(job.output_receipts) is not None
+                    or video_offer_id({**_command_status(cmd), "phase": phase}) is None):
+                continue
+            gateway_claim = _video_job_claim_contract(job)
+            if not direct_video_offer_supported(gateway_claim):
+                continue
         context = render_context(title=job.title, artwork_sha256=job.artwork_sha256)
         story_active = bool(
             phase == "create_video" and
@@ -5759,8 +5773,9 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
                       "artworkSource": original_artwork.source(job.listing_key, job.artwork_sha256, review=phase == "review_artwork"),
                       "savedVideoAspectRatios": sorted(_verified_video_ratios(job)),
                       "videoJobClaim": (
-                          _video_job_claim_contract(job)
-                          if phase == "create_video" else None
+                          gateway_claim if gateway_only else
+                          (_video_job_claim_contract(job)
+                           if phase == "create_video" else None)
                       ),
                       "effectiveVideoWorkflowVersion": (
                           STORY_VERSION if story_active else STORY_ACTION_VERSION
@@ -6058,17 +6073,22 @@ def list_muse_commands(
     if denied is not None:
         return _gateway_video_offer_view(denied,binding)
     review_only = getattr(request.state, "muse_review_only", False)
-    payload = (_muse_command_list_payload(limit, tenant, db, review_only=True)
-               if review_only else _muse_command_list_payload(limit, tenant, db))
+    if gatewayOffers and not review_only:
+        payload = _muse_command_list_payload(limit, tenant, db, gateway_only=True)
+    else:
+        payload = (_muse_command_list_payload(limit, tenant, db, review_only=True)
+                   if review_only else _muse_command_list_payload(limit, tenant, db))
     _record_discovery_progress(request, payload.get("items", []))
     return _gateway_video_offer_view(_bind_muse_claim_worker(payload, request),binding)
 
 
-def _read_muse_commands_for_long_poll(tenant: str, limit: int, review_only=False):
+def _read_muse_commands_for_long_poll(tenant: str, limit: int, review_only=False, gateway_only=False):
     """Use a fresh short-lived DB session per probe, not a held transaction."""
     with SessionLocal() as session:
         if review_only:
             return _muse_command_list_payload(limit, tenant, session, review_only=True)
+        if gateway_only:
+            return _muse_command_list_payload(limit, tenant, session, gateway_only=True)
         return _muse_command_list_payload(limit, tenant, session)
 
 
@@ -6099,7 +6119,9 @@ async def wait_muse_commands(
         if denied is not None:
             return {**_gateway_video_offer_view(denied,binding), "longPoll": True,
                     "waitedSeconds": round(loop.time() - started, 3)}
-        args = (tenant, limit, True) if getattr(request.state, "muse_review_only", False) else (tenant, limit)
+        review_only = getattr(request.state, "muse_review_only", False)
+        args = ((tenant, limit, True) if review_only else
+                (tenant, limit, False, True) if gatewayOffers else (tenant, limit))
         result = await run_in_threadpool(_read_muse_commands_for_long_poll, *args)
         if result["items"] or loop.time() >= deadline:
             _record_discovery_progress(request, result["items"])

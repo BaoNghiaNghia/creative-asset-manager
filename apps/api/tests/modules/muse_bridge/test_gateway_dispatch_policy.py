@@ -187,3 +187,72 @@ class GatewayImageDiscoveryRaceTests(TestCase):
         self.assertEqual(offers[0]["workerId"], who.worker)
         db.commit.assert_not_called()
         db.add.assert_not_called()
+
+class GatewayVideoDiscoveryLimitTests(TestCase):
+    def test_gateway_poll_filters_before_limit(self):
+        from contextlib import ExitStack
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import Mock
+        from uuid import UUID
+        from app.modules.muse_bridge import router as mr
+        from app.modules.muse_bridge.story_lite import LITE_POLICY,LITE_OUTPUT,LITE_SOURCE
+        from app.modules.muse_bridge.story_prompts import STORY_VERSION
+        now=datetime.fromtimestamp(NOW,timezone.utc)
+        direct={"creativePolicy":LITE_POLICY,"body":{"storyVersion":STORY_VERSION,
+            "storyOutputContract":LITE_OUTPUT,"storySourceContract":LITE_SOURCE}}
+        def command(n,action="create_video",status="pending",details=None):
+            return SimpleNamespace(command_id=str(UUID(int=n)),listing_key=str(1234567800+n),
+                action=action,phase=action,status=status,attempts=0,artwork_sha256="a"*64,
+                created_at=now-timedelta(seconds=60-n),updated_at=now,finished_at=None,
+                lease_expires_at=now-timedelta(seconds=1) if status=="claimed" else None,
+                details=details or {})
+        rows=[command(1),command(2,"review_artwork"),command(3,status="claimed"),
+              command(4,details={mr.account_resources.ACCOUNT_LEASE_KEY:{"owner":"existing"}}),
+              command(5),command(6)]
+        jobs={c.listing_key:SimpleNamespace(listing_key=c.listing_key,title="T-shirt",
+              artwork_sha256=c.artwork_sha256,output_receipts={},
+              contract={"creativePolicy":"strict","body":{}} if i==0 else direct)
+              for i,c in enumerate(rows)}
+        db=Mock()
+        db.scalars.return_value.all.return_value=rows
+        db.get.side_effect=lambda model,key:jobs[key[1]]
+        request=SimpleNamespace(state=SimpleNamespace(),query_params={})
+        binding=SimpleNamespace(account_id="muse-01",video_worker_id="muse-01")
+        circuit={"open":False,"probeRequired":False}
+        with ExitStack() as stack:
+            values={"_muse_poll_gate":None,"_gateway_video_offer_binding":binding,
+                "_story_v33_enabled":True,"_story_v33_pilot_listings":(),
+                "_utc":now,"smart_queue_enabled":False,"renderer_circuit":circuit,
+                "_pinned_story_v33":False,"_story_v33_allowed_for_job":False,
+                "_action_story_candidate_v1":None,
+                "render_context":{"renderTitle":"T-shirt","designTheme":"test"},
+                "_lite_render_context":{},"_execution_contract":{},
+                "_aspect_work_view":{},"_review_placement_view":None,
+                "_verified_video_ratios":set(),"_muse_identity":"muse-01"}
+            for name,value in values.items():
+                stack.enter_context(patch.object(mr,name,return_value=value))
+            stack.enter_context(patch.object(mr,"_eligible_phase",side_effect=lambda d,t,j,c:c.action))
+            stack.enter_context(patch.object(mr,"_video_job_claim_contract",side_effect=lambda j:j.contract))
+            stack.enter_context(patch.object(mr.latest_artwork,"prime"))
+            stack.enter_context(patch.object(mr.workflow,"artwork_qa",return_value={"statusPath":"/fixture"}))
+            stack.enter_context(patch.object(mr.original_artwork,"source",return_value={}))
+            def poll(limit,gateway):
+                return mr.list_muse_commands(request,SimpleNamespace(headers={}),limit,
+                                             "tenant-a",db,gateway)
+            legacy=poll(1,False)
+            self.assertEqual(legacy["items"][0]["commandId"],rows[0].command_id)
+            self.assertNotIn("gatewayOffers",legacy)
+            actual=poll(1,True)
+            self.assertEqual([o["commandId"] for o in actual["gatewayOffers"]],[rows[4].command_id])
+            self.assertEqual(actual["items"][0]["commandId"],rows[4].command_id)
+            circuit["probeRequired"]=True
+            self.assertEqual([o["commandId"] for o in poll(20,True)["gatewayOffers"]],[rows[4].command_id])
+            circuit["open"]=True
+            self.assertEqual(poll(20,True)["gatewayOffers"],[])
+            circuit["open"]=False
+            request.state.muse_review_only=True
+            review=poll(20,True)
+            self.assertEqual(review["gatewayOffers"],[])
+            self.assertEqual([i["phase"] for i in review["items"]],["review_artwork"])
+        db.commit.assert_not_called()
+        db.add.assert_not_called()
