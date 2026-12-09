@@ -42,7 +42,7 @@
   "steps": [
     {
       "name": "overview-loaded",
-      "waitFor": ".bdna-stage-tabs",
+      "waitFor": ".bdna-compact-stage-tabs",
       "waitMs": 300,
       "assertions": [
         {
@@ -53,7 +53,7 @@
         },
         {
           "type": "count",
-          "selector": ".bdna-stage-tabs [role=tab]",
+          "selector": ".bdna-compact-stage-tabs [role=tab]",
           "value": 6
         },
         {

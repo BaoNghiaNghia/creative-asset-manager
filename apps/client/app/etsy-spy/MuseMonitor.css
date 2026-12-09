@@ -38,12 +38,3 @@
 .cam-muse-table-wrap td small{display:block}
 .cam-muse-foot{margin-bottom:0}
 @media(max-width:720px){.cam-muse-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.cam-muse-monitor-head,.cam-muse-monitor-body{padding:12px}.cam-muse-monitor{width:calc(100vw - 16px)}}
-
-.cam-muse-account-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
-.cam-muse-account-card{min-width:0;border:1px solid #e0e5ea;border-radius:8px;padding:12px}
-.cam-muse-account-flows{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
-.cam-muse-account-flows>span{display:flex;flex-direction:column;gap:4px;border-radius:5px;background:#f6f8fa;padding:7px;min-width:0;font-size:11px;color:#475569}
-.cam-muse-account-flows strong{font-size:12px;overflow-wrap:anywhere}
-.cam-muse-account-card dl{display:grid;grid-template-columns:100px minmax(0,1fr);gap:6px;margin:10px 0 0}
-.cam-muse-account-card dd{margin:0;overflow-wrap:anywhere;font-size:12px}
-.cam-muse-account-warning{font-size:11px;margin:8px 0 0;overflow-wrap:anywhere}

@@ -231,8 +231,9 @@ def test_operator_park_routes_reject_missing_operator_credentials(db, monkeypatc
     assert not s.park_active(j)
 
 
-@pytest.mark.parametrize("case",["front","unknown_front","tag","wrong_placement","wrong_design","provider_refusal","stale"])
-def test_source_scope_advisory_preserves_failed_verdict_and_real_holds(db,case):
+@pytest.mark.parametrize("case",["front","front_operator_threshold","unknown_front","tag","wrong_placement","wrong_design","provider_refusal","stale"])
+def test_source_scope_advisory_preserves_failed_verdict_and_real_holds(db,case,monkeypatch):
+    monkeypatch.setenv("CAM_MUSE_ADVISORY_QA_ENABLED","true")
     from app.modules.muse_bridge import workflow_contract as w, native_placement_review as pr
     from app.modules.muse_bridge import latest_artwork as latest
     lid="1234567899";uid=str(uuid4());aid="c"*24
@@ -240,7 +241,7 @@ def test_source_scope_advisory_preserves_failed_verdict_and_real_holds(db,case):
     native=pr.NativeMatch(uid,aid,pos)
     source="https://i.etsystatic.com/test.jpg"
     review={"verdict":"fail","reviewer":"muse","artwork_sha256":SHA,
-        "confidence":.8 if case=="tag" else .98,
+        "confidence":.8 if case=="tag" else .90 if case=="front_operator_threshold" else .98,
         "checks":{k:True for k in w.CHECKS},
         "notes":"Artwork matches. Source photo has no readable Comfort Colors C1717 tag." if case=="tag" else
         "GARMENT_MISMATCH_HOLD: source sweatshirt is not C1717; all artwork checks passed."}
@@ -265,7 +266,7 @@ def test_source_scope_advisory_preserves_failed_verdict_and_real_holds(db,case):
         "GARMENT_MISMATCH_HOLD: source sweatshirt is not C1717."}
     db.commit()
     result=q.reconcile_queue(db,TENANT,NOW)
-    if case in ("front","unknown_front","tag"):
+    if case in ("front","front_operator_threshold","unknown_front","tag"):
         assert result["sourceQaAdvisoryAdmitted"]==1
         assert result["newVideoCommands"]==1
         assert row.status=="pending"

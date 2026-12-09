@@ -309,14 +309,13 @@ def test_extra_image_credentials_preflight_without_claiming_or_affecting_existin
         config=response.json()
         assert config["workerId"]==worker
         assert config["claimAllowed"] is False
-        assert config["gatewayClaimBlockedReason"]=="gateway_claim_activation_invalid"
-        policy=c.get(wd.sp.BASE,headers=auth(token)).json()
-        response=c.post(wd.sp.BASE+"/ack",headers=auth(token),json={
-            "revision":policy["revision"],"sha256":policy["sha256"],"runnerVersion":"fixture-v1"})
-        assert response.status_code==200,response.text
-        assert c.get(wd.PREFIX+"/config",headers=auth(token)).json()["claimAllowed"] is False
+        assert config["readOnlyPreflight"] is True
+        assert config["resumeAllowed"] is False
+        assert c.get(wd.sp.BASE,headers=auth(token)).status_code==401
+        assert c.post(wd.sp.BASE+"/ack",headers=auth(token),json={
+            "revision":1,"sha256":"a"*64,"runnerVersion":"fixture-v1"}).status_code==401
         denied=claim(c,token)
-        assert denied.status_code==409,denied.text
+        assert denied.status_code==401,denied.text
     with Session(eng) as db:
         assert db.scalar(wd.jobs(TENANT)) is None
     for token in (T1,T2):
@@ -2189,3 +2188,94 @@ def test_malformed_retirement_fence_fails_closed(env):
     c,eng,remote,art,write=env
     write(retired={"muse-image-02":["not-a-uuid"]})
     assert c.get(wd.PREFIX+"/config",headers=auth(T2)).status_code==503
+
+def test_extra_gateway_image_credentials_config_only(env):
+    c,eng,remote,art,write=env
+    t3="fixture_image03_"+"e"*48
+    t4="fixture_image04_"+"f"*48
+    active={"muse-image-01":wd.digest(T1),"muse-image-02":wd.digest(T2)}
+    extra={"muse-image-03":wd.digest(t3),"muse-image-04":wd.digest(t4)}
+    write(workers={**active,**extra})
+    assert wd.read_roster()["workers"]==active
+    for worker,token in (("muse-image-03",t3),("muse-image-04",t4)):
+        r=c.get(wd.PREFIX+"/config",headers=auth(token))
+        assert r.status_code==200,r.text
+        d=r.json()
+        assert d["workerId"]==worker and d["readOnlyPreflight"]
+        assert d["registrationStatus"]=="REGISTERED_PENDING_ACTIVATION"
+        assert not d["claimAllowed"] and not d["resumeAllowed"]
+        assert c.get(wd.sp.BASE,headers=auth(token)).status_code==401
+        assert claim(c,token).status_code==401
+        assert c.get(wd.PREFIX+"/config",headers={**auth(token),"X-CAM-Image-Agent-Id":"fake"}).status_code==401
+    with Session(eng) as db:
+        assert not db.scalars(select(Job).where(Job.job_type==wd.TYPE)).all()
+    remote.assert_not_called()
+    for token in (T1,T2):
+        assert c.get(wd.PREFIX+"/config",headers=auth(token)).json()["claimAllowed"]
+    first,_=grant(c,T1)
+    second,_=grant(c,T2)
+    assert first["jobId"]!=second["jobId"]
+    write(workers=active)
+    assert c.get(wd.PREFIX+"/config",headers=auth(t3)).status_code==401
+
+def test_extra_image_activation_reuses_paired_account_fence(env,monkeypatch,tmp_path):
+    from app.modules.muse_bridge import worker_accounts as accounts
+    from app.modules.render_resources import service as res
+    from app.modules.render_resources.model import RenderResource
+    c,eng,remote,art,write=env
+    tokens={f"muse-0{i}":f"fixture_video{i}_"+"v"*48 for i in range(1,5)}
+    t3="fixture_image03_"+"e"*48
+    t4="fixture_image04_"+"f"*48
+    write(workers={"muse-image-01":wd.digest(T1),"muse-image-02":wd.digest(T2),
+                   "muse-image-03":wd.digest(t3),"muse-image-04":wd.digest(t4)})
+    path=tmp_path/"gateway-video-registration.json"
+    monkeypatch.setenv("CAM_MUSE_DUAL_WORKERS_ENABLED","false")
+    monkeypatch.setenv("CAM_MUSE_WORKER_REGISTRATION_FILE",str(path))
+    monkeypatch.setattr(wd,"load_roster",accounts.load_roster)
+    monkeypatch.setattr(wd,"read_registration",accounts.read_registration)
+    record={"schema":"CAM_MUSE_WORKER_REGISTRATION_V1",
+        "activation":{"enabled":True,"protocol":accounts.PROTOCOL,
+                      "policyVersion":accounts.POLICY_VERSION},
+        "workers":{w:{"status":"active" if w in accounts.WORKER_IDS else "pending_activation",
+                      "token_sha256":wd.digest(t)} for w,t in tokens.items()},
+        "gatewayAccountBindings":{"tenantId":TENANT,"accounts":{
+            f"muse-0{i}":{"resourceId":f"shared-{i}","imageWorkerId":f"muse-image-0{i}",
+                "videoWorkerId":f"muse-0{i}","providerIdentitySha256":str(i)*64,
+                "verificationReceiptSha256":str(i+4)*64} for i in (3,4)}}}
+    def save():
+        path.write_text(json.dumps(record));path.chmod(0o600)
+    save()
+    assert c.get(wd.PREFIX+"/config",headers=auth(t3)).json()["readOnlyPreflight"]
+    assert claim(c,t3).status_code==401
+    binding=accounts.gateway_binding_for(wd.os.environ,TENANT,"muse-image-03","image")
+    record["workers"]["muse-03"].update({"status":"active",**{field:True for field in (
+        "persistentRunnerVerified","rendererVerified","scheduledRendererSelfTestVerified",
+        "canaryOutputContractVerified","canaryUploadReceiptVerified")}})
+    record["gatewayClaimActivation"]={"muse-03":{"bindingSha256":binding.binding_sha256,
+        "drainReceiptSha256":"a"*64,"integrationReceiptSha256":"b"*64}}
+    save()
+    RenderResource.__table__.create(eng,checkfirst=True)
+    with Session(eng) as db,db.begin():
+        db.add(RenderResource(tenant_id=TENANT,resource_id=binding.resource_id,
+                              integration_verified=True,shared_with_video=True))
+    lock=res._lock
+    monkeypatch.setattr(res,"_lock",lambda db,tenant,rid,test_sqlite:lock(db,tenant,rid,True))
+    assert set(wd.read_roster()["workers"])=={"muse-image-01","muse-image-02","muse-image-03"}
+    cfg=c.get(wd.PREFIX+"/config",headers=auth(t3))
+    assert cfg.status_code==200,cfg.text
+    assert cfg.json()["claimAllowed"] is False
+    policy=c.get(wd.sp.BASE,headers=auth(t3)).json()
+    ack=c.post(wd.sp.BASE+"/ack",headers=auth(t3),json={
+        "revision":policy["revision"],"sha256":policy["sha256"],"runnerVersion":"fixture-v1"})
+    assert ack.status_code==200,ack.text
+    job,lease=grant(c,t3)
+    with Session(eng) as db:
+        row=db.get(RenderResource,(TENANT,binding.resource_id))
+        assert (row.owner_flow,row.owner_worker,row.owner_operation)==("image","muse-image-03",job["jobId"])
+    with pytest.raises(res.ResourceConflict,match="resource_busy"):
+        with Session(eng) as db,db.begin():
+            res.reserve_claim_account(db,TENANT,"muse-03","video","other-command",
+                                       int(wd.utc().timestamp()),environ=wd.os.environ)
+    assert claim(c,t4).status_code==401
+    assert c.get(wd.PREFIX+"/config",headers=auth(t4)).json()["readOnlyPreflight"]
+    remote.assert_not_called()

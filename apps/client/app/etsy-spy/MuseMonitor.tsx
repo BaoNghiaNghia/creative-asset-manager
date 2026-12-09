@@ -5,18 +5,10 @@ import "./MuseMonitor.css";
 
 type Event = {eventType: string; occurredAtUtc: string; receivedAtUtc: string; traceId: string | null; payload: Record<string, unknown>};
 type Worker = {workerId: string; status: string; heartbeatAgeSeconds: number | null; apiActivityAgeSeconds: number | null; lastHeartbeat?: Event | null; lastApiActivity?: Event | null; lastError?: Event | null; cooldown?: {cooldownActive: boolean; secondsRemaining?: number}; executionReadiness?: {ready: boolean; reason?: string | null}};
-type GatewayState = "NOT_LINKED" | "PENDING" | "FENCED" | "WAITING" | "BUSY" | "RECONCILE" | "UNKNOWN" | "COOLDOWN" | "HOLD";
-type GatewayWork = {flow: "image" | "video"; jobId: string | null; heartbeatAtUtc: string | null; saved: number | null; required: number | null; errorObserved: boolean; leaseExpired?: boolean; businessClosed: boolean};
-type GatewayAccount = {accountId: string; image: GatewayState; video: GatewayState;
-  providerConnection?: "UNVERIFIED"; current?: GatewayWork | null;
-  completedImageJobs24h?: number | null; completedVideoJobs24h?: number | null;
-  runnerHeartbeatAgeSeconds?: number | null;
-};
 type Counts = {byStatus: Record<string, number>; expiredClaims: number; missingLeaseExpiry: number};
 type Report = {
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
   workers: Worker[]; commands: Counts; jobs: Counts;
-  gatewayAccounts?: GatewayAccount[];
   queueRecovery: {enabled: boolean; status: string; lastSweepAgeSeconds: number | null; lastSweep: Event | null};
   rendererCircuit?: {state: string; retryAfterSeconds: number; retryAtUtc?: string | null};
   recentEvents: Event[]; alerts: {id: string; severity: string; message: string}[];
@@ -28,13 +20,6 @@ const labels: Record<string, string> = {
   NOT_OBSERVED: "Not observed",
   RECENT: "Running", STALE: "Stale", LAST_SWEEP_FAILED: "Last sweep failed", DISABLED: "Disabled",
 };
-const gatewayLabels: Record<GatewayState, string> = {
-  NOT_LINKED: "Not linked", PENDING: "Pending", FENCED: "Fenced",
-  WAITING: "Waiting", BUSY: "Reserved", RECONCILE: "Review required", UNKNOWN: "Unknown",
-  COOLDOWN: "Cooldown", HOLD: "Hold",
-};
-const gatewayTone = (state: GatewayState) =>
-  state === "BUSY" ? "good" : ["RECONCILE", "HOLD", "UNKNOWN"].includes(state) ? "bad" : "warn";
 const age = (seconds: number | null | undefined) => seconds == null ? "—" :
   seconds < 60 ? seconds + "s ago" : seconds < 3600 ? Math.floor(seconds / 60) + "m ago" :
   Math.floor(seconds / 3600) + "h ago";
@@ -99,35 +84,6 @@ export function MuseMonitor() {
         {error && <p role="alert" className="cam-muse-notice bad">{error}</p>}
         {!data && !error && <p role="status">Loading CAM diagnostics…</p>}
         {data && <>
-          {data.gatewayAccounts && <section aria-label="Muse gateway accounts">
-            <h3>Muse Accounts</h3>
-            <div className="cam-muse-account-grid">
-              {data.gatewayAccounts.map(account => <article key={account.accountId} className="cam-muse-account-card">
-                <div className="cam-muse-worker-head">
-                  <strong>{account.accountId.replace("muse-", "Muse ")}</strong>
-                  <small>Login unverified</small>
-                </div>
-                <div className="cam-muse-account-flows">
-                  <span>Image <strong className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</strong></span>
-                  <span>Video <strong className={gatewayTone(account.video)}>{gatewayLabels[account.video] ?? "Unknown"}</strong></span>
-                </div>
-                <dl>
-                  <dt>Current work</dt><dd>{account.current ? (account.current.flow === "image" ? "Image" : "Video") : "—"}</dd>
-                  <dt>Job</dt><dd title={account.current?.jobId ?? undefined}>{account.current?.jobId?.slice(0, 8) ?? "—"}</dd>
-                  <dt>Saved receipts</dt><dd>{account.current?.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "—"}</dd>
-                  <dt>Job heartbeat</dt><dd>{account.current?.heartbeatAtUtc ? dateText(account.current.heartbeatAtUtc) : "—"}</dd>
-                  <dt>Video signal</dt><dd>{age(account.runnerHeartbeatAgeSeconds)}</dd>
-                  <dt>Jobs closed · 24h</dt><dd>{account.completedImageJobs24h ?? "—"} image · {account.completedVideoJobs24h ?? "—"} video</dd>
-                </dl>
-                {account.current?.errorObserved && <p className="cam-muse-account-warning bad">Job error observed · reconcile</p>}
-                {account.current?.leaseExpired && !account.current?.businessClosed && <p className="cam-muse-account-warning bad">Business lease expired · reconcile</p>}
-                {account.current?.businessClosed && <p className="cam-muse-account-warning warn">Business closed · account release pending</p>}
-              </article>)}
-            </div>
-            <p className="cam-muse-foot">CAM leases and recorded receipts only. Closed jobs count exact Gateway release receipts in the last 24h, not files or visual QA. Fenced does not mean provider-ready. Run/Stop/Resume remain in existing flow controls.</p>
-          </section>}
-          <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
-          <summary>Worker diagnostics</summary>
           <div className="cam-muse-metrics">
             <div><small>Queue recovery</small><strong className={tone(data.queueRecovery.status)}>{labels[data.queueRecovery.status] ?? data.queueRecovery.status}</strong><small>{age(data.queueRecovery.lastSweepAgeSeconds)}</small></div>
             <div><small>Renderer circuit</small><strong className={tone(data.rendererCircuit?.state ?? "")}>{data.rendererCircuit?.state ?? "Unknown"}</strong><small>{data.rendererCircuit?.retryAfterSeconds ? "Retry in " + data.rendererCircuit.retryAfterSeconds + "s" : "CAM-side policy"}</small></div>
@@ -160,7 +116,6 @@ export function MuseMonitor() {
             <tbody>{events.map((e,i)=><tr key={(e.traceId ?? e.receivedAtUtc)+":"+i}><td>{dateText(e.occurredAtUtc)}</td><td>{field(e,"workerId") === "—" ? "CAM" : field(e,"workerId")}</td><td>{e.eventType}<small>{field(e,"route")}</small></td><td>{field(e,"listingId")}</td><td>{field(e,"httpStatus")} / {field(e,"outcome")}</td><td className={errorEvent(e) ? "bad" : ""}>{field(e,"errorCode")}</td></tr>)}
             {!events.length && <tr><td colSpan={6}>No matching recent events.</td></tr>}</tbody></table></div>
           <p className="cam-muse-foot">CAM API activity is not proof of a live renderer or successful output. Alerts here are read-only; no manual retry or lease release. Refreshes every 15 seconds while open.</p>
-          </details>
         </>}
       </div>
     </dialog>, document.body)}

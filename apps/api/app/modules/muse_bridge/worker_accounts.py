@@ -21,7 +21,8 @@ from typing import Mapping
 WORKER_IDS = ("muse-01", "muse-02")
 # Policy protocol compatibility is separate from the active auth roster.
 # New workers must not claim until account binding and fencing are verified.
-SUPPORTED_POLICY_WORKER_IDS = (*WORKER_IDS, "muse-03", "muse-04")
+PENDING_WORKER_IDS = ("muse-03", "muse-04")
+SUPPORTED_POLICY_WORKER_IDS = (*WORKER_IDS, *PENDING_WORKER_IDS)
 PROTOCOL = "CAM_MUSE_DUAL_WORKER_V1"
 POLICY_VERSION = "2026-11-23.dual-worker.1"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -242,6 +243,35 @@ def _gateway_claim_binding(record, environ, tenant, worker, flow):
     return None
 
 
+def activated_image_workers(record, environ, tenant, video_roster, workers):
+    """Admit new Image identities only through the existing reviewed binding."""
+    if (not record or "gatewayClaimActivation" not in record
+            or environ.get("CAM_MUSE_DUAL_WORKERS_ENABLED", "false").lower() == "true"):
+        return frozenset()
+    state = record.get("activation")
+    if (not isinstance(state, dict) or state.get("enabled") is not True
+            or state.get("protocol") != PROTOCOL or state.get("policyVersion") != POLICY_VERSION):
+        raise WorkerAccountConfigError("Gateway registration activation invalid")
+    members = record["workers"]
+    if any(not isinstance(members.get(w), dict) or members[w].get("status") != "active"
+           or members[w].get("token_sha256") != video_roster.get(w) or w not in video_roster
+           for w in WORKER_IDS):
+        raise WorkerAccountConfigError("Gateway worker registry changed during authorization")
+    base = {w: video_roster[w] for w in WORKER_IDS}
+    additional, _ = _extra_gateway_fingerprints(record, environ, base, allow_active=True)
+    if {**base, **additional} != video_roster:
+        raise WorkerAccountConfigError("Gateway worker registry changed during authorization")
+    activation = record["gatewayClaimActivation"]
+    if not isinstance(activation, dict) or not activation:
+        raise WorkerAccountConfigError("Gateway claim activation invalid")
+    return frozenset(
+        binding.image_worker_id
+        for binding in _gateway_account_bindings(record, environ, tenant)
+        if binding.image_worker_id in workers and binding.account_id in activation
+        and _gateway_claim_binding(record, environ, tenant, binding.image_worker_id, "image") == binding
+    )
+
+
 def worker_execution_readiness(
     environ: Mapping[str, str], worker_id: str
 ) -> dict[str, object]:
@@ -319,6 +349,8 @@ def _extra_gateway_fingerprints(record, environ, base_roster, *, allow_active):
         if not isinstance(fp, str) or not HEX64.fullmatch(fp):
             raise WorkerAccountConfigError("Invalid additional Muse fingerprint")
         if entry.get("status") == "pending_activation":
+            if set(entry) != {"status", "token_sha256"}:
+                raise WorkerAccountConfigError("Invalid additional pending worker")
             pending[worker] = fp
             continue
         if (not allow_active or entry.get("status") != "active"
@@ -335,6 +367,11 @@ def _extra_gateway_fingerprints(record, environ, base_roster, *, allow_active):
     fingerprints = [*base_roster.values(), *active.values(), *pending.values()]
     if len(set(fingerprints)) != len(fingerprints):
         raise WorkerAccountConfigError("Muse worker fingerprints must be distinct")
+    reserved = {hashlib.sha256(environ[key].encode()).hexdigest()
+                for key in ("CAM_MUSE_BRIDGE_TOKEN", "CAM_MUSE_COMMAND_TOKEN")
+                if environ.get(key)}
+    if reserved.intersection(pending.values()):
+        raise WorkerAccountConfigError("Pending fingerprint collides with existing credential")
     return active, pending
 
 
@@ -343,7 +380,7 @@ def authorize_pending_gateway_worker(
 ) -> WorkerIdentity | None:
     """Authenticate pending 03/04 for config-only preflight, never job routes."""
     match = BEARER.fullmatch(authorization or "")
-    if match is None:
+    if match is None or environ.get("CAM_MUSE_DUAL_WORKERS_ENABLED", "false").lower() == "true":
         return None
     active = load_roster(environ)
     if active is None:
@@ -352,6 +389,13 @@ def authorize_pending_gateway_worker(
     if record is None:
         return None
     base = {i: active[i] for i in WORKER_IDS}
+    state = record.get("activation")
+    if (not isinstance(state, dict) or state.get("enabled") is not True
+            or state.get("protocol") != PROTOCOL or state.get("policyVersion") != POLICY_VERSION
+            or any(not isinstance(record["workers"].get(w), dict)
+                   or record["workers"][w].get("status") != "active"
+                   or record["workers"][w].get("token_sha256") != base[w] for w in WORKER_IDS)):
+        raise WorkerAccountConfigError("Worker registry changed during authentication")
     additional, pending = _extra_gateway_fingerprints(
         record, environ, base,
         allow_active=environ.get("CAM_MUSE_DUAL_WORKERS_ENABLED", "false").lower() != "true")

@@ -92,7 +92,7 @@ class MuseObservedRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/v1/muse-bridge", tags=["muse-bridge"], route_class=MuseObservedRoute)
-BRIDGE_VERSION = "1.4.28"
+BRIDGE_VERSION = "1.4.29"
 HEX64 = re.compile(r"^[a-f0-9]{64}$")
 LISTING_ID = re.compile(r"^[0-9]{5,20}$")
 ARTWORK_PATH = re.compile(
@@ -1826,7 +1826,7 @@ def muse_worker_shared_config(
         identity = authorize_worker(
             authorization, environ=os.environ, legacy_token=token)
         preregistered = False
-        if identity is None and _muse_dual_enabled():
+        if identity is None:
             pending = authorize_pending_gateway_worker(
                 authorization, environ=os.environ, legacy_token=token)
             if pending is not None:
@@ -1834,18 +1834,21 @@ def muse_worker_shared_config(
                 # gaining queue access, policy publication or renderer capacity.
                 binding = next((b for b in gateway_account_bindings(os.environ, _tenant)
                                 if b.video_worker_id == pending.id), None)
+                request.state.muse_worker_id = pending.id
+                request.state.muse_tenant_id = _tenant
                 return {
                     "protocol": "CAM_MUSE_DUAL_WORKER_V1",
                     "policyVersion": POLICY_VERSION,
+                    "bridgeVersion": BRIDGE_VERSION,
                     "workerId": pending.id,
                     "registrationStatus": "REGISTERED_PENDING_ACTIVATION",
                     "accountBindingRegistered": binding is not None,
                     "accountId": binding.account_id if binding else None,
-                    "executionStatus": ("PENDING_INTEGRATION_VERIFICATION" if binding
-                                        else "PENDING_ACCOUNT_BINDING"),
+                    "executionStatus": "PENDING_INTEGRATION_VERIFICATION",
                     "readOnlyPreflight": True,
                     "plannedWorkerCount": 4,
                     "claimAllowed": False,
+                    "resumeAllowed": False,
                     "videoClaimAllowed": False,
                     "reviewClaimAllowed": False,
                     "imageClaimAllowed": False,

@@ -49,6 +49,7 @@ class LongPollStdlibTests(unittest.TestCase):
         namespace = {
             "asyncio": asyncio,
             "run_in_threadpool": in_thread,
+            "_gateway_video_offer_view": lambda payload, binding: payload,
             "_read_muse_commands_for_long_poll": read,
             "_muse_poll_gate": lambda request, *args: None,
             "_record_discovery_progress": lambda request, items: None,
@@ -57,7 +58,7 @@ class LongPollStdlibTests(unittest.TestCase):
         fn = isolated_callable("wait_muse_commands", namespace)
         response = SimpleNamespace(headers={})
         request = SimpleNamespace(state=SimpleNamespace())
-        result = asyncio.run(fn(request, response, limit, wait_seconds, "tenant-a"))
+        result = asyncio.run(fn(request, response, limit, wait_seconds, "tenant-a", False))
         return result, response.headers, calls
 
     def test_ready_job_returned_at_once(self):
@@ -82,6 +83,7 @@ class LongPollStdlibTests(unittest.TestCase):
             return {"items": [], "count": 0}
         namespace = {
             "_muse_command_list_payload": read,
+            "_gateway_video_offer_view": lambda payload, binding: payload,
             "_muse_poll_gate": lambda request, *args: None,
             "_record_discovery_progress": lambda request, items: None,
             "_bind_muse_claim_worker": lambda payload, request: payload,
@@ -89,7 +91,7 @@ class LongPollStdlibTests(unittest.TestCase):
         fn = isolated_callable("list_muse_commands", namespace)
         response = SimpleNamespace(headers={})
         request = SimpleNamespace(state=SimpleNamespace())
-        self.assertEqual(fn(request, response, 2, "tenant-a", "db"),
+        self.assertEqual(fn(request, response, 2, "tenant-a", "db", False),
                          {"items": [], "count": 0})
         self.assertEqual(calls, [(2, "tenant-a", "db")])
         self.assertEqual(response.headers.get("Cache-Control"), "private, no-store")
@@ -103,11 +105,12 @@ class LongPollStdlibTests(unittest.TestCase):
         fn = isolated_callable("wait_muse_commands", {
             "_muse_poll_gate": lambda request, *args: denied,
             "run_in_threadpool": in_thread,
+            "_gateway_video_offer_view": lambda payload, binding: payload,
             "_read_muse_commands_for_long_poll": unexpected_read,
         })
         response = SimpleNamespace(headers={})
         request = SimpleNamespace(state=SimpleNamespace())
-        result = asyncio.run(fn(request, response, 1, 20, "tenant-a"))
+        result = asyncio.run(fn(request, response, 1, 20, "tenant-a", False))
         self.assertEqual(result, {**denied, "longPoll": True, "waitedSeconds": 0})
         self.assertEqual(response.headers.get("Cache-Control"), "private, no-store")
 

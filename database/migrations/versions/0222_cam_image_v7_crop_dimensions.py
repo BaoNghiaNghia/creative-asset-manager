@@ -21,14 +21,23 @@ V7 = ("width BETWEEN 1280 AND 4096 AND width = height AND "
       "(width >= 1600 OR (role = 3 AND width <= 1440))")
 
 
+def _replace_dimension_check(expression):
+    # SQLite development uses a batch copy; PostgreSQL keeps the existing DDL.
+    if op.get_context().dialect.name == "sqlite":
+        with op.batch_alter_table(TABLE) as batch:
+            batch.drop_constraint(CONSTRAINT, type_="check")
+            batch.create_check_constraint(CONSTRAINT, expression)
+    else:
+        op.drop_constraint(CONSTRAINT, TABLE, type_="check")
+        op.create_check_constraint(CONSTRAINT, TABLE, expression)
+
+
 def upgrade():
-    op.drop_constraint(CONSTRAINT, TABLE, type_="check")
-    op.create_check_constraint(CONSTRAINT, TABLE, V7)
+    _replace_dimension_check(V7)
 
 
 def downgrade():
     if op.get_bind().scalar(sa.text(
             "SELECT COUNT(*) FROM cam_image_upload_intents WHERE width < 1600")):
         raise RuntimeError("Refusing to invalidate saved V7 crop receipts")
-    op.drop_constraint(CONSTRAINT, TABLE, type_="check")
-    op.create_check_constraint(CONSTRAINT, TABLE, LEGACY)
+    _replace_dimension_check(LEGACY)

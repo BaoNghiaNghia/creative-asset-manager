@@ -27,6 +27,11 @@ LEASE = "t"*48
 
 class RecoveryTests(TestCase):
     def setUp(self):
+        # This suite exercises explicit operator re-review, not the newer
+        # automatic source-scope advisory lane (covered by auto-refill tests).
+        mode = patch.dict("os.environ", {"CAM_MUSE_ADVISORY_QA_ENABLED": "false"})
+        mode.start()
+        self.addCleanup(mode.stop)
         engine = create_engine("sqlite+pysqlite:///:memory:")
         from app.modules.processing.model import ProcessingJobModel
         for model in (ProcessingJobModel,J,C): model.__table__.create(engine)

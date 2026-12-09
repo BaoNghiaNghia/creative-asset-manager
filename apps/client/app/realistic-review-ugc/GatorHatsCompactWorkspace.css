@@ -280,7 +280,13 @@ main.rrugc-shell.rrugc-compact-workspace .rrugc-stage-panel :is(
 @container gatorhats-workspace (max-width:650px) {
   main.rrugc-shell.rrugc-compact-workspace.cam-unified-workspace-v18 .rrugc-page-body.rrugc-source-first-body {padding:5px 8px 8px!important}
   main.rrugc-shell.rrugc-compact-workspace.rrugc-evo-products .rrugc-stage0-v2 .rrugc-stage0-kpis-restored {
+    /* Do not inherit Evo's horizontal auto-columns: they squeeze the first
+       two explicit columns to unusable widths on a narrow phone. */
+    grid-auto-flow:row;
+    grid-auto-columns:auto;
     grid-template-columns:repeat(2,minmax(0,1fr));
+    overflow-x:visible;
+    scroll-snap-type:none;
   }
   main.rrugc-shell.rrugc-compact-workspace .rrugc-stage-panel .rrugc-stage-header:not([role="dialog"] *) {
     flex-direction:column;
