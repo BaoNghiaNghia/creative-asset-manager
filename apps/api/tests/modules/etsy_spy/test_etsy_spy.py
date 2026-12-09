@@ -4095,7 +4095,7 @@ def test_gemini_web_dedicated_worker_provider_and_lease_fence(scenario, monkeypa
     monkeypatch.setenv("CAM_ETSY_EXTRACTION_WORKER_ENABLED", "1")
     monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
     monkeypatch.setenv("CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED", "1")
-    monkeypatch.delenv("CAM_ETSY_GEMINI_WEB_ENABLED", raising=False)
+    monkeypatch.setenv("CAM_ETSY_GEMINI_WEB_ENABLED", "0")
     monkeypatch.delenv("CAM_AGENT_HARNESS_EXECUTOR_SESSION_FENCE_ENABLED", raising=False)
     monkeypatch.setattr(image_agent_module, "design_storage_capacity",
                         lambda: {"ready": True, "reason": "test_drive_configured"})
@@ -4120,7 +4120,7 @@ def test_gemini_web_dedicated_worker_provider_and_lease_fence(scenario, monkeypa
     assert client.post(route + "/claim", headers=gemini).json()["pause_reason"] == "gemini_web_not_enabled"
     assert client.post(route + "/claim", headers=auth).status_code == 403
     assert client.post(other_route + "/claim", headers={**other, "X-CAM-Image-Worker": "gemini-web-v1"}).status_code == 403
-    monkeypatch.setenv("CAM_ETSY_GEMINI_WEB_ENABLED", "1")
+    monkeypatch.delenv("CAM_ETSY_GEMINI_WEB_ENABLED", raising=False)
     assert client.get(route + "/probe", headers=auth).json()["gemini_web_claim_ready"] is True
     assert client.post(route + "/claim", headers={**auth, "X-CAM-Image-Worker": "gemini-web-v1"}).status_code == 422
     response = client.post(route + "/claim", headers=gemini)
@@ -4153,3 +4153,61 @@ def test_gemini_web_dedicated_worker_provider_and_lease_fence(scenario, monkeypa
     db.refresh(job)
     assert job.payload_json["result"]["execution_provider"] == "gemini_web"
     assert job.payload_json["result"]["print_ready"] is False
+
+    # Validate actual production mapping contract, including source evidence,
+    # provider provenance, lost ACK replay and session ownership.
+    from app.modules.etsy_spy import imagegen_drive as drive_module
+    from hashlib import sha256
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    stored = []
+    async def store(*, tenant_id, job_id, asset_id, digest, png, native_master):
+        assert tenant_id == "boostgame" and native_master
+        assert sha256(png).hexdigest() == digest
+        stored.append(asset_id)
+        return {"storage_provider": "google_drive_managed",
+                "drive_file_id": "original-" + asset_id,
+                "drive_thumbnail_id": "thumb-" + asset_id,
+                "thumbnail_sha256": digest, "storage_folder_id": "test-folder",
+                "storage_size_bytes": len(png), "artwork_kind": "native_master_v2",
+                "native_width": 1200, "native_height": 1200}
+    monkeypatch.setattr(drive_module, "store_design_to_drive", store)
+    im = Image.new("RGBA", (1200, 1200))
+    ImageDraw.Draw(im).rectangle((280, 300, 919, 899), fill=(30, 90, 160, 255))
+    buf = BytesIO()
+    im.save(buf, format="PNG")
+    raw = buf.getvalue()
+    bbox = [.1, .2, .4, .7]
+    evidence = sha256(json.dumps(["cam-design-evidence-v3", "a" * 64, "front_center",
+        [1000, 2000, 4000, 7000]], separators=(",", ":")).encode()).hexdigest()
+    inventory = {"inventory_version": 3, "listing_type": "single_design",
+                 "design_evidence_id": evidence, "artwork_id": "D01", "ink_variant_id": "I01",
+                 "garment_group_id": "G01", "set_id": None, "view_id": "V01",
+                 "view_side": "front", "region": "front_center", "crop_sha256": "a" * 64,
+                 "bbox_normalized": bbox, "crop_bbox_normalized": [0, 0, 1, 1],
+                 "observations": [{"observation_id": "O01", "view_id": "V01",
+                     "garment_group_id": "G01", "set_id": None, "view_side": "front",
+                     "bbox_normalized": bbox}]}
+    mapping = {"job_id": job_id, "source_sha256": "a" * 64,
+               "output_sha256": sha256(raw).hexdigest(), "png_base64": base64.b64encode(raw).decode(),
+               "position": "front", "position_verified": True, "variant": 1, "method": "imagegen",
+               "artwork_kind": "native_master_v2", "inventory_v3": inventory,
+               "execution_provider": "gemini_web", "print_ready": False,
+               "rights_verified": False, "ocr_verified": False}
+    assert client.post(route + "/designs", headers=wrong_session, json=mapping).status_code == 409
+    assert client.post(route + "/designs", headers=gemini,
+        json={**mapping, "execution_provider": "chatgpt"}).status_code == 422
+    assert client.post(route + "/designs", headers=gemini,
+        json={**mapping, "print_ready": True}).status_code == 422
+    out = client.post(route + "/designs", headers=gemini, json=mapping)
+    assert out.status_code == 200, out.text
+    assert out.json()["execution_provider"] == "gemini_web"
+    assert out.json()["output_sha256"] == mapping["output_sha256"]
+    assert out.json()["print_ready"] is False
+    assert client.post(route + "/designs", headers=gemini, json=mapping).json()["already_mapped"] is True
+    assert len(stored) == 1
+    db.refresh(job)
+    assert job.payload_json["design_assets"][0]["execution_provider"] == "gemini_web"
+    from app.modules.etsy_spy.design_artifacts import project_design_assets
+    assert project_design_assets(job)[0]["execution_provider"] == "gemini_web"

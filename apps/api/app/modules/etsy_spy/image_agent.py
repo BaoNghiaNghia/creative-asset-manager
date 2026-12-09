@@ -211,7 +211,9 @@ def _gemini_web_agent(agent: EtsySpyAgent) -> bool:
 
 
 def gemini_web_enabled() -> bool:
-    return os.getenv("CAM_ETSY_GEMINI_WEB_ENABLED", "0") == "1"
+    # Dedicated paired Gemini workers opt in locally. Keep an explicit server
+    # kill switch, but do not require a second production configuration change.
+    return os.getenv("CAM_ETSY_GEMINI_WEB_ENABLED", "1") == "1"
 
 
 def _gemini_web_job(payload: Any) -> bool:
