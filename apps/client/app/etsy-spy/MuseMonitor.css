@@ -47,3 +47,10 @@
 .cam-muse-account-card dl{display:grid;grid-template-columns:100px minmax(0,1fr);gap:6px;margin:10px 0 0}
 .cam-muse-account-card dd{margin:0;overflow-wrap:anywhere;font-size:12px}
 .cam-muse-account-warning{font-size:11px;margin:8px 0 0;overflow-wrap:anywhere}
+
+/* Keep the dialog controls above the scrollable cards, including wrapped
+   mobile headers. The surrounding app shell must not size this portal. */
+.cam-muse-monitor .cam-muse-monitor-head{position:relative;z-index:1;flex:0 0 auto;height:auto;min-height:0;max-height:none;background:#fff}
+.cam-muse-monitor .cam-muse-monitor-body{position:relative;flex:1 1 auto;min-height:0;overflow:auto}
+.cam-muse-monitor .cam-muse-actions button{min-height:44px;min-width:44px}
+@media(max-width:720px){.cam-muse-monitor .cam-muse-monitor-head{align-items:flex-start}.cam-muse-monitor{max-height:calc(100dvh - 24px)}}
