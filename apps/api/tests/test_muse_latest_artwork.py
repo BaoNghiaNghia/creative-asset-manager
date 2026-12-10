@@ -203,6 +203,58 @@ class LatestTests(TestCase):
         self.assertEqual(self.job().artwork_sha256,NEW)
         self.assertEqual(self.job().status,"qa_hold")
 
+    def test_agent_sync_skips_known_unpicked_job_and_processes_picked(self):
+        new_id = "123456780"
+        old_receipts = dict(self.job().output_receipts)
+        self.db.query(EtsySpyPicked).filter_by(
+            tenant_id=TENANT, listing_key=LID).delete()
+        self.db.add(EtsySpyPicked(tenant_id=TENANT, listing_key=new_id, picked_at=NOW))
+        self.db.commit()
+        request = m.SyncRequest(items=[
+            m.SyncItem(listingId=LID, pickedAt=NOW, title="stale", status="qa_hold"),
+            m.SyncItem(listingId=new_id, pickedAt=NOW, title="picked", status="qa_hold"),
+        ])
+        with patch.object(m, "authenticate_agent", return_value=SimpleNamespace(tenant_id=TENANT)):
+            result = m.sync_agent("test-agent", request, authorization="test", db=self.db)
+        self.assertEqual(result, {"ok": True, "processed": 1, "updated": 1, "skippedNotPicked": 1})
+        self.assertEqual(self.job().status, "completed")
+        self.assertEqual(self.job().output_receipts, old_receipts)
+        self.assertEqual(self.db.get(J, (TENANT, new_id)).status, "qa_hold")
+
+    def test_agent_sync_all_known_unpicked_is_noop(self):
+        old_receipts = dict(self.job().output_receipts)
+        self.db.query(EtsySpyPicked).filter_by(
+            tenant_id=TENANT, listing_key=LID).delete()
+        self.db.commit()
+        request = m.SyncRequest(items=[
+            m.SyncItem(listingId=LID, pickedAt=NOW, title="stale", status="qa_hold"),
+        ])
+        with patch.object(m, "authenticate_agent", return_value=SimpleNamespace(tenant_id=TENANT)):
+            result = m.sync_agent("test-agent", request, authorization="test", db=self.db)
+        self.assertEqual(result, {"ok": True, "processed": 0, "updated": 0, "skippedNotPicked": 1})
+        self.assertEqual(self.job().status, "completed")
+        self.assertEqual(self.job().output_receipts, old_receipts)
+
+    def test_agent_sync_foreign_or_unknown_rejects_whole_batch(self):
+        new_id, foreign_id, unknown_id = "123456780", "123456781", "123456782"
+        self.db.add(EtsySpyPicked(tenant_id=TENANT, listing_key=new_id, picked_at=NOW))
+        self.db.add(EtsySpyPicked(tenant_id="other", listing_key=foreign_id, picked_at=NOW))
+        self.db.add(J(tenant_id="other", listing_key=foreign_id, picked_at=NOW,
+                      title="foreign", status="qa_hold", source_state="qa_hold"))
+        self.db.commit()
+        for blocked_id in (foreign_id, unknown_id):
+            with self.subTest(blocked_id=blocked_id):
+                request = m.SyncRequest(items=[
+                    m.SyncItem(listingId=new_id, pickedAt=NOW, title="picked", status="qa_hold"),
+                    m.SyncItem(listingId=blocked_id, pickedAt=NOW, title="blocked", status="qa_hold"),
+                ])
+                with patch.object(m, "authenticate_agent", return_value=SimpleNamespace(tenant_id=TENANT)):
+                    with self.assertRaises(HTTPException) as error:
+                        m.sync_agent("test-agent", request, authorization="test", db=self.db)
+                self.assertEqual(error.exception.status_code, 409)
+                self.assertIsNone(self.db.get(J, (TENANT, new_id)))
+                self.assertIsNone(self.db.get(J, (TENANT, blocked_id)))
+
 
 class SameSourcePlaceholderTests(LatestTests):
     def placeholder(self, **changes):

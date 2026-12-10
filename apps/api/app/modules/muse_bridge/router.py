@@ -2356,11 +2356,23 @@ def sync_agent(agent_id: str, payload: SyncRequest, authorization: str | None = 
     picked = set(db.scalars(select(EtsySpyPicked.listing_key).where(
         EtsySpyPicked.tenant_id == tenant,
         EtsySpyPicked.listing_key.in_([i.listingId for i in payload.items]))).all())
-    if len(picked) != len(payload.items):
-        raise HTTPException(409, "Only tenant-owned Picked listings may sync")
-    selected = latest_artwork.load(db, tenant, [item.listingId for item in payload.items])
+    # A delayed agent snapshot can include listings since removed from Picked.
+    # Only skip previously known jobs in this same tenant. Unknown or foreign
+    # listings still reject the whole batch, before any job is modified.
+    missing = {item.listingId for item in payload.items} - picked
+    if missing:
+        known = set(db.scalars(select(CamMuseJob.listing_key).where(
+            CamMuseJob.tenant_id == tenant,
+            CamMuseJob.listing_key.in_(missing))).all())
+        if known != missing:
+            raise HTTPException(409, "Only tenant-owned Picked listings may sync")
+    items = [item for item in payload.items if item.listingId in picked]
+    if not items:
+        return {"ok": True, "processed": 0, "updated": 0,
+                "skippedNotPicked": len(missing)}
+    selected = latest_artwork.load(db, tenant, [item.listingId for item in items])
     changed = 0
-    for item in payload.items:
+    for item in items:
         row = db.get(CamMuseJob, (tenant, item.listingId))
         status = item.status
         # Don't treat unverified or inaccessible artwork as render-ready.
@@ -2418,7 +2430,8 @@ def sync_agent(agent_id: str, payload: SyncRequest, authorization: str | None = 
         row.updated_at = _utc()
         changed += 1
     db.commit()
-    return {"ok": True, "processed": len(payload.items), "updated": changed}
+    return {"ok": True, "processed": len(items), "updated": changed,
+            "skippedNotPicked": len(missing)}
 
 @router.get("/status")
 def overview(tenant: str = Depends(_muse), db: Session = Depends(get_db)):
