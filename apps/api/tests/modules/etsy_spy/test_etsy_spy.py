@@ -949,6 +949,11 @@ def test_sms_listing_ideas_numeric_sort_across_pages(scenario):
             result_keys.append(result["items"][0]["listingKey"])
         assert result_keys == order
 
+    overview = client.get("/api/v1/etsy-spy/summary")
+    assert overview.status_code == 200, overview.text
+    assert overview.json()["picked"] == 6
+    assert overview.json()["picked_ideas"] == {"unlisted": 2, "listed": 3, "discarded": 1}
+
     # The optional Picked display filter must apply to the full result and
     # its total, before page_size and offsets. Old clients remain unfiltered.
     for mode, wanted in {
@@ -984,6 +989,10 @@ def test_sms_listing_ideas_numeric_sort_across_pages(scenario):
         status="deleted", workflow=None, observed_at=now, evidence="test",
     ))
     db.commit()
+    overview = client.get("/api/v1/etsy-spy/summary")
+    assert overview.status_code == 200, overview.text
+    assert overview.json()["picked"] == 6
+    assert overview.json()["picked_ideas"] == {"unlisted": 2, "listed": 1, "discarded": 3}
     for mode, wanted in {
         "active": {keys[3], keys[4], keys[5]},
         "discarded": {keys[0], keys[1], keys[2]},

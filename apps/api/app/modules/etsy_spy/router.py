@@ -894,7 +894,18 @@ def summary(
     later = [*active, not_(picked_filter), later_filter]
     listings_count = int(db.scalar(select(unique).where(*eligible)) or 0)
     selected = [Listing.tenant_id == tenant, picked_filter]
-    picked_count = int(db.scalar(select(unique).where(*selected)) or 0)
+    # Count the same distinct durable Picked listings, with the exact same
+    # lifecycle classification as the Listing Ideas table filter. A product
+    # with several Idea rows belongs to only one group.
+    from .sms_listing_idea_lifecycle import listing_idea_bucket
+    picked_keys = select(Listing.listing_key).where(*selected).distinct().subquery()
+    idea_bucket = listing_idea_bucket(tenant, picked_keys.c.listing_key).label("idea_bucket")
+    picked_ideas = {"unlisted": 0, "listed": 0, "discarded": 0}
+    for bucket, amount in db.execute(
+        select(idea_bucket, func.count()).select_from(picked_keys).group_by("idea_bucket")
+    ):
+        picked_ideas[bucket] = int(amount)
+    picked_count = sum(picked_ideas.values())
     # Read-only Etsy source URL completeness for the SAME durable Picked
     # denominator as /listings, including archived/blacklisted observations.
     # Missing Etsy CDN URLs are distinct from reviewed design PNG artifacts.
@@ -947,6 +958,7 @@ def summary(
         "keywords": count(db, Keyword, tenant),
         "listings": listings_count, "picked": picked_count,
         "picked_images": picked_images,
+        "picked_ideas": picked_ideas,
         "later": later_count, "later_seeds": count(db, LaterSeed, tenant),
         "search": search_count, "shop": shop_count,
         "trademarks": count(db, Trademark, tenant),
