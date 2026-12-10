@@ -1,15 +1,15 @@
 .cam-muse-monitor-trigger,.cam-muse-monitor button,.cam-muse-monitor select{font:inherit;color:inherit;background:#fff;border:1px solid #d8dfe6;border-radius:6px;padding:7px 10px;white-space:nowrap;cursor:pointer}
 .cam-muse-monitor-trigger:hover,.cam-muse-monitor button:hover{border-color:#8191a2}
 .cam-muse-monitor button:disabled{opacity:.6;cursor:default}
-.cam-muse-monitor{box-sizing:border-box;width:min(1080px,calc(100vw - 32px));max-height:min(86vh,900px);padding:0;border:1px solid #d9dfe5;border-radius:12px;background:#fff;color:#182333;box-shadow:0 20px 70px #11182730;overflow:hidden;font-size:13px}
+.cam-muse-monitor{box-sizing:border-box;width:min(860px,calc(100vw - 24px));max-height:min(86vh,900px);padding:0;border:1px solid #d9dfe5;border-radius:12px;background:#fff;color:#182333;box-shadow:0 20px 70px #11182730;overflow:hidden;font-size:13px}
 .cam-muse-monitor::backdrop{background:#15213160}
 .cam-muse-monitor[open]{display:flex;flex-direction:column}
 .cam-muse-monitor-head,.cam-muse-timeline-head,.cam-muse-worker-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.cam-muse-monitor-head{padding:16px 20px;border-bottom:1px solid #e3e7ec;flex-shrink:0}
+.cam-muse-monitor-head{padding:12px 16px;border-bottom:1px solid #e3e7ec;flex-shrink:0}
 .cam-muse-monitor h2{font-size:18px;margin:0 0 4px}
 .cam-muse-monitor h3{font-size:14px;margin:16px 0 8px}
 .cam-muse-monitor small,.cam-muse-monitor dt,.cam-muse-foot{color:#64748b;font-size:12px}
-.cam-muse-monitor-body{padding:14px 20px 20px;overflow:auto;min-height:0}
+.cam-muse-monitor-body{padding:10px 16px 14px;overflow:auto;min-height:0}
 .cam-muse-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .cam-muse-actions label{display:flex;gap:4px;align-items:center;white-space:nowrap}
 .cam-muse-actions input{accent-color:#2563eb}
@@ -39,22 +39,40 @@
 .cam-muse-foot{margin-bottom:0}
 @media(max-width:720px){.cam-muse-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.cam-muse-monitor-head,.cam-muse-monitor-body{padding:12px}.cam-muse-monitor{width:calc(100vw - 16px)}}
 
-.cam-muse-account-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
-.cam-muse-account-card{min-width:0;border:1px solid #e0e5ea;border-radius:8px;padding:12px}
-.cam-muse-account-flows{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
-.cam-muse-account-flows>.cam-muse-flow{display:flex;flex-direction:column;gap:4px;border-radius:6px;background:#f6f8fa;padding:9px;min-width:0;font-size:12px;color:#475569;overflow-wrap:anywhere}
-.cam-muse-flow-title{display:flex;flex-direction:column;gap:3px}
-.cam-muse-flow-title small,.cam-muse-flow>small{font-size:11px;line-height:1.35}
-.cam-muse-lease-summary{display:flex;flex-direction:column;gap:4px;border-top:1px solid #e0e5ea;margin-top:10px;padding-top:10px;font-size:12px}
-.cam-muse-account-totals{font-size:12px;margin:9px 0 0;color:#475569}
 .cam-muse-monitor .neutral{color:#475569}
-@media(min-width:1000px){.cam-muse-account-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@media(min-width:721px) and (max-width:999px){.cam-muse-account-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.cam-muse-account-flows strong{font-size:12px;overflow-wrap:anywhere}
-.cam-muse-account-card dl{display:grid;grid-template-columns:100px minmax(0,1fr);gap:6px;margin:10px 0 0}
-.cam-muse-account-card dd{margin:0;overflow-wrap:anywhere;font-size:12px}
-.cam-muse-account-warning{font-size:11px;margin:8px 0 0;overflow-wrap:anywhere}
-
+.cam-muse-overview{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}
+.cam-muse-overview>strong{font-size:13px}
+.cam-muse-accounts{border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}
+.cam-muse-account-header,.cam-muse-account-row{display:grid;grid-template-columns:minmax(82px,0.8fr) minmax(156px,1.35fr) minmax(156px,1.35fr) minmax(98px,.9fr);align-items:center;gap:12px;padding:8px 12px}
+.cam-muse-account-header{background:#f6f8fa;color:#64748b;font-size:11px;font-weight:700}
+.cam-muse-account-row{border-top:1px solid #e8ecf0;min-height:44px}
+.cam-muse-account-id,.cam-muse-flow-status,.cam-muse-lease-cell{display:flex;flex-direction:column;gap:3px;min-width:0}
+.cam-muse-account-id>strong{font-size:13px}
+.cam-muse-account-id small,.cam-muse-flow-status small,.cam-muse-lease-cell small{font-size:10px;line-height:1.3}
+.cam-muse-flow{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.cam-muse-flow-status>strong{display:flex;align-items:center;gap:5px;font-size:12px;line-height:1.3}
+.cam-muse-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:0 0 auto}
+.cam-muse-lease-cell>strong{font-size:11px}
+.cam-muse-monitor button.cam-muse-switch{display:inline-flex;align-items:center;gap:5px;padding:4px 3px;border:0;background:transparent;font-size:10px;font-weight:700;color:#64748b;min-height:32px}
+.cam-muse-switch-track{display:inline-block;width:32px;height:18px;border-radius:12px;background:#cbd5e1;position:relative;transition:background .15s;flex-shrink:0}
+.cam-muse-switch-track:after{content:"";position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 3px #0002}
+.cam-muse-switch.is-on .cam-muse-switch-track{background:#059669}
+.cam-muse-switch.is-on .cam-muse-switch-track:after{transform:translateX(14px)}
+.cam-muse-monitor button.cam-muse-switch.is-on{color:#047857}
+.cam-muse-monitor button.cam-muse-switch:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+.cam-muse-diagnostics{margin-top:12px;border-top:1px solid #e8ecf0;padding-top:9px}
+.cam-muse-diagnostics>summary{cursor:pointer;font-weight:600;color:#475569}
+@media(max-width:650px){
+ .cam-muse-overview{align-items:flex-start;flex-direction:column;gap:4px}
+ .cam-muse-account-header{display:none}
+ .cam-muse-account-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 12px;padding:10px}
+ .cam-muse-account-id,.cam-muse-lease-cell{grid-column:1/-1;flex-direction:row;align-items:center;gap:8px}
+ .cam-muse-account-row>.cam-muse-flow:nth-child(2):before,.cam-muse-account-row>.cam-muse-flow:nth-child(3):before{font-size:10px;font-weight:700;color:#64748b;position:absolute;top:0;left:0}
+ .cam-muse-account-row>.cam-muse-flow:nth-child(2):before{content:"IMAGE"}
+ .cam-muse-account-row>.cam-muse-flow:nth-child(3):before{content:"VIDEO"}
+ .cam-muse-account-row>.cam-muse-flow{position:relative;padding-top:15px}
+}
+@media(prefers-reduced-motion:reduce){.cam-muse-switch-track,.cam-muse-switch-track:after{transition:none}}
 /* Keep the dialog controls above the scrollable cards, including wrapped
    mobile headers. The surrounding app shell must not size this portal. */
 .cam-muse-monitor .cam-muse-monitor-head{position:relative;z-index:1;flex:0 0 auto;height:auto;min-height:0;max-height:none;background:#fff}

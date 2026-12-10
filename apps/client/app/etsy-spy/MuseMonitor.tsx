@@ -16,7 +16,9 @@ type GatewayAccount = {accountId: string; image: GatewayState; video: GatewaySta
   runnerHeartbeatAgeSeconds?: number | null;
 };
 type Counts = {byStatus: Record<string, number>; expiredClaims: number; missingLeaseExpiry: number};
+type ManualControl = {revision: number; enabled: Record<string, boolean>; canManage: boolean};
 type Report = {
+  manualControl?: ManualControl | null;
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
   workers: Worker[]; commands: Counts; jobs: Counts;
   gatewayAccounts?: GatewayAccount[];
@@ -86,16 +88,36 @@ export function workerSlot(account: GatewayAccount, flow: "image" | "video", rep
     registration === "DISABLED" || status === "No recent signal" ? "bad" : registration === "CONFIG_ONLY" ? "warn" : "neutral"};
 }
 
-function WorkerStatus({account, flow, report}: {account: GatewayAccount; flow: "image" | "video"; report: Report}) {
+function WorkerStatus({account, flow, report, saving, stale, onToggle}: {
+  account: GatewayAccount; flow: "image" | "video"; report: Report; saving: string | null;
+  stale: boolean; onToggle: (workerId: string, enabled: boolean) => void;
+}) {
   const slot = workerSlot(account, flow, report);
-  return <div className="cam-muse-flow">
-    <div className="cam-muse-flow-title"><strong>{flow === "image" ? "Image" : "Video"}</strong><small>{slot.workerId ?? "—"}</small></div>
-    <strong className={slot.tone}>{slot.status}</strong>
-    <small>{slot.registration === "CONFIG_ONLY" ? "Config only · claims disabled" :
-      slot.signal?.heartbeatAgeSeconds != null ? "Heartbeat: " + age(slot.signal.heartbeatAgeSeconds) :
-      slot.signal?.apiActivityAgeSeconds != null ? "Last API: " + age(slot.signal.apiActivityAgeSeconds) :
-      slot.registration === "REGISTERED" ? "Runner signal not confirmed" : "No verified runner signal"}</small>
-    {slot.signal?.executionReadiness?.ready === false && slot.registration !== "CONFIG_ONLY" && <small className="warn">Execution not cleared</small>}
+  const control = report.manualControl;
+  const value = slot.workerId ? control?.enabled[slot.workerId] : undefined;
+  const admitted = slot.registration === "REGISTERED";
+  const enabled = admitted && value === true;
+  const canToggle = admitted && value !== undefined && control?.canManage === true && !saving && !stale;
+  const reason = !admitted ? "Activation required" : value === undefined ? "Control unavailable" :
+    !control?.canManage ? "Manage permission required" : stale ? "Refresh required" :
+    enabled ? "Pause new jobs; finish current work" : "Allow new jobs when eligible";
+  const status = admitted && value === false ? "Paused" : slot.status;
+  const display = status === "Heartbeat OK" ? "Online" : status === "No recent signal" ? "No signal" :
+    status === "Pending activation" ? "Pending" : status === "Registered" ? "Registered" : status;
+  return <div className="cam-muse-flow" title={slot.workerId ?? undefined}>
+    <div className="cam-muse-flow-status">
+      <strong className={status === "Paused" ? "neutral" : slot.tone}><span className="cam-muse-dot" aria-hidden="true"/>{display}</strong>
+      <small>{slot.registration === "CONFIG_ONLY" ? "Config only" :
+        slot.signal?.heartbeatAgeSeconds != null ? age(slot.signal.heartbeatAgeSeconds) :
+        slot.signal?.apiActivityAgeSeconds != null ? "API " + age(slot.signal.apiActivityAgeSeconds) :
+        slot.registration === "REGISTERED" ? "Signal unconfirmed" : slot.registration === "UNKNOWN" ? "Unknown" : "Not ready"}</small>
+    </div>
+    <button type="button" role="switch" aria-checked={enabled}
+      aria-label={(slot.workerId ?? account.accountId + "-" + flow) + " accept new jobs"}
+      title={reason} disabled={!canToggle} className={"cam-muse-switch " + (enabled ? "is-on" : "")}
+      onClick={() => slot.workerId && onToggle(slot.workerId, !enabled)}>
+      <span className="cam-muse-switch-track" aria-hidden="true"/><span>{saving === slot.workerId ? "…" : enabled ? "ON" : "OFF"}</span>
+    </button>
   </div>;
 }
 
@@ -109,8 +131,11 @@ export function MuseMonitor() {
   const [busy, setBusy] = useState(false);
   const [worker, setWorker] = useState("all");
   const [errorsOnly, setErrorsOnly] = useState(false);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
+  const toggleLock = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open || saving) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
@@ -126,9 +151,25 @@ export function MuseMonitor() {
     };
     void load();
     return () => { abort.abort(); if (timer) clearTimeout(timer); };
-  }, [open, refresh]);
+  }, [open, refresh, saving]);
+  async function toggleWorker(workerId: string, enabled: boolean) {
+    const control = data?.manualControl;
+    if (!control?.canManage || toggleLock.current || error || control.enabled[workerId] === undefined) return;
+    toggleLock.current = true; setSaving(workerId); setActionError("");
+    try {
+      const result = await spyFetch<Omit<ManualControl, "canManage">>("/muse-monitor/workers/" + encodeURIComponent(workerId), {
+        method:"PUT", body:JSON.stringify({enabled, expectedRevision:control.revision}),
+      });
+      if (result.enabled[workerId] !== enabled) throw Error("Unconfirmed state");
+      setData(current => current ? {...current, manualControl:{...result, canManage:control.canManage}} : current);
+    } catch {
+      setActionError("Worker change not confirmed. Refreshing the server state.");
+    } finally {
+      toggleLock.current = false; setSaving(null); setRefresh(x => x + 1);
+    }
+  }
   function show() {
-    setOpen(true); setError(""); setData(null); setWorker("all"); setErrorsOnly(false);
+    setOpen(true); setError(""); setActionError(""); setData(null); setWorker("all"); setErrorsOnly(false);
     dialog.current?.showModal();
   }
   function closed() { setOpen(false); setBusy(false); trigger.current?.focus(); }
@@ -138,48 +179,38 @@ export function MuseMonitor() {
     {createPortal(<dialog ref={dialog} onClose={closed} className="cam-muse-monitor" aria-labelledby="cam-muse-monitor-title">
       <header className="cam-muse-monitor-head">
         <div><h2 id="cam-muse-monitor-title">CAM · Muse Settings</h2>
-          <small>{data ? "Bridge " + data.bridgeVersion + " · " + dateText(data.asOfUtc) + " GMT+7" : "Live diagnostics · read only"}</small>
+          <small>{data ? "Bridge " + data.bridgeVersion + " · " + dateText(data.asOfUtc) + " GMT+7" : "Live worker controls"}</small>
         </div>
         <div className="cam-muse-actions">
-          <button type="button" onClick={() => setRefresh(x => x + 1)} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>
+          <button type="button" onClick={() => setRefresh(x => x + 1)} disabled={busy || !!saving}>{busy ? "Refreshing…" : "Refresh"}</button>
           <button type="button" aria-label="Close Muse Settings" onClick={() => dialog.current?.close()}>×</button>
         </div>
       </header>
       <div className="cam-muse-monitor-body">
         {error && <p role="alert" className="cam-muse-notice bad">{error}</p>}
+        {actionError && <p role="alert" className="cam-muse-notice bad">{actionError}</p>}
         {!data && !error && <p role="status">Loading CAM diagnostics…</p>}
         {data && <>
           <section aria-label="Muse gateway accounts">
-            <h3>Muse Accounts · 4 slots</h3>
-            {!data.gatewayAccounts && <p className="cam-muse-notice">Shared account status is not available from this backend. Unknown does not mean offline.</p>}
-            <div className="cam-muse-account-grid">
-              {gatewayAccountSlots(data.gatewayAccounts).map(account => <article key={account.accountId} className="cam-muse-account-card">
-                <div className="cam-muse-worker-head">
-                  <strong>{account.accountId.replace("muse-", "Muse ")}</strong>
-                  <small>Provider login unverified</small>
-                </div>
-                <div className="cam-muse-account-flows">
-                  <WorkerStatus account={account} flow="image" report={data}/>
-                  <WorkerStatus account={account} flow="video" report={data}/>
-                </div>
-                <div className="cam-muse-lease-summary">
-                  <small>Shared account lease</small>
+            <div className="cam-muse-overview"><strong>4 accounts</strong><small>Switches control new jobs · Current jobs finish safely</small></div>
+            {!data.manualControl && <p className="cam-muse-notice">Manual controls unavailable. Refresh after the CAM backend update.</p>}
+            {!data.gatewayAccounts && <p className="cam-muse-notice">Account links unavailable. Worker registration is shown separately.</p>}
+            <div className="cam-muse-accounts">
+              <div className="cam-muse-account-header"><span>Account</span><span>Image</span><span>Video</span><span>Shared lease</span></div>
+              {gatewayAccountSlots(data.gatewayAccounts).map(account => <article key={account.accountId} className="cam-muse-account-row">
+                <div className="cam-muse-account-id"><strong>{account.accountId.replace("muse-", "Muse ")}</strong><small title="Provider login is not verified by CAM heartbeat">Login unverified</small></div>
+                <WorkerStatus account={account} flow="image" report={data} saving={saving} stale={!!error} onToggle={toggleWorker}/>
+                <WorkerStatus account={account} flow="video" report={data} saving={saving} stale={!!error} onToggle={toggleWorker}/>
+                <div className="cam-muse-lease-cell">
                   {account.image === account.video ? <strong className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</strong> :
-                    <strong>Image: <span className={gatewayTone(account.image)}>{gatewayLabels[account.image] ?? "Unknown"}</span> · Video: <span className={gatewayTone(account.video)}>{gatewayLabels[account.video] ?? "Unknown"}</span></strong>}
+                    <><small className={gatewayTone(account.image)}>I · {gatewayLabels[account.image] ?? "Unknown"}</small><small className={gatewayTone(account.video)}>V · {gatewayLabels[account.video] ?? "Unknown"}</small></>}
+                  {account.current && <small title={account.current.jobId ?? undefined}>{account.current.flow === "image" ? "Image" : "Video"} · {account.current.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "Active job"}</small>}
+                  {(account.current?.errorObserved || account.current?.leaseExpired) && <small className="bad">Reconcile required</small>}
+                  {account.current?.businessClosed && <small className="warn">Release pending</small>}
                 </div>
-                {account.current && <dl>
-                  <dt>Gateway work</dt><dd>{account.current.flow === "image" ? "Image" : "Video"}</dd>
-                  <dt>Job</dt><dd title={account.current.jobId ?? undefined}>{account.current.jobId?.slice(0,8) ?? "—"}</dd>
-                  <dt>Saved receipts</dt><dd>{account.current.saved != null && account.current.required != null ? `${account.current.saved}/${account.current.required}` : "—"}</dd>
-                  <dt>Job heartbeat</dt><dd>{account.current.heartbeatAtUtc ? dateText(account.current.heartbeatAtUtc) : "—"}</dd>
-                </dl>}
-                {(account.completedImageJobs24h != null || account.completedVideoJobs24h != null) && <p className="cam-muse-account-totals">Gateway closed · 24h: {account.completedImageJobs24h ?? "—"} image · {account.completedVideoJobs24h ?? "—"} video</p>}
-                {account.current?.errorObserved && <p className="cam-muse-account-warning bad">Job error observed · reconcile</p>}
-                {account.current?.leaseExpired && !account.current?.businessClosed && <p className="cam-muse-account-warning bad">Business lease expired · reconcile</p>}
-                {account.current?.businessClosed && <p className="cam-muse-account-warning warn">Business closed · account release pending</p>}
               </article>)}
             </div>
-            <p className="cam-muse-foot">Worker registration and heartbeat are independent of shared account leases. Unlinked worker IDs are nominal slots, not verified provider pairings. Pending workers cannot claim jobs. Existing workers may continue their current flows; Run/Stop/Resume remain in those controls. Provider login is not verified by heartbeat.</p>
+            <p className="cam-muse-foot">Pending workers require activation. ON allows eligible claims, not proof of an online renderer. Unlinked slots do not establish shared provider login.</p>
           </section>
           <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
           <summary>Worker diagnostics</summary>

@@ -37,14 +37,25 @@ describe("Muse settings account slots",()=>{
    expect(workerSlot(account,"image",{...report,gatewayAccounts:[mapped]}).status).toBe("Assigned elsewhere");
    expect(workerSlot(mapped,"image",report).workerId).toBe("muse-image-01");
  });
- it("opens the existing authorized read-only monitor and renders four cards",async()=>{
+ it("renders four compact accounts and persists only authorized switch changes",async()=>{
    const mount=document.createElement("div");document.body.appendChild(mount);
    const root=createRoot(mount);
    fetchReport.mockReset();
-   fetchReport.mockResolvedValue({...report,workers:[{workerId:"muse-01",status:"HEARTBEAT_RECENT",heartbeatAgeSeconds:51,apiActivityAgeSeconds:3}],workerRegistrations:{image:{"muse-image-01":"REGISTERED","muse-image-03":"CONFIG_ONLY"},video:{"muse-01":"REGISTERED","muse-03":"CONFIG_ONLY"}},gatewayAccounts:[
+   let enabled=true;
+   let revision=0;
+   const snapshot={...report,workers:[{workerId:"muse-01",status:"HEARTBEAT_RECENT",heartbeatAgeSeconds:51,apiActivityAgeSeconds:3}],workerRegistrations:{image:{"muse-image-01":"REGISTERED","muse-image-03":"CONFIG_ONLY"},video:{"muse-01":"REGISTERED","muse-03":"CONFIG_ONLY"}},gatewayAccounts:[
      {accountId:"muse-01",image:"BUSY",video:"WAITING",current:{flow:"image",jobId:"fixture",heartbeatAtUtc:null,saved:5,required:13,errorObserved:false,businessClosed:false}},
      {accountId:"muse-03",image:"PENDING",video:"PENDING"}
-   ]});
+   ]};
+   fetchReport.mockImplementation(async(path:string, init?:RequestInit)=>{
+     if(init?.method==="PUT"){
+       expect(path).toBe("/muse-monitor/workers/muse-image-01");
+       expect(JSON.parse(String(init.body))).toEqual({enabled:false,expectedRevision:revision});
+       enabled=false; revision++;
+       return {enabled:{"muse-image-01":enabled,"muse-01":true},revision};
+     }
+     return {...snapshot,manualControl:{canManage:true,enabled:{"muse-image-01":enabled,"muse-01":true},revision}};
+   });
    const prior=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,"showModal");
    Object.defineProperty(HTMLDialogElement.prototype,"showModal",{configurable:true,value:function(this:HTMLDialogElement){this.setAttribute("open","");}});
    try{
@@ -57,10 +68,20 @@ describe("Muse settings account slots",()=>{
      expect(section.textContent).toContain("Muse 04");
      expect(section.textContent).toContain("Pending activation");
      expect(section.textContent).toContain("5/13");
-     expect(section.textContent).toContain("Heartbeat OK");
+     expect(section.textContent).toContain("Online");
      expect(section.textContent).toContain("Config only");
      expect(section.textContent).toContain("Unknown");
      expect(fetchReport).toHaveBeenCalledWith("/muse-monitor",expect.objectContaining({signal:expect.anything()}));
+     const switches=section.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+     expect(switches).toHaveLength(8);
+     const image=section.querySelector<HTMLButtonElement>('[aria-label="muse-image-01 accept new jobs"]')!;
+     expect(image.disabled).toBe(false);
+     expect(image.getAttribute("aria-checked")).toBe("true");
+     expect(section.querySelector<HTMLButtonElement>('[aria-label="muse-image-03 accept new jobs"]')!.disabled).toBe(true);
+     await act(async()=>image.click());
+     expect(image.getAttribute("aria-checked")).toBe("false");
+     expect(section.textContent).toContain("Paused");
+     expect(section.querySelector('[aria-label="muse-01 accept new jobs"]')!.getAttribute("aria-checked")).toBe("true");
    }finally{
      await act(async()=>root.unmount());mount.remove();if(prior)Object.defineProperty(HTMLDialogElement.prototype,"showModal",prior);else Reflect.deleteProperty(HTMLDialogElement.prototype,"showModal");
    }
