@@ -587,6 +587,7 @@ def _listings_query(
     sort: str = "observedAt", direction: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
     group_key: str = "", image_gallery: bool = False,
+    listing_ideas: str = "",
 ) -> tuple[Any, Any]:
     if image_gallery:
         # Keep the existing Picked ACL while bypassing discovery-only seasonal routing.
@@ -770,6 +771,16 @@ def _listings_query(
     else:
         query = query.where(*condition)
         total = total.where(*condition)
+    # Filter the canonical rows and count before pagination. Existing callers
+    # without this Picked-only UI filter retain their previous behavior.
+    if listing_ideas:
+        from .sms_listing_idea_lifecycle import LISTING_IDEA_FILTERS, listing_idea_bucket
+        if pick_state != "picked" or image_gallery or listing_ideas not in LISTING_IDEA_FILTERS:
+            raise HTTPException(422, "Invalid Picked Listing Ideas filter")
+        if listing_ideas != "all":
+            predicate = listing_idea_bucket(tenant, root.listing_key).in_(LISTING_IDEA_FILTERS[listing_ideas])
+            query = query.where(predicate)
+            total = total.where(predicate)
     # Unknown values (including a missing TikTok draft) stay at the end in
     # both directions; stable tie-breakers make cross-page sorting deterministic.
     query = query.order_by(column.is_(None), _direction(direction)(column),
@@ -1045,6 +1056,7 @@ def listings(
     badge: str = "", tm: str = "", sort: str = "observedAt", dir: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
     group_key: str = Query("", alias="group"), image_gallery: bool = False,
+    listing_ideas: str = "",
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
     tenant = principal.active_tenant_id
@@ -1052,6 +1064,7 @@ def listings(
         tenant, q=q, session_id=session_id, source=source, badge=badge,
         tm=tm, sort=sort, direction=dir, pick_state=pick_state,
         observed_day=observed_day, group_key=group_key, image_gallery=image_gallery,
+        listing_ideas=listing_ideas,
     )
     rows, total = _paged(db, query, total_q, page, page_size)
     later_by_key: dict[str, LaterMatch] = {}

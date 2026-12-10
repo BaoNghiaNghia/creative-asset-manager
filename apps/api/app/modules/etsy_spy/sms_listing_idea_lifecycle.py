@@ -67,6 +67,44 @@ def project(db, tenant, keys):
     return dict(result)
 
 
+LISTING_IDEA_FILTERS = {
+    "active": ("unlisted", "listed"),
+    "unlisted": ("unlisted",),
+    "listed": ("listed",),
+    "discarded": ("discarded",),
+    "all": ("unlisted", "listed", "discarded"),
+}
+
+
+def listing_idea_bucket(tenant, listing):
+    """Display groups only; never change lifecycle or render admission."""
+    model = EtsySpyListingIdeaLifecycle
+    picked = EtsySpyPicked
+    current = select(model.idea_id).where(
+        model.tenant_id == tenant, model.listing_key == listing,
+    ).correlate_except(model)
+    receipt = picked.listing_idea_draft[RECEIPT_KEY]
+    legacy_id = receipt["idea_id"].as_string()
+    legacy_code = receipt["idea_code"].as_string()
+    reported = select(picked.listing_key).where(
+        picked.tenant_id == tenant, picked.listing_key == listing,
+        receipt["etsy_id"].as_string() == picked.listing_key,
+        legacy_id.regexp_match("^" + UUID.pattern + "$"),
+        legacy_code.regexp_match("^" + SMS_CODE.pattern + "$"),
+        ~select(model.idea_id).where(
+            model.tenant_id == tenant, model.listing_key == picked.listing_key,
+            model.idea_id == legacy_id,
+        ).correlate(picked).exists(),
+    ).correlate_except(picked).exists()
+    return case(
+        (current.where(model.status == "discarded").exists(), "discarded"),
+        (current.where(model.status.in_(("open", "unverified"))).exists(), "listed"),
+        (reported, "listed"),
+        (current.where(model.status == "deleted").exists(), "discarded"),
+        else_="unlisted",
+    )
+
+
 def sort_keys(tenant):
     """One numeric maximum per listing, matching the visible lifecycle/receipt union.
 

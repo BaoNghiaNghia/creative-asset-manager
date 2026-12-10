@@ -949,6 +949,58 @@ def test_sms_listing_ideas_numeric_sort_across_pages(scenario):
             result_keys.append(result["items"][0]["listingKey"])
         assert result_keys == order
 
+    # The optional Picked display filter must apply to the full result and
+    # its total, before page_size and offsets. Old clients remain unfiltered.
+    for mode, wanted in {
+        "active": [keys[5], keys[2], keys[0], keys[3], keys[4]],
+        "unlisted": [keys[3], keys[4]],
+        "listed": [keys[5], keys[2], keys[0]],
+        "discarded": [keys[1]],
+        "all": expected["desc"],
+    }.items():
+        actual = []
+        for page in range(1, len(wanted) + 1):
+            response = client.get("/api/v1/etsy-spy/listings", params={
+                "pick_state": "picked", "sort": "listingIdeas", "dir": "desc",
+                "listing_ideas": mode, "page_size": 1, "page": page,
+            })
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["total"] == len(wanted)
+            actual.append(body["items"][0]["listingKey"])
+        assert actual == wanted
+
+    # Mixed active/discarded links follow the existing discard precedence.
+    # A historical receipt superseded by a deleted lifecycle row must not
+    # make that product appear active again.
+    db.add(EtsySpyListingIdeaLifecycle(
+        tenant_id="boostgame", listing_key=keys[0],
+        idea_id="00000000-0000-4000-8000-000000000091", idea_code="I91",
+        status="discarded", workflow="idea", observed_at=now, evidence="test",
+    ))
+    db.add(EtsySpyListingIdeaLifecycle(
+        tenant_id="boostgame", listing_key=keys[2],
+        idea_id="00000000-0000-4000-8000-000000000022", idea_code="I100",
+        status="deleted", workflow=None, observed_at=now, evidence="test",
+    ))
+    db.commit()
+    for mode, wanted in {
+        "active": {keys[3], keys[4], keys[5]},
+        "discarded": {keys[0], keys[1], keys[2]},
+    }.items():
+        response = client.get("/api/v1/etsy-spy/listings", params={
+            "pick_state": "picked", "listing_ideas": mode,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == len(wanted)
+        assert {item["listingKey"] for item in response.json()["items"]} == wanted
+    assert client.get("/api/v1/etsy-spy/listings", params={
+        "pick_state": "picked", "listing_ideas": "unknown",
+    }).status_code == 422
+    assert client.get("/api/v1/etsy-spy/listings", params={
+        "pick_state": "eligible", "listing_ideas": "active",
+    }).status_code == 422
+
 
 def test_media_source_sort_counts_all_saved_images_across_pages(scenario):
     client, db, _ = scenario
