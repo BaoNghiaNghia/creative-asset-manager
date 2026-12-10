@@ -893,7 +893,13 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-stat-total[aria-pressed='true']")).toBeTruthy();
     expect(container?.querySelectorAll(".etsy-observed-day")).toHaveLength(28);
     const pager = container?.querySelector(".etsy-pager");
-    expect(pager?.firstElementChild?.matches(".etsy-footer-occasions")).toBe(true);
+    const resultsLayout = container?.querySelector(".etsy-v2-results-layout.has-occasion-sidebar");
+    const occasionSidebar = resultsLayout?.querySelector(":scope > .etsy-occasion-sidebar");
+    expect(resultsLayout?.firstElementChild).toBe(occasionSidebar);
+    expect(occasionSidebar?.nextElementSibling?.matches("#etsy-product-results")).toBe(true);
+    expect(occasionSidebar?.querySelector('[role="group"][aria-label="Lọc Occasion"]')).toBeTruthy();
+    expect(pager?.querySelector(".etsy-day-groups")).toBeNull();
+    expect(pager?.firstElementChild?.matches(".etsy-pager-right")).toBe(true);
     expect(pager?.lastElementChild?.matches(".etsy-pager-right")).toBe(true);
     expect(pager?.querySelector(".etsy-pager-right .etsy-page-range")).toBeTruthy();
     expect(pager?.querySelector(".etsy-pager-right .etsy-page-controls")).toBeTruthy();

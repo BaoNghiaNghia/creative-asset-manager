@@ -76,56 +76,91 @@
     position:static;
   }
 }
-/* Footer: real day-scoped topic filters on the left, pagination as one
-   non-shrinking cluster on the right. Keep excess chips horizontally accessible. */
-.etsy-spy-page .etsy-v2-results-layout .etsy-pager-with-occasions {
+/* Compact occasion grid: a dedicated left rail beside the existing table.
+   The rail scrolls independently in the desktop viewport-fit layout. */
+.etsy-spy-page .etsy-v2-results-layout.has-occasion-sidebar {
+  grid-template-columns:clamp(154px,11.5vw,180px) minmax(0,1fr);
+  align-items:stretch;
+}
+@media(min-width:1181px) {
+  .etsy-spy-page .etsy-v2-results-layout.has-occasion-sidebar.has-inspector {
+    grid-template-columns:clamp(154px,11.5vw,180px) minmax(0,1fr) minmax(290px,312px);
+  }
+}
+.etsy-spy-page .etsy-v2-results-layout > .etsy-occasion-sidebar {
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;
+  flex-wrap:nowrap;gap:8px;min-width:0;min-height:0;margin:0;padding:10px 9px;
+  background:#f7f9fc;border-right:1px solid #e1e7ef;
+  overflow-y:auto;overflow-x:hidden;overscroll-behavior-y:contain;
+  scrollbar-width:thin;
+}
+.etsy-spy-page .etsy-occasion-heading {
+  display:flex;align-items:baseline;justify-content:space-between;gap:6px;
+  color:#30465e;font-size:12px;line-height:1.3;
+}
+.etsy-spy-page .etsy-occasion-heading span {
+  color:#697d96;font-size:10px;font-weight:600;white-space:nowrap;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-groups-list {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-template-rows:none;grid-auto-flow:row;grid-auto-columns:auto;
+  align-content:start;align-items:stretch;justify-content:stretch;
+  flex:0 0 auto;gap:5px;width:100%;max-width:100%;min-width:0;
+  padding:1px;margin:0;overflow:visible;scroll-snap-type:none;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-group {
+  box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;
+  justify-content:space-between;gap:4px;width:100%;max-width:100%;min-width:0;
+  min-height:46px;height:auto;padding:6px 7px;border-radius:6px;text-align:left;
+  white-space:normal;overflow-wrap:anywhere;font-size:10px;line-height:1.2;
+  color:#506783;background:#fff;border:1px solid #dce5ef;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-group strong {
+  display:block;min-width:0;padding:0;background:none;border-radius:0;
+  font-size:14px;line-height:1.15;font-weight:750;color:#304f73;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-group:hover {
+  background:#f0f5fc;border-color:#a1b9d8;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-group.active {
+  background:#eaf2ff;border-color:#739bda;color:#2859a3;
+  box-shadow:inset 0 0 0 1px #739bda35;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-group.active strong {color:#2859a3;}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-group:focus-visible {
+  outline:2px solid #4478c8;outline-offset:0;
+}
+.etsy-spy-page .etsy-occasion-sidebar .etsy-day-groups-empty {
+  min-width:0;white-space:normal;line-height:1.45;color:#6d7f96;
+}
+.etsy-spy-page .etsy-v2-results-layout .etsy-pager {
   display:flex;justify-content:flex-end;align-items:center;gap:8px;
 }
-.etsy-spy-page .etsy-pager-with-occasions .etsy-pager-right {
+.etsy-spy-page .etsy-pager .etsy-pager-right {
   display:flex;align-items:center;justify-content:flex-end;flex:0 0 auto;
   gap:10px;margin-left:auto;min-width:0;white-space:nowrap;
 }
-.etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions {
-  display:flex;flex:1 1 0;align-items:center;flex-wrap:nowrap;
-  gap:6px;min-width:0;margin:0;padding:0;
-}
-.etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-groups-title {
-  flex:0 0 auto;font-size:10px;line-height:1.2;
-}
-.etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-groups-list {
-  display:flex;flex:1 1 0;flex-wrap:nowrap;align-items:center;gap:5px;
-  min-width:0;width:auto;overflow-x:auto;overflow-y:hidden;
-  padding:2px;scrollbar-width:thin;overscroll-behavior-x:contain;
-}
-.etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-group {
-  display:inline-flex;flex:0 0 auto;align-items:center;gap:5px;
-  width:auto;min-width:0;min-height:24px;height:24px;padding:2px 7px;
-  font-size:10px;font-weight:650;line-height:1.2;border-radius:999px;
-}
-.etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-group.active {
-  background:#eaf2ff;border-color:#739bda;color:#2859a3;
-}
-.etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-groups-empty {
-  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+@media(max-width:760px) {
+  .etsy-spy-page .etsy-v2-results-layout.has-occasion-sidebar,
+  .etsy-spy-page .etsy-v2-results-layout.has-occasion-sidebar.has-inspector {
+    grid-template-columns:minmax(0,1fr);
+  }
+  .etsy-spy-page .etsy-v2-results-layout > .etsy-occasion-sidebar {
+    border-right:0;border-bottom:1px solid #e1e7ef;overflow:visible;
+    padding:8px;gap:6px;
+  }
+  .etsy-spy-page .etsy-occasion-sidebar .etsy-day-groups-list {
+    grid-template-columns:repeat(auto-fill,minmax(88px,1fr));
+  }
+  .etsy-spy-page .etsy-occasion-sidebar .etsy-day-group {
+    min-height:44px;font-size:11px;padding:5px 7px;
+  }
 }
 @media(max-width:680px) {
-  .etsy-spy-page .etsy-v2-results-layout .etsy-pager-with-occasions {
-    flex-wrap:wrap;
-  }
-  .etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions {
-    flex:1 0 100%;align-items:flex-start;flex-direction:column;
-  }
-  .etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-groups-list {
-    flex:0 1 auto;width:100%;
-  }
-  .etsy-spy-page .etsy-pager-with-occasions .etsy-footer-occasions .etsy-day-group {
-    min-height:40px;height:40px;font-size:11px;
-  }
-  .etsy-spy-page .etsy-pager-with-occasions .etsy-pager-right {
+  .etsy-spy-page .etsy-pager .etsy-pager-right {
     flex-wrap:wrap;gap:6px;max-width:100%;
   }
   .etsy-spy-page #etsy-product-results > .etsy-table-wrap.is-viewport-fit {
-    max-height:none;
-    overflow:visible;
+    max-height:none;overflow:visible;
   }
 }
