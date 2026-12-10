@@ -416,6 +416,19 @@ def test_gateway_offers_pagination_and_source_change(env,monkeypatch):
     remote.assert_not_called()
 
 
+@pytest.mark.parametrize("path", [wd.PREFIX, wd.sp.BASE])
+def test_polling_slash_compatibility_preserves_auth_without_redirect(env, path):
+    c, _, remote, _, _ = env
+    for url in (path, path + "/"):
+        denied = c.get(url, headers=auth(VIDEO), follow_redirects=False)
+        assert denied.status_code == 401
+        result = c.get(url, headers=auth(), follow_redirects=False)
+        assert result.status_code == 200, result.text
+        assert "location" not in result.headers
+        assert result.headers["cache-control"] == "private, no-store"
+    remote.assert_not_called()
+
+
 def test_two_workers_claim_distinct_picked_jobs_and_auth(env):
     c,eng,remote,art,write=env
     assert c.get(wd.PREFIX+"/config",headers=auth(VIDEO)).status_code==401

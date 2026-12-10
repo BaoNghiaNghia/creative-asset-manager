@@ -246,6 +246,24 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
         self.assertEqual(config["workerCount"],4)
         self.assertEqual(set(config["failoverPreference"]),set(roster))
 
+    def test_shared_config_counts_admitted_workers_not_planned_capacity(self):
+        state_dir = self.path.parent / "muse-worker-state"
+        state_dir.mkdir(mode=0o700)
+        with patch.dict(os.environ, {**self.env, "CAM_MUSE_COOLDOWN_STATE_DIR": str(state_dir)}):
+            for expected, admit in ((2, None), (3, "muse-03"), (4, "muse-04")):
+                if admit:
+                    self.activate_additional(admit)
+                roster = accounts.load_roster(self.env)
+                for worker in roster:
+                    with self.subTest(count=expected, worker=worker):
+                        config = router.muse_worker_shared_config(
+                            SimpleNamespace(state=SimpleNamespace()), Response(),
+                            authorization=self.bearer(worker))
+                        self.assertEqual(config["workerCount"], expected)
+                        self.assertEqual(config["plannedWorkerCount"],
+                                         len(accounts.SUPPORTED_POLICY_WORKER_IDS))
+                        self.assertEqual(set(config["failoverPreference"]), set(roster))
+
     def test_additional_admission_requires_all_runtime_and_binding_evidence(self):
         self.activate_additional("muse-03")
         worker = self.record["workers"]["muse-03"]

@@ -343,6 +343,7 @@ def policy_state(who):
     return sp.registry(who.tenant),roster["workers"]
 
 
+@policy_router.get("/", include_in_schema=False)
 @policy_router.get("")
 def get_shared_policy(response:Response,who:Identity):
     private(response)
@@ -1181,6 +1182,7 @@ def gateway_image_offers(db,who,now,retired,*,after=""):
     return sorted(offers,key=rank)[:20],next_after
 
 
+@router.get("/", include_in_schema=False)
 @router.get("")
 def work(response:Response,who:Identity,db:Db,gatewayOffers:bool=False,
          gatewayAfter:str=""):

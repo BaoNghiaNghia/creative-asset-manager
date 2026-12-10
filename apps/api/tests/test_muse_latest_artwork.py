@@ -236,25 +236,36 @@ class LatestTests(TestCase):
         self.assertEqual(self.job().status, "completed")
         self.assertEqual(self.job().output_receipts, old_receipts)
 
-    def test_agent_sync_foreign_or_unknown_rejects_whole_batch(self):
+    def test_agent_sync_unpicked_items_do_not_block_owned_picked_or_touch_foreign_rows(self):
         new_id, foreign_id, unknown_id = "123456780", "123456781", "123456782"
         self.db.add(EtsySpyPicked(tenant_id=TENANT, listing_key=new_id, picked_at=NOW))
         self.db.add(EtsySpyPicked(tenant_id="other", listing_key=foreign_id, picked_at=NOW))
         self.db.add(J(tenant_id="other", listing_key=foreign_id, picked_at=NOW,
                       title="foreign", status="qa_hold", source_state="qa_hold"))
+        # Emulate PostgreSQL's cascade after removal from Picked.
+        self.db.query(C).filter_by(tenant_id=TENANT, listing_key=LID).delete()
+        self.db.query(J).filter_by(tenant_id=TENANT, listing_key=LID).delete()
+        self.db.query(EtsySpyPicked).filter_by(tenant_id=TENANT, listing_key=LID).delete()
         self.db.commit()
-        for blocked_id in (foreign_id, unknown_id):
-            with self.subTest(blocked_id=blocked_id):
-                request = m.SyncRequest(items=[
-                    m.SyncItem(listingId=new_id, pickedAt=NOW, title="picked", status="qa_hold"),
-                    m.SyncItem(listingId=blocked_id, pickedAt=NOW, title="blocked", status="qa_hold"),
-                ])
-                with patch.object(m, "authenticate_agent", return_value=SimpleNamespace(tenant_id=TENANT)):
-                    with self.assertRaises(HTTPException) as error:
-                        m.sync_agent("test-agent", request, authorization="test", db=self.db)
-                self.assertEqual(error.exception.status_code, 409)
-                self.assertIsNone(self.db.get(J, (TENANT, new_id)))
-                self.assertIsNone(self.db.get(J, (TENANT, blocked_id)))
+        request = m.SyncRequest(items=[
+            m.SyncItem(listingId=new_id, pickedAt=NOW, title="picked", status="qa_hold"),
+            m.SyncItem(listingId=foreign_id, pickedAt=NOW, title="blocked", status="qa_hold"),
+            m.SyncItem(listingId=unknown_id, pickedAt=NOW, title="unknown", status="qa_hold"),
+            m.SyncItem(listingId=LID, pickedAt=NOW, title="stale", status="qa_hold"),
+        ])
+        with patch.object(m, "authenticate_agent", return_value=SimpleNamespace(tenant_id=TENANT)):
+            result = m.sync_agent("test-agent", request, authorization="test", db=self.db)
+            self.assertEqual(result, {"ok": True, "processed": 1, "updated": 1, "skippedNotPicked": 3})
+            for blocked_id in (foreign_id, unknown_id, LID):
+                with self.subTest(blocked_id=blocked_id):
+                    blocked = m.SyncRequest(items=[
+                        m.SyncItem(listingId=blocked_id, pickedAt=NOW, title="blocked", status="qa_hold"),
+                    ])
+                    self.assertEqual(m.sync_agent("test-agent", blocked, authorization="test", db=self.db),
+                                     {"ok": True, "processed": 0, "updated": 0, "skippedNotPicked": 1})
+                    self.assertIsNone(self.db.get(J, (TENANT, blocked_id)))
+        self.assertEqual(self.db.get(J, (TENANT, new_id)).title, "picked")
+        self.assertEqual(self.db.get(J, ("other", foreign_id)).title, "foreign")
 
 
 class SameSourcePlaceholderTests(LatestTests):

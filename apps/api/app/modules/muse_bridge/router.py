@@ -41,7 +41,8 @@ from app.modules.render_resources import service as account_resources
 from .command_queue import claimable_commands_query, project_gateway_video_offers, video_offer_id, direct_video_offer_supported
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
 from .worker_accounts import (
-    POLICY_VERSION, WORKER_IDS, WorkerAccountConfigError, authorize_worker,
+    POLICY_VERSION, WORKER_IDS, SUPPORTED_POLICY_WORKER_IDS,
+    WorkerAccountConfigError, authorize_worker,
     authorize_preregistered_worker, authorize_pending_gateway_worker,
     gateway_account_bindings, load_roster, legacy_claims_draining,
     worker_execution_readiness, verify_lease_owner, worker_config,
@@ -1846,7 +1847,7 @@ def muse_worker_shared_config(
                     "accountId": binding.account_id if binding else None,
                     "executionStatus": "PENDING_INTEGRATION_VERIFICATION",
                     "readOnlyPreflight": True,
-                    "plannedWorkerCount": 4,
+                    "plannedWorkerCount": len(SUPPORTED_POLICY_WORKER_IDS),
                     "claimAllowed": False,
                     "resumeAllowed": False,
                     "videoClaimAllowed": False,
@@ -2220,8 +2221,9 @@ def muse_worker_shared_config(
         "outcome": "failed",
         "notesStillRequired": True,
     }
-    config["workerCount"] = 2 if active_dual else 1
-    config["plannedWorkerCount"] = 2
+    # Count only admitted identities, not pending enrollment or physical slots.
+    config["workerCount"] = len(active_workers) if active_dual else 1
+    config["plannedWorkerCount"] = len(SUPPORTED_POLICY_WORKER_IDS)
     config["registrationStatus"] = (
         "REGISTERED_PENDING_ACTIVATION" if preregistered else "ACTIVE")
     try:
@@ -2355,17 +2357,15 @@ def sync_agent(agent_id: str, payload: SyncRequest, authorization: str | None = 
     tenant = agent.tenant_id
     picked = set(db.scalars(select(EtsySpyPicked.listing_key).where(
         EtsySpyPicked.tenant_id == tenant,
-        EtsySpyPicked.listing_key.in_([i.listingId for i in payload.items]))).all())
-    # A delayed agent snapshot can include listings since removed from Picked.
-    # Only skip previously known jobs in this same tenant. Unknown or foreign
-    # listings still reject the whole batch, before any job is modified.
+        EtsySpyPicked.listing_key.in_([i.listingId for i in payload.items])
+    ).with_for_update(read=True, key_share=True)).all())
+    # The authenticated agent can only sync this tenant's current Picked set.
+    # Removing a listing can cascade-delete its Muse job, so absence of a job
+    # is not evidence that a stale snapshot is invalid. Skip every unpicked
+    # item identically: never inspect another tenant, create a job for it, or
+    # disclose whether it exists elsewhere. The key-share lock protects the
+    # selected Picked keys from concurrent deletion until this sync commits.
     missing = {item.listingId for item in payload.items} - picked
-    if missing:
-        known = set(db.scalars(select(CamMuseJob.listing_key).where(
-            CamMuseJob.tenant_id == tenant,
-            CamMuseJob.listing_key.in_(missing))).all())
-        if known != missing:
-            raise HTTPException(409, "Only tenant-owned Picked listings may sync")
     items = [item for item in payload.items if item.listingId in picked]
     if not items:
         return {"ok": True, "processed": 0, "updated": 0,
