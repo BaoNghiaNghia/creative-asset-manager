@@ -24,6 +24,7 @@ from app.core.database import get_db
 from app.core.config import get_settings
 from app.modules.processing.model import ProcessingJobModel
 from app.modules.muse_bridge.model import CamMuseJob
+from app.modules.muse_bridge.worker_failover import ManualWorkerChange
 from app.modules.muse_bridge.ui import video_ugc_view
 from app.modules.authorization.principal import CurrentPrincipal, require_permission
 from .model import (
@@ -3323,6 +3324,31 @@ def read_muse_monitor(
     """CAM session and Etsy Spy permission; no Muse bearer in the browser."""
     from app.modules.muse_bridge.monitor import monitor_report
     return monitor_report(response, principal, db)
+
+
+@router.put("/muse-monitor/workers/{worker_id}")
+def set_muse_worker_admission(
+    worker_id: str, body: ManualWorkerChange, response: Response,
+    principal: CurrentPrincipal = Depends(MANAGE), db: Session = Depends(get_db),
+):
+    """Operator can pause new grants; never activate credentials or revoke a lease."""
+    from app.modules.muse_bridge import router as muse, monitor
+    from app.modules.muse_bridge.worker_failover import MANUAL_WORKERS, change_manual_worker
+    from app.modules.image_orchestrator.lite_api import lock_tenant
+    _, tenant = muse._configured()
+    if principal.active_tenant_id != tenant or worker_id not in MANUAL_WORKERS:
+        raise HTTPException(404, "muse_worker_unknown")
+    flow = "image" if worker_id.startswith("muse-image-") else "video"
+    # Serialize with the same transaction lock as the corresponding claim path.
+    if flow == "image":
+        lock_tenant(db, tenant)
+    else:
+        muse._serialize_video_command_claim(db, tenant)
+    registration = monitor.worker_registration_summary(tenant)
+    if registration[flow].get(worker_id) != "REGISTERED":
+        raise HTTPException(409, "muse_worker_not_activated")
+    response.headers["Cache-Control"] = "private, no-store"
+    return change_manual_worker(tenant, worker_id, body)
 
 
 @router.post("/video-ugc/{listing_id}/regenerate", status_code=202)

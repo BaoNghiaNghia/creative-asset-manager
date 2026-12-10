@@ -301,4 +301,42 @@ class MonitorTests(unittest.TestCase):
             self.assertTrue(response.json()["readOnly"])
             self.assertNotIn("test-not-a-credential",response.text)
             self.assertEqual(d.call_args.kwargs["tenant"],"tenant-a")
+    def test_manual_worker_switch_is_tenant_scoped_cas_and_not_activation(self):
+        from tempfile import TemporaryDirectory
+        from app.modules.muse_bridge import worker_failover as control
+        app=FastAPI()
+        app.include_router(spy.router)
+        app.dependency_overrides[get_db]=lambda:object()
+        path="/api/v1/etsy-spy/muse-monitor/workers/"
+        registrations={"image":{"muse-image-01":"REGISTERED","muse-image-03":"CONFIG_ONLY"},
+                       "video":{"muse-01":"REGISTERED","muse-02":"REGISTERED"}}
+        client=TestClient(app)
+        with TemporaryDirectory() as root, patch.dict("os.environ",{"STATE_DIRECTORY":root}), \
+             patch.object(muse,"_configured",return_value=("unused","tenant-a")), \
+             patch.object(monitor,"worker_registration_summary",return_value=registrations), \
+             patch("app.modules.image_orchestrator.lite_api.lock_tenant"), \
+             patch.object(muse,"_serialize_video_command_claim"):
+            self.assertIn(client.put(path+"muse-image-01",json={"enabled":False,"expectedRevision":0}).status_code,(401,403))
+            app.dependency_overrides[spy.MANAGE]=lambda:SimpleNamespace(active_tenant_id="tenant-b")
+            self.assertEqual(client.put(path+"muse-image-01",json={"enabled":False,"expectedRevision":0}).status_code,404)
+            app.dependency_overrides[spy.MANAGE]=lambda:SimpleNamespace(active_tenant_id="tenant-a")
+            self.assertEqual(client.put(path+"muse-image-03",json={"enabled":True,"expectedRevision":0}).status_code,409)
+            self.assertEqual(client.put(path+"muse-image-01",json={"enabled":"false","expectedRevision":0}).status_code,422)
+            r=client.put(path+"muse-image-01",json={"enabled":False,"expectedRevision":0})
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()["revision"],1)
+            self.assertFalse(r.json()["enabled"]["muse-image-01"])
+            self.assertTrue(control.manual_worker_allowed("tenant-a","muse-image-02"))
+            self.assertTrue(control.manual_worker_allowed("tenant-b","muse-image-01"))
+            self.assertFalse(control.manual_worker_allowed("tenant-a","muse-image-01"))
+            self.assertEqual(client.put(path+"muse-02",json={"enabled":False,"expectedRevision":0}).status_code,409)
+            r=client.put(path+"muse-02",json={"enabled":False,"expectedRevision":1})
+            self.assertEqual(r.status_code,200,r.text)
+            req=SimpleNamespace(state=SimpleNamespace(muse_worker_id="muse-02"))
+            self.assertEqual(muse._muse_poll_gate(req,"tenant-a")["blockedReason"],"worker_manually_paused")
+            r=client.put(path+"muse-image-01",json={"enabled":True,"expectedRevision":2})
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertTrue(control.manual_worker_allowed("tenant-a","muse-image-01"))
+            self.assertFalse(control.manual_worker_allowed("tenant-a","muse-02"))
+
 if __name__=="__main__":unittest.main()

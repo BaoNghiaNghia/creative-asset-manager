@@ -15,6 +15,100 @@ from pathlib import Path
 import stat
 import tempfile
 from typing import Mapping
+import hashlib
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+MANUAL_WORKERS = frozenset(f"muse-{prefix}{n:02d}" for prefix in ("", "image-") for n in range(1, 5))
+MANUAL_SCHEMA = "CAM_MUSE_MANUAL_ADMISSION_V1"
+
+
+class ManualWorkerChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: StrictBool
+    expectedRevision: int = Field(ge=0)
+
+
+def _manual_path(tenant):
+    root = os.environ.get("STATE_DIRECTORY")
+    parent = Path(root) if root else registration_file(os.environ).parent
+    return parent / "muse-image-policy" / hashlib.sha256(tenant.encode()).hexdigest() / "worker-control.json"
+
+
+def _read_manual(tenant, path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {"schema": MANUAL_SCHEMA, "tenantId": tenant, "revision": 0, "paused": []}
+    from app.modules.image_orchestrator.shared_image_policy import check_dir
+    with os.fdopen(fd, "rb") as stream:
+        check_dir(path.parent.parent)
+        check_dir(path.parent)
+        m = os.fstat(stream.fileno())
+        if not stat.S_ISREG(m.st_mode) or m.st_uid != os.geteuid() or m.st_mode & 0o077 or m.st_size > 8192:
+            raise ValueError("invalid worker control file")
+        value = json.loads(stream.read(8193))
+    if (not isinstance(value, dict) or set(value) != {"schema", "tenantId", "revision", "paused"}
+            or value["schema"] != MANUAL_SCHEMA or value["tenantId"] != tenant
+            or type(value["revision"]) is not int or value["revision"] < 0
+            or not isinstance(value["paused"], list)
+            or any(not isinstance(x, str) or x not in MANUAL_WORKERS for x in value["paused"])
+            or value["paused"] != sorted(set(value["paused"]))):
+        raise ValueError("invalid worker control state")
+    return value
+
+
+def manual_worker_state(tenant):
+    try:
+        return _read_manual(tenant, _manual_path(tenant))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(503, "muse_worker_control_unavailable") from exc
+
+
+def manual_worker_allowed(tenant, worker):
+    # This is only an admission override. It cannot authorize an account,
+    # waive cooldown, or release an existing business/account lease.
+    return ("muse-01" if worker == "legacy" else worker) not in manual_worker_state(tenant)["paused"]
+
+
+def manual_worker_public(value):
+    return {"revision": value["revision"],
+            "enabled": {w: w not in value["paused"] for w in sorted(MANUAL_WORKERS)}}
+
+
+def change_manual_worker(tenant, worker, body):
+    from app.modules.image_orchestrator import shared_image_policy as sp
+    if worker not in MANUAL_WORKERS:
+        raise HTTPException(404, "muse_worker_unknown")
+    try:
+        path = sp.directory(tenant) / "worker-control.json"
+        fd = os.open(path.parent / ".worker-control.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            m = os.fstat(fd)
+            if not stat.S_ISREG(m.st_mode) or m.st_uid != os.geteuid() or m.st_mode & 0o077:
+                raise ValueError("invalid worker control lock")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            value = _read_manual(tenant, path)
+            if body.expectedRevision != value["revision"]:
+                raise HTTPException(409, "muse_worker_control_revision_changed")
+            paused = set(value["paused"])
+            if body.enabled:
+                paused.discard(worker)
+            else:
+                paused.add(worker)
+            if sorted(paused) != value["paused"]:
+                value["paused"] = sorted(paused)
+                value["revision"] += 1
+                sp.write(path, value)
+            return manual_worker_public(value)
+        finally:
+            os.close(fd)
+    except HTTPException:
+        raise
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(503, "muse_worker_control_unavailable") from exc
+
 
 from .worker_accounts import (
     WORKER_IDS, SUPPORTED_POLICY_WORKER_IDS, WorkerAccountConfigError, registration_file,

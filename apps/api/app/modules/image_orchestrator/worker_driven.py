@@ -35,6 +35,7 @@ from app.modules.muse_bridge.worker_accounts import (
 from . import candidate_discovery, policy as p, shared_image_policy as sp
 from app.modules.muse_bridge.router import _operator
 from app.modules.muse_bridge import adult_subject
+from app.modules.muse_bridge.worker_failover import manual_worker_allowed
 from app.modules.render_resources import service as account_resources
 from .identity import ImageIdentity
 from .lite_api import (RedactedRoute, check, inspect_png, lock_tenant,
@@ -1024,7 +1025,7 @@ def config(response:Response,who:ConfigIdentity,db:Db):
             "instructions":"Follow locked roleColors; when selection is required, review exact Native Master and SMS reference images and submit nine distinct allowed colors before rendering. Do not select randomly. Existing jobs keep their original contract."},
         "progressTimeoutSeconds":PROGRESS_TIMEOUT_SECONDS,
         "stallReleaseRequiresWorkerReconciliation":True,
-        "claimAllowed":transport and sync and health["claimAllowed"] and not gateway_block,
+        "claimAllowed":transport and manual_worker_allowed(who.tenant, who.worker) and sync and health["claimAllowed"] and not gateway_block,
         **({"gatewayClaimBlockedReason":gateway_block} if gateway_block else {}),
         "rendererManagedBy":"muse",
         "workerHealth":health,
@@ -1201,7 +1202,7 @@ def work(response:Response,who:Identity,db:Db,gatewayOffers:bool=False,
     transport=claim_enabled(db,who)
     health=worker_health(db,who)
     gateway_block=gateway_claim_block(db,who,utc())
-    allowed=transport and sp.synchronized(state,who.worker) and health["claimAllowed"] and not gateway_block
+    allowed=transport and manual_worker_allowed(who.tenant, who.worker) and sp.synchronized(state,who.worker) and health["claimAllowed"] and not gateway_block
     offers=[]
     next_after=None
     if gatewayOffers:
@@ -1240,6 +1241,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         Job.status.in_(("processing","retry"))).order_by(Job.created_at)
         .with_for_update().execution_options(populate_existing=True)))
     if body.repairFinalInfographic:
+        check(manual_worker_allowed(who.tenant, who.worker),"image_worker_manually_paused")
         # A scoped explicit repair never claims fresh work as a side effect.
         check(not owned and pool_enabled(),"image_final_infographic_worker_busy")
         check(worker_health(db,who,now)["claimAllowed"],"image_worker_recovery_or_cooldown")
@@ -1335,6 +1337,8 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             return {"status":"resume_required","job":view(db,j)}
     # Account cooldown and circuit apply only to new grants, never delivery,
     # explicit reconciliation, or already-owned active jobs.
+    if not manual_worker_allowed(who.tenant, who.worker):
+        return {"status":"paused","reason":"image_worker_manually_paused"}
     health=worker_health(db,who,now)
     if not health["claimAllowed"]:
         return {"status":"cooldown","retryAt":health["retryAt"],"reason":health["state"]}

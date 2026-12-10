@@ -49,7 +49,7 @@ from .worker_accounts import (
 )
 from .worker_failover import (
     cooldown_status, failover_status, report_provider_cooldown,
-    worker_driven_enabled, routing_allows_worker,
+    worker_driven_enabled, routing_allows_worker, manual_worker_allowed,
 )
 from .story_prompts import (
     STORY_VERSION, STORY_DURATION_SECONDS, STORY_MAX_NATIVE_TAKE_SECONDS,
@@ -190,6 +190,9 @@ def _assert_muse_executor_ready(
 def _muse_poll_gate(request: Request, tenant: str | None = None,
                     db: Session | None = None) -> dict | None:
     """Never offer queue work to an account unable to execute or in cooldown."""
+    if tenant is not None and not manual_worker_allowed(tenant, _muse_identity(request)):
+        return {"ok": True, "items": [], "count": 0, "pollAfterSeconds": 60,
+                "blockedReason": "worker_manually_paused", "noClaim": True}
     if not _muse_dual_enabled():
         return None
     identity = _muse_identity(request)
@@ -2304,6 +2307,9 @@ def muse_worker_shared_config(
                    "imageCentralSchemaReady": False})
     if active_dual and identity.id == "muse-02":
         config["rendererCanaryUpload"] = renderer_canary.contract()
+    if not manual_worker_allowed(_tenant, identity.id):
+        config.update({"claimAllowed": False, "videoClaimAllowed": False,
+                       "reviewClaimAllowed": False, "executionStatus": "MANUALLY_PAUSED"})
     config["sharedVideoPolicy"] = shared_video_policy.config(identity.id)
     config["videoWorkerDriven"] = execution_policy.worker_driven_contract(
         active_dual and worker_driven_enabled(os.environ))
@@ -3229,6 +3235,10 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
             payload.storyActionContract != STORY_ACTION_VERSION
             or payload.placementProofContract != PLACEMENT_PROOF_VERSION):
         raise HTTPException(409, "V3.3 claim requires story-action and 150mm placement acknowledgements")
+    # In dual mode a valid owned command is the admission; allow its child
+    # to finish even if the operator pauses new commands in the meantime.
+    if not _muse_dual_enabled() and not manual_worker_allowed(tenant, _muse_identity(request)):
+        raise HTTPException(409, "worker_manually_paused")
     _assert_active_job_command_owner(request, db, tenant, listing_id, "create_video")
     # A previously claimed command is permitted to finish. Do not
     # independently reopen renderer traffic through a direct legacy claim.
@@ -6355,8 +6365,10 @@ def claim_muse_command(command_id: str, request: Request,
         raise HTTPException(404, "Invalid command ID")
     dual = _muse_dual_enabled()
     worker_driven = dual and worker_driven_enabled(os.environ)
-    if worker_driven:
+    if dual:
         _serialize_video_command_claim(db, tenant)
+    if not manual_worker_allowed(tenant, _muse_identity(request)):
+        raise HTTPException(409, "worker_manually_paused")
     cmd = db.scalar(select(CamMuseCommand).where(
         CamMuseCommand.tenant_id == tenant,
         CamMuseCommand.command_id == command_id,

@@ -330,6 +330,13 @@ def monitor_report(response, principal, db):
     result["imageProgress"] = safe_collect(db,tenant)
     result["gatewayAccounts"] = gateway_accounts(db, tenant, workers=result.get("workers", ()))
     result["workerRegistrations"] = worker_registration_summary(tenant)
+    from .worker_failover import manual_worker_state, manual_worker_public
+    try:
+        result["manualControl"] = {**manual_worker_public(manual_worker_state(tenant)),
+            "canManage": bool(getattr(principal, "platform_admin", False)
+                or "etsy_spy.manage" in getattr(principal, "effective_permissions", ()))}
+    except HTTPException:
+        result["manualControl"] = None
     result["alerts"] = derive_alerts(result)
     result["videoAspectPhase"] = muse._video_aspect_phase()
     result["readOnly"] = True
