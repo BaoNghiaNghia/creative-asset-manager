@@ -1237,7 +1237,10 @@ def test_daily_topic_badges_count_unique_listings_and_filter_by_day(scenario):
         "observed_day": day, "group": "books"})
     assert csv.status_code == 200 and "1234567893" in csv.text
     assert "1234567890" not in csv.text
-    assert client.get(path, params={"group": "christmas"}).status_code == 422
+    all_christmas = client.get(path, params={"group": "christmas"})
+    assert all_christmas.status_code == 200, all_christmas.text
+    assert {item["listingKey"] for item in all_christmas.json()["items"]} == {
+        "1234567890", "1234567891", "1234567896"}
     assert client.get(path, params={"observed_day": day, "group": "fake"}).status_code == 422
     assert client.get(path + "/observed-day-groups", params={
         "day": "not-a-date"}).status_code == 422
@@ -1389,6 +1392,25 @@ def test_picked_and_later_date_groups_follow_parent_state_and_action_time(scenar
             "pick_state": other, "observed_day": day, "group": category,
         }).json()
         assert mismatched["total"] == 0
+
+    # All days covers the entire parent, with the same unique group membership.
+    for state, expected in [
+        ("picked", {"christmas": "1234600001", "books": "1234600002"}),
+        ("later", {"animals": "1234600003", "thanksgiving": "1234600004"}),
+    ]:
+        params = {"day": "all", "pick_state": state}
+        if state == "picked":
+            params["listing_ideas"] = "active"
+        response = client.get(path + "/observed-day-groups", params=params)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["day"] == "all" and result["total"] == 2
+        assert {x["key"]: x["count"] for x in result["items"]} == {x: 1 for x in expected}
+        for group, key in expected.items():
+            filters = {k: v for k, v in params.items() if k != "day"}
+            result = client.get(path, params={**filters, "group": group})
+            assert result.status_code == 200, result.text
+            assert {x["listingKey"] for x in result.json()["items"]} == {key}
 
     # The selected parent is still the authority when a user Picks a Later match.
     assert client.put(path + "/1234600003/pick", json={"picked": True}).status_code == 200

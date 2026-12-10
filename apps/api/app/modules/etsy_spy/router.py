@@ -11,7 +11,7 @@ import json
 import hashlib
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 import httpx
@@ -608,8 +608,8 @@ def _listings_query(
         condition = _listing_state_conditions(tenant, pick_state, observed_day)
     group_keys = None
     if group_key:
-        if group_key not in GROUP_LABELS or observed_day is None:
-            raise HTTPException(422, "Invalid daily group filter")
+        if group_key not in GROUP_LABELS:
+            raise HTTPException(422, "Invalid occasion group filter")
         # Every Etsy Listing ID belongs to one deterministic group in its
         # parent status and selected day, regardless of repeated source rows.
         ranks = _day_group_listing_ranks(tenant, observed_day, pick_state=pick_state)
@@ -796,8 +796,8 @@ def _listings_query(
 
 
 
-def _day_group_listing_ranks(tenant: str, day: date, *, pick_state: str = "eligible"):
-    """Exclusive topic per Listing ID, scoped to one parent state and day."""
+def _day_group_listing_ranks(tenant: str, day: date | None, *, pick_state: str = "eligible"):
+    """Exclusive topic per Listing ID, for one day or the entire parent scope."""
     return select(
         Listing.listing_key.label("listing_key"),
         func.min(category_rank_expression(Listing)).label("rank"),
@@ -1040,16 +1040,24 @@ def listing_observed_days(
 
 @router.get("/listings/observed-day-groups")
 def listing_observed_day_groups(
-    day: date,
+    day: date | Literal["all"],
     pick_state: str = Query("eligible", pattern="^(eligible|picked|later)$"),
+    listing_ideas: str = "",
     principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
-    """Topic groups for exactly the selected product parent and calendar day."""
-    ranks = _day_group_listing_ranks(principal.active_tenant_id, day, pick_state=pick_state)
-    results = db.execute(select(
-        ranks.c.rank, func.count().label("count"),
-    ).group_by(ranks.c.rank)).all()
+    """Exclusive occasion totals for a day or all historical products in scope."""
+    tenant = principal.active_tenant_id
+    ranks = _day_group_listing_ranks(tenant, None if day == "all" else day, pick_state=pick_state)
+    query = select(ranks.c.rank, func.count().label("count"))
+    if listing_ideas:
+        from .sms_listing_idea_lifecycle import LISTING_IDEA_FILTERS, listing_idea_bucket
+        if pick_state != "picked" or listing_ideas not in LISTING_IDEA_FILTERS:
+            raise HTTPException(422, "Invalid Picked Listing Ideas filter")
+        if listing_ideas != "all":
+            query = query.where(listing_idea_bucket(tenant, ranks.c.listing_key).in_(
+                LISTING_IDEA_FILTERS[listing_ideas]))
+    results = db.execute(query.group_by(ranks.c.rank)).all()
     values = {int(rank): int(amount) for rank, amount in results}
     groups = [
         {"key": code, "label": label, "count": values.get(index, 0)}
@@ -1062,7 +1070,8 @@ def listing_observed_day_groups(
                        "count": other})
     groups.sort(key=lambda entry: (-entry["count"],
                                   GROUP_RANKS.get(entry["key"], len(CATEGORY_GROUPS))))
-    return {"day": day.isoformat(), "pick_state": pick_state,
+    return {"day": "all" if day == "all" else day.isoformat(), "pick_state": pick_state,
+            "listing_ideas": listing_ideas,
             "timezone": "Asia/Ho_Chi_Minh", "start_hour": 6,
             "total": sum(values.values()), "items": groups}
 
