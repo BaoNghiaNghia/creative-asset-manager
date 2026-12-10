@@ -20,6 +20,7 @@ import { MuseMonitor } from "./MuseMonitor";
 import { EtsySpyQuickInspect } from "./EtsySpyWorkspaceV2";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import { EtsyNoResultsArtwork } from "./EtsyNoResultsArtwork";
+import { OccasionIcon } from "./OccasionIcon";
 import "./EtsySpyImages.css";
 import "./EtsySpyDayCarousel.css";
 import "./EtsySpySort.css";
@@ -1866,7 +1867,7 @@ export function EtsySpyPage() {
                       onClick={() => update({
                         group: item.key === options.group && pressed ? "" : item.key,
                       })}>
-                      <span>{item.label}</span><strong>{item.count.toLocaleString("vi-VN")}</strong>
+                      <OccasionIcon group={item.key}/><span className="etsy-occasion-label">{item.label}</span><strong className="etsy-occasion-count">{item.count.toLocaleString("vi-VN")}</strong>
                     </button>;
                   })}
               </div> : <span className="etsy-day-groups-empty">Không có sản phẩm {facetScope} {facetDay === "all" ? "" : "trong ngày này"}</span>
