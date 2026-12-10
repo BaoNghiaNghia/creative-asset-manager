@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EtsySpyPage, vietnamCalendarDay, recentObservedDays } from "./EtsySpyPage";
 import { fetchAccessIdentity } from "../../features/access_management";
-import type { DesignAsset } from "./api";
+import type { DesignAsset, SmsListingIdea } from "./api";
 
 vi.mock("../components/WorkspacePageHeader", () => ({
   WorkspacePageHeader: ({ actions, center, className, eyebrow, titleAddon, description }: {
@@ -34,6 +34,7 @@ let parentKeywords: Array<{keyword: string; keywordKey: string; priority: number
   source: "manual" | "observed"; occurrences: number}> = [];
 let pickedKeys = new Set<string>();
 let smsProjection: { status: string; code?: string; sentAt?: string } | null = null;
+let listingIdeaFixtures: Record<string, SmsListingIdea[]> | null = null;
 let designProjection: DesignAsset[] = [];
 let extractionProjection: { job_id: string; status: string; review_flags?: string[];
   upscale_factor?: number | null; rights_status: string; print_ready: boolean;
@@ -103,7 +104,7 @@ function installFetch() {
   observed.length = 0; blockedTerms = []; savedWinKeywords = [];
   registeredImageAgents = [];
   pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>();
-  smsProjection = null; extractionProjection = null; designProjection = [];
+  smsProjection = null; listingIdeaFixtures = null; extractionProjection = null; designProjection = [];
   newSpyListingSynced = false; simulatedListingPages = 1; extractionPilotOn = false;
   tiktokFeatureOn = false; tiktokStatuses = {}; tiktokJobs = [];
   parentKeywords = [{keyword: "A Root Seed", keywordKey: "a root seed",
@@ -293,18 +294,27 @@ function installFetch() {
         : !pickedKeys.has(x.listingKey) && !laterSeedKeys.has(x.listingKey)).map(x =>
           ({ ...x, picked: pickedKeys.has(x.listingKey),
              smsPush: pickedKeys.has(x.listingKey) ? smsProjection : null,
-             smsListingIdeas: pickedKeys.has(x.listingKey) ? [
+             smsListingIdeas: pickedKeys.has(x.listingKey) ? (listingIdeaFixtures?.[x.listingKey] ?? [
                {ideaId: "fixture-sms-idea", ideaCode: "I1742", status: "open",
                 workflow: "idea", observedAt: null, evidence: "sms_open_list"},
-             ] : [],
+             ]) : [],
              extraction: pickedKeys.has(x.listingKey) ? extractionProjection : null,
              designs: pickedKeys.has(x.listingKey) ? designProjection : [],
              tiktokListing: pickedKeys.has(x.listingKey) ? {status:tiktokStatuses[x.listingKey] || "not_queued",draft_only:true} : undefined,
              later: laterSeedKeys.has(x.listingKey), laterManual: laterSeedKeys.has(x.listingKey),
              laterReason: laterSeedKeys.has(x.listingKey) ? "Được chọn Later" : null }));
+      const ideaFilter = params.get("listing_ideas");
+      const filtered = visible.filter(item => {
+        if (!ideaFilter || ideaFilter === "all") return true;
+        const ideas = item.smsListingIdeas;
+        const discarded = ideas.some(idea => idea.status === "discarded") ||
+          (ideas.length > 0 && ideas.every(idea => idea.status === "deleted"));
+        const bucket = discarded ? "discarded" : ideas.length ? "listed" : "unlisted";
+        return ideaFilter === "active" ? bucket !== "discarded" : ideaFilter === bucket;
+      });
       return json({items: simulatedListingPages > 1 && pageNumber > simulatedListingPages
-          ? [] : visible, page: pageNumber, page_size: Number(params.get("page_size") || 50),
-        total: simulatedListingPages > 1 ? simulatedListingPages * 50 : visible.length,
+          ? [] : filtered, page: pageNumber, page_size: Number(params.get("page_size") || 50),
+        total: simulatedListingPages > 1 ? simulatedListingPages * 50 : filtered.length,
         pages: simulatedListingPages, last_synced_at: summary.last_synced_at,
         source_status: "offline"});
     }
@@ -1017,6 +1027,70 @@ describe("Etsy Spy native CAM dashboard", () => {
     });
     expect(observed.filter(url => url.includes("/listings?")).length)
       .toBe(afterUpdateFetches);
+  });
+
+  it("filters Picked Listing Ideas by default and can restore discarded rows", async () => {
+    await start({initialUrl: "/etsy-spy?tab=products&observed_day=all"});
+    pickedKeys.add(listing.listingKey);
+    pickedKeys.add(popularNoMatch.listingKey);
+    pickedKeys.add(deadListing.listingKey);
+    listingIdeaFixtures = {
+      [listing.listingKey]: [],
+      [popularNoMatch.listingKey]: [{ideaId: "open-idea", ideaCode: "I1742", status: "open",
+        workflow: "idea", observedAt: null, evidence: "sms_open_list"}],
+      [deadListing.listingKey]: [{ideaId: "discarded-idea", ideaCode: "I1888", status: "discarded",
+        workflow: "idea", observedAt: null, evidence: "sms_discarded_list"}],
+    };
+    const select = () => container?.querySelector<HTMLSelectElement>(
+      "#etsy-product-results .etsy-listing-idea-filter");
+    const lastParams = () => new URL(observed.filter(url => url.includes("/listings?")).at(-1)!,
+      "http://localhost").searchParams;
+    const titles = () => container?.querySelector("#etsy-product-results tbody")?.textContent || "";
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });
+    expect(select()?.value).toBe("active");
+    expect(lastParams().get("listing_ideas")).toBe("active");
+    expect(titles()).toContain(listing.pageTitle);
+    expect(titles()).toContain(popularNoMatch.pageTitle);
+    expect(titles()).not.toContain(deadListing.pageTitle);
+    for (const [mode, present, absent] of [
+      ["unlisted", listing.pageTitle, popularNoMatch.pageTitle],
+      ["listed", popularNoMatch.pageTitle, listing.pageTitle],
+      ["discarded", deadListing.pageTitle, listing.pageTitle],
+      ["all", deadListing.pageTitle, ""],
+    ]) {
+      await act(async () => {
+        const control = select()!;
+        control.value = mode;
+        control.dispatchEvent(new Event("change", {bubbles: true}));
+        await new Promise(resolve => setTimeout(resolve, 65));
+      });
+      expect(select()?.value).toBe(mode);
+      expect(lastParams().get("listing_ideas")).toBe(mode);
+      expect(lastParams().get("page")).toBe("1");
+      expect(titles()).toContain(present);
+      if (absent) expect(titles()).not.toContain(absent);
+    }
+    // Empty filtered views retain the selector; users can recover without
+    // navigating away. Gallery remains outside this display filter.
+    listingIdeaFixtures = Object.fromEntries([...pickedKeys].map(key => [key, []]));
+    await act(async () => {
+      const control = select()!;
+      control.value = "discarded";
+      control.dispatchEvent(new Event("change", {bubbles: true}));
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });
+    expect(container?.querySelector(".etsy-empty")).toBeTruthy();
+    expect(select()?.value).toBe("discarded");
+    await act(async () => {
+      const control = select()!;
+      control.value = "active";
+      control.dispatchEvent(new Event("change", {bubbles: true}));
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });
+    expect(titles()).toContain(listing.pageTitle);
   });
 
   it("sorts every Picked table column through the paged API in both directions", async () => {

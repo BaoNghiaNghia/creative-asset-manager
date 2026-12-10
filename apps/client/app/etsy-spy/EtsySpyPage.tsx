@@ -86,9 +86,31 @@ type TikTokListingOverview = {
   ytrends_enabled?: boolean;
   keyword_source: string; counts: Record<string, number>;
 };
+const LISTING_IDEA_VIEWS = [
+  {id: "active", label: "Chưa + Đã có"},
+  {id: "unlisted", label: "Chưa listing"},
+  {id: "listed", label: "Đã có Idea"},
+  {id: "discarded", label: "Discard / Deleted"},
+  {id: "all", label: "Tất cả"},
+] as const;
+type ListingIdeaView = typeof LISTING_IDEA_VIEWS[number]["id"];
+function parseListingIdeaView(value: string | null): ListingIdeaView {
+  return LISTING_IDEA_VIEWS.find(item => item.id === value)?.id ?? "active";
+}
+function ListingIdeasFilter({value, onChange}: {
+  value: ListingIdeaView; onChange: (value: ListingIdeaView) => void;
+}) {
+  return <select className="etsy-listing-idea-filter" aria-label="Lọc Listing Ideas"
+    title="Lọc trạng thái Listing Ideas trên toàn bộ danh sách Picked"
+    value={value} onChange={event => onChange(parseListingIdeaView(event.target.value))}>
+    {LISTING_IDEA_VIEWS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+  </select>;
+}
+
 type Options = {
   tab: VisibleSpyTab; page: number; pageSize: number; q: string;
   pickState: "eligible" | "picked" | "later";
+  listingIdeas: ListingIdeaView;
   blacklistView: boolean; winKeywordsView: boolean; galleryMode?: boolean;
   observedDay: string; group: string;
   sessionId: string; source: string; badge: string;
@@ -121,7 +143,7 @@ export function recentObservedDays(today: string): string[] {
 }
 
 const baseOptions: Options = {
-  tab: "products", page: 1, pageSize: 50, q: "", pickState: "eligible",
+  tab: "products", page: 1, pageSize: 50, q: "", pickState: "eligible", listingIdeas: "active",
   blacklistView: false, winKeywordsView: false, observedDay: vietnamCalendarDay(), group: "",
   sessionId: "", source: "", badge: "", status: "", level: "", phase: "",
   sort: "observedAt", dir: "desc",
@@ -143,6 +165,7 @@ function fromLocation(): Options {
       : /^\d{4}-\d{2}-\d{2}$/.test(p.get("observed_day") || "")
         ? p.get("observed_day")!
         : p.get("pick_state") === "picked" ? "all" : vietnamCalendarDay(),
+    listingIdeas: parseListingIdeaView(p.get("listing_ideas")),
     group: (p.get("group") || "").slice(0,40),
     page: Math.max(1, Math.min(100000, Number(p.get("page")) || 1)),
     pageSize: [50, 100, 200].includes(Number(p.get("page_size"))) ? Number(p.get("page_size")) : 50,
@@ -164,6 +187,7 @@ function queryFor(o: Options): URLSearchParams {
   if (o.tab === "products" && !o.blacklistView && !o.winKeywordsView) {
     const gallery = o.pickState === "picked" && o.galleryMode;
     if (gallery) query.set("image_gallery", "true");
+    else if (o.pickState === "picked") query.set("listing_ideas", o.listingIdeas);
     query.set("observed_day", gallery ? "all" : o.observedDay);
     if (!gallery && o.group && o.observedDay !== "all") query.set("group", o.group);
   }
@@ -1404,6 +1428,8 @@ export function EtsySpyPage() {
     if (options.badge) activeProductFilters.push("Badge: " + options.badge);
     if (options.source) activeProductFilters.push("Nguồn: " + options.source);
     if (options.sessionId) activeProductFilters.push("Session: " + options.sessionId);
+    if (isPickedSelection && options.listingIdeas !== "all")
+      activeProductFilters.push("Listing Ideas: " + LISTING_IDEA_VIEWS.find(item => item.id === options.listingIdeas)?.label);
   }
   const facetDayLabel = options.observedDay === "all" ? "Tất cả ngày"
     : options.observedDay === clockDay ? "Hôm nay"
@@ -1419,7 +1445,7 @@ export function EtsySpyPage() {
     cancelPendingSearch();
     setTypedSearch("");
     update({ q: "", observedDay: "all", group: "", badge: "",
-      source: "", sessionId: "" });
+      source: "", sessionId: "", listingIdeas: "active" });
   };
   // Render only buckets actually returned while upgrading 10-, 14-, and
   // 28-day API releases. Never show fabricated unloaded days.
@@ -1442,7 +1468,7 @@ export function EtsySpyPage() {
     setTypedSearch("");
     update({
       tab, q: "", sessionId: "", source: "", badge: "", group: "",
-      status: "", level: "", phase: "", pickState: "eligible",
+      status: "", level: "", phase: "", pickState: "eligible", listingIdeas: "active",
       blacklistView: false, winKeywordsView: false, galleryMode: false,
       // Each product KPI card starts at Today + All groups, not the previous date/theme.
       observedDay: clockDay,
@@ -1798,6 +1824,8 @@ export function EtsySpyPage() {
       {loading ? <div role="status" className="etsy-skeleton">Loading synchronized records…</div>
         : !rows?.items.length ? <div className="etsy-empty etsy-empty-guided" aria-live="polite">
           {activeTab === "products" && !isBlacklistView && !isWinKeywordsView ? <>
+            {isPickedSelection && <ListingIdeasFilter value={options.listingIdeas}
+              onChange={listingIdeas => update({listingIdeas})} />}
             {!error && rows && summary?.source_status !== "never_synced" &&
               !(rows.total > 0 && options.page > 1) && activeProductFilters.length > 0 &&
               <EtsyNoResultsArtwork />}
@@ -1921,6 +1949,8 @@ export function EtsySpyPage() {
                   aria-hidden="true">{options.sort === col.id
                     ? (options.dir === "asc" ? "↑" : "↓") : "↕"}</span>
               </button>
+              {col.id === "listingIdeas" && isPickedSelection &&
+                <ListingIdeasFilter value={options.listingIdeas} onChange={listingIdeas => update({listingIdeas})} />}
             </th>)}
             {activeTab === "logs" && <th>Message / Stack</th>}
             {activeTab === "products" && <th className="etsy-action-header" data-etsy-col="action">Action</th>}

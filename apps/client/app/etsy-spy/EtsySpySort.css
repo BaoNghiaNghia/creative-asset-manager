@@ -64,3 +64,16 @@
 .etsy-media-source-count{font-size:10px;line-height:1.25;font-weight:700;white-space:nowrap}
 .etsy-media-source-count.is-extension{color:#1d4ed8}
 .etsy-media-source-count.is-muse{color:#047857}
+
+/* Picked Listing Ideas uses a native selector so the popup is not clipped
+   by the sticky header or narrow, horizontally scrolling table. */
+.etsy-spy-page .etsy-listing-idea-filter{
+  display:block;max-width:100%;min-width:0;min-height:24px;box-sizing:border-box;
+  border:1px solid #d5deea;border-radius:4px;padding:2px 3px;
+  background:transparent;color:inherit;font:inherit;font-size:10px;font-weight:650;cursor:pointer;
+}
+.etsy-spy-page .etsy-table-wrap th[data-etsy-col="listingIdeas"] .etsy-listing-idea-filter{
+  width:calc(100% - 8px);margin:0 4px 4px;
+}
+.etsy-spy-page .etsy-listing-idea-filter:focus-visible{outline:2px solid #327ec4;outline-offset:1px}
+.etsy-spy-page .etsy-empty .etsy-listing-idea-filter{width:auto;max-width:100%;font-size:12px;min-height:30px}
