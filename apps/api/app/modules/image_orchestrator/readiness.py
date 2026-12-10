@@ -13,11 +13,17 @@ from . import model
 from .qa_submission import ImageQARecordSubmission
 from app.modules.render_resources.model import RenderResource
 
-# 0223 only adds nullable garment-color observation metadata to the
-# listing gallery; it leaves the central image/resource schema unchanged.
-# Review each new migration rather than accepting arbitrary revision IDs.
+# 0223 adds nullable gallery color metadata; 0224 adds POD RBAC grants;
+# 0225 adds a processing_jobs index; 0226 adds an SMS Listing Ideas table.
+# None changes the central image/resource tables. Review every later migration.
 EXPECTED_REVISION = "0222_cam_image_v7_crop"
-COMPATIBLE_REVISIONS = frozenset({EXPECTED_REVISION, "0223_listing_color_observation"})
+COMPATIBLE_REVISIONS = frozenset({
+    EXPECTED_REVISION,
+    "0223_listing_color_observation",
+    "0224_pod_production_rbac",
+    "0225_deferred_error_lookup",
+    "0226_etsy_listing_idea_status",
+})
 
 def compatible_revision(revision):
     return isinstance(revision, str) and revision in COMPATIBLE_REVISIONS
