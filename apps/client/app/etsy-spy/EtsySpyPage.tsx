@@ -1068,19 +1068,21 @@ export function EtsySpyPage() {
   useEffect(() => {
     if (!showProductFacets) return;
     let alive = true;
-    spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28")
+    const controller = new AbortController();
+    spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28", { signal: controller.signal })
       .then(response => { if (alive) setObservedDays(response); })
       .catch(() => { if (alive) setObservedDays(null); });
-    return () => { alive = false; };
+    return () => { alive = false; controller.abort(); };
   }, [facetScope, showProductFacets, refresh]);
   useEffect(() => {
     if (!showProductFacets) return;
     let alive = true;
+    const controller = new AbortController();
     setDayGroupError(false);
-    spyFetch<DayGroupsSummary>(groupQuery)
+    spyFetch<DayGroupsSummary>(groupQuery, { signal: controller.signal })
       .then(result => { if (alive) setDayGroups(result); })
       .catch(() => { if (alive) { setDayGroups(null); setDayGroupError(true); } });
-    return () => { alive = false; };
+    return () => { alive = false; controller.abort(); };
   }, [groupQuery, showProductFacets, refresh]);
   useEffect(() => {
     // Classification is computed from every new Windows Spy sync in SQLite/PG.
@@ -1091,6 +1093,7 @@ export function EtsySpyPage() {
         observedDays.pick_state !== facetScope || !dayGroups ||
         dayGroups.pick_state !== facetScope || dayGroups.day !== facetDay || (dayGroups.listing_ideas ?? "") !== facetIdeas) return;
     let disposed = false;
+    const controller = new AbortController();
     let checking = false;
     const daySignature = (items: ObservedDayBucket[]) =>
       items.map(item => item.day + ":" + item.count + ":" + item.pickedCount).join("|");
@@ -1104,8 +1107,8 @@ export function EtsySpyPage() {
       checking = true;
       try {
         const [latestDays, latestGroups] = await Promise.all([
-          spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28"),
-          spyFetch<DayGroupsSummary>(groupQuery),
+          spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28", { signal: controller.signal }),
+          spyFetch<DayGroupsSummary>(groupQuery, { signal: controller.signal }),
         ]);
         if (!disposed && (daySignature(latestDays.items) !== baselineDays ||
           groupSignature(latestGroups) !== baselineGroups)) {
@@ -1122,6 +1125,7 @@ export function EtsySpyPage() {
     window.addEventListener("focus", poll);
     return () => {
       disposed = true;
+      controller.abort();
       window.clearInterval(interval);
       window.removeEventListener("focus", poll);
     };
@@ -1143,9 +1147,10 @@ export function EtsySpyPage() {
     if (options.tab === "keywords" ||
       (options.tab === "products" && (options.blacklistView || options.winKeywordsView))) return;
     let alive = true;
+    const controller = new AbortController();
     setFetching(true); setError("");
     const endpoint = { products: "/listings", keywords: "/keywords", logs: "/logs" }[options.tab];
-    spyFetch<Page<Listing | Keyword | SpyLog>>(endpoint + "?" + apiQuery(options).toString())
+    spyFetch<Page<Listing | Keyword | SpyLog>>(endpoint + "?" + apiQuery(options).toString(), { signal: controller.signal })
       .then(value => { if (alive) {
         setTableResult({ requestKey, selectionScope, data: value });
         setFetching(false);
@@ -1159,7 +1164,7 @@ export function EtsySpyPage() {
         setError(e instanceof Error ? e.message : "Request failed");
         setFetching(false);
       } });
-    return () => { alive = false; };
+    return () => { alive = false; controller.abort(); };
   }, [requestKey]);
   useEffect(() => {
     // SMS receipts change without changing Scout inventory/day counts.
@@ -1167,12 +1172,13 @@ export function EtsySpyPage() {
     if (options.tab !== "products" || options.pickState === "later" ||
         options.blacklistView || options.winKeywordsView) return;
     let disposed = false;
+    const controller = new AbortController();
     let polling = false;
     const poll = async () => {
       if (disposed || polling || document.visibilityState === "hidden") return;
       polling = true;
       try {
-        const latest = await spyFetch<Page<Listing>>("/listings?" + apiQuery(options).toString());
+        const latest = await spyFetch<Page<Listing>>("/listings?" + apiQuery(options).toString(), { signal: controller.signal });
         if (!disposed) setTableResult(current => {
           if (current?.requestKey !== requestKey) return current;
           const previous = current.data as Page<Listing> | null;
@@ -1195,6 +1201,7 @@ export function EtsySpyPage() {
     }
     return () => {
       disposed = true;
+      controller.abort();
       window.clearInterval(interval);
       if (refreshOnFocus) {
         window.removeEventListener("focus", poll);
