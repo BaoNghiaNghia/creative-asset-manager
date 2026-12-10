@@ -32,6 +32,7 @@ export type Summary = {
   last_synced_at: string | null; last_seen_at: string | null;
   last_inventory_at?: string | null;
   picked_images?: { checked: number; complete: number; missing: number };
+  picked_ideas?: { unlisted: number; listed: number; discarded: number };
 };
 export type ObservedDayBucket = { day: string; count: number; pickedCount: number };
 export type ListingScope = "eligible" | "picked" | "later";

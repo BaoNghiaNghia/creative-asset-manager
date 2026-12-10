@@ -216,12 +216,22 @@ function installFetch() {
         }),
       });
     }
-    if (url.includes("/summary")) return json({
-      ...summary, picked: pickedKeys.size, picked_images: {
-        checked: pickedKeys.size, complete: 0, missing: pickedKeys.size,
-      }, later: [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
-      listings: summary.listings - pickedKeys.size - [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
-    });
+    if (url.includes("/summary")) {
+      const picked_ideas = {unlisted: 0, listed: 0, discarded: 0};
+      for (const key of pickedKeys) {
+        const ideas = listingIdeaFixtures?.[key] ?? [];
+        if (ideas.some(idea => idea.status === "discarded") ||
+            (ideas.length && ideas.every(idea => idea.status === "deleted"))) picked_ideas.discarded++;
+        else if (ideas.length) picked_ideas.listed++;
+        else picked_ideas.unlisted++;
+      }
+      return json({
+        ...summary, picked: pickedKeys.size, picked_ideas, picked_images: {
+          checked: pickedKeys.size, complete: 0, missing: pickedKeys.size,
+        }, later: [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
+        listings: summary.listings - pickedKeys.size - [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
+      });
+    }
     if (url.includes("/sessions")) return json({ items: [
       { id: "one", keyword: "Rudolph", status: "completed" },
     ]});
@@ -1055,6 +1065,14 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(header?.querySelector('button[aria-label="Sort by Listing Ideas"]')).toBeTruthy();
     expect(header?.querySelector(".etsy-listing-idea-filter-icon.active select")).toBe(select());
     expect(header?.querySelectorAll("select").length).toBe(1);
+    await act(async () => {
+      window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
+      await new Promise(resolve => setTimeout(resolve, 90));
+    });
+    const card = container?.querySelector(".etsy-stat-picked");
+    expect(card?.querySelector("strong")?.textContent).toBe("3");
+    expect(card?.querySelector('[data-picked-idea-count="listed"]')?.textContent).toBe("1");
+    expect(card?.querySelector('[data-picked-idea-count="discarded"]')?.textContent).toBe("1");
     expect(lastParams().get("listing_ideas")).toBe("active");
     expect(titles()).toContain(listing.pageTitle);
     expect(titles()).toContain(popularNoMatch.pageTitle);

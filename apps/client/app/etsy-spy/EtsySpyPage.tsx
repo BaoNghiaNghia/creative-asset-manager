@@ -1546,6 +1546,16 @@ export function EtsySpyPage() {
               <span>{card.title}</span>
             </span>
             <strong>{typeof card.value === "number" ? card.value.toLocaleString() : card.value ?? "—"}</strong>
+            {card.tone === "picked" && <span className="etsy-picked-idea-counts">
+              <span className="etsy-picked-idea-count is-listed" title="Sản phẩm Picked đã có Idea (không thuộc nhóm Discard / Deleted)">
+                <span>Đã có Idea</span>
+                <b data-picked-idea-count="listed">{summary?.picked_ideas?.listed.toLocaleString() ?? "—"}</b>
+              </span>
+              <span className="etsy-picked-idea-count is-discarded" title="Sản phẩm Picked thuộc nhóm Discard / Deleted">
+                <span>Discard / Deleted</span>
+                <b data-picked-idea-count="discarded">{summary?.picked_ideas?.discarded.toLocaleString() ?? "—"}</b>
+              </span>
+            </span>}
           </button>)}
         </section>
           }
