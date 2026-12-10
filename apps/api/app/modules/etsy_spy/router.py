@@ -40,6 +40,7 @@ from .model import (
     utcnow,
 )
 from .later_queue import refresh_later_matches, seed_analysis
+from .future_occasion import future_occasion_condition
 from .auto_later_keywords import (keywords_for_tenant, batch_auto_later_labels,
                                   title_occasion_sql, other_occasion_sql)
 from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY,
@@ -177,8 +178,12 @@ def _valid_source_badge(source: str):
                 func.lower(func.trim(func.coalesce(Listing.badge, ""))).in_(allowed))
 
 
+def _seasonal_listing_condition(source: str | None = None):
+    return future_occasion_condition(Listing, Keyword.__table__, source=source)
+
+
 def _qualified_listing_condition():
-    """Same two mutually independent Eligible paths as Windows SQLite.
+    """Ordinary source badge/reviews and the Future Occasion V2 path.
 
     Search/Shop own-badge + observed demand; OR a source-owned first-20 Shop
     listing with literal 'In 20+ carts' and >3 reviews for THIS listing.
@@ -205,7 +210,7 @@ def _qualified_listing_condition():
         Listing.in_carts >= 20,
         Listing.item_reviews > 3,
     )
-    return or_(badge_demand, shop_reviews)
+    return or_(badge_demand, shop_reviews, _seasonal_listing_condition())
 
 
 def _picked_condition(tenant: str):
@@ -618,7 +623,7 @@ def _listings_query(
     if session_id and session_id != "all":
         condition.append(Listing.source_session_id == session_id[:150])
     if source in {"search", "shop"}:
-        condition.append(_valid_source_badge(source))
+        condition.append(or_(_valid_source_badge(source), _seasonal_listing_condition(source)))
     if badge and badge != "all":
         # Match the source's respective badge, not a badge from another view.
         if source == "search":
@@ -929,9 +934,9 @@ def summary(
                      "missing": len(picked_sources) - complete_count}
     later_count = int(db.scalar(select(unique).where(*later)) or 0)
     search_count = int(db.scalar(select(unique).where(
-        *eligible, _valid_source_badge("search"))) or 0)
+        *eligible, or_(_valid_source_badge("search"), _seasonal_listing_condition("search")))) or 0)
     shop_count = int(db.scalar(select(unique).where(
-        *eligible, _valid_source_badge("shop"))) or 0)
+        *eligible, or_(_valid_source_badge("shop"), _seasonal_listing_condition("shop")))) or 0)
     tm_join = and_(
         Trademark.tenant_id == Listing.tenant_id,
         Trademark.agent_id == Listing.agent_id,
