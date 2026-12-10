@@ -39,7 +39,8 @@ def master(listing,number,sha=ART,position="front",verified=True,tenant=TENANT,
 @pytest.fixture
 def db():
     engine=create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine,tables=[Picked.__table__,Gallery.__table__,
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    Base.metadata.create_all(engine,tables=[EtsySpyListingIdeaLifecycle.__table__,Picked.__table__,Gallery.__table__,
         Deleted.__table__,Job.__table__,ImageBatch.__table__,ImagePack.__table__])
     with Session(engine) as db:
         db.add_all([Picked(tenant_id=TENANT,listing_key=L1),

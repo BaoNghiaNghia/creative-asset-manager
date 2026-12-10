@@ -36,7 +36,8 @@ def saved(sha):
 class LatestTests(TestCase):
     def setUp(self):
         self.engine=create_engine("sqlite+pysqlite:///:memory:")
-        for model in (P,EtsySpyPicked,J,C):model.__table__.create(self.engine)
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        for model in (P,EtsySpyPicked,J,C,EtsySpyListingIdeaLifecycle):model.__table__.create(self.engine)
         self.db=Session(self.engine)
         self.addCleanup(self.engine.dispose)
         self.addCleanup(self.db.close)

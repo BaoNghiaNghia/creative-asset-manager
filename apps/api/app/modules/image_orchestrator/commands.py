@@ -171,6 +171,8 @@ class CommandService:
         if self.identity.kind == "muse":
             res.reject_unfenced_claim(self.tenant, self.worker, "image", environ=os.environ)
         snapshot, row = self._snapshot(scope)
+        from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+        p.require(not render_blocked(self.db, self.tenant, row.listing_key), RENDER_HOLD_REASON)
         cap = self._capability(now,skill_sha)
         # Any later rejection rolls this reservation back in the same transaction.
         epoch = res.reserve(self.db,self.tenant,cap.resource_id,"image",self.worker,

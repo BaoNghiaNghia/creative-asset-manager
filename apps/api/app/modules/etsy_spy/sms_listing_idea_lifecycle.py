@@ -14,6 +14,22 @@ EVIDENCE = {"open": "sms_open_list", "discarded": "sms_discarded_list",
 WORKFLOWS = {"idea", "design", "listing", "done"}
 MAX_BATCH = 500
 
+RENDER_HOLD_REASON = "sms_listing_idea_discarded"
+
+
+def render_allowed(tenant, listing):
+    model = EtsySpyListingIdeaLifecycle
+    return ~select(model.idea_id).where(
+        model.tenant_id == tenant,
+        model.listing_key == listing,
+        model.status == "discarded",
+        model.evidence == EVIDENCE["discarded"],
+    ).correlate_except(model).exists()
+
+
+def render_blocked(db, tenant, listing):
+    return db.scalar(select(~render_allowed(tenant, listing))) is True
+
 
 def historical(draft, key):
     row = draft.get(RECEIPT_KEY) if isinstance(draft, dict) else None

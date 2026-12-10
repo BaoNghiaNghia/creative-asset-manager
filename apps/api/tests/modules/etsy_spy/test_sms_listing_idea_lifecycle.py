@@ -71,3 +71,22 @@ def test_reject_source_and_identity_conflicts(db):
         ingest(db, "boostgame", snapshot(idea_code="I42"))
     with pytest.raises(ValueError):
         ingest(db, "boostgame", snapshot(at=datetime.now(timezone.utc) + timedelta(days=1)))
+
+def test_verified_discard_render_guard_reopen_and_tenant_scope(db):
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed, render_blocked
+    from sqlalchemy import select
+    now = datetime.now(timezone.utc)
+    assert not render_blocked(db, "boostgame", KEY)
+    assert ingest(db, "boostgame", snapshot("discarded", at=now))["changed"] == 1
+    db.commit()
+    assert render_blocked(db, "boostgame", KEY)
+    assert not render_blocked(db, "other-tenant", KEY)
+    assert not render_blocked(db, "boostgame", "1234567890")
+    assert not list(db.scalars(select(EtsySpyPicked.listing_key).where(
+        EtsySpyPicked.tenant_id == "boostgame",
+        render_allowed("boostgame", EtsySpyPicked.listing_key))))
+    assert ingest(db, "boostgame", snapshot("open", at=now-timedelta(minutes=1)))["changed"] == 0
+    assert render_blocked(db, "boostgame", KEY)
+    assert ingest(db, "boostgame", snapshot("open", at=now+timedelta(seconds=1)))["changed"] == 1
+    db.commit()
+    assert not render_blocked(db, "boostgame", KEY)

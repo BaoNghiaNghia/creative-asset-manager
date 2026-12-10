@@ -701,8 +701,11 @@ def claim_image_job(
         agent.last_seen_at = now
         db.commit()
         return {"task": None, "pause_reason": capacity["reason"]}
+    from .sms_listing_idea_lifecycle import render_allowed, render_blocked, RENDER_HOLD_REASON
     if previous is not None:
         # Prioritize the device's expired job before any new queue work.
+        if render_blocked(db, agent.tenant_id, previous.entity_id):
+            return {"task": None, "pause_reason": RENDER_HOLD_REASON}
         # FOR UPDATE SKIP LOCKED fences cross-device recovery; if another
         # worker is reclaiming the row, retry rather than claim two jobs.
         job = db.scalar(select(ProcessingJobModel).where(
@@ -734,11 +737,13 @@ def claim_image_job(
             or_(ProcessingJobModel.status == "processing",
                 ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts),
             picked,
+            render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
         ).limit(1)) is not None
         job = db.scalar(
             select(ProcessingJobModel)
             .where(
                 picked if picked_backlog else True,
+                render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
                 ProcessingJobModel.tenant_id == agent.tenant_id,
                 ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
                 ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
@@ -773,6 +778,9 @@ def claim_image_job(
         agent.last_seen_at = utcnow()
         db.commit()
         return {"task": None}
+    if render_blocked(db, agent.tenant_id, job.entity_id):
+        db.rollback()
+        return {"task": None, "pause_reason": RENDER_HOLD_REASON}
     job.status = "processing"
     job.claimed_by = worker
     job.claimed_at = now

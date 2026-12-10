@@ -918,8 +918,10 @@ def candidate_keys(db,tenant,after,*,only=None):
         ImagePack.listing_key==Picked.listing_key))
     deleted=exists(select(Deleted.slot).where(Deleted.tenant_id==tenant,
         Deleted.listing_key==Picked.listing_key))
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     q=select(Picked.listing_key).where(Picked.tenant_id==tenant,
-        Picked.listing_key>after,~old,~central,~deleted,~rerun)
+        Picked.listing_key>after,~old,~central,~deleted,~rerun,
+        render_allowed(tenant, Picked.listing_key))
     if only is not None:q=q.where(Picked.listing_key==only)
     return list(db.scalars(q.order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
 
@@ -959,6 +961,8 @@ def check_gateway_claim(db, job, who, *, renew=False):
 
 
 def bind(db,job,who,request=None,*,final_infographic=False):
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+    check(not render_blocked(db, who.tenant, job.entity_id), RENDER_HOLD_REASON)
     check(job.id not in retired_job_ids(who),"image_job_not_found",404)
     limit=MAX_CLAIMS+(1 if final_infographic else 0)
     check(job.attempt_count<limit,"image_job_attempt_limit")
@@ -1075,7 +1079,9 @@ def gateway_offer_binding(who):
 
 
 def retry_candidates(db,who,now,retired,*,lock=False,only=None):
-    q=jobs(who.tenant).where(Job.id.notin_(retired),Job.status=="retry",
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
+    q=jobs(who.tenant).where(render_allowed(who.tenant, Job.entity_id),
+        Job.id.notin_(retired),Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
     if only is not None:q=q.where(Job.id==only)

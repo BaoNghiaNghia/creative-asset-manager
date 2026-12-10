@@ -32,7 +32,8 @@ class AtomicClaimTests(TestCase):
         self.engine = create_engine("sqlite+pysqlite:///:memory:",
             connect_args={"check_same_thread":False},poolclass=StaticPool)
         self.addCleanup(self.engine.dispose)
-        for model in (P,J,C):
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        for model in (P,J,C,EtsySpyListingIdeaLifecycle):
             model.__table__.create(self.engine)
         with Session(self.engine) as db:
             db.add(J(tenant_id=TENANT,listing_key=LID,picked_at=NOW,
@@ -213,6 +214,19 @@ class AtomicClaimTests(TestCase):
         self.assertEqual(response.status_code,409,response.text)
         with Session(self.engine) as db:
             self.assertEqual(db.get(C,(TENANT,CID)).attempts,1)
+
+    def test_sms_discard_blocks_command_claim_without_consuming_attempt(self):
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        with Session(self.engine) as db, db.begin():
+            db.add(EtsySpyListingIdeaLifecycle(
+                tenant_id=TENANT, listing_key=LID, idea_id=str(uuid4()),
+                idea_code="I123", status="discarded", evidence="sms_discarded_list",
+                observed_at=NOW))
+        r = self.command_claim()
+        self.assertEqual(r.status_code, 409, r.text)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(C,(TENANT,CID)).attempts,0)
+            self.assertEqual(db.get(J,(TENANT,LID)).attempts,0)
 
     def test_new_original_blocks_stale_command_claim(self):
         self.add_new_original()

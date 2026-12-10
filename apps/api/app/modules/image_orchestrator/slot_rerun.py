@@ -122,6 +122,9 @@ def queue_request(db, principal, listing, pack, slot, sha):
     tenant = principal.active_tenant_id
     from .lite_api import lock_tenant
     lock_tenant(db, tenant)
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+    if render_blocked(db, tenant, listing):
+        raise HTTPException(409, RENDER_HOLD_REASON)
     row = target(db, tenant, listing, pack, slot, sha, lock=True)
     key = identity_key(listing, pack, slot, sha)
     old = db.scalar(query(tenant).where(Job.idempotency_key == key).with_for_update())
@@ -156,7 +159,9 @@ def ordered_pending(db, tenant, now, *, limit=20, lock=True, only=None):
     Only a Muse client which negotiates the single-slot protocol may consume
     this list. This is a read/selection primitive, not a renderer grant.
     """
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     q=query(tenant).where(
+        render_allowed(tenant, Job.entity_id),
         Job.status.in_(("pending", "retry")), Job.claimed_by.is_(None),
         Job.cancellation_requested.is_(False), Job.next_attempt_at <= now,
         Job.attempt_count < Job.max_attempts)

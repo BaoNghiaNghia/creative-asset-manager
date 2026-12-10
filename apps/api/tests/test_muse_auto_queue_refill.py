@@ -16,7 +16,8 @@ SHA = "a"*64
 @pytest.fixture
 def db(monkeypatch):
     engine=create_engine("sqlite://")
-    for model in (ProcessingJobModel,J,C):
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    for model in (ProcessingJobModel,J,C,EtsySpyListingIdeaLifecycle):
         model.__table__.create(engine)
     for name, value in (("_utc",NOW),("smart_queue_enabled",True),
                          ("_story_v33_enabled",False),("_continuous_gen_enabled",True),
@@ -477,3 +478,16 @@ def test_native_contract_recovery_never_overrides_active_or_unsafe_work(db,monke
     db.commit()
     assert n.sweep(db,TENANT,[j],NOW,m,q)==[]
     assert j.output_receipts["story_contract_v33"]["storyOutputContract"]==m.STORY_OUTPUT_CONTRACT
+
+def test_sms_discard_blocks_video_recovery_without_touching_saved_media(db):
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    held=job(db,1,vertical=True)
+    other=job(db,2)
+    saved=deepcopy(held.output_receipts)
+    db.add(EtsySpyListingIdeaLifecycle(tenant_id=TENANT,
+        listing_key=held.listing_key,idea_id=str(uuid4()),idea_code="I123",
+        status="discarded",evidence="sms_discarded_list",observed_at=NOW))
+    db.commit()
+    report=q.reconcile_queue(db,TENANT,NOW)
+    assert [c["listingId"] for c in report["newCommands"]]==[other.listing_key]
+    assert held.attempts==0 and held.output_receipts==saved

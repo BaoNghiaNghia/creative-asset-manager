@@ -411,6 +411,10 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     excluded = {}
     for lane, candidate in schedule:
         key = candidate.listing_key
+        from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+        if render_blocked(db, tenant, key):
+            excluded[key] = RENDER_HOLD_REASON
+            continue
         if lane == "reserve" and len(review_occupied) >= review_reserve:
             continue
         if lane != "reserve" and len(occupied) >= cap:

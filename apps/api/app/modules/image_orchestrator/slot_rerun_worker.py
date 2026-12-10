@@ -148,6 +148,8 @@ def conflicting_pack(db, job):
 
 
 def bind(db, job, who, request, state):
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+    wd.check(not render_blocked(db, who.tenant, job.entity_id), RENDER_HOLD_REASON)
     wd.check(request is not None, "image_rerun_claim_replay_required", 422)
     wd.check(job.attempt_count < job.max_attempts, "image_rerun_attempt_limit")
     d = job.payload_json

@@ -4211,3 +4211,27 @@ def test_gemini_web_dedicated_worker_provider_and_lease_fence(scenario, monkeypa
     assert job.payload_json["design_assets"][0]["execution_provider"] == "gemini_web"
     from app.modules.etsy_spy.design_artifacts import project_design_assets
     assert project_design_assets(job)[0]["execution_provider"] == "gemini_web"
+
+def test_sms_discard_blocks_eligible_extraction_claim(scenario, monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAM_ETSY_ELIGIBLE_EXTRACTION_ENABLED", "1")
+    monkeypatch.delenv("CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED", raising=False)
+    client, db, principal = scenario
+    scout, headers = pair(client, db)
+    payload = batch("sms-discard-extraction")
+    payload["records"]["listings"][0]["fullImageUrl"] = "https://i.etsystatic.com/123/il_fullxfull.art.jpg"
+    assert sync(client, scout, headers, payload).status_code == 200
+    db.add(EtsySpyListingIdeaLifecycle(tenant_id="boostgame", listing_key="1234567890",
+        idea_id=str(uuid4()),idea_code="I123",status="discarded",
+        evidence="sms_discarded_list", observed_at=datetime.now(timezone.utc)))
+    db.commit()
+    paired = client.post("/api/v1/etsy-spy/image-agents", json={"name": "Discard test"}).json()
+    path = "/api/v1/etsy-spy/image-agents/" + paired["agent_id"]
+    auth = {"Authorization": "Bearer " + paired["token"]}
+    response=client.post(path+"/claim",headers=auth)
+    assert response.status_code==200,response.text
+    assert response.json()["task"] is None
+    assert db.query(ProcessingJobModel).filter_by(job_type="etsy_design_extract").count()==0

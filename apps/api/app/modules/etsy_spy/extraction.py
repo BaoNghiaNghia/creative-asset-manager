@@ -89,7 +89,9 @@ def missing_eligible_query(tenant: str):
         ProcessingJobModel.entity_id == EtsySpyListing.listing_key,
         ProcessingJobModel.cancellation_requested.is_(False),
     ).correlate(EtsySpyListing).exists()
-    return select(EtsySpyListing).where(*eligible_listing_conditions(tenant), ~existing)
+    from .sms_listing_idea_lifecycle import render_allowed
+    return select(EtsySpyListing).where(*eligible_listing_conditions(tenant), ~existing,
+        render_allowed(tenant, EtsySpyListing.listing_key))
 
 
 def eligible_available_count(db: Session, tenant: str) -> int:

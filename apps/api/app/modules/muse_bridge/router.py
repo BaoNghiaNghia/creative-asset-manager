@@ -2442,8 +2442,10 @@ def overview(tenant: str = Depends(_muse), db: Session = Depends(get_db)):
 @router.get("/jobs")
 def pending_jobs(limit: int = Query(default=10, ge=1, le=50),
                  tenant: str = Depends(_muse), db: Session = Depends(get_db)):
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     query = select(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant, CamMuseJob.source_state == "ready_for_muse",
+        render_allowed(tenant, CamMuseJob.listing_key),
         or_(CamMuseJob.status == "pending",
             ((CamMuseJob.status == "claimed") & (CamMuseJob.lease_expires_at < _utc())))
     ).order_by(CamMuseJob.picked_at.asc())
@@ -3237,6 +3239,9 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
         CamMuseCommand.phase == "create_video",
         CamMuseCommand.lease_expires_at > _utc(),
     ).order_by(CamMuseCommand.created_at.desc()).limit(1).with_for_update())
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+    if render_blocked(db, tenant, listing_id):
+        raise HTTPException(409, RENDER_HOLD_REASON)
     required = _pinned_work_aspects(existing.details) if existing else _phase_required_aspects()
     if existing is not None and "gatewayVideoOfferId" in (existing.details or {}):
         pending_child=db.scalar(select(CamMuseJob).where(
@@ -5392,6 +5397,9 @@ def _automation_soft_hold_active(receipts: dict | None) -> bool:
 
 def _eligible_phase(db: Session, tenant: str,
                     job: CamMuseJob, cmd: CamMuseCommand):
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
+    if render_blocked(db, tenant, job.listing_key):
+        return None
     if job.artwork_sha256 != cmd.artwork_sha256 or getattr(cmd, "attempts", 0) >= recheck.claim_limit(cmd):
         return None
     if not latest_artwork.current(db, tenant, job) or skips.park_active(job):
@@ -5520,6 +5528,9 @@ def create_operator_command(payload: CommandCreate,
         return {"ok": True, "reused": False, **_command_status(cmd)}
     if payload.listingId is None:
         raise HTTPException(422, "Etsy listing ID is required for garment jobs")
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+    if render_blocked(db, tenant, payload.listingId):
+        raise HTTPException(409, RENDER_HOLD_REASON)
     job = db.scalar(select(CamMuseJob).where(
         CamMuseJob.tenant_id == tenant,
         CamMuseJob.listing_key == payload.listingId

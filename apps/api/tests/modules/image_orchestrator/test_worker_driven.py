@@ -45,7 +45,8 @@ def env(tmp_path,monkeypatch):
     eng=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
     tables=[x.__table__ for x in (Job,Picked,Listing,Gallery,Deleted,ImageBatch,ImagePack,
                                   ImageFlowControl,CamMuseJob,CamMuseCommand)]
-    Base.metadata.create_all(eng,tables=tables)
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    Base.metadata.create_all(eng,tables=tables+[EtsySpyListingIdeaLifecycle.__table__])
     original=png(200,(80,80));art=wd.digest(original)
     with Session(eng) as db:
         db.add(ImageFlowControl(tenant_id=TENANT,running=True))
@@ -2279,3 +2280,24 @@ def test_extra_image_activation_reuses_paired_account_fence(env,monkeypatch,tmp_
     assert claim(c,t4).status_code==401
     assert c.get(wd.PREFIX+"/config",headers=auth(t4)).json()["readOnlyPreflight"]
     remote.assert_not_called()
+
+def test_sms_discard_skips_fresh_pack_preserves_inflight_and_blocks_new_retry(env):
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle as Lifecycle
+    from uuid import uuid4
+    c,eng,_,_,_=env
+    def discard(db, listing, tenant=TENANT):
+        db.add(Lifecycle(tenant_id=tenant, listing_key=listing,
+            idea_id=str(uuid4()), idea_code="I123", status="discarded",
+            evidence="sms_discarded_list", observed_at=wd.utc()))
+    with Session(eng) as db,db.begin():
+        discard(db,L1)
+        discard(db,L2,"other")
+    a,lease=grant(c)
+    assert a["listingId"]==L2
+    with Session(eng) as db,db.begin():
+        discard(db,L2)
+    assert upload(c,a,lease,1).status_code==200
+    b,_=grant(c,T2)
+    assert b["listingId"]==L3
+    with Session(eng) as db:
+        assert not list(db.scalars(select(Job).where(Job.entity_id==L1,Job.job_type==wd.TYPE)))

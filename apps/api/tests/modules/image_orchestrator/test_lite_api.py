@@ -71,7 +71,8 @@ def env(monkeypatch,tmp_path):
                              poolclass=StaticPool)
     tables=[x.__table__ for x in (Job,EtsySpyAgent,EtsySpyPicked,EtsySpyListingImage,
             EtsySpyListingImageDeletion,CamMuseJob,CamMuseCommand)]
-    Base.metadata.create_all(engine,tables=tables)
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    Base.metadata.create_all(engine,tables=tables+[EtsySpyListingIdeaLifecycle.__table__])
     art=png(256);artsha=sha(art);out=png(2000);thumb=png(192)
     asset="a"*24
     with Session(engine) as db:

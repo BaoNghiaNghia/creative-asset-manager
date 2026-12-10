@@ -491,6 +491,8 @@ def claim(cid:str,identity:Identity,db:Db,
         db.rollback()
         raise HTTPException(409, str(exc)) from None
     job=get_job(db,identity.tenant,cid,lock=True)
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
+    check(not render_blocked(db, identity.tenant, job.entity_id), RENDER_HOLD_REASON)
     check(len(active(db,identity.tenant))==1 and ready(db,job,identity,now()),"image_claim_not_allowed")
     check(skill==p.SKILL_SHA256,"image_skill_changed")
     current_asset(db,job);no_gallery(db,job)

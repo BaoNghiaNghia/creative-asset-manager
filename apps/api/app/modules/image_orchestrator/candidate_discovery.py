@@ -168,6 +168,11 @@ def discover(db,tenant,after="",limit=50,*,worker_driven=False):
         if not p._LISTING.fullmatch(listing):
             page.append({"reason":"INVALID_LISTING_ID","claimAllowed":False})
             continue
+        from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
+        if render_blocked(db, tenant, listing):
+            page.append({"listingId": listing, "garmentSku": "C1717",
+                         "claimAllowed": False, "reason": "SMS_LISTING_IDEA_DISCARDED"})
+            continue
         page.append(inspect_worker_listing(db,tenant,listing) if worker_driven else inspect_listing(db,tenant,listing))
     counts=dict(Counter(x["reason"] for x in page))
     return {"protocol":"CAM_IMAGE_CANDIDATE_DISCOVERY_V1","scanned":len(page),

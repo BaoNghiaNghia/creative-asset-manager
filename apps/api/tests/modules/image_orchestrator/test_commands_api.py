@@ -41,7 +41,8 @@ class CommandApiTests(unittest.TestCase):
         @event.listens_for(self.engine,"connect")
         def fk(conn,_):
             conn.execute("PRAGMA foreign_keys=ON")
-        tables=[ImageBatch,ImagePack,ImageRole,ImageFlowControl,ImageCommand,
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        tables=[EtsySpyListingIdeaLifecycle,ImageBatch,ImagePack,ImageRole,ImageFlowControl,ImageCommand,
                 ImageCapabilityState,ImageUploadIntent,ImagePlanApproval,RenderResource]
         Base.metadata.create_all(self.engine,tables=[m.__table__ for m in tables])
         self.pack=p.PackIdentity(TENANT,"123456789","a"*64,SKU,1,"b"*64,"c"*64)
