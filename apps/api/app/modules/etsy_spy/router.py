@@ -561,15 +561,16 @@ def _listing_state_conditions(
     """One source of truth for the table, daily counts and topic groups."""
     if pick_state not in {"eligible", "picked", "later"}:
         raise HTTPException(422, "Invalid product view")
-    condition = [
-        Listing.tenant_id == tenant,
-        (_effective_picked_condition(tenant) if pick_state == "picked"
-         else and_(not_(_effective_picked_condition(tenant)),
-                   _effective_later_condition(tenant))
-         if pick_state == "later"
-         else and_(not_(_effective_picked_condition(tenant)),
-                   not_(_effective_later_condition(tenant)))),
-    ]
+    # Equivalent disjoint state predicates; evaluate seasonal routing only once.
+    picked = _picked_condition(tenant)
+    manual_later = _later_condition(tenant)
+    auto_later = _auto_later_condition(tenant)
+    membership = (
+        and_(picked, not_(auto_later)) if pick_state == "picked"
+        else or_(auto_later, and_(not_(picked), manual_later)) if pick_state == "later"
+        else and_(not_(picked), not_(manual_later), not_(auto_later))
+    )
+    condition = [Listing.tenant_id == tenant, membership]
     # Picked is a durable, explicit user selection. Blacklist, Scout expiry,
     # source qualification and Custom filters govern DISCOVERY, not access to
     # already selected records and their existing private design PNGs.
@@ -593,7 +594,7 @@ def _listings_query(
     sort: str = "observedAt", direction: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
     group_key: str = "", image_gallery: bool = False,
-    listing_ideas: str = "",
+    listing_ideas: str = "", persisted_rank: bool = False,
 ) -> tuple[Any, Any]:
     if image_gallery:
         # Keep the existing Picked ACL while bypassing discovery-only seasonal routing.
@@ -612,7 +613,8 @@ def _listings_query(
             raise HTTPException(422, "Invalid occasion group filter")
         # Every Etsy Listing ID belongs to one deterministic group in its
         # parent status and selected day, regardless of repeated source rows.
-        ranks = _day_group_listing_ranks(tenant, observed_day, pick_state=pick_state)
+        ranks = _day_group_listing_ranks(tenant, observed_day, pick_state=pick_state,
+                                         persisted_rank=persisted_rank)
         rank = GROUP_RANKS.get(group_key, len(CATEGORY_GROUPS))
         group_keys = select(ranks.c.listing_key).where(ranks.c.rank == rank)
         if pick_state not in {"later", "picked"}:
@@ -796,14 +798,18 @@ def _listings_query(
 
 
 
-def _day_group_listing_ranks(tenant: str, day: date | None, *, pick_state: str = "eligible"):
+def _day_group_listing_ranks(tenant: str, day: date | None, *, pick_state: str = "eligible",
+                             persisted_rank: bool = False):
     """Exclusive topic per Listing ID, for one day or the entire parent scope."""
+    # PG uses migration 0227's generated rank. The portable SQLite fallback
+    # preserves test/local semantics without requiring PG-only DDL.
+    rank = Listing.occasion_rank_v2 if persisted_rank else category_rank_expression(Listing)
     return select(
         Listing.listing_key.label("listing_key"),
-        func.min(category_rank_expression(Listing)).label("rank"),
+        func.min(rank).label("rank"),
     ).where(*_listing_state_conditions(tenant, pick_state, day)).group_by(
         Listing.listing_key
-    ).subquery("etsy_day_group_ranks")
+    ).cte("etsy_day_group_ranks").prefix_with("MATERIALIZED", dialect="postgresql")
 
 def _tm_expression():
     from sqlalchemy import case
@@ -1048,7 +1054,8 @@ def listing_observed_day_groups(
 ):
     """Exclusive occasion totals for a day or all historical products in scope."""
     tenant = principal.active_tenant_id
-    ranks = _day_group_listing_ranks(tenant, None if day == "all" else day, pick_state=pick_state)
+    ranks = _day_group_listing_ranks(tenant, None if day == "all" else day, pick_state=pick_state,
+                                    persisted_rank=db.get_bind().dialect.name == "postgresql")
     query = select(ranks.c.rank, func.count().label("count"))
     if listing_ideas:
         from .sms_listing_idea_lifecycle import LISTING_IDEA_FILTERS, listing_idea_bucket
@@ -1091,9 +1098,15 @@ def listings(
         tenant, q=q, session_id=session_id, source=source, badge=badge,
         tm=tm, sort=sort, direction=dir, pick_state=pick_state,
         observed_day=observed_day, group_key=group_key, image_gallery=image_gallery,
-        listing_ideas=listing_ideas,
+        listing_ideas=listing_ideas, persisted_rank=db.get_bind().dialect.name == "postgresql",
     )
-    rows, total = _paged(db, query, total_q, page, page_size)
+    # Window count uses the same filtered snapshot as the page, avoiding a
+    # second evaluation of the expensive occasion/sort query. Only an empty
+    # out-of-range page needs a separate total to retain pagination semantics.
+    result = db.execute(query.add_columns(func.count().over().label("page_total"))
+                        .limit(page_size).offset((page - 1) * page_size)).all()
+    total = int(result[0][2]) if result else (int(db.scalar(total_q) or 0) if page > 1 else 0)
+    rows = [(row[0], row[1]) for row in result]
     later_by_key: dict[str, LaterMatch] = {}
     auto_by_key: dict[str, str] = {}
     seed_ids: set[str] = set()
@@ -2851,7 +2864,8 @@ def export_listings(
                               source=source, badge=badge, tm=tm,
                               sort=sort, direction=dir, pick_state=pick_state,
                               observed_day=observed_day, group_key=group_key,
-                              image_gallery=image_gallery)
+                              image_gallery=image_gallery,
+                              persisted_rank=db.get_bind().dialect.name == "postgresql")
     rows = db.execute(query.limit(MAX_CSV_ROWS)).all()
     headers = ["sessionId", "keyword", "sourceKind", "badge", "tm", "bought24h",
                "views24h", "inCarts", "demandScore", "pageTitle", "url", "observedAt"]

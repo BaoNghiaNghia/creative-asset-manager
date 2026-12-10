@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, FetchedValue, Float, Index, Integer, JSON, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -283,6 +283,7 @@ class EtsySpyListing(Base):
         Index("ix_etsy_spy_listings_tenant_keyword", "tenant_id", "keyword"),
         Index("ix_etsy_spy_listings_tenant_tm_key", "tenant_id", "agent_id", "tm_key"),
         Index("ix_etsy_spy_listings_active", "tenant_id", "agent_id", "is_current"),
+        Index("ix_etsy_spy_listings_tenant_key_occasion", "tenant_id", "listing_key", "occasion_rank_v2"),
     )
     tenant_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     agent_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -294,6 +295,10 @@ class EtsySpyListing(Base):
     has_shop: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     listing_key: Mapped[str] = mapped_column(String(150), primary_key=True)
     title: Mapped[str] = mapped_column(String(700), nullable=False)
+    # PostgreSQL STORED generated column (migration 0227); never write it from
+    # a Scout payload. SQLite tests use the portable classifier instead.
+    occasion_rank_v2: Mapped[int | None] = mapped_column(SmallInteger(), nullable=True,
+        server_default=FetchedValue(), server_onupdate=FetchedValue())
     url: Mapped[str | None] = mapped_column(Text())
     badge: Mapped[str | None] = mapped_column(String(70))
     search_badge: Mapped[str | None] = mapped_column(String(70))

@@ -1,0 +1,74 @@
+"""Occasion vocabulary and one-pass projection contracts."""
+from types import SimpleNamespace
+import pytest
+from sqlalchemy import create_engine, literal, select
+from sqlalchemy.dialects import postgresql
+from app.modules.etsy_spy.groups import (
+    CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, category_rank_expression,
+    category_phrase_condition,
+)
+from app.modules.etsy_spy.router import _day_group_listing_ranks
+
+@pytest.mark.parametrize("title,keyword,group", [
+    ("Mother's Day Dog Mom Tee", "dog shirt", "mothers_day"),
+    ("Father’s Day Fishing Shirt", "dad gift", "fathers_day"),
+    ("Funny Dad Football Shirt", "football", "sports"),
+    ("Dog Mom Tee", "dog", "animals"),
+    ("Mama Shirt", "mom", "family"),
+    ("Super Bowl Shirt", "football", "super_bowl"),
+    ("Football Valentine Shirt", "super bowl valentine", "valentine"),
+    ("St. Patrick's Day Tee", "shirt", "st_patricks"),
+    ("Easter Bunny Tee", "shirt", "easter"),
+    ("Graduation Nurse Tee", "shirt", "graduation"),
+    ("Teacher Appreciation Tee", "teacher", "teacher_appreciation"),
+    ("Back-to-School Tee", "shirt", "back_to_school"),
+    ("Fourth of July Tee", "shirt", "independence_day"),
+    ("Lunar New Year Tee", "shirt", "lunar_new_year"),
+    ("Happy New Year Tee", "shirt", "new_year"),
+    ("Happy Birthday Mama", "shirt", "birthday"),
+    ("Educate Tee", "abstract", "other"),
+])
+def test_primary_occasions(title, keyword, group):
+    row = SimpleNamespace(title=literal(title), keyword=literal(keyword))
+    with create_engine("sqlite://").connect() as db:
+        rank = db.scalar(select(category_rank_expression(row)))
+        assert rank == GROUP_RANKS.get(group, len(CATEGORY_GROUPS))
+        if group != "other":
+            assert db.scalar(select(category_phrase_condition(row, group)))
+
+def test_postgresql_rank_query_is_materialized_and_compact():
+    ranks = _day_group_listing_ranks("tenant", None, pick_state="picked")
+    sql = str(select(ranks.c.listing_key).compile(dialect=postgresql.dialect()))
+    assert "AS MATERIALIZED" in sql
+    # Regression guard: avoid rebuilding a deep punctuation REPLACE tree for
+    # each phrase of an ever-growing occasion vocabulary.
+    assert "replace(" not in str(category_rank_expression(
+        SimpleNamespace(title=literal("shirt"), keyword=literal("gift"))
+    ).compile(dialect=postgresql.dialect())).lower()
+    assert len(GROUP_LABELS) == len(set(GROUP_LABELS))
+
+
+def test_persisted_rank_migration_matches_runtime_vocabulary():
+    import importlib.util
+    from pathlib import Path
+    from sqlalchemy import column, String
+    migration_path = (Path(__file__).resolve().parents[5] /
+                      "database/migrations/versions/0227_etsy_occasion_rank_v2.py")
+    spec = importlib.util.spec_from_file_location("occasion_v2_migration", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    # Changing precedence or keywords requires a new versioned migration,
+    # not editing a frozen deployed migration or silently reinterpreting ranks.
+    assert migration.FROZEN_GROUPS == CATEGORY_GROUPS
+    row = SimpleNamespace(title=column("title", String), keyword=column("keyword", String))
+    runtime_sql = str(category_rank_expression(row).compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert runtime_sql == migration.rank_sql()
+    assert "||" in migration.rank_sql()
+
+    ranks = _day_group_listing_ranks("tenant", None, pick_state="picked",
+                                    persisted_rank=True)
+    sql = str(select(ranks.c.rank).compile(dialect=postgresql.dialect()))
+    assert "min(etsy_spy_listings.occasion_rank_v2)" in sql
+    assert "AS MATERIALIZED" in sql
+

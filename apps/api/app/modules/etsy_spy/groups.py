@@ -23,6 +23,46 @@ CATEGORY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "haunted", "ghost", "hocus pocus")),
     ("valentine", "Valentine", (
         "valentine", "valentines", "galentine", "galentines")),
+    # Explicit seasonal intent precedes broad sports, family, animal and craft themes.
+    # Generic "mom", "dad", "football" and "teacher" remain evergreen.
+    ("super_bowl", "Super Bowl", ("super bowl", "superbowl", "big game sunday")),
+    ("lunar_new_year", "Lunar New Year", ("lunar new year", "chinese new year")),
+    ("new_year", "New Year", ("new year", "new years", "new year s")),
+    ("st_patricks", "St. Patrick's Day", ("st patrick s day", "st patricks day",
+        "saint patrick s day", "saint patricks day", "st paddy s day", "st paddys day")),
+    ("march_madness", "March Madness", ("march madness", "college basketball tournament")),
+    ("easter", "Easter", ("easter", "resurrection sunday")),
+    ("earth_day", "Earth Day", ("earth day",)),
+    ("cinco_de_mayo", "Cinco de Mayo", ("cinco de mayo",)),
+    ("teacher_appreciation", "Teacher Appreciation", ("teacher appreciation", "thank you teacher")),
+    ("mothers_day", "Mother's Day", ("mother s day", "mothers day", "mothering sunday")),
+    ("graduation", "Graduation", ("graduation", "graduating class", "graduate gift", "grad gift")),
+    ("memorial_day", "Memorial Day", ("memorial day",)),
+    ("pride", "Pride Month", ("pride month", "lgbtq pride", "gay pride", "pride parade")),
+    ("fathers_day", "Father's Day", ("father s day", "fathers day")),
+    ("juneteenth", "Juneteenth", ("juneteenth",)),
+    ("independence_day", "Independence Day", ("independence day", "fourth of july",
+        "4th of july", "july 4th", "july fourth")),
+    ("back_to_school", "Back to School", ("back to school", "first day of school",
+        "100 days of school", "100th day of school")),
+    ("labor_day", "Labor Day", ("labor day", "labour day")),
+    ("grandparents_day", "Grandparents Day", ("grandparents day", "grandparent s day")),
+    ("breast_cancer_awareness", "Breast Cancer Awareness", ("breast cancer awareness", "pink october")),
+    ("veterans_day", "Veterans Day", ("veterans day", "veteran s day")),
+    ("hanukkah", "Hanukkah", ("hanukkah", "chanukah", "chanukkah", "hanukah")),
+    ("ramadan_eid", "Ramadan & Eid", ("ramadan", "eid mubarak", "eid al fitr", "eid al adha")),
+    ("diwali", "Diwali", ("diwali", "deepavali")),
+    ("dia_de_los_muertos", "Dia de los Muertos", ("dia de los muertos", "día de los muertos", "day of the dead")),
+    ("oktoberfest", "Oktoberfest", ("oktoberfest",)),
+    ("summer", "Summer", ("summer vacation", "summer break", "summer vibes")),
+    ("autumn", "Fall / Autumn", ("fall vibes", "autumn vibes", "hello fall", "hello autumn")),
+    ("winter", "Winter", ("winter vacation", "winter vibes", "hello winter")),
+    ("spring", "Spring", ("spring break", "spring vibes", "hello spring")),
+    ("birthday", "Birthday", ("birthday",)),
+    ("wedding", "Wedding", ("wedding", "bachelorette", "bridesmaid", "bride to be")),
+    ("anniversary", "Anniversary", ("anniversary",)),
+    ("baby", "Pregnancy & Baby", ("pregnancy announcement", "baby shower", "mom to be", "dad to be")),
+    ("retirement", "Retirement", ("retirement", "retired", "retiree")),
     ("sports", "Sports", (
         "football", "baseball", "basketball", "soccer", "hockey", "rugby",
         "volleyball", "buffalo bills", "bulldogs")),
@@ -99,10 +139,7 @@ def category_phrase_condition(listing, group_code: str):
 
 def category_rank_expression(listing):
     """Portable SQLite/PostgreSQL CASE; one stable precedence rank per row."""
-    source = _words(func.lower(func.coalesce(listing.title, "") + literal(" ") +
-                               func.coalesce(listing.keyword, "")))
-    rules = []
-    for index, (_, _, phrases) in enumerate(CATEGORY_GROUPS):
-        phrases_sql = [source.like("% " + phrase + " %") for phrase in phrases]
-        rules.append((or_(*phrases_sql), index))
-    return case(*rules, else_=len(CATEGORY_GROUPS))
+    # One bounded regex per group, not a nested punctuation REPLACE per phrase.
+    return case(*[(category_phrase_condition(listing, code), index)
+                  for index, (code, _, _) in enumerate(CATEGORY_GROUPS)],
+                else_=len(CATEGORY_GROUPS))
