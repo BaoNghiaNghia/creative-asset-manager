@@ -72,8 +72,28 @@
   border:1px solid #d5deea;border-radius:4px;padding:2px 3px;
   background:transparent;color:inherit;font:inherit;font-size:10px;font-weight:650;cursor:pointer;
 }
-.etsy-spy-page .etsy-table-wrap th[data-etsy-col="listingIdeas"] .etsy-listing-idea-filter{
-  width:calc(100% - 8px);margin:0 4px 4px;
+.etsy-spy-page .etsy-column-header{display:contents}
+.etsy-spy-page .etsy-table-wrap th[data-etsy-col="listingIdeas"] .etsy-listing-ideas-header{
+  display:flex;flex-flow:row nowrap;align-items:center;gap:2px;min-width:0;
+  padding-inline:3px;
+}
+.etsy-spy-page .etsy-table-wrap th[data-etsy-col="listingIdeas"] .etsy-listing-ideas-header .etsy-column-sort{
+  flex:0 1 auto;width:auto;min-width:0;min-height:28px;padding:4px 2px!important;gap:3px;
+}
+.etsy-spy-page .etsy-listing-ideas-header .etsy-column-sort-label{white-space:nowrap!important}
+.etsy-spy-page .etsy-listing-idea-filter-icon{
+  position:relative;display:inline-flex;flex:0 0 23px;width:23px;height:24px;
+  align-items:center;justify-content:center;border-radius:4px;
+  color:#8290a2;
+}
+.etsy-spy-page .etsy-listing-idea-filter-icon.active{color:#2863c2;background:#e8f0fc}
+.etsy-spy-page .etsy-listing-idea-filter-icon:hover{background:#dce8fa;color:#2257ad}
+.etsy-spy-page .etsy-listing-idea-filter-icon:focus-within{
+  outline:2px solid #327ec4;outline-offset:1px;
+}
+.etsy-spy-page .etsy-listing-idea-filter-icon .etsy-listing-idea-filter{
+  position:absolute;inset:0;width:100%;height:100%;min-height:0;
+  margin:0;padding:0;opacity:0;cursor:pointer;
 }
 .etsy-spy-page .etsy-listing-idea-filter:focus-visible{outline:2px solid #327ec4;outline-offset:1px}
 .etsy-spy-page .etsy-empty .etsy-listing-idea-filter{width:auto;max-width:100%;font-size:12px;min-height:30px}

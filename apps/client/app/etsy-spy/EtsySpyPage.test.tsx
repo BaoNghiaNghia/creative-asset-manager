@@ -1051,6 +1051,10 @@ describe("Etsy Spy native CAM dashboard", () => {
       await new Promise(resolve => setTimeout(resolve, 65));
     });
     expect(select()?.value).toBe("active");
+    const header = container?.querySelector('th[data-etsy-col="listingIdeas"] .etsy-listing-ideas-header');
+    expect(header?.querySelector('button[aria-label="Sort by Listing Ideas"]')).toBeTruthy();
+    expect(header?.querySelector(".etsy-listing-idea-filter-icon.active select")).toBe(select());
+    expect(header?.querySelectorAll("select").length).toBe(1);
     expect(lastParams().get("listing_ideas")).toBe("active");
     expect(titles()).toContain(listing.pageTitle);
     expect(titles()).toContain(popularNoMatch.pageTitle);

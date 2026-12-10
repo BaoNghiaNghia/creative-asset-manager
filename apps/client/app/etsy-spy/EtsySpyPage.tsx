@@ -97,14 +97,27 @@ type ListingIdeaView = typeof LISTING_IDEA_VIEWS[number]["id"];
 function parseListingIdeaView(value: string | null): ListingIdeaView {
   return LISTING_IDEA_VIEWS.find(item => item.id === value)?.id ?? "active";
 }
-function ListingIdeasFilter({value, onChange}: {
-  value: ListingIdeaView; onChange: (value: ListingIdeaView) => void;
+function ListingIdeasFilter({value, onChange, compact = false}: {
+  value: ListingIdeaView; onChange: (value: ListingIdeaView) => void; compact?: boolean;
 }) {
-  return <select className="etsy-listing-idea-filter" aria-label="Lọc Listing Ideas"
-    title="Lọc trạng thái Listing Ideas trên toàn bộ danh sách Picked"
+  const label = LISTING_IDEA_VIEWS.find(item => item.id === value)?.label;
+  const title = "Lọc Listing Ideas: " + label;
+  const select = <select className="etsy-listing-idea-filter" aria-label="Lọc Listing Ideas"
+    title={title}
     value={value} onChange={event => onChange(parseListingIdeaView(event.target.value))}>
     {LISTING_IDEA_VIEWS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
   </select>;
+  if (!compact) return select;
+  // Keep the actual native select focusable and clickable. The visual icon
+  // replaces its text field, so the sticky table header stays one line.
+  return <span className={"etsy-listing-idea-filter-icon" + (value !== "all" ? " active" : "")}
+    title={title}>
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z" />
+    </svg>
+    {select}
+  </span>;
 }
 
 type Options = {
@@ -1935,6 +1948,8 @@ export function EtsySpyPage() {
               data-etsy-col={col.id}
               className={options.sort === col.id ? "etsy-header-sorted" : undefined}
               aria-sort={options.sort === col.id ? (options.dir === "asc" ? "ascending" : "descending") : undefined}>
+              <div className={col.id === "listingIdeas" && isPickedSelection
+                ? "etsy-listing-ideas-header" : "etsy-column-header"}>
               <button type="button" className="etsy-column-sort" onClick={() => sortColumn(col.id)}
                 aria-label={"Sort by " + col.text}
                 title={col.id === "design" ? "Sắp xếp theo số job Design hoàn tất"
@@ -1950,7 +1965,8 @@ export function EtsySpyPage() {
                     ? (options.dir === "asc" ? "↑" : "↓") : "↕"}</span>
               </button>
               {col.id === "listingIdeas" && isPickedSelection &&
-                <ListingIdeasFilter value={options.listingIdeas} onChange={listingIdeas => update({listingIdeas})} />}
+                <ListingIdeasFilter compact value={options.listingIdeas} onChange={listingIdeas => update({listingIdeas})} />}
+              </div>
             </th>)}
             {activeTab === "logs" && <th>Message / Stack</th>}
             {activeTab === "products" && <th className="etsy-action-header" data-etsy-col="action">Action</th>}
