@@ -17,7 +17,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 import httpx
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, RedirectResponse
-from sqlalchemy import and_, asc, case, desc, func, or_, select, not_, literal
+from sqlalchemy import and_, any_, asc, case, cast, desc, func, or_, select, not_, literal, Text, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased
 
 from app.core.database import get_db
@@ -145,7 +146,7 @@ def _normalized_phrase(value: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))[:120]
 
 
-def _blacklist_condition(tenant: str):
+def _blacklist_condition(tenant: str, *, pg_array: bool = False):
     # Portable SQL for PostgreSQL and SQLite test fixtures. Preserve phrase
     # boundaries: 'cat' must not match 'caterpillar'. The source row is never
     # deleted; removing a phrase restores its visibility.
@@ -155,6 +156,13 @@ def _blacklist_condition(tenant: str):
     for _ in range(2):
         title = func.replace(title, "  ", " ")
     padded = literal(" ") + func.trim(title) + literal(" ")
+    if pg_array:
+        # Aggregate once per tenant/request. LIKE ANY preserves the existing
+        # pattern semantics without normalizing the same title for each phrase.
+        # The cast selects PostgreSQL's array ANY form, not the subquery form.
+        patterns = select(func.array_agg(literal("% ") + Blacklist.phrase + literal(" %"))).where(
+            Blacklist.tenant_id == tenant).scalar_subquery()
+        return not_(func.coalesce(padded.like(any_(cast(patterns, ARRAY(Text)))), False))
     forbidden = (select(literal(1)).select_from(Blacklist)
         .where(Blacklist.tenant_id == tenant,
                padded.like(literal("% ") + Blacklist.phrase + literal(" %")))
@@ -557,6 +565,7 @@ def _state_day_condition(tenant: str, pick_state: str, since: datetime, before: 
 
 def _listing_state_conditions(
     tenant: str, pick_state: str = "eligible", observed_day: date | None = None,
+    *, pg_array: bool = False,
 ) -> list[Any]:
     """One source of truth for the table, daily counts and topic groups."""
     if pick_state not in {"eligible", "picked", "later"}:
@@ -579,7 +588,7 @@ def _listing_state_conditions(
         condition.extend((
             Listing.is_current.is_(True),
             ~Listing.title.ilike("%custom%"),
-            _blacklist_condition(tenant),
+            _blacklist_condition(tenant, pg_array=pg_array),
             _qualified_listing_condition(),
         ))
     if observed_day is not None:
@@ -606,19 +615,31 @@ def _listings_query(
                 ListingImage.listing_key == Listing.listing_key,
             ).exists()]
     else:
-        condition = _listing_state_conditions(tenant, pick_state, observed_day)
+        condition = _listing_state_conditions(tenant, pick_state, observed_day,
+                                              pg_array=persisted_rank)
     group_keys = None
     if group_key:
         if group_key not in GROUP_LABELS:
             raise HTTPException(422, "Invalid occasion group filter")
         # Every Etsy Listing ID belongs to one deterministic group in its
         # parent status and selected day, regardless of repeated source rows.
-        ranks = _day_group_listing_ranks(tenant, observed_day, pick_state=pick_state,
-                                         persisted_rank=persisted_rank)
         rank = GROUP_RANKS.get(group_key, len(CATEGORY_GROUPS))
-        group_keys = select(ranks.c.listing_key).where(ranks.c.rank == rank)
-        if pick_state not in {"later", "picked"}:
-            condition.append(Listing.listing_key.in_(group_keys))
+        if persisted_rank:
+            # One narrow, materialized parent/day scope, shared by the
+            # occasion aggregate and the matching source observations.
+            identity = tuple(Listing.__table__.primary_key.columns)
+            scoped = select(*identity, Listing.occasion_rank_v2.label("rank")).where(
+                *condition).cte("etsy_occasion_scope").prefix_with("MATERIALIZED", dialect="postgresql")
+            ranks = select(scoped.c.listing_key).group_by(scoped.c.listing_key).having(
+                func.min(scoped.c.rank) == rank)
+            members = select(*(scoped.c[col.key] for col in identity)).where(
+                scoped.c.listing_key.in_(ranks))
+            condition = [tuple_(*identity).in_(members)]
+        else:
+            ranks = _day_group_listing_ranks(tenant, observed_day, pick_state=pick_state)
+            group_keys = select(ranks.c.listing_key).where(ranks.c.rank == rank)
+            if pick_state not in {"later", "picked"}:
+                condition.append(Listing.listing_key.in_(group_keys))
     if q:
         condition.append(or_(Listing.title.ilike("%" + q[:160] + "%"),
                              Listing.keyword.ilike("%" + q[:160] + "%"),
@@ -807,7 +828,8 @@ def _day_group_listing_ranks(tenant: str, day: date | None, *, pick_state: str =
     return select(
         Listing.listing_key.label("listing_key"),
         func.min(rank).label("rank"),
-    ).where(*_listing_state_conditions(tenant, pick_state, day)).group_by(
+    ).where(*_listing_state_conditions(tenant, pick_state, day,
+                                        pg_array=persisted_rank)).group_by(
         Listing.listing_key
     ).cte("etsy_day_group_ranks").prefix_with("MATERIALIZED", dialect="postgresql")
 
@@ -1016,7 +1038,8 @@ def listing_observed_days(
         for since, before in windows
     ]
     counts = db.execute(select(*expressions).select_from(Listing).where(
-        *_listing_state_conditions(tenant, pick_state)
+        *_listing_state_conditions(tenant, pick_state,
+                                   pg_array=db.get_bind().dialect.name == "postgresql")
     )).one()
 
     picked_counts = [0] * len(days)

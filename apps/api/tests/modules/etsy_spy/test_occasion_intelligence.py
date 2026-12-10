@@ -72,3 +72,19 @@ def test_persisted_rank_migration_matches_runtime_vocabulary():
     assert "min(etsy_spy_listings.occasion_rank_v2)" in sql
     assert "AS MATERIALIZED" in sql
 
+
+def test_postgresql_occasion_filter_shares_one_scope_and_blacklist_array():
+    from app.modules.etsy_spy.router import _listings_query, _blacklist_condition
+    query, total = _listings_query("tenant", pick_state="eligible",
+        group_key="valentine", sort="views24h", persisted_rank=True)
+    for statement in (query, total):
+        sql = str(statement.compile(dialect=postgresql.dialect()))
+        assert sql.count("etsy_occasion_scope AS MATERIALIZED") == 1
+        assert "etsy_day_group_ranks" not in sql
+        assert sql.count("array_agg(") == 1
+        assert sql.count("WITH RECURSIVE") == 1
+        assert "LIKE ANY" in sql
+        assert "occasion_rank_v2" in sql
+    legacy = str(_blacklist_condition("tenant").compile(dialect=postgresql.dialect()))
+    assert "EXISTS" in legacy and "array_agg" not in legacy
+
