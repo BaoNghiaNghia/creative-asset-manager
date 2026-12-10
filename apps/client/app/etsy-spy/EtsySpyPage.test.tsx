@@ -1089,6 +1089,9 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(card?.querySelector("strong")?.textContent).toBe("3");
     expect(card?.querySelector('[data-picked-idea-count="listed"]')?.textContent).toBe("1");
     expect(card?.querySelector('[data-picked-idea-count="discarded"]')?.textContent).toBe("1");
+    expect(Array.from(card?.querySelectorAll(".etsy-picked-idea-label") ?? [])
+      .map(label => label.textContent)).toEqual(["SMS Opening", "SMS Discard"]);
+    expect(card?.querySelectorAll("button").length).toBe(0);
     expect(lastParams().get("listing_ideas")).toBe("active");
     expect(titles()).toContain(listing.pageTitle);
     expect(titles()).toContain(popularNoMatch.pageTitle);

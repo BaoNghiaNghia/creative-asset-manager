@@ -153,61 +153,78 @@
   width: 13px;
 }
 .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-icon svg { width: 13px; height: 13px; }
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat > strong {
+.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat .etsy-stat-primary > strong {
   font-size: 19px;
   line-height: 1.05;
   color: #203653;
   letter-spacing: -.02em;
   font-variant-numeric: tabular-nums;
 }
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat.active > strong { color: #af541b; }
+.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat.active .etsy-stat-primary > strong { color: #af541b; }
 .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat:focus-visible { outline-offset: -3px; }
-/* Small Picked breakdown. Keep the original total and whole-card action. */
+/* Picked: reserve real layout space for the SMS counts, never overlay the total. */
+.etsy-stat-primary { display: contents; }
 .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-picked {
-  container: etsyPickedStat / inline-size;
-  position: relative;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.etsy-stat-picked > .etsy-stat-primary {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
 }
 .etsy-picked-idea-counts {
-  display: flex;
-  flex-flow: row wrap;
-  gap: 2px 10px;
-  width: 100%;
+  display: grid;
+  flex: 1 1 104px;
+  gap: 3px;
   min-width: 0;
+  max-width: 100%;
   line-height: 1.2;
 }
 .etsy-picked-idea-count {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  max-width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  font-size: 9px;
-  font-weight: 600;
-  color: #687a92;
-}
-.etsy-picked-idea-count > span { min-width: 0; white-space: normal; }
-.etsy-picked-idea-count > b {
-  flex-shrink: 0;
+  text-align: left;
   font-size: 10px;
-  font-weight: 780;
+  font-weight: 600;
+  color: #64748b;
+}
+.etsy-picked-idea-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.etsy-picked-idea-label::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.etsy-picked-idea-count > b {
+  justify-self: end;
+  font-size: 11px;
+  font-weight: 750;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.etsy-picked-idea-count.is-listed > b { color: #227654; }
-.etsy-picked-idea-count.is-discarded > b { color: #a45a24; }
-@container etsyPickedStat (min-width: 190px) {
-  .etsy-picked-idea-counts {
-    position: absolute;
-    right: 8px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: auto;
-    max-width: 66%;
-    flex-flow: column nowrap;
-    gap: 3px;
-  }
-  .etsy-picked-idea-count { justify-content: space-between; }
-}
+.etsy-picked-idea-count.is-listed > b,
+.etsy-picked-idea-count.is-listed .etsy-picked-idea-label::before { color: #227654; }
+.etsy-picked-idea-count.is-discarded > b,
+.etsy-picked-idea-count.is-discarded .etsy-picked-idea-label::before { color: #b45336; }
 @container etsyStage (min-width: 760px) {
   .etsy-spy-page .etsy-stage-canvas > .etsy-spy-topbar {
     grid-template-columns: minmax(170px, 205px) minmax(0, 1fr);

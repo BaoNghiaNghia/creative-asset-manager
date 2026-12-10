@@ -1552,18 +1552,20 @@ export function EtsySpyPage() {
               ? `View picked records · ${pickedCardTooltip}`
               : `View ${card.title.toLowerCase()} records`}
             onClick={() => selectTab(card.tab, card.filters)}>
-            <span className="etsy-stat-heading">
-              <span className="etsy-stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={SUMMARY_ICONS[index] || SUMMARY_ICONS[0]} /></svg></span>
-              <span>{card.title}</span>
+            <span className="etsy-stat-primary">
+              <span className="etsy-stat-heading">
+                <span className="etsy-stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={SUMMARY_ICONS[index] || SUMMARY_ICONS[0]} /></svg></span>
+                <span>{card.title}</span>
+              </span>
+              <strong>{typeof card.value === "number" ? card.value.toLocaleString() : card.value ?? "—"}</strong>
             </span>
-            <strong>{typeof card.value === "number" ? card.value.toLocaleString() : card.value ?? "—"}</strong>
             {card.tone === "picked" && <span className="etsy-picked-idea-counts">
               <span className="etsy-picked-idea-count is-listed" title="Sản phẩm Picked đã có Idea (không thuộc nhóm Discard / Deleted)">
-                <span>Đã có Idea</span>
+                <span className="etsy-picked-idea-label">SMS Opening</span>
                 <b data-picked-idea-count="listed">{summary?.picked_ideas?.listed.toLocaleString() ?? "—"}</b>
               </span>
               <span className="etsy-picked-idea-count is-discarded" title="Sản phẩm Picked thuộc nhóm Discard / Deleted">
-                <span>Discard / Deleted</span>
+                <span className="etsy-picked-idea-label">SMS Discard</span>
                 <b data-picked-idea-count="discarded">{summary?.picked_ideas?.discarded.toLocaleString() ?? "—"}</b>
               </span>
             </span>}
