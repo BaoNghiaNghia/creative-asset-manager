@@ -202,7 +202,7 @@ function queryFor(o: Options): URLSearchParams {
     if (gallery) query.set("image_gallery", "true");
     else if (o.pickState === "picked") query.set("listing_ideas", o.listingIdeas);
     query.set("observed_day", gallery ? "all" : o.observedDay);
-    if (!gallery && o.group && o.observedDay !== "all") query.set("group", o.group);
+    if (!gallery && o.group) query.set("group", o.group);
   }
   if (o.tab === "products" && o.blacklistView) query.set("panel", "blacklist");
   if (o.tab === "products" && o.winKeywordsView) query.set("panel", "win-keywords");
@@ -1060,7 +1060,10 @@ export function EtsySpyPage() {
   const facetScope = options.pickState;
   const showProductFacets = options.tab === "products" &&
     !options.blacklistView && !options.winKeywordsView && !options.galleryMode;
-  const facetDay = options.observedDay === "all" ? null : options.observedDay;
+  const facetDay = options.observedDay;
+  const facetIdeas = facetScope === "picked" ? options.listingIdeas : "";
+  const groupQuery = "/listings/observed-day-groups?day=" + encodeURIComponent(facetDay) +
+    "&pick_state=" + facetScope + (facetIdeas ? "&listing_ideas=" + facetIdeas : "");
   useEffect(() => {
     if (!showProductFacets) return;
     let alive = true;
@@ -1070,23 +1073,22 @@ export function EtsySpyPage() {
     return () => { alive = false; };
   }, [facetScope, showProductFacets, refresh]);
   useEffect(() => {
-    if (!showProductFacets || !facetDay) return;
+    if (!showProductFacets) return;
     let alive = true;
     setDayGroupError(false);
-    spyFetch<DayGroupsSummary>("/listings/observed-day-groups?day=" +
-      encodeURIComponent(facetDay) + "&pick_state=" + facetScope)
+    spyFetch<DayGroupsSummary>(groupQuery)
       .then(result => { if (alive) setDayGroups(result); })
       .catch(() => { if (alive) { setDayGroups(null); setDayGroupError(true); } });
     return () => { alive = false; };
-  }, [facetDay, facetScope, showProductFacets, refresh]);
+  }, [groupQuery, showProductFacets, refresh]);
   useEffect(() => {
     // Classification is computed from every new Windows Spy sync in SQLite/PG.
     // While this dashboard stays open, check lightweight day aggregates once
     // per minute; refresh the table and badges only if the data has changed.
     // Hidden tabs do no polling; focusing the page checks immediately.
-    if (!showProductFacets || !facetDay || !observedDays ||
+    if (!showProductFacets || !observedDays ||
         observedDays.pick_state !== facetScope || !dayGroups ||
-        dayGroups.pick_state !== facetScope || dayGroups.day !== facetDay) return;
+        dayGroups.pick_state !== facetScope || dayGroups.day !== facetDay || (dayGroups.listing_ideas ?? "") !== facetIdeas) return;
     let disposed = false;
     let checking = false;
     const daySignature = (items: ObservedDayBucket[]) =>
@@ -1102,8 +1104,7 @@ export function EtsySpyPage() {
       try {
         const [latestDays, latestGroups] = await Promise.all([
           spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28"),
-          spyFetch<DayGroupsSummary>("/listings/observed-day-groups?day=" +
-            encodeURIComponent(facetDay) + "&pick_state=" + facetScope),
+          spyFetch<DayGroupsSummary>(groupQuery),
         ]);
         if (!disposed && (daySignature(latestDays.items) !== baselineDays ||
           groupSignature(latestGroups) !== baselineGroups)) {
@@ -1123,7 +1124,7 @@ export function EtsySpyPage() {
       window.clearInterval(interval);
       window.removeEventListener("focus", poll);
     };
-  }, [observedDays, dayGroups, facetDay, facetScope, showProductFacets]);
+  }, [observedDays, dayGroups, facetDay, facetScope, facetIdeas, groupQuery, showProductFacets]);
   useEffect(() => {
     // Keep Today in Vietnam synchronized if the dashboard stays open overnight.
     const interval = window.setInterval(() => {
@@ -1848,13 +1849,12 @@ export function EtsySpyPage() {
         {showProductFacets && (
           <section className="etsy-day-groups etsy-occasion-sidebar" aria-label={"Nhóm " + facetScope + " ngày " + (facetDay ?? "tất cả")}>
             <div className="etsy-occasion-heading"><strong>Occasion</strong><span>{
-              !facetDay ? "Tất cả ngày" :
+              facetDay === "all" ? "Tất cả ngày" :
               facetDay === clockDay ? "Hôm nay" :
               facetDay === recentObservedDays(clockDay)[1] ? "Hôm qua" :
               facetDay.slice(8, 10) + "/" + facetDay.slice(5, 7)
             }</span></div>
-            {!facetDay ? <span className="etsy-day-groups-empty">Chọn một ngày phía trên để xem nhóm {facetScope}.</span>
-              : dayGroups?.day === facetDay && dayGroups.pick_state === facetScope ? (
+            {dayGroups?.day === facetDay && dayGroups.pick_state === facetScope && (dayGroups.listing_ideas ?? "") === facetIdeas ? (
               dayGroups.total > 0 ? <div className="etsy-day-groups-list" role="group" aria-label="Lọc Occasion">
                 {[{key: "", label: "Tất cả", count: dayGroups.total}, ...dayGroups.items]
                   .map(item => {
@@ -1862,14 +1862,14 @@ export function EtsySpyPage() {
                     return <button type="button" key={item.key || "all"}
                       className={"etsy-day-group" + (pressed ? " active" : "")}
                       aria-pressed={pressed}
-                      title={"Lọc " + facetScope + " · " + item.label + " trong ngày " + facetDay}
+                      title={"Lọc " + facetScope + " · " + item.label + (facetDay === "all" ? " · Tất cả ngày" : " trong ngày " + facetDay)}
                       onClick={() => update({
                         group: item.key === options.group && pressed ? "" : item.key,
                       })}>
                       <span>{item.label}</span><strong>{item.count.toLocaleString("vi-VN")}</strong>
                     </button>;
                   })}
-              </div> : <span className="etsy-day-groups-empty">Không có sản phẩm {facetScope} trong ngày này</span>
+              </div> : <span className="etsy-day-groups-empty">Không có sản phẩm {facetScope} {facetDay === "all" ? "" : "trong ngày này"}</span>
             ) : <span className="etsy-day-groups-empty">
               {dayGroupError ? "Chưa tải được nhóm" : "Đang tải nhóm…"}
             </span>}

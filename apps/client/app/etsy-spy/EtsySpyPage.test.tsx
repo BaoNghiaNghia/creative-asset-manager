@@ -189,7 +189,8 @@ function installFetch() {
       const pick_state = params.get("pick_state") || "eligible";
       const days = recentObservedDays(vietnamCalendarDay());
       const items = pick_state === "picked"
-        ? day === days[0] ? [{key: "christmas", label: "Christmas", count: 1}]
+        ? day === "all" ? [{key: "books", label: "Books", count: 4}, {key: "christmas", label: "Christmas", count: 1}]
+          : day === days[0] ? [{key: "christmas", label: "Christmas", count: 1}]
           : day === days[1] ? [{key: "books", label: "Books", count: 4}] : []
         : pick_state === "later"
           ? day === days[0] ? [{key: "animals", label: "Animals", count: 2}]
@@ -200,7 +201,7 @@ function installFetch() {
           ] : day === days[1] ? [
             {key: "books", label: "Books", count: 2},
           ] : [];
-      return json({day, pick_state, timezone: "Asia/Ho_Chi_Minh", start_hour: 6,
+      return json({day, pick_state, listing_ideas: params.get("listing_ideas") || "", timezone: "Asia/Ho_Chi_Minh", start_hour: 6,
         total: items.reduce((sum, item) => sum + item.count, 0), items});
     }
     if (url.includes("/listings/observed-days?")) {
@@ -1323,8 +1324,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(pickedFetches.at(-1)).not.toContain("group=");
     expect(pickedFetches.at(-1)).not.toContain("observed_day=");
     expect(container?.querySelector(".etsy-observed-day[aria-pressed='true']")).toBeNull();
-    expect(container?.querySelector(".etsy-day-groups-empty")?.textContent)
-      .toContain("Chọn một ngày");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Books4");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Christmas1");
     // Selecting a different day is still supported within the Picked card.
     await act(async () => {
       container?.querySelector<HTMLButtonElement>(
@@ -1369,8 +1370,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     // visible; the day badges still permit narrowing to one selected day.
     expect(container?.querySelector(".etsy-observed-day[aria-pressed='true']")).toBeNull();
     expect(new URLSearchParams(window.location.search).get("observed_day")).toBe("all");
-    expect(container?.querySelector(".etsy-day-groups-empty")?.textContent)
-      .toContain("Chọn một ngày");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Books4");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Christmas1");
     expect(new URLSearchParams(window.location.search).get("group")).toBeNull();
     await act(async () => {
       pickedDay?.click();

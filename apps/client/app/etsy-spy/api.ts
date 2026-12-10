@@ -42,7 +42,7 @@ export type ObservedDaysSummary = {
 };
 export type DayGroup = { key: string; label: string; count: number };
 export type DayGroupsSummary = {
-  day: string; pick_state: ListingScope;
+  day: string; pick_state: ListingScope; listing_ideas?: string;
   timezone: "Asia/Ho_Chi_Minh"; start_hour: 6;
   total: number; items: DayGroup[];
 };
