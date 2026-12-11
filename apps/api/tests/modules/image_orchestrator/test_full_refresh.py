@@ -246,3 +246,59 @@ def test_purge_requires_completed_generation_and_live_reference_proof(env, monke
         fr.check_remaining(db, j)
         assert db.get(wd.Deleted, (TENANT, L1, old["packId"], 1, wd.digest(png(1)))) is not None
         assert db.get(wd.Gallery, (TENANT, L1, new["packId"], 1)) is not None
+
+
+def test_auto_canary_requires_worker_skill_and_preserves_old_gallery(env, monkeypatch):
+    from datetime import timedelta
+    from test_worker_driven import finish, L2, L3, Picked
+
+    client, engine, _, _, _ = env
+    monkeypatch.setenv("CAM_MUSE_IMAGE_FULL_REFRESH_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_IMAGE_AUTO_FULL_REFRESH_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_IMAGE_FULL_REFRESH_EXPECTED_SKILL_SHA256", SKILL)
+    palette = wd.available_colors()
+    colors = [x for x in palette if x != "Black"][:8]
+    old_packs = []
+    for token, listing in ((T1, L1), (T2, L2)):
+        old, lease = grant(client, token)
+        assert old["listingId"] == listing
+        for role in range(1, 14):
+            color = "Black" if role <= 4 else colors[role-5] if role <= 12 else None
+            response = upload(client, old, lease, role, token=token, color=color)
+            assert response.status_code == 200, response.text
+        assert finish(client, old, lease, token=token).status_code == 200
+        old_packs.append(old)
+    cutoff = wd.utc() - timedelta(minutes=1)
+    monkeypatch.setenv("CAM_MUSE_IMAGE_AUTO_FULL_REFRESH_CUTOFF_UTC", cutoff.isoformat())
+    with Session(engine) as db, db.begin():
+        for old in old_packs:
+            db.get(wd.Job, old["jobId"]).created_at = cutoff - timedelta(days=1)
+        db.delete(db.get(Picked, (TENANT, L3)))
+    assert claim(client, T1).json()["status"] == "empty"
+
+    def negotiate(token, skill):
+        return claim(client, token, fullRefreshProtocol=fr.PROTOCOL,
+                     fullRefreshSkillSha256=skill, colorPlanProtocol=wd.colors_v3.PLAN,
+                     claimRequestId=str(uuid4()), claimSecret="e" * 64)
+
+    assert negotiate(T1, "b" * 64).json()["status"] == "empty"
+    with Session(engine) as db:
+        assert fr.canary_clear(db, TENANT)
+    response = negotiate(T1, SKILL)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "claimed", data
+    new = data["job"]
+    assert new["listingId"] == L1 and new["fullImageRefresh"]["skillSha256"] == SKILL
+    assert new["missingRoles"] == list(range(1, 14))
+    assert negotiate(T2, SKILL).json()["status"] == "empty"
+    with Session(engine) as db:
+        assert not fr.canary_clear(db, TENANT)
+        row = db.get(wd.Job, new["jobId"])
+        assert row.payload_json[fr.KEY]["autoCanary"] is True
+        assert row.payload_json[fr.KEY]["skillAttestationAuthority"] == "authenticated_worker_report"
+        assert db.get(wd.Job, old_packs[0]["jobId"]).payload_json[fr.SUPERSEDED] == new["jobId"]
+        assert not db.get(wd.Job, old_packs[1]["jobId"]).payload_json.get(fr.SUPERSEDED)
+        for old in old_packs:
+            for role in range(1, 14):
+                assert db.get(wd.Gallery, (TENANT, old["listingId"], old["packId"], role)) is not None

@@ -1150,7 +1150,10 @@ def config(response:Response,who:ConfigIdentity,db:Db):
             "claimReplayRequired":True,"useJobEndpointPaths":True},
         **({"fullRefresh":{"protocol":fr.PROTOCOL,"claimField":"fullRefreshProtocol",
             "skillField":"fullRefreshSkillSha256","uploadSkillHeader":"X-CAM-Full-Refresh-Skill-Sha256",
-            "workerAttestationRequired":True,"oldBytesPurgedOnlyAfterVerifiedReplacement":True}}
+            "workerAttestationRequired":True,"oldBytesPurgedOnlyAfterVerifiedReplacement":True,
+            "automaticAdmission":fr.auto_enabled(),"automaticPriority":"after_missing_and_fresh",
+            "oneUnpurgedGenerationPerTenant":True,"automaticPhysicalDeletion":False,
+            "skillAttestationAuthority":"authenticated_worker_report"}}
             if fr.enabled() else {}),
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
@@ -1224,6 +1227,29 @@ def retry_worker_eligible(job,who,now):
     released_at=parse_stamp(released.get("at"))
     return not (pool_enabled() and released.get("previousWorker")==who.worker
                 and released_at and released_at+timedelta(minutes=15)>now)
+
+
+def near_complete_after_empty_failure(db,who):
+    """One short recovery probe after a verified empty failure, then return
+    to normal priority. Never bypass the worker circuit or another owner."""
+    prior=db.scalar(jobs(who.tenant).where(
+        Job.claimed_at.is_not(None),
+        Job.payload_json["lastOwner"].as_string()==who.worker
+    ).order_by(Job.claimed_at.desc(),Job.id.desc()).limit(1))
+    if prior is None or prior.status not in ("failed","retry"):
+        return False
+    d=prior.payload_json
+    mark=d.get("poolClosedReconciled") or {}
+    epoch=d.get("epoch")
+    return bool(not d.get(AUTO_MISSING_KEY) and not d.get("receipts")
+        and not d.get("intents") and not d.get("providerHold")
+        and not prior.cancellation_requested and prior.lease_expires_at is None
+        and d.get("leaseHash") is None and d.get("providerCooldown") is not True
+        and mark.get("workerId")==who.worker and mark.get("epoch")==epoch
+        and mark.get("completedRoles")==[] and parse_stamp(mark.get("at"))
+        and (prior.last_error_code in POOL_TRANSIENT_ERRORS or
+             (prior.status=="retry" and (d.get("poolAutoRecovery") or {}).get("reason")
+                  =="worker_reconciled_failure")))
 
 
 def new_offer_id(listing,item):
@@ -1497,6 +1523,22 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
                                only=offer[6:] if offer else None)
         if rerun is not None:return rerun
         if offer:raise HTTPException(409,"image_gateway_offer_stale")
+    # After a reconciled zero-output failure, try a nearly complete pack
+    # before spending another full-pack attempt. This remains one normal
+    # leased grant with the same bounded recovery budget.
+    if (offer is None and not body.after and auto_missing_enabled()
+            and pool_enabled() and near_complete_after_empty_failure(db,who)):
+        for j in retry_candidates(db,who,now,retired,lock=True,auto_missing="only"):
+            mark=j.payload_json.get(AUTO_MISSING_KEY) or {}
+            if len(mark.get("completedRoles",[]))!=12 or not retry_worker_eligible(j,who,now):
+                continue
+            try:
+                source(db,j)
+            except HTTPException as exc:
+                if exc.status_code not in (404,409):raise
+                j.status="failed";j.completed_at=now;j.last_error_code="image_source_or_slot_changed"
+                continue
+            return bind(db,j,who,request)
     retry=(retry_candidates(db,who,now,retired,lock=True,only=offer[6:] if offer else None,
              refresh_skill=body.fullRefreshSkillSha256,
              auto_missing="exclude" if offer is None else "all")
@@ -1565,6 +1607,12 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
                 j.status="failed";j.completed_at=now;j.last_error_code="image_source_or_slot_changed"
                 continue
             return bind(db,j,who,request)
+        # No ordinary or missing-role work available on this completed scan.
+        # A capable worker can initiate a single safe refresh canary itself.
+        refresh=fr.auto_enqueue(db,who,body,state["active"],retired=retired)
+        if refresh is not None:
+            fr.validate_claim(refresh,body)
+            return bind(db,refresh,who,request)
     db.commit()
     return {"status":"empty","nextAfter":keys[CLAIM_SCAN_LIMIT-1] if len(keys)>CLAIM_SCAN_LIMIT else None}
 

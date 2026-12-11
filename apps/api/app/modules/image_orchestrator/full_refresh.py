@@ -27,8 +27,96 @@ ROW_KEYS = ("pack_id", "slot", "garment_code", "placement", "design_sha256",
             "source_job_id", "drive_manifest_id")
 
 
+# Only the obsolete cohort, not newly generated packs, is auto-refreshed.
+AUTO_REFRESH_CUTOFF_UTC = "2026-12-11T07:23:25+00:00"
+AUTO_SCAN_LIMIT = 500
+
+
 def enabled():
-    return os.getenv("CAM_MUSE_IMAGE_FULL_REFRESH_ENABLED", "false").strip().lower() == "true"
+    return os.getenv("CAM_MUSE_IMAGE_FULL_REFRESH_ENABLED", "true").strip().lower() == "true"
+
+
+def auto_enabled():
+    return enabled() and os.getenv("CAM_MUSE_IMAGE_AUTO_FULL_REFRESH_ENABLED",
+                                   "true").strip().lower() == "true"
+
+
+def auto_skill_allowed(skill):
+    expected = os.getenv("CAM_MUSE_IMAGE_FULL_REFRESH_EXPECTED_SKILL_SHA256", "").strip()
+    return isinstance(skill, str) and p.valid_sha(skill) and (
+        not expected or (p.valid_sha(expected) and skill == expected))
+
+
+def canary_clear(db, tenant):
+    """Do not start another generation while any prior refresh awaits purge."""
+    from . import worker_driven as wd
+    rows = list(db.scalars(wd.jobs(tenant).where(
+        wd.Job.payload_json[KEY]["protocol"].as_string().is_not(None)
+    ).limit(AUTO_SCAN_LIMIT + 1)))
+    if len(rows) > AUTO_SCAN_LIMIT:
+        return False
+    for job in rows:
+        meta = job.payload_json.get(KEY) or {}
+        old = meta.get("oldRows") or []
+        pending = meta.get("purgePending") or {}
+        if (job.status != "completed" or not closed(job)
+                or meta.get("protocol") != PROTOCOL
+                or meta.get("replacedRoles") != sorted(wd.ROLE_IDS)
+                or set(pending) != {str(row["slot"]) for row in old}
+                or any(entry.get("state") != "purged" for entry in pending.values())):
+            return False
+        try:
+            wd.source(db, job)
+            saved, retired, tombstones = wd.receipt_state(db, job)
+        except HTTPException as exc:
+            if exc.status_code not in (404, 409):
+                raise
+            return False
+        if retired or tombstones or set(map(int, saved)) != wd.ROLE_IDS:
+            return False
+    return True
+
+
+def auto_enqueue(db, who, body, snapshot, *, retired=()):
+    """Lowest-priority direct claim. Existing tenant lock and claim gates apply."""
+    from . import worker_driven as wd
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import project
+    if (not auto_enabled() or body.fullRefreshProtocol != PROTOCOL
+            or not auto_skill_allowed(body.fullRefreshSkillSha256)
+            or body.colorPlanProtocol != wd.colors_v3.PLAN or not body.claimRequestId
+            or body.gatewayOfferId or not canary_clear(db, who.tenant)):
+        return None
+    cutoff = wd.parse_stamp(os.getenv("CAM_MUSE_IMAGE_AUTO_FULL_REFRESH_CUTOFF_UTC",
+                                      AUTO_REFRESH_CUTOFF_UTC))
+    if cutoff is None or cutoff > wd.utc():
+        return None
+    jobs = list(db.scalars(wd.jobs(who.tenant).where(
+        wd.Job.status == "completed", wd.Job.created_at < cutoff,
+        wd.Job.cancellation_requested.is_(False), wd.Job.lease_expires_at.is_(None),
+        wd.Job.id.notin_(retired),
+        wd.Job.payload_json[KEY]["protocol"].as_string().is_(None),
+        wd.Job.payload_json[SUPERSEDED].as_string().is_(None)
+    ).order_by(wd.Job.entity_id, wd.Job.id).limit(AUTO_SCAN_LIMIT)))
+    # Local absence of SMS links is only a conservative canary-selection
+    # filter, not authoritative evidence that old bytes can be deleted.
+    linked = project(db, who.tenant, [job.entity_id for job in jobs])
+    for old in jobs:
+        if linked.get(old.entity_id) or not closed(old):
+            continue
+        if old.payload_json.get(wd.AUTO_MISSING_KEY) or old.payload_json.get("historicalDeletionSnapshot"):
+            continue
+        plan = inspect(db, who.tenant, old.entity_id)
+        if (plan.get("reason") != "READY_CLOSED_WD" or plan.get("oldJobId") != old.id
+                or plan.get("oldSlotCount") != 13 or plan.get("oldImageCount") != 13):
+            continue
+        job = enqueue(db, who.tenant, old.entity_id, str(uuid4()),
+                      body.fullRefreshSkillSha256, snapshot, "auto_worker_claim")
+        meta = job.payload_json[KEY]
+        wd.set_data(job, **{KEY: {**meta, "autoCanary": True,
+            "skillAttestationAuthority": "authenticated_worker_report",
+            "reportedByWorker": who.worker, "cohortCutoffUtc": cutoff.isoformat()}})
+        return job
+    return None
 
 
 def generation_identity(tenant, listing, artwork_sha, generation, skill_sha, policy_sha):

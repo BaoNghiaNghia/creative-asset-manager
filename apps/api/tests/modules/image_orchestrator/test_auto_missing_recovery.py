@@ -14,8 +14,9 @@ from test_worker_driven import (
 
 def exhausted(c,eng,*,saved=2):
     job,lease=grant(c)
+    colors=[color for color in wd.available_colors() if color!="Black"][:8]
     for role in range(1,saved+1):
-        assert upload(c,job,lease,role).status_code==200
+        assert upload(c,job,lease,role,color="Black" if role<=4 else colors[role-5] if role<=12 else None).status_code==200
     with Session(eng) as db,db.begin():
         row=db.get(Job,job["jobId"])
         row.attempt_count=wd.MAX_CLAIMS
@@ -107,3 +108,46 @@ def test_zero_output_recovery_waits_longer_and_is_bounded(env):
         assert result["eligibleEmpty"]==1
         assert len(result["requeued"])==1
         assert db.get(Job,old["jobId"]).attempt_count==5
+
+def test_reconciled_second_failure_uses_remaining_budget_without_manual_requeue(env,monkeypatch):
+    c,eng,_,_,_=env
+    first,lease=grant(c)
+    assert finish(c,first,lease,outcome="failed").status_code==200
+    now=wd.utc()+timedelta(minutes=6)
+    monkeypatch.setattr(wd,"utc",lambda:now)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert len(pool.sweep(db,TENANT,now=now)["requeued"])==1
+    second,lease=grant(c,T2)
+    assert second["jobId"]==first["jobId"] and second["attempts"]==2
+    assert finish(c,second,lease,token=T2,outcome="failed").status_code==200
+    now+=timedelta(minutes=6)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert len(pool.sweep(db,TENANT,now=now)["requeued"])==1
+        row=db.get(Job,first["jobId"])
+        assert row.attempt_count==2 and row.max_attempts==5
+        assert row.payload_json["poolAutoRecovery"]["epoch"]==2
+        assert row.payload_json["poolAutoRecoveryHistory"][0]["recovery"]["epoch"]==1
+        assert pool.sweep(db,TENANT,now=now)["requeued"]==[]
+    third,_=grant(c)
+    assert third["jobId"]==first["jobId"] and third["attempts"]==3
+
+
+def test_nearly_complete_recovery_after_reconciled_empty_failure(env,monkeypatch):
+    c,eng,_,_,_=env
+    old=exhausted(c,eng,saved=12)
+    future=wd.utc()+timedelta(hours=2)
+    monkeypatch.setattr(wd,"utc",lambda:future)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert len(pool.refill_missing(db,TENANT,now=future)["requeued"])==1
+    fresh,lease=grant(c,T2)
+    assert fresh["listingId"]==L2
+    assert finish(c,fresh,lease,token=T2,outcome="failed").status_code==200
+    repair,lease=grant(c,T2)
+    assert repair["jobId"]==old["jobId"] and repair["missingRoles"]==[13]
+    assert repair["attempts"]==6
+    assert upload(c,repair,lease,13,color=None,token=T2).status_code==200
+    assert finish(c,repair,lease,token=T2).status_code==200
+    assert grant(c,T2)[0]["listingId"]==L3

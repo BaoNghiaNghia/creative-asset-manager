@@ -150,7 +150,8 @@ def sweep(db, tenant, now=None):
             (Job.status=="failed") & (Job.attempt_count<wd.MAX_CLAIMS) & (Job.lease_expires_at.is_(None)) &
             (Job.completed_at<=now-timedelta(seconds=wd.POOL_RECOVERY_GRACE_SECONDS)) &
             (Job.payload_json["poolClosedReconciled"]["at"].as_string().is_not(None)) &
-            (Job.payload_json["poolAutoRecovery"]["at"].as_string().is_(None))
+            or_(Job.payload_json["poolAutoRecovery"]["at"].as_string().is_(None),
+                Job.payload_json["poolAutoRecovery"]["epoch"].as_integer()<Job.attempt_count)
         )).order_by(Job.created_at,Job.id).limit(MAX_RECOVERIES)
         .with_for_update().execution_options(populate_existing=True)))
     for job in rows:
@@ -259,10 +260,27 @@ def sweep(db, tenant, now=None):
                 continue
         else:
             marker=d.get("poolClosedReconciled") or {}
+            prior=d.get("poolAutoRecovery")
+            epoch=d.get("epoch")
             if not (job.last_error_code in wd.POOL_TRANSIENT_ERRORS and d.get("leaseHash") is None
-                    and marker.get("workerId")==job.claimed_by and marker.get("epoch")==d.get("epoch")
-                    and d.get("poolAutoRecovery") is None and d.get("dailyAuditRecovery") is None):
+                    and job.claimed_by==d.get("lastOwner")
+                    and marker.get("workerId")==job.claimed_by and marker.get("epoch")==epoch
+                    and type(epoch) is int and epoch==job.attempt_count
+                    and d.get("dailyAuditRecovery") is None
+                    and not d.get("poolStaleReservation")
+                    and not (d.get("camReceiptCompletion") or {}).get("localReconciliationPending")):
                 continue
+            if prior is not None:
+                # Never requeue the same closure twice. Only a genuinely
+                # later authenticated renderer/outbox closure may continue
+                # within the existing remaining claim budget.
+                stamp=wd.parse_stamp(marker.get("at"))
+                claimed=wd.aware(job.claimed_at)
+                ended=wd.aware(job.completed_at)
+                prev_epoch=prior.get("epoch") if isinstance(prior,dict) else None
+                if not (type(prev_epoch) is int and 0<prev_epoch<epoch
+                        and claimed and stamp and ended and claimed<=stamp<=ended<=now):
+                    continue
             reason="worker_reconciled_failure"
         try:
             wd.source(db,job)
@@ -293,9 +311,16 @@ def sweep(db, tenant, now=None):
         # Preserve the prior closure and first recovery; track the latest
         # provably unused later grant without resetting the attempt budget.
         marker="poolUnusedRecovery" if reason in UNUSED_CHAIN else "poolAutoRecovery"
+        history={}
+        if reason=="worker_reconciled_failure" and d.get("poolAutoRecovery"):
+            entries=list(d.get("poolAutoRecoveryHistory",[]))
+            entries.append({"recovery":d["poolAutoRecovery"],
+                            "unused":d.get("poolUnusedRecovery")})
+            history={"poolAutoRecoveryHistory":entries[-wd.MAX_CLAIMS:],
+                     "poolUnusedRecovery":None}
         wd.set_data(job,leaseHash=None,activeClaimRequest=None,providerCooldown=False,
             progress="complete" if job.status=="completed" else ("quarantined" if exhausted else "pool_requeued"),
-            **{marker:record})
+            **history, **{marker:record})
         out["requeued"].append({"jobId":job.id,"listingId":job.entity_id,"previousWorker":previous,
                                "completedRoles":sorted(map(int,saved)),"status":job.status,"reason":reason})
     db.flush()
@@ -410,10 +435,15 @@ def refill_missing(db,tenant,now=None,*,apply=True):
     if apply:wd.lock_tenant(db,tenant)
     if not wd.claim_enabled(db,ImageIdentity(tenant,next(iter(roster["workers"])),"muse"),lock=apply):
         return {**out,"skipped":True}
-    from sqlalchemy import func
+    from sqlalchemy import func, exists
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     Job=wd.Job
     ready=wd.jobs(tenant).with_only_columns(func.count()).where(
         Job.status=="retry",Job.claimed_by.is_(None),Job.cancellation_requested.is_(False),
+        Job.lease_expires_at.is_(None),Job.next_attempt_at<=now,
+        render_allowed(tenant,Job.entity_id),
+        exists(wd.select(wd.Picked.listing_key).where(
+            wd.Picked.tenant_id==tenant,wd.Picked.listing_key==Job.entity_id)),
         Job.attempt_count==wd.MAX_CLAIMS,Job.max_attempts==wd.MAX_CLAIMS+1,
         Job.payload_json[wd.AUTO_MISSING_KEY]["protocol"].as_string()==wd.AUTO_MISSING_RECOVERY)
     out["ready"]=int(db.scalar(ready) or 0)
