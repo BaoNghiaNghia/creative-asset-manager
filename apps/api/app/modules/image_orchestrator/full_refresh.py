@@ -191,11 +191,18 @@ def check_remaining(db, job):
     remaining = [r for r in meta["oldRows"] if r["slot"] not in meta["replacedRoles"]]
     wd.check([row_identity(r) for r in foreign_rows(db, job)] == remaining,
              "image_refresh_old_gallery_changed")
-    # Old tombstones are never fabricated. Until verified purge, no new
-    # foreign deletion is accepted by this candidate.
-    wd.check(db.scalar(select(wd.Deleted.slot).where(wd.Deleted.tenant_id == job.tenant_id,
-        wd.Deleted.listing_key == job.entity_id, wd.Deleted.pack_id != job.payload_json["packId"]
-        ).limit(1)) is None, "image_refresh_foreign_deletion_changed")
+    # Only the exact old slot identities durably purged by this generation
+    # may become foreign tombstones. Arbitrary historical deletions still
+    # fail closed.
+    observed = {(row.pack_id, row.slot, row.output_sha256) for row in
+        db.scalars(select(wd.Deleted).where(wd.Deleted.tenant_id == job.tenant_id,
+        wd.Deleted.listing_key == job.entity_id,
+        wd.Deleted.pack_id != job.payload_json["packId"]))}
+    expected = {(entry["old"]["pack_id"], entry["old"]["slot"],
+                 entry["old"]["output_sha256"])
+                for entry in meta["purgePending"].values()
+                if entry.get("state") == "purged"}
+    wd.check(observed == expected, "image_refresh_foreign_deletion_changed")
 
 
 def validate_claim(job, body):
@@ -239,3 +246,105 @@ def replace_slot(db, job, role, sha):
         db.delete(row)
     wd.set_data(job, **{KEY: {**meta, "replacedRoles": sorted([*meta["replacedRoles"], role]),
                               "purgePending": pending}})
+
+
+async def purge_replaced_slot(db, tenant, job_id, role, *, verify_sms_references):
+    """Purge one obsolete original/thumbnail after a completed generation.
+
+    Internal operator/storage primitive. The injected verifier must perform
+    an authoritative live SMS reference scan, not trust a historical receipt
+    or a local absence of SMS links. No default verifier or unattended
+    executor is provided. Caller commits only on a successful return.
+    """
+    from sqlalchemy import or_
+    from app.modules.etsy_spy import imagegen_drive
+    from . import worker_driven as wd
+
+    wd.check(os.getenv("CAM_MUSE_IMAGE_FULL_REFRESH_PURGE_ENABLED", "false").strip().lower() == "true",
+             "image_refresh_purge_disabled")
+    wd.check(type(role) is int and role in wd.ROLE_IDS,
+             "image_refresh_purge_invalid_role", 422)
+    wd.lock_tenant(db, tenant)
+    job = db.scalar(wd.jobs(tenant).where(wd.Job.id == job_id)
+        .with_for_update().execution_options(populate_existing=True))
+    wd.check(job is not None, "image_refresh_purge_job_not_found", 404)
+    d = job.payload_json
+    meta = d.get(KEY)
+    wd.check(meta and job.status == "completed" and closed(job)
+             and sorted(meta["replacedRoles"]) == sorted(wd.ROLE_IDS),
+             "image_refresh_purge_generation_not_closed")
+    wd.source(db, job)
+    saved, retired, tombstones = wd.receipt_state(db, job)
+    wd.check(set(map(int, saved)) == wd.ROLE_IDS and not retired and not tombstones
+             and all(r.get("storageVerified") is True
+                     and r.get("workerQa") == "pass"
+                     and r.get("fullRefreshSkillSha256") == meta["skillSha256"]
+                     for r in saved.values()), "image_refresh_purge_receipts_unverified")
+    key = str(role)
+    entry = meta["purgePending"].get(key)
+    wd.check(isinstance(entry, dict), "image_refresh_purge_no_old_slot", 404)
+    old = entry["old"]
+    wd.check(old in meta["oldRows"] and old["slot"] == role
+             and old["pack_id"] != d["packId"], "image_refresh_purge_old_identity_changed")
+    if entry["state"] == "purged":
+        return {"status": "already_purged", "role": role}
+    wd.check(entry["state"] == "awaiting_reference_verification",
+             "image_refresh_purge_invalid_state")
+    old_job = db.scalar(wd.jobs(tenant).where(wd.Job.id == meta["oldJobId"]))
+    wd.check(old_job is not None and old_job.entity_id == job.entity_id
+             and old_job.payload_json.get(SUPERSEDED) == job.id
+             and old_job.payload_json.get("packId") == old["pack_id"]
+             and closed(old_job), "image_refresh_purge_old_job_changed")
+    row = db.get(wd.Gallery, (tenant, job.entity_id, d["packId"], role))
+    wd.check(row is not None and row.output_sha256 == entry["replacementSha256"]
+             == saved[key]["imageSha256"] and row.output_sha256 != old["output_sha256"]
+             and row.source_job_id == "cam-image-wd-" + job.id,
+             "image_refresh_purge_replacement_changed")
+    ids = sorted([old["drive_file_id"], old["drive_thumbnail_id"]])
+    wd.check(len(set(ids)) == 2 and all(ids) and not set(ids).intersection(
+             (row.drive_file_id, row.drive_thumbnail_id)), "image_refresh_purge_identity_conflict")
+    wd.check(db.scalar(select(wd.Gallery.pack_id).where(or_(
+        wd.Gallery.drive_file_id.in_(ids), wd.Gallery.drive_thumbnail_id.in_(ids)
+        )).limit(1)) is None, "image_refresh_purge_shared_gallery_reference")
+    wd.check(not render_blocked(db, tenant, job.entity_id),
+             "image_refresh_purge_sms_discarded")
+    # Revalidate the replacement itself before destroying any old bytes.
+    for label, remote_id, sha, limit in (
+        ("original", row.drive_file_id, row.output_sha256, wd.MAX_BYTES),
+        ("thumbnail", row.drive_thumbnail_id, row.thumbnail_sha256, 2 * 1024 * 1024 + 1),
+    ):
+        raw = await imagegen_drive.read_design_from_drive(tenant_id=tenant,
+            asset_id=f"{d['packId']}:listing-{role:02d}:{label}",
+            remote_id=remote_id, sha256=sha, max_bytes=limit)
+        wd.check(wd.digest(raw) == sha, "image_refresh_purge_replacement_readback_failed", 503)
+
+    identity = {"tenantId": tenant, "listingId": job.entity_id,
+                "oldPackId": old["pack_id"], "role": role,
+                "oldDriveFileIds": ids, "replacementSha256": row.output_sha256}
+    wd.check(callable(verify_sms_references), "image_refresh_purge_live_sms_verifier_required")
+    proof = await verify_sms_references(identity)
+    now = wd.utc()
+    checked = wd.parse_stamp(proof.get("checkedAt")) if isinstance(proof, dict) else None
+    wd.check(isinstance(proof, dict) and proof.get("identity") == identity
+             and proof.get("source") == "sms_live_readback"
+             and proof.get("scope") == "all_team_sms_references"
+             and proof.get("complete") is True and proof.get("references") == []
+             and checked is not None and 0 <= (now - checked).total_seconds() <= 60,
+             "image_refresh_purge_sms_references_unverified")
+    remote = await imagegen_drive.delete_listing_output_files_from_drive(
+        tenant_id=tenant, pack_id=old["pack_id"], slot=role,
+        **{k: old[k] for k in ("drive_file_id", "drive_thumbnail_id",
+            "drive_folder_id", "drive_thumbnail_folder_id",
+            "output_sha256", "thumbnail_sha256")})
+    wd.check(isinstance(remote, dict) and remote.get("original_deleted") is True
+             and remote.get("thumbnail_deleted") is True,
+             "image_refresh_purge_drive_deletion_unconfirmed", 503)
+    db.add(wd.Deleted(tenant_id=tenant, listing_key=job.entity_id,
+        pack_id=old["pack_id"], slot=role, output_sha256=old["output_sha256"]))
+    pending = dict(meta["purgePending"])
+    pending[key] = {**entry, "state": "purged", "purgedAt": wd.utc().isoformat(),
+                    "smsReferenceCheckedAt": checked.isoformat()}
+    wd.set_data(job, **{KEY: {**meta, "purgePending": pending}})
+    db.flush()
+    check_remaining(db, job)
+    return {"status": "purged", "role": role}

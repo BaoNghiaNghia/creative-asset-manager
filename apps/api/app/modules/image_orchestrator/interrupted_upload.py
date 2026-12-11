@@ -114,6 +114,15 @@ def snapshot(db, job, now=None):
                     (intent.get("policyRevision") != pin["revision"] or
                      intent.get("policySha256") != pin["sha256"]))):
             return None
+    from . import full_refresh as fr
+    if d.get(fr.KEY):
+        # A recovered upload must satisfy the exact same skill and QA gate
+        # as the original authenticated PUT. Never synthesize attestation.
+        try:
+            fr.validate_upload(job, int(key), sha, intent.get("fullRefreshSkillSha256"),
+                               intent.get("workerQa"))
+        except HTTPException:
+            return None
     wd.source(db, job)
     meta = wd.color_metadata(job, int(key), sha, intent.get("color"))
     wd.check_palette(job, int(key), meta["color_name"])
@@ -160,6 +169,10 @@ def apply_readback(db, tenant, snap, proof, now=None):
     wd.reject_deleted_sha(db, job, snap.role, sha)
     saved = wd.receipts(db, job)
     meta = wd.color_metadata(job, snap.role, sha, snap.intent["color"])
+    from . import full_refresh as fr
+    fr.validate_upload(job, snap.role, sha, snap.intent.get("fullRefreshSkillSha256"),
+                       snap.intent.get("workerQa"))
+    fr.replace_slot(db, job, snap.role, sha)
     db.add(wd.Gallery(tenant_id=tenant, listing_key=job.entity_id, pack_id=snap.pack,
         slot=snap.role, garment_code="C1717", placement="front",
         design_sha256=snap.artwork_sha, source_sha256=snap.source_sha,
@@ -173,6 +186,8 @@ def apply_readback(db, tenant, snap, proof, now=None):
         "workerQa": snap.intent.get("workerQa"), "independentCamVisualQa": False,
         "storageVerified": True, "runnerVersion": snap.intent.get("runnerVersion"),
         "savedAt": now.isoformat(),
+        **({"fullRefreshSkillSha256": snap.intent["fullRefreshSkillSha256"]}
+           if d.get(fr.KEY) else {}),
         **({"subjectAgeQa":snap.intent["subjectAgeQa"]} if snap.intent.get("subjectAgeQa") else {}),
         **({"policyRevision": snap.policy_revision, "policySha256": snap.policy_sha,
             "policyApplicationAuthority": "worker_reported"}
