@@ -63,6 +63,8 @@ HOLD_ERRORS = frozenset(("provider_policy_refusal", "integrity_check_failed",
 POOL_BREAKER_SECONDS = 600
 POOL_PRESTART_RELEASE_SECONDS = 15
 POOL_PRESTART_RETRY_SECONDS = 1800
+# Keep the shared safety floor, then prefer a different eligible worker.
+POOL_PRESTART_OWNER_AVOID_SECONDS = 3600
 POOL_FAILURE_EVENTS = frozenset(("zero_output_failure", "prestart_release"))
 POOL_RECOVERY_GRACE_SECONDS = 300
 POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_retry",
@@ -1045,6 +1047,8 @@ def config(response:Response,who:ConfigIdentity,db:Db):
                 "originalOwnerOnly":True,"requiresReconciledIdleOutbox":True},
             "freshClaimRequiresLocalSingleRenderer":True,
             "preserveVerifiedRoles":True,"providerCooldownPerWorker":True,
+            "prestartReleaseRetryFloorSeconds":POOL_PRESTART_RETRY_SECONDS,
+            "prestartReleaseOwnerAvoidSeconds":POOL_PRESTART_OWNER_AVOID_SECONDS,
             "interruptedUploadReadbackEnabled":interrupted_upload.enabled(),
             "interruptedUploadReadbackSeconds":interrupted_upload.INTERVAL,
             "reconciledDeferredHoldSupported":True,
@@ -1097,7 +1101,22 @@ def retry_candidates(db,who,now,retired,*,lock=False,only=None):
 
 
 def retry_worker_eligible(job,who,now):
-    released=job.payload_json.get("poolUnusedRecovery") or {}
+    d=job.payload_json
+    # Only a worker-reconciled release of the current epoch qualifies.
+    # Stale markers from earlier claims must not suppress a new owner.
+    rapid=d.get("poolRapidRelease") or {}
+    closure=d.get("poolRelease") or {}
+    at=parse_stamp(rapid.get("at"))
+    if (pool_enabled() and job.status=="retry" and job.claimed_by is None
+            and job.lease_expires_at is None and d.get("leaseHash") is None
+            and rapid.get("reason")=="unused_grant_released_before_heartbeat"
+            and rapid.get("epoch")==d.get("epoch")
+            and rapid.get("workerId")==closure.get("workerId")==who.worker
+            and rapid.get("at")==closure.get("at")
+            and (closure.get("evidence") or {}).get("epoch")==d.get("epoch")
+            and at and at<=now<at+timedelta(seconds=POOL_PRESTART_OWNER_AVOID_SECONDS)):
+        return False
+    released=d.get("poolUnusedRecovery") or {}
     initial=job.payload_json.get("poolAutoRecovery") or {}
     if not released and initial.get("reason")=="unused_grant_stalled":
         released=initial

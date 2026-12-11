@@ -1323,6 +1323,52 @@ def test_pool_cooldown_releases_only_reconciled_pack_and_fences_old_owner(env):
     assert upload(c,b,newlease,2,token=T2).status_code==200
 
 
+def test_pool_rapid_release_prefers_peer_and_preserves_verified_roles(env):
+    c,eng,remote,_,_=env
+    a,lease=grant(c)
+    for role in range(1,5):
+        assert upload(c,a,lease,role).status_code==200
+    assert finish(c,a,lease,outcome="retry",retryAfterSeconds=60).status_code==200
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,a["jobId"])
+        before=dict(row.payload_json["receipts"])
+        row.next_attempt_at=wd.utc()-timedelta(seconds=1)
+    b,lb=grant(c)
+    assert b["jobId"]==a["jobId"] and b["completedRoles"]==list(range(1,5))
+    path=wd.PREFIX+"/"+b["jobId"]+"/release-reconciled"
+    response=c.post(path,json=pool_release_body(read(c,b).json(),lease=lb),headers=auth())
+    assert response.status_code==200,response.text
+    assert response.json()["status"]=="retry"
+    with Session(eng) as db,db.begin():
+        row=db.get(Job,b["jobId"]);d=row.payload_json
+        at=wd.parse_stamp(d["poolRapidRelease"]["at"])
+        assert row.attempt_count==2 and d["receipts"]==before
+        assert wd.aware(row.next_attempt_at)==at+timedelta(seconds=1800)
+        owner=wd.ImageIdentity(TENANT,"muse-image-01","muse")
+        peer=wd.ImageIdentity(TENANT,"muse-image-02","muse")
+        assert not wd.retry_worker_eligible(row,owner,at+timedelta(minutes=31))
+        assert wd.retry_worker_eligible(row,peer,at+timedelta(minutes=31))
+        assert wd.retry_worker_eligible(row,owner,at+timedelta(minutes=60))
+        # Move the actual release evidence to 31 minutes ago: the global
+        # floor has passed, the peer preference is still active.
+        earlier=(wd.utc()-timedelta(minutes=31)).isoformat()
+        wd.set_data(row,poolRapidRelease={**d["poolRapidRelease"],"at":earlier},
+                    poolRelease={**d["poolRelease"],"at":earlier})
+        row.next_attempt_at=wd.utc()-timedelta(seconds=1)
+    fresh,_=grant(c)
+    assert fresh["jobId"]!=b["jobId"]
+    resumed,newlease=grant(c,T2)
+    assert resumed["jobId"]==b["jobId"] and resumed["epoch"]==3
+    assert resumed["completedRoles"]==list(range(1,5))
+    assert resumed["missingRoles"]==list(range(5,14))
+    assert resumed["receipts"]==b["receipts"]
+    assert remote.await_count==4
+    assert upload(c,b,lb,5,color="White").status_code in (404,409)
+    with Session(eng) as db:
+        row=db.get(Job,b["jobId"])
+        assert wd.retry_worker_eligible(row,owner,wd.utc())
+
+
 def test_pool_reconciled_release_expired_and_replay(env):
     c,eng,remote,_,_=env
     a,lease=grant(c)
