@@ -302,6 +302,152 @@ def sweep(db, tenant, now=None):
     return out
 
 
+AUTO_READY_TARGET = 20
+AUTO_SCAN_LIMIT = 500
+AUTO_PARTIAL_GRACE = timedelta(minutes=15)
+AUTO_EMPTY_GRACE = timedelta(hours=1)
+
+
+def verified_terminal_candidate(db,job,now):
+    """Authorize one bounded repair using only current-epoch closure evidence."""
+    from . import full_refresh as fr, slot_rerun as sr
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
+    from sqlalchemy import select
+    d=job.payload_json or {}
+    owner=job.claimed_by
+    epoch=d.get("epoch")
+    closed_at=wd.aware(job.completed_at)
+    claimed_at=wd.aware(job.claimed_at)
+    if not (job.status=="failed" and job.attempt_count==epoch==wd.MAX_CLAIMS
+            and job.max_attempts==wd.MAX_CLAIMS
+            and d.get("protocol")==wd.PROTOCOL
+            and isinstance(owner,str) and wd.WORKER.fullmatch(owner)
+            and owner==d.get("lastOwner")
+            and closed_at and claimed_at and claimed_at<=closed_at<=now
+            and job.last_error_code in (wd.POOL_TRANSIENT_ERRORS|{"image_job_attempt_limit"})
+            and not job.cancellation_requested and job.lease_expires_at is None
+            and d.get("leaseHash") is None and not d.get("providerHold")
+            and d.get("providerCooldown") is not True
+            and not d.get(wd.AUTO_MISSING_KEY) and not d.get("finalInfographicRepair")
+            and not d.get(fr.KEY) and not d.get(fr.SUPERSEDED)
+            and not d.get("poolStaleReservation")
+            and not (d.get("camReceiptCompletion") or {}).get("localReconciliationPending")
+            and db.get(wd.Picked,(job.tenant_id,job.entity_id)) is not None
+            and not render_blocked(db,job.tenant_id,job.entity_id)):
+        return None
+    recorded=d.get("receipts",{})
+    intents=d.get("intents",{})
+    if not isinstance(recorded,dict) or not isinstance(intents,dict):
+        return None
+    if not set(recorded)<=set(map(str,wd.ROLE_IDS)) or set(intents)!=set(recorded):
+        return None
+    roles=sorted(map(int,recorded))
+    if len(roles)>=13 or closed_at>now-(AUTO_PARTIAL_GRACE if roles else AUTO_EMPTY_GRACE):
+        return None
+    if any(not isinstance(v,dict) or not isinstance(recorded[k],dict)
+           or v.get("busyUntil")!=0 or v.get("imageSha256")!=recorded[k].get("imageSha256")
+           or recorded[k].get("storageVerified") is not True
+           or not wd.p.valid_sha(recorded[k].get("imageSha256"))
+           for k,v in intents.items()):
+        return None
+    release=d.get("poolRelease") or {}
+    evidence=release.get("evidence") or {}
+    stamp=wd.parse_stamp(release.get("at"))
+    delay=evidence.get("retryAfterSeconds",0)
+    cooldown=evidence.get("providerCooldownSeconds",0)
+    if (release.get("workerId")==owner and evidence.get("epoch")==epoch
+            and evidence.get("completedRoles")==roles and not evidence.get("holdReason")
+            and stamp and claimed_at<=stamp<=closed_at
+            and type(delay) is int and 0<=delay<=86400
+            and type(cooldown) is int and 0<=cooldown<=86400
+            and now>=stamp+timedelta(seconds=max(delay,cooldown))):
+        kind="release_reconciled"
+    else:
+        mark=d.get("poolClosedReconciled") or {}
+        stamp=wd.parse_stamp(mark.get("at"))
+        if not (mark.get("workerId")==owner and mark.get("epoch")==epoch
+                and mark.get("completedRoles")==roles
+                and stamp and claimed_at<=stamp<=closed_at):
+            return None
+        kind="complete_reconciled"
+    # Preserve the exact pack and exclude another transport or rerun owner.
+    Job=wd.Job
+    if db.scalar(wd.jobs(job.tenant_id).with_only_columns(Job.id).where(
+            Job.entity_id==job.entity_id,Job.id!=job.id).limit(1)) is not None:
+        return None
+    if db.scalar(select(Job.id).where(Job.tenant_id==job.tenant_id,
+            Job.entity_id==job.entity_id,Job.job_type==wd.LITE_TYPE).limit(1)) is not None:
+        return None
+    if db.scalar(sr.query(job.tenant_id).with_only_columns(Job.id).where(
+            Job.entity_id==job.entity_id,Job.status.in_(sr.ACTIVE)).limit(1)) is not None:
+        return None
+    try:
+        wd.source(db,job)
+        saved,retired,tombstones=wd.receipt_state(db,job)
+    except HTTPException as exc:
+        if exc.status_code not in (404,409):raise
+        return None
+    if retired or tombstones or set(saved)!=set(recorded):
+        return None
+    return {"protocol":wd.AUTO_MISSING_RECOVERY,"priorEpoch":epoch,
+            "previousWorker":owner,"priorError":job.last_error_code,
+            "priorCompletedAt":closed_at.isoformat(),"closureKind":kind,
+            "closureAt":stamp.isoformat(),"completedRoles":roles,
+            "priorReceiptShas":{key:rec["imageSha256"] for key,rec in saved.items()},
+            "at":now.isoformat(),"additionalClaims":1}
+
+
+def refill_missing(db,tenant,now=None,*,apply=True):
+    """Use the existing pool watchdog; no independent queue or scheduler."""
+    now=now or wd.utc()
+    out={"ready":0,"eligible":0,"eligiblePartial":0,"eligibleEmpty":0,
+         "requeued":[],"skipped":False}
+    if not wd.pool_enabled() or not wd.auto_missing_enabled():
+        return {**out,"skipped":True}
+    roster=wd.read_roster()
+    if not roster or roster["tenantId"]!=tenant or not roster["enabled"] or not roster["workers"]:
+        return {**out,"skipped":True}
+    if apply:wd.lock_tenant(db,tenant)
+    if not wd.claim_enabled(db,ImageIdentity(tenant,next(iter(roster["workers"])),"muse"),lock=apply):
+        return {**out,"skipped":True}
+    from sqlalchemy import func
+    Job=wd.Job
+    ready=wd.jobs(tenant).with_only_columns(func.count()).where(
+        Job.status=="retry",Job.claimed_by.is_(None),Job.cancellation_requested.is_(False),
+        Job.attempt_count==wd.MAX_CLAIMS,Job.max_attempts==wd.MAX_CLAIMS+1,
+        Job.payload_json[wd.AUTO_MISSING_KEY]["protocol"].as_string()==wd.AUTO_MISSING_RECOVERY)
+    out["ready"]=int(db.scalar(ready) or 0)
+    capacity=max(0,AUTO_READY_TARGET-out["ready"])
+    if apply and not capacity:return out
+    query=wd.jobs(tenant).where(Job.status=="failed",
+        Job.attempt_count==wd.MAX_CLAIMS,Job.max_attempts==wd.MAX_CLAIMS,
+        Job.cancellation_requested.is_(False),Job.lease_expires_at.is_(None),
+        Job.completed_at<=now-AUTO_PARTIAL_GRACE,
+        Job.last_error_code.in_(tuple(wd.POOL_TRANSIENT_ERRORS|{"image_job_attempt_limit"})))
+    query=query.order_by(Job.completed_at,Job.id).limit(AUTO_SCAN_LIMIT)
+    if apply:query=query.with_for_update().execution_options(populate_existing=True)
+    rows=list(db.scalars(query))
+    rows.sort(key=lambda j:(-len(j.payload_json.get("receipts",{})),wd.aware(j.completed_at),j.id))
+    for job in rows:
+        marker=verified_terminal_candidate(db,job,now)
+        if marker is None:continue
+        roles=marker["completedRoles"]
+        out["eligible"]+=1
+        out["eligiblePartial" if roles else "eligibleEmpty"]+=1
+        if not apply:continue
+        wd.set_data(job,**{wd.AUTO_MISSING_KEY:marker},activeClaimRequest=None,
+                    leaseHash=None,providerCooldown=False,progress="auto_missing_recovery_queued")
+        job.max_attempts=wd.MAX_CLAIMS+1
+        job.status="retry";job.claimed_by=None;job.next_attempt_at=now
+        job.completed_at=None;job.last_error_code=None
+        out["requeued"].append({"jobId":job.id,"listingId":job.entity_id,
+            "previousWorker":marker["previousWorker"],"completedRoles":roles,
+            "status":"retry","reason":wd.AUTO_MISSING_RECOVERY})
+        if len(out["requeued"])>=capacity:break
+    if apply:db.flush()
+    return out
+
+
 def run_configured():
     if not wd.pool_enabled():
         return None
@@ -311,6 +457,10 @@ def run_configured():
         return None
     with SessionLocal() as db:
         result=sweep(db,tenant)
+        if not result.get("skipped"):
+            refill=refill_missing(db,tenant)
+            result["requeued"].extend(refill["requeued"])
+            result["autoMissingReady"]=refill["ready"]+len(refill["requeued"])
         db.commit()
     for item in result["requeued"]+result["parked"]:
         LOGGER.info("Muse image pool recovery listing=%s prior_worker=%s roles=%s status=%s reason=%s",

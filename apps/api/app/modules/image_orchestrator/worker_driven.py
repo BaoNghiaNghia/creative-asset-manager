@@ -72,6 +72,9 @@ POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
 MAX_CLAIMS = 5
+AUTO_MISSING_RECOVERY = "CAM_IMAGE_AUTO_MISSING_RECOVERY_V1"
+AUTO_MISSING_KEY = "autoMissingRecovery"
+AUTO_MISSING_PEER_SECONDS = 3600
 FINAL_INFOGRAPHIC_REPAIR = "CAM_IMAGE_FINAL_INFOGRAPHIC_REPAIR_V1"
 CLAIM_SCAN_LIMIT = 500
 GATEWAY_OFFER_SCAN_LIMIT = 100
@@ -482,6 +485,7 @@ def source(db,job):
         check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
             Deleted.listing_key==job.entity_id,Deleted.pack_id!=d["packId"]).limit(1)) is None,
             "image_foreign_pack_deletion_requires_review")
+    verify_auto_missing_snapshot(db,job)
     return item
 
 
@@ -635,6 +639,38 @@ def progress_watchdog(job):
             "releaseOutcome":"retry","reconciledPoolReleaseSupported":pool_enabled()}
 
 
+def auto_missing_enabled():
+    return os.getenv("CAM_MUSE_IMAGE_AUTO_MISSING_RECOVERY_ENABLED","true").strip().lower()=="true"
+
+
+def auto_missing_limit(job):
+    mark=job.payload_json.get(AUTO_MISSING_KEY) or {}
+    return bool(mark.get("protocol")==AUTO_MISSING_RECOVERY
+                and mark.get("priorEpoch")==MAX_CLAIMS
+                and job.max_attempts==MAX_CLAIMS+1
+                and not job.payload_json.get("finalInfographicRepair"))
+
+
+def claim_limit(job):
+    return MAX_CLAIMS+(1 if auto_missing_limit(job)
+                        or job.payload_json.get("finalInfographicRepair") else 0)
+
+
+def verify_auto_missing_snapshot(db,job):
+    mark=job.payload_json.get(AUTO_MISSING_KEY)
+    if not mark or job.status not in ("retry","processing"):
+        return
+    check(auto_missing_limit(job),"image_auto_missing_budget_invalid")
+    saved,retired,tombstones=receipt_state(db,job)
+    prior=mark["priorReceiptShas"]
+    check(not retired and not tombstones
+          and all(key in saved and saved[key].get("imageSha256")==sha
+                  for key,sha in prior.items()),
+          "image_auto_missing_saved_roles_changed")
+    if job.attempt_count==MAX_CLAIMS:
+        check(set(saved)==set(prior),"image_auto_missing_roles_changed")
+
+
 def final_infographic_eligible(job,saved,retired,tombstones):
     """Only a provably unused, isolated final grant with twelve saved roles.
 
@@ -704,7 +740,11 @@ def view(db,job):
             "roleNames":{"1":"hero","2":"macro","3":"worn_closeup","4":"folded_editorial",
                          **{str(i):"colorway" for i in range(5,13)},"13":"infographic"}},
         "status":job.status,"workerId":job.claimed_by,"epoch":d.get("epoch",0),
-        "attempts":job.attempt_count,"maxAttempts":MAX_CLAIMS+(1 if d.get("finalInfographicRepair") else 0),
+        "attempts":job.attempt_count,"maxAttempts":claim_limit(job),
+        **({"autoMissingRecovery":{"protocol":AUTO_MISSING_RECOVERY,
+            "priorEpoch":d[AUTO_MISSING_KEY]["priorEpoch"],
+            "completedRoles":d[AUTO_MISSING_KEY]["completedRoles"],
+            "additionalClaims":1}} if auto_missing_limit(job) else {}),
         "finalInfographicRepairEligible":not reconciliation and final_infographic_eligible(job,saved,retired,tombstones),
         **({"finalInfographicRepair":d["finalInfographicRepair"]} if d.get("finalInfographicRepair") else {}),
         "leaseExpiresAt":aware(job.lease_expires_at),
@@ -1003,8 +1043,9 @@ def bind(db,job,who,request=None,*,final_infographic=False):
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
     check(not render_blocked(db, who.tenant, job.entity_id), RENDER_HOLD_REASON)
     check(job.id not in retired_job_ids(who),"image_job_not_found",404)
-    limit=MAX_CLAIMS+(1 if final_infographic else 0)
+    limit=MAX_CLAIMS+1 if final_infographic else claim_limit(job)
     check(job.attempt_count<limit,"image_job_attempt_limit")
+    verify_auto_missing_snapshot(db,job)
     epoch=job.payload_json.get("epoch",0)+1
     token=request_lease(who,job,epoch,request) if request else secrets.token_urlsafe(48)
     previous=dict(job.payload_json.get("claimRequests",{}))
@@ -1082,6 +1123,9 @@ def config(response:Response,who:ConfigIdentity,db:Db):
                 "originalOwnerOnly":True,"requiresReconciledIdleOutbox":True},
             "freshClaimRequiresLocalSingleRenderer":True,
             "preserveVerifiedRoles":True,"providerCooldownPerWorker":True,
+            "automaticMissingRecovery":{"protocol":AUTO_MISSING_RECOVERY,
+                "enabled":auto_missing_enabled(),"additionalClaims":1,
+                "preserveVerifiedRoles":True,"peerPreferenceSeconds":AUTO_MISSING_PEER_SECONDS},
             "prestartReleaseRetryFloorSeconds":POOL_PRESTART_RETRY_SECONDS,
             "prestartReleaseOwnerAvoidSeconds":POOL_PRESTART_OWNER_AVOID_SECONDS,
             "interruptedUploadReadbackEnabled":interrupted_upload.enabled(),
@@ -1123,13 +1167,19 @@ def gateway_offer_binding(who):
     return binding
 
 
-def retry_candidates(db,who,now,retired,*,lock=False,only=None,refresh_skill=None):
+def retry_candidates(db,who,now,retired,*,lock=False,only=None,refresh_skill=None,auto_missing="all"):
     from . import full_refresh as fr
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     q=jobs(who.tenant).where(render_allowed(who.tenant, Job.entity_id),
         Job.id.notin_(retired),Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
-        Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
+        Job.cancellation_requested.is_(False))
+    recovery=Job.payload_json[AUTO_MISSING_KEY]["protocol"].as_string()
+    extra=(Job.attempt_count==MAX_CLAIMS) & (Job.max_attempts==MAX_CLAIMS+1) & (recovery==AUTO_MISSING_RECOVERY)
+    q=q.where(or_(Job.attempt_count<MAX_CLAIMS,extra) if auto_missing_enabled()
+              else Job.attempt_count<MAX_CLAIMS)
+    if auto_missing=="exclude":q=q.where(recovery.is_(None))
+    if auto_missing=="only":q=q.where(recovery==AUTO_MISSING_RECOVERY)
     skill=Job.payload_json[fr.KEY]["skillSha256"].as_string()
     q=q.where(Job.payload_json[fr.SUPERSEDED].as_string().is_(None))
     q=q.where(or_(skill.is_(None),skill==refresh_skill) if fr.enabled() and refresh_skill else skill.is_(None))
@@ -1145,6 +1195,14 @@ def retry_candidates(db,who,now,retired,*,lock=False,only=None,refresh_skill=Non
 
 def retry_worker_eligible(job,who,now):
     d=job.payload_json
+    mark=d.get(AUTO_MISSING_KEY) or {}
+    if auto_missing_limit(job):
+        if not auto_missing_enabled():
+            return False
+        stamp=parse_stamp(mark.get("at"))
+        if (stamp and mark.get("previousWorker")==who.worker
+                and now<stamp+timedelta(seconds=AUTO_MISSING_PEER_SECONDS)):
+            return False
     # Only a worker-reconciled release of the current epoch qualifies.
     # Stale markers from earlier claims must not suppress a new owner.
     rapid=d.get("poolRapidRelease") or {}
@@ -1387,7 +1445,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         check(j is not None and body.priorWorkReconciled,"image_resume_evidence_required")
         fr.validate_claim(j,body)
         check(j.status in ("processing","failed") or aware(j.next_attempt_at)<=now,"image_retry_not_due")
-        if j.attempt_count>=MAX_CLAIMS:
+        if j.attempt_count>=claim_limit(j):
             j.status="failed";j.lease_expires_at=None;j.completed_at=now
             j.last_error_code="image_job_attempt_limit"
             set_data(j,leaseHash=None,progress="quarantined")
@@ -1440,7 +1498,8 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         if rerun is not None:return rerun
         if offer:raise HTTPException(409,"image_gateway_offer_stale")
     retry=(retry_candidates(db,who,now,retired,lock=True,only=offer[6:] if offer else None,
-             refresh_skill=body.fullRefreshSkillSha256)
+             refresh_skill=body.fullRefreshSkillSha256,
+             auto_missing="exclude" if offer is None else "all")
            if offer is None or offer.startswith("retry-") else [])
     for j in retry:
         # A worker that just lost a provably unused recovered grant must
@@ -1495,6 +1554,17 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         db.add(job);db.flush()
         return bind(db,job,who,request)
     if offer:raise HTTPException(409,"image_gateway_offer_stale")
+    # Fresh listings take precedence over bounded recovery grants.
+    if len(keys)<=CLAIM_SCAN_LIMIT:
+        for j in retry_candidates(db,who,now,retired,lock=True,auto_missing="only"):
+            if not retry_worker_eligible(j,who,now):continue
+            try:
+                source(db,j)
+            except HTTPException as exc:
+                if exc.status_code not in (404,409):raise
+                j.status="failed";j.completed_at=now;j.last_error_code="image_source_or_slot_changed"
+                continue
+            return bind(db,j,who,request)
     db.commit()
     return {"status":"empty","nextAfter":keys[CLAIM_SCAN_LIMIT-1] if len(keys)>CLAIM_SCAN_LIMIT else None}
 
@@ -1666,7 +1736,7 @@ def release_reconciled(jid:str,body:ReconciledRelease,response:Response,who:Iden
         set_data(job,progress="provider_hold",
                  providerHold={"reason":body.holdReason,"at":now.isoformat(),
                                "epoch":d.get("epoch"),"completedRoles":sorted(map(int,saved))})
-    elif job.attempt_count<MAX_CLAIMS:
+    elif job.attempt_count<claim_limit(job):
         delay=max(body.retryAfterSeconds,POOL_PRESTART_RETRY_SECONDS) if rapid else body.retryAfterSeconds
         job.status="retry";job.claimed_by=None;job.next_attempt_at=now+timedelta(seconds=delay)
         job.completed_at=None;job.last_error_code="worker_stall"
@@ -1950,7 +2020,7 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
     elif body.outcome=="retry":
         check(body.outboxResolved and not pending and not body.providerCooldown,
               "image_outbox_reconciliation_required")
-        job.status="retry" if job.attempt_count<MAX_CLAIMS else "failed"
+        job.status="retry" if job.attempt_count<claim_limit(job) else "failed"
         job.next_attempt_at=now+timedelta(seconds=body.retryAfterSeconds)
         job.last_error_code=body.errorCode
         if job.status=="retry":job.claimed_by=None
@@ -1967,7 +2037,7 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
             if body.providerCooldown:
                 record_cooldown(job,who.worker,job.next_attempt_at)
                 job.next_attempt_at=now
-            if job.attempt_count<MAX_CLAIMS:
+            if job.attempt_count<claim_limit(job):
                 job.claimed_by=None
                 set_data(job,progress="pool_requeued",providerCooldown=False,activeClaimRequest=None)
             else:
