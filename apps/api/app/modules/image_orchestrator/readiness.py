@@ -16,6 +16,7 @@ from app.modules.render_resources.model import RenderResource
 # 0223 adds nullable gallery color metadata; 0224 adds POD RBAC grants;
 # 0225 adds a processing_jobs index; 0226 adds an SMS Listing Ideas table.
 # 0227 adds only a generated occasion rank and index to Etsy listings.
+# 0228 adds another generated Etsy occasion rank/index only.
 # None changes the central image/resource tables. Review every later migration.
 EXPECTED_REVISION = "0222_cam_image_v7_crop"
 COMPATIBLE_REVISIONS = frozenset({
@@ -25,6 +26,7 @@ COMPATIBLE_REVISIONS = frozenset({
     "0225_deferred_error_lookup",
     "0226_etsy_listing_idea_status",
     "0227_etsy_occasion_rank_v2",
+    "0228_etsy_occasion_rank_v3",
 })
 
 def compatible_revision(revision):

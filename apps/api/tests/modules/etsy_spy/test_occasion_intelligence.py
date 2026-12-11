@@ -27,6 +27,25 @@ from app.modules.etsy_spy.router import _day_group_listing_ranks
     ("Happy New Year Tee", "shirt", "new_year"),
     ("Happy Birthday Mama", "shirt", "birthday"),
     ("Educate Tee", "abstract", "other"),
+    ("May The Course Be With You T-Shirt - Funny Golf", "shirt", "golf"),
+    ("Universal Studios Family Shirts", "shirt", "travel"),
+    ("Cousin Crew Shirts", "shirt", "family"),
+    ("Cousins I'll Be There For You Matching Shirt", "shirt", "family"),
+    ("Olivia Benson Law and Order Limited Vintage T-Shirt", "shirt", "movies"),
+    ("Burning Up Shirt, Jonas Sweatshirt", "shirt", "music"),
+    ("In My Connor Wood Eras Vintage Comfort Colors", "shirt", "pop_culture"),
+    ("Vintage Japanese Tiger Graphic Tee Floral", "shirt", "animals"),
+    ("Embroidered Big Sis Lil Bro Matching Sweatshirt", "shirt", "family"),
+    ("Comfort Colors Thanks Alfonso DWTS Inspired", "shirt", "movies"),
+    ("Nurse Christmas Tee", "nurse", "christmas"),
+    ("Golf Valentine Shirt", "golf", "valentine"),
+    ("Teacher T-Shirt", "shirt", "teachers"),
+    ("Funny Pickleball Tee", "shirt", "sports"),
+    ("Fishing Dad Shirt", "shirt", "outdoor"),
+    ("Vintage Oversized Embroidered Comfort Colors Tee", "shirt", "other"),
+    ("Burning Up Baby Tee", "shirt", "other"),
+    ("Scattered Abstract Graphic Tee", "shirt", "aesthetic"),
+    ("Vintage Coffee Lover Tee", "shirt", "food_drink"),
 ])
 def test_primary_occasions(title, keyword, group):
     row = SimpleNamespace(title=literal(title), keyword=literal(keyword))
@@ -53,8 +72,8 @@ def test_persisted_rank_migration_matches_runtime_vocabulary():
     from pathlib import Path
     from sqlalchemy import column, String
     migration_path = (Path(__file__).resolve().parents[5] /
-                      "database/migrations/versions/0227_etsy_occasion_rank_v2.py")
-    spec = importlib.util.spec_from_file_location("occasion_v2_migration", migration_path)
+                      "database/migrations/versions/0228_etsy_occasion_rank_v3.py")
+    spec = importlib.util.spec_from_file_location("occasion_v3_migration", migration_path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     # Changing precedence or keywords requires a new versioned migration,
@@ -69,7 +88,7 @@ def test_persisted_rank_migration_matches_runtime_vocabulary():
     ranks = _day_group_listing_ranks("tenant", None, pick_state="picked",
                                     persisted_rank=True)
     sql = str(select(ranks.c.rank).compile(dialect=postgresql.dialect()))
-    assert "min(etsy_spy_listings.occasion_rank_v2)" in sql
+    assert "min(etsy_spy_listings.occasion_rank_v3)" in sql
     assert "AS MATERIALIZED" in sql
 
 
@@ -84,7 +103,7 @@ def test_postgresql_occasion_filter_shares_one_scope_and_blacklist_array():
         assert sql.count("array_agg(") == 1
         assert sql.count("WITH RECURSIVE") == 1
         assert "LIKE ANY" in sql
-        assert "occasion_rank_v2" in sql
+        assert "occasion_rank_v3" in sql
     legacy = str(_blacklist_condition("tenant").compile(dialect=postgresql.dialect()))
     assert "EXISTS" in legacy and "array_agg" not in legacy
 

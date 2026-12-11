@@ -59,13 +59,35 @@ CATEGORY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("winter", "Winter", ("winter vacation", "winter vibes", "hello winter")),
     ("spring", "Spring", ("spring break", "spring vibes", "hello spring")),
     ("birthday", "Birthday", ("birthday",)),
-    ("wedding", "Wedding", ("wedding", "bachelorette", "bridesmaid", "bride to be")),
+    ("wedding", "Wedding", ("wedding", "bachelorette", "bridesmaid", "bride to be", "bridal shower", "groomsman", "groomsmen")),
     ("anniversary", "Anniversary", ("anniversary",)),
     ("baby", "Pregnancy & Baby", ("pregnancy announcement", "baby shower", "mom to be", "dad to be")),
     ("retirement", "Retirement", ("retirement", "retired", "retiree")),
+    ("engagement", "Engagement", ("engagement party", "just engaged", "fiance", "fiancee", "fiancé", "fiancée", "future mrs")),
+    ("family_reunion", "Family Reunion", ("family reunion", "family gathering")),
+    ("memorial", "Memorial & Remembrance", ("in loving memory", "rest in peace", "memorial shirt", "memorial tee", "forever in our hearts")),
+    ("housewarming", "Housewarming", ("housewarming", "new home gift")),
+    ("friendship", "Friendship", ("best friend", "best friends", "bestie", "besties", "friendship", "soul sister")),
+    ("travel", "Travel & Vacation", ("vacation", "cruise trip", "cruise squad", "family cruise", "cruise crew", "road trip", "universal studios", "theme park", "disney trip", "disney vacation", "disney world trip", "girls trip", "beach trip", "family trip", "travel crew", "travel lover")),
+    ("golf", "Golf", ("golf", "golfer", "golfing", "golfers", "golf club", "may the course be with you")),
+    ("outdoor", "Fishing & Outdoors", ("fishing", "fisherman", "fishermen", "angler", "anglers", "hunting", "hunter", "camping", "camper", "hiking", "hiker", "hikers", "national park", "national parks")),
+    ("fitness", "Fitness", ("gym rat", "gym lover", "weightlifting", "powerlifting", "bodybuilding", "pilates", "yoga", "fitness", "marathon runner", "workout")),
+    ("healthcare", "Healthcare", ("nurse", "nurses", "nursing", "registered nurse", "doctor", "dentist", "dental assistant", "pharmacist", "physical therapist", "medical assistant", "midwife", "nurse practitioner")),
+    ("first_responders", "First Responders", ("firefighter", "firefighters", "fireman", "paramedic", "paramedics", "emt", "police officer", "first responder", "first responders")),
+    ("teachers", "Teachers", ("teacher", "teachers", "teaching", "educator", "educators", "school counselor")),
+    ("military", "Military", ("veteran", "veterans", "military", "army veteran", "navy veteran", "marine corps", "air force veteran")),
+    ("professions", "Professions", ("engineer", "engineers", "mechanic", "mechanics", "electrician", "plumber", "truck driver", "hair stylist", "hairstylist", "barber", "accountant", "social worker", "postal worker", "chef", "construction worker")),
+    ("mental_health", "Mental Health", ("mental health", "mental health awareness", "anxiety awareness", "therapy is cool", "self care")),
+    ("awareness", "Awareness", ("autism awareness", "autism acceptance", "cancer survivor", "cancer awareness", "cancer fighter", "down syndrome awareness", "suicide prevention", "disability awareness")),
+    ("anime", "Anime & Manga", ("anime", "manga", "otaku", "cosplay")),
+    ("pop_culture", "Pop Culture", ("pop culture", "viral meme", "internet meme", "connor wood", "connor wood eras", "celebrity fan")),
+    ("western", "Western & Cowboy", ("cowboy", "cowgirl", "western wear", "rodeo", "cowgirl era")),
+    ("vehicles", "Cars & Motorcycles", ("car enthusiast", "car lover", "race car", "racecar", "motorcycle", "motorcycles", "biker", "bikers", "classic car", "car racing", "truck lover")),
+    ("food_drink", "Food & Drinks", ("coffee lover", "coffee addict", "coffee club", "espresso", "wine lover", "wine mom", "beer lover", "pizza lover", "taco lover", "tacos", "pickle lover", "foodie", "matcha lover", "baking lover")),
+    ("gardening", "Gardening", ("gardening", "gardener", "garden lover", "plant mom", "plant dad", "plant lady", "houseplant", "plant lover")),
     ("sports", "Sports", (
         "football", "baseball", "basketball", "soccer", "hockey", "rugby",
-        "volleyball", "buffalo bills", "bulldogs")),
+        "volleyball", "buffalo bills", "bulldogs", "tennis", "pickleball", "softball", "lacrosse", "wrestling", "cheerleading", "gymnastics", "track and field", "swimming", "bowling", "nascar", "formula one", "f1 racing", "skiing", "snowboarding")),
     ("books", "Books", (
         "bookworm", "bookish", "books", "reading", "reader", "librarian",
         "book lover", "book club", "library")),
@@ -75,29 +97,32 @@ CATEGORY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("movies", "Movies & TV", (
         "movie", "film", "cinema", "tv show", "snape", "harry potter",
         "hobbit", "lord of the rings", "bobs burgers", "bob s burgers",
-        "aragorn", "basgiath")),
+        "aragorn", "basgiath", "law and order", "law order", "olivia benson", "dwts", "dancing with the stars", "tv series", "television show", "sitcom", "reality tv")),
     ("music", "Music", (
         "music", "concert", "singer", "rock band", "stevie nicks",
-        "tour shirt", "guitar", "song lyric")),
+        "tour shirt", "guitar", "song lyric", "jonas brothers", "jonas sweatshirt", "jonas shirt", "band tee", "band shirt", "concert tee", "musician", "music lover")),
     ("animals", "Animals", (
         "frog", "silly goose", "goose", "cat", "dog", "puppy", "kitten",
-        "pet", "bird", "cow", "horse", "duck", "chicken", "otter")),
+        "pet", "bird", "cow", "horse", "duck", "chicken", "otter", "tiger", "tigers", "lion", "lions", "wolf", "wolves", "bear", "bears", "fox", "foxes", "raccoon", "rabbit", "bunny", "dachshund", "beagle", "capybara", "shark", "whale", "butterfly", "butterflies", "elephant", "giraffe", "cats", "dogs", "puppies", "kittens")),
     ("crafts", "Crafts", (
         "sewing", "crochet", "knitting", "quilt", "quilter",
-        "embroidery", "embroider", "crafting")),
+        "embroidery lover", "embroidery hobby", "embroiderer", "crafting", "craft lover", "crocheter", "knitter", "sewist", "quilting")),
     ("faith", "Faith", (
         "christian", "jesus", "bible", "scripture", "church", "prayer",
         "holy spirit", "faith over fear")),
     ("family", "Family", (
         "mama", "mom", "mother", "dad", "father", "grandma", "grandpa",
-        "nana", "papa", "family reunion")),
+        "nana", "papa", "family reunion", "family", "cousin", "cousins", "sister", "sisters", "brother", "brothers", "sibling", "siblings", "big sis", "little sis", "lil sis", "big bro", "little bro", "lil bro", "aunt", "auntie", "uncle", "grandmother", "grandfather", "grandparents", "daughter", "son", "granddaughter", "grandson", "wife", "husband", "couples", "couple")),
     ("motivational", "Motivation", (
         "you can do hard things", "keep going", "be brave", "stay strong",
-        "you are enough", "be kind", "choose joy")),
+        "you are enough", "be kind", "choose joy", "believe in yourself", "positive vibes", "good vibes only")),
+    ("nature", "Nature & Floral", ("wildflower", "wildflowers", "floral", "botanical", "sunflower", "sunflowers", "mountain lover", "nature lover", "forest lover", "flower lover")),
+    ("humor", "Humor & Sarcasm", ("sarcastic", "sarcasm", "dark humor", "dad joke", "dad jokes", "funny saying", "funny quote", "funny slogan", "funny meme")),
+    ("aesthetic", "Aesthetic & Graphic", ("abstract art", "abstract graphic", "geometric design", "geometric graphic", "minimalist graphic", "retro aesthetic", "y2k aesthetic", "grunge aesthetic", "gothic aesthetic", "coquette aesthetic", "boho aesthetic", "nostalgia graphic")),
 )
 OTHER_GROUP_KEY = "other"
 GROUP_LABELS = {code: label for code, label, _ in CATEGORY_GROUPS} | {
-    OTHER_GROUP_KEY: "Khác",
+    OTHER_GROUP_KEY: "Chưa phân loại",
 }
 GROUP_RANKS = {code: index for index, (code, _, _) in enumerate(CATEGORY_GROUPS)}
 

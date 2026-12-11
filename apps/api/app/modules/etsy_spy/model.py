@@ -284,6 +284,7 @@ class EtsySpyListing(Base):
         Index("ix_etsy_spy_listings_tenant_tm_key", "tenant_id", "agent_id", "tm_key"),
         Index("ix_etsy_spy_listings_active", "tenant_id", "agent_id", "is_current"),
         Index("ix_etsy_spy_listings_tenant_key_occasion", "tenant_id", "listing_key", "occasion_rank_v2"),
+        Index("ix_etsy_spy_listings_tenant_key_occasion_v3", "tenant_id", "listing_key", "occasion_rank_v3"),
     )
     tenant_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     agent_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -298,6 +299,9 @@ class EtsySpyListing(Base):
     # PostgreSQL STORED generated column (migration 0227); never write it from
     # a Scout payload. SQLite tests use the portable classifier instead.
     occasion_rank_v2: Mapped[int | None] = mapped_column(SmallInteger(), nullable=True,
+        server_default=FetchedValue(), server_onupdate=FetchedValue())
+    # Versioned generated projection (0228). V2 remains available for rollback.
+    occasion_rank_v3: Mapped[int | None] = mapped_column(SmallInteger(), nullable=True,
         server_default=FetchedValue(), server_onupdate=FetchedValue())
     url: Mapped[str | None] = mapped_column(Text())
     badge: Mapped[str | None] = mapped_column(String(70))

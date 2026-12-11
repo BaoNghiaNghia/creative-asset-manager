@@ -628,7 +628,7 @@ def _listings_query(
             # One narrow, materialized parent/day scope, shared by the
             # occasion aggregate and the matching source observations.
             identity = tuple(Listing.__table__.primary_key.columns)
-            scoped = select(*identity, Listing.occasion_rank_v2.label("rank")).where(
+            scoped = select(*identity, Listing.occasion_rank_v3.label("rank")).where(
                 *condition).cte("etsy_occasion_scope").prefix_with("MATERIALIZED", dialect="postgresql")
             ranks = select(scoped.c.listing_key).group_by(scoped.c.listing_key).having(
                 func.min(scoped.c.rank) == rank)
@@ -824,7 +824,7 @@ def _day_group_listing_ranks(tenant: str, day: date | None, *, pick_state: str =
     """Exclusive topic per Listing ID, for one day or the entire parent scope."""
     # PG uses migration 0227's generated rank. The portable SQLite fallback
     # preserves test/local semantics without requiring PG-only DDL.
-    rank = Listing.occasion_rank_v2 if persisted_rank else category_rank_expression(Listing)
+    rank = Listing.occasion_rank_v3 if persisted_rank else category_rank_expression(Listing)
     return select(
         Listing.listing_key.label("listing_key"),
         func.min(rank).label("rank"),
