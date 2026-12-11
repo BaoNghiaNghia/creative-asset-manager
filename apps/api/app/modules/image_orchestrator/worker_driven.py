@@ -473,9 +473,15 @@ def source(db,job):
         check(pinned_preview is not None
               and candidate_discovery.preview_gallery_snapshot(foreign)==pinned_preview,
               "image_gallery_conflict")
-    check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
-        Deleted.listing_key==job.entity_id,Deleted.pack_id!=d["packId"]).limit(1)) is None,
-        "image_foreign_pack_deletion_requires_review")
+    pinned_deletions=d.get("historicalDeletionSnapshot")
+    if pinned_deletions is not None:
+        check(candidate_discovery.historical_deletion_snapshot(
+            db,job.tenant_id,job.entity_id,exclude_pack=d["packId"])==pinned_deletions,
+            "image_foreign_pack_deletion_changed")
+    else:
+        check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
+            Deleted.listing_key==job.entity_id,Deleted.pack_id!=d["packId"]).limit(1)) is None,
+            "image_foreign_pack_deletion_requires_review")
     return item
 
 
@@ -601,9 +607,11 @@ def requeue_deleted_pack(db,job,*,expected_epoch,expected_saved,expected_deleted
 
 def reject_deleted_sha(db,job,role,sha):
     # Also protects old completion/PUT replays from resurrecting an image.
-    check(db.scalar(select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
-        Deleted.listing_key==job.entity_id,Deleted.pack_id==job.payload_json["packId"],
-        Deleted.output_sha256==sha).limit(1)) is None,"image_deleted_sha_requires_new_render")
+    q=select(Deleted.slot).where(Deleted.tenant_id==job.tenant_id,
+        Deleted.listing_key==job.entity_id,Deleted.output_sha256==sha)
+    if job.payload_json.get("historicalDeletionSnapshot") is None:
+        q=q.where(Deleted.pack_id==job.payload_json["packId"])
+    check(db.scalar(q.limit(1)) is None,"image_deleted_sha_requires_new_render")
 
 
 def available_colors():
@@ -944,8 +952,12 @@ def candidate_keys(db,tenant,after,*,only=None):
     deleted=exists(select(Deleted.slot).where(Deleted.tenant_id==tenant,
         Deleted.listing_key==Picked.listing_key))
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
+    gallery=exists(select(Gallery.slot).where(Gallery.tenant_id==tenant,
+        Gallery.listing_key==Picked.listing_key))
+    deletion_gate=(or_(~deleted,~gallery) if candidate_discovery.empty_gallery_recovery_enabled()
+                   else ~deleted)
     q=select(Picked.listing_key).where(Picked.tenant_id==tenant,
-        Picked.listing_key>after,~old,~central,~deleted,~rerun,
+        Picked.listing_key>after,~old,~central,deletion_gate,~rerun,
         render_allowed(tenant, Picked.listing_key))
     if only is not None:q=q.where(Picked.listing_key==only)
     return list(db.scalars(q.order_by(Picked.listing_key).limit(CLAIM_SCAN_LIMIT+1)))
@@ -1160,6 +1172,8 @@ def new_offer_id(listing,item):
     # Bind the exact selected Native Master, not merely the listing ID.
     identity=[item.get(k) for k in ("artworkSha256","sourceSha256","sourceJobId",
                                    "sourceAssetId","legacyPreviewSnapshot")]
+    if item.get("historicalDeletionSnapshot") is not None:
+        identity.append(item["historicalDeletionSnapshot"])
     return "new-"+listing+"-"+digest(json.dumps(identity,sort_keys=True,separators=(",",":")))
 
 
@@ -1176,9 +1190,14 @@ def fresh_candidate(db,who,listing):
     title=db.scalar(select(Listing.title).where(Listing.tenant_id==who.tenant,
         Listing.listing_key==listing).order_by(Listing.observed_at.desc().nullslast()).limit(1))
     if not title:return None
-    pack="sp-"+digest("cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"])[:40]
+    identity="cam-image-wd:"+who.tenant+":"+listing+":"+item["artworkSha256"]
+    history=item.get("historicalDeletionSnapshot")
+    if history is not None:
+        identity+=":after-delete:"+history["sha256"]
+    pack="sp-"+digest(identity)[:40]
     preview=item.get("legacyPreviewSnapshot")
     if preview is not None and pack in preview["packIds"]:return None
+    if history is not None and pack in history["packIds"]:return None
     return item,title,pack,preview
 
 
@@ -1453,6 +1472,8 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         jid=str(uuid4())
         payload={"protocol":PROTOCOL,"packId":pack,"title":title,"epoch":0,
             **({"legacyPreviewSnapshot":preview} if preview is not None else {}),
+            **({"historicalDeletionSnapshot":item["historicalDeletionSnapshot"]}
+               if item.get("historicalDeletionSnapshot") is not None else {}),
             "sharedImagePolicy":state["active"],
             **{key:item[key] for key in ("artworkSha256","sourceSha256","sourceJobId","sourceAssetId")},
             "intents":{},"receipts":{}}
@@ -1466,7 +1487,9 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             cm=matches[0].get("color_match") if len(matches)==1 else None
             payload["smsColorPlan"]=colors_v3.new_plan(item["artworkSha256"],cm)
         job=Job(id=jid,tenant_id=who.tenant,job_type=TYPE,entity_type=ENTITY,
-            entity_id=listing,idempotency_key="cam-image-wd:"+listing+":"+item["artworkSha256"],
+            entity_id=listing,idempotency_key=("cam-image-wd-after-delete:"+pack
+                if item.get("historicalDeletionSnapshot") is not None
+                else "cam-image-wd:"+listing+":"+item["artworkSha256"]),
             payload_json=payload,status="pending",provider_key="muse_image_worker_driven",
             provider_scope="external",concurrency_accounted=False,max_attempts=MAX_CLAIMS)
         db.add(job);db.flush()

@@ -1296,6 +1296,55 @@ def test_preview_admission_respects_deletion_history(env):
     remote.assert_not_called()
 
 
+def test_empty_deleted_legacy_gallery_receives_new_pack_without_reviving_old_sha(env,monkeypatch):
+    monkeypatch.setenv("CAM_MUSE_EMPTY_GALLERY_RECOVERY_ENABLED","true")
+    c,eng,remote,art,_=env
+    old_pack="sp-"+"a"*40
+    old_sha=wd.digest(png(1))
+    with Session(eng) as db,db.begin():
+        db.add(Deleted(tenant_id=TENANT,listing_key=L1,pack_id=old_pack,
+            slot=1,output_sha256=old_sha,deleted_at=wd.utc()))
+    with Session(eng) as db:
+        item=candidate_discovery.inspect_worker_listing(db,TENANT,L1)
+        assert item["historicalDeletionSnapshot"]["count"]==1
+        assert item["reason"]=="NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE"
+        assert candidate_discovery.inspect_listing(db,TENANT,L1)["reason"]=="DELETION_REQUIRES_RECONCILIATION"
+        assert L1 in wd.candidate_keys(db,TENANT,"")
+    job,lease=grant(c)
+    assert job["listingId"]==L1 and job["packId"]!=old_pack
+    assert job["missingRoles"]==list(range(1,14))
+    assert upload(c,job,lease,1).status_code==409
+    remote.assert_not_called()
+    assert upload(c,job,lease,1,data=png(101)).status_code==200
+    assert read(c,job).json()["completedRoles"]==[1]
+    with Session(eng) as db:
+        assert db.get(Deleted,(TENANT,L1,old_pack,1,old_sha)) is not None
+        row=db.get(Job,job["jobId"])
+        assert row.payload_json["historicalDeletionSnapshot"]["count"]==1
+        assert lite_api.reservation_blocks_legacy(db,TENANT,L1)
+    assert grant(c,T2)[0]["listingId"]==L2
+
+
+def test_empty_gallery_recovery_rechecks_history_and_has_disable_switch(env,monkeypatch):
+    c,eng,remote,art,_=env
+    old_pack="sp-"+"a"*40
+    with Session(eng) as db,db.begin():
+        db.add(Deleted(tenant_id=TENANT,listing_key=L1,pack_id=old_pack,
+            slot=1,output_sha256="e"*64,deleted_at=wd.utc()))
+    monkeypatch.setenv("CAM_MUSE_EMPTY_GALLERY_RECOVERY_ENABLED","false")
+    with Session(eng) as db:
+        assert L1 not in wd.candidate_keys(db,TENANT,"")
+        assert candidate_discovery.inspect_worker_listing(db,TENANT,L1)["reason"]=="DELETION_REQUIRES_RECONCILIATION"
+    monkeypatch.setenv("CAM_MUSE_EMPTY_GALLERY_RECOVERY_ENABLED","true")
+    job,lease=grant(c)
+    assert job["listingId"]==L1
+    with Session(eng) as db,db.begin():
+        db.add(Deleted(tenant_id=TENANT,listing_key=L1,pack_id=old_pack,
+            slot=2,output_sha256="f"*64,deleted_at=wd.utc()))
+    assert upload(c,job,lease,1).status_code==409
+    remote.assert_not_called()
+
+
 def pool_release_body(status,**updates):
     return {"expectedEpoch":status["epoch"],"expectedLeaseExpiresAt":status["leaseExpiresAt"],
             "expectedCompletedRoles":status["completedRoles"],"priorWorkReconciled":True,

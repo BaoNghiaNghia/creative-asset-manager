@@ -101,6 +101,11 @@ def inspect(db, tenant, listing):
         return {**out, "reason": "SLOT_RERUN_ACTIVE"}
     if db.scalar(select(wd.Deleted.slot).where(wd.Deleted.tenant_id == tenant,
             wd.Deleted.listing_key == listing).limit(1)) is not None:
+        # Distinguish safe ordinary regeneration of an empty legacy gallery
+        # from historical deletion conflicts requiring a dedicated review.
+        if (not rows and item.get("historicalDeletionSnapshot") is not None
+                and item.get("reason") == "NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE"):
+            return {**out, "reason": "FRESH_NORMAL_QUEUE"}
         return {**out, "reason": "HISTORICAL_DELETION_RECONCILIATION_REQUIRED"}
     jobs = list(db.scalars(wd.jobs(tenant).where(wd.Job.entity_id == listing)))
     if any((j.payload_json or {}).get(KEY) for j in jobs):

@@ -5,7 +5,7 @@ old gallery receipts share a physical print box or are independently QA
 verified. This module has no writes and never issues a lease.
 """
 from collections import Counter, defaultdict
-import hashlib,json,re
+import hashlib,json,re,os
 from sqlalchemy import select
 from fastapi import HTTPException
 
@@ -59,6 +59,31 @@ def preview_gallery_snapshot(rows):
                         row.thumbnail_sha256,row.native_width,row.native_height,row.source_job_id])
     raw=json.dumps(sorted(entries),separators=(",",":"),ensure_ascii=True).encode()
     return {"policy":"CAM_WD_PRESERVE_LEGACY_PREVIEWS_V1",
+            "sha256":hashlib.sha256(raw).hexdigest(),"count":len(entries),
+            "packIds":sorted({r.pack_id for r in rows})}
+
+
+def empty_gallery_recovery_enabled():
+    # Picked is the positive generation intent. Only completely empty
+    # galleries may use this narrow recovery lane; never revive deleted bytes.
+    return os.getenv("CAM_MUSE_EMPTY_GALLERY_RECOVERY_ENABLED", "true").strip().lower()=="true"
+
+
+def historical_deletion_snapshot(db,tenant,listing,*,exclude_pack=None):
+    q=select(Deleted.pack_id,Deleted.slot,Deleted.output_sha256).where(
+        Deleted.tenant_id==tenant,Deleted.listing_key==listing)
+    if exclude_pack is not None:q=q.where(Deleted.pack_id!=exclude_pack)
+    rows=list(db.execute(q.order_by(Deleted.pack_id,Deleted.slot,Deleted.output_sha256)
+                         .limit(MAX_GALLERY+1)))
+    if not rows or len(rows)>MAX_GALLERY:
+        return None
+    if any(not re.fullmatch(r"sp-[a-f0-9]{40}",r.pack_id or "")
+           or type(r.slot) is not int or not 1<=r.slot<=13
+           or not p.valid_sha(r.output_sha256) for r in rows):
+        return None
+    entries=[list(r) for r in rows]
+    raw=json.dumps(entries,separators=(",",":"),ensure_ascii=True).encode()
+    return {"policy":"CAM_WD_EMPTY_GALLERY_RECOVERY_V1",
             "sha256":hashlib.sha256(raw).hexdigest(),"count":len(entries),
             "packIds":sorted({r.pack_id for r in rows})}
 
@@ -136,6 +161,13 @@ def inspect_listing(db,tenant,listing,*,allow_reviewed_unknown=False,allow_legac
     deleted=db.scalar(select(Deleted.slot).where(Deleted.tenant_id==tenant,
         Deleted.listing_key==listing).limit(1))
     if deleted is not None:
+        # A completely deleted legacy gallery with no existing WD/Lite/central
+        # reservation may get a NEW pack, not a replay of deleted content.
+        if allow_legacy_previews and empty_gallery_recovery_enabled() and not gallery:
+            snapshot=historical_deletion_snapshot(db,tenant,listing)
+            if snapshot is not None:
+                return {**item,"reason":"NEW_PACK_AWAITING_SOURCE_PLAN_AND_FENCE",
+                        "historicalDeletionSnapshot":snapshot,"missingRoles":list(range(1,14))}
         return {**item,"reason":"DELETION_REQUIRES_RECONCILIATION"}
     if gallery:
         snapshot=preview_gallery_snapshot(gallery) if allow_legacy_previews else None
