@@ -1065,6 +1065,10 @@ export function EtsySpyPage() {
   const facetIdeas = facetScope === "picked" ? options.listingIdeas : "";
   const groupQuery = "/listings/observed-day-groups?day=" + encodeURIComponent(facetDay) +
     "&pick_state=" + facetScope + (facetIdeas ? "&listing_ideas=" + facetIdeas : "");
+  const facetPollReady = Boolean(showProductFacets && observedDays &&
+    observedDays.pick_state === facetScope && dayGroups &&
+    dayGroups.pick_state === facetScope && dayGroups.day === facetDay &&
+    (dayGroups.listing_ideas ?? "") === facetIdeas);
   useEffect(() => {
     if (!showProductFacets) return;
     let alive = true;
@@ -1194,8 +1198,10 @@ export function EtsySpyPage() {
     // focus. Keep their timer for Design progress, but avoid a duplicate
     // table request whenever focus fires. Picked and all-day views need
     // the immediate receipt/media refresh independently.
-    // Refresh Eligible on focus too, even when its day/group aggregates failed.
-    const refreshOnFocus = options.pickState === "picked" || options.pickState === "eligible";
+    // Eligible day views use their lightweight focus poll when both facets
+    // are current. Fall back to the table when facets are unavailable.
+    const refreshOnFocus = options.pickState === "picked" || options.observedDay === "all" ||
+      !facetPollReady;
     if (refreshOnFocus) {
       window.addEventListener("focus", poll);
       document.addEventListener("visibilitychange", poll);
@@ -1209,7 +1215,7 @@ export function EtsySpyPage() {
         document.removeEventListener("visibilitychange", poll);
       }
     };
-  }, [requestKey, selectionScope, options, pickedPollDelay]);
+  }, [requestKey, selectionScope, options, pickedPollDelay, facetPollReady]);
   const addBlacklist = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canManage || blacklistBusy) return;

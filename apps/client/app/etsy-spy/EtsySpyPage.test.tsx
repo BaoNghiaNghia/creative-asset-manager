@@ -41,6 +41,7 @@ let extractionProjection: { job_id: string; status: string; review_flags?: strin
   candidate_ready?: boolean; candidate_method?: string | null } | null = null;
 let laterSeedKeys = new Set<string>();
 let newSpyListingSynced = false;
+let occasionFacetsUnavailable = false;
 let simulatedListingPages = 1;
 let extractionPilotOn = false;
 let tiktokFeatureOn = false;
@@ -105,7 +106,7 @@ function installFetch() {
   registeredImageAgents = [];
   pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>();
   smsProjection = null; listingIdeaFixtures = null; extractionProjection = null; designProjection = [];
-  newSpyListingSynced = false; simulatedListingPages = 1; extractionPilotOn = false;
+  newSpyListingSynced = false; occasionFacetsUnavailable = false; simulatedListingPages = 1; extractionPilotOn = false;
   tiktokFeatureOn = false; tiktokStatuses = {}; tiktokJobs = [];
   parentKeywords = [{keyword: "A Root Seed", keywordKey: "a root seed",
     priority: 50, source: "observed", occurrences: 1}];
@@ -184,6 +185,7 @@ function installFetch() {
       return json({listingKey: id, picked: body.picked});
     }
     if (url.includes("/listings/observed-day-groups?")) {
+      if (occasionFacetsUnavailable) return new Response("Temporarily unavailable", {status:503});
       const params = new URL(url, "http://localhost").searchParams;
       const day = params.get("day");
       const pick_state = params.get("pick_state") || "eligible";
@@ -336,9 +338,9 @@ function installFetch() {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 async function start({tiktokEnabled = false, initialUrl = "/etsy-spy", listingPages = 1,
-  extractionEnabled = false}:
+  extractionEnabled = false, facetsUnavailable = false}:
   {tiktokEnabled?: boolean; initialUrl?: string; listingPages?: number;
-    extractionEnabled?: boolean} = {}) {
+    extractionEnabled?: boolean; facetsUnavailable?: boolean} = {}) {
   // jsdom does not ship ResizeObserver, while the real browser provides it.
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -346,6 +348,7 @@ async function start({tiktokEnabled = false, initialUrl = "/etsy-spy", listingPa
     disconnect() {}
   });
   installFetch();
+  occasionFacetsUnavailable = facetsUnavailable;
   extractionPilotOn = extractionEnabled;
   simulatedListingPages = listingPages;
   tiktokFeatureOn = tiktokEnabled;
@@ -1053,6 +1056,18 @@ describe("Etsy Spy native CAM dashboard", () => {
     });
     expect(observed.filter(url => url.includes("/listings?")).length)
       .toBe(afterUpdateFetches);
+  });
+
+  it("refreshes Eligible on focus if the Occasion aggregate is unavailable", async () => {
+    await start({facetsUnavailable: true});
+    const before = observed.filter(url => url.includes("/listings?")).length;
+    newSpyListingSynced = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+    expect(observed.filter(url => url.includes("/listings?")).length).toBe(before + 1);
+    expect(container?.textContent).toContain("Merry Christmas Reindeer Tee");
   });
 
   it("filters Picked Listing Ideas by default and can restore discarded rows", async () => {
