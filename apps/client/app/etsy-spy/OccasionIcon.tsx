@@ -75,7 +75,7 @@ const icons: Record<string, {color: string; background: string; path: string}> =
   vehicles: {color:"#50617b",background:"#edf1f6",path:"M3 11 6 5h12l3 6v8H3z M3 11h18 M6 15h2 M16 15h2 M6 19v2 M18 19v2"},
   food_drink: {color:"#a65a21",background:"#fff0dd",path:"M3 7h13v8a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5z M16 8h3a3 3 0 0 1 0 6h-3 M7 2v3 M12 2v3 M2 22h20"},
   gardening: {color:"#16805b",background:"#e5f5e9",path:"M6 14h12l-2 8H8z M12 14V8 M12 9C5 10 3 5 3 2c6 0 9 3 9 7z M12 9c0-5 4-7 9-7 0 5-3 8-9 7z"},
-  nature: {color:"#16805b",background:"#e5f5e9",path:"M12 12c-8 0-8-7-2-7 2-7 9-4 8 2 7 2 3 9-3 7-3m4 1v11 M12 18q-5-5-8-1 2 5 8 4"},
+  nature: {color:"#16805b",background:"#e5f5e9",path:"M12 3c-3-3-7 0-5 4-5-1-6 5-2 7-1 4 5 6 7 2 2 4 8 2 7-2 4-2 3-8-2-7 2-4-2-7-5-4Z M12 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z M12 18v4"},
   humor: {color:"#ae7818",background:"#fff5db",path:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z M7 9l2-2 2 2 M15 9l2-2 2 2 M6 13h12c-1 6-11 6-12 0z"},
   aesthetic: {color:"#744cb5",background:"#f1ebfc",path:"M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1"},
   other: {color:"#64748b",background:"#eef2f6",path:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z M9 8a3 3 0 1 1 5 2c-2 1-2 2-2 3 M12 17h.1"},
