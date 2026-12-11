@@ -62,7 +62,15 @@ Keep a single local renderer and durable state/lock/outbox across invocations
 
 1. GET /config: require protocol CAM_MUSE_IMAGE_WORKER_DRIVEN_V1,
    the expected workerId, and claimAllowed=true before new claims.
-   No bundle pin. Read availableColors for the garment.
+   No bundle pin. Read availableColors for the garment. `workerHealth.state=ready`
+   with `circuitPhase=probe` means the server permits a bounded trial after
+   cooldown; it is not evidence of a healthy local renderer. Honor
+   `claimBlockedReason`, the local lock/journal/outbox, and provider holds.
+   GET /image-jobs returns owned reservations in `items`, not the global
+   queue. An empty `items` array with `claimAllowed=true` is a signal to try
+   `claim-next` once local preflight and reconciliation allow it. Do not
+   fabricate idle or outbox evidence for isolated `reconciliationItems`.
+   `queueDiscovery.directClaimProbeAllowed` is server-side permission only.
 2. POST /claim-next with {}. CAM lazily selects and reserves a fresh Picked
    listing, or a safely released due job. A successful response contains
    status=claimed, job and lease. Persist the exact job, epoch and secret

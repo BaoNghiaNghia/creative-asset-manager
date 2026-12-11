@@ -1583,7 +1583,39 @@ def test_pool_failure_circuit_is_worker_scoped(env):
     with Session(eng) as db,db.begin():
         for j in db.scalars(wd.jobs(TENANT).where(Job.status=="failed")):
             wd.health_event(j,"muse-image-01","zero_output_failure",wd.utc()-timedelta(minutes=11))
-    assert c.get(wd.PREFIX+"/config",headers=auth()).json()["workerHealth"]["state"]=="probe"
+    cfg=c.get(wd.PREFIX+"/config",headers=auth()).json()
+    assert cfg["workerHealth"]["state"]=="ready"
+    assert cfg["workerHealth"]["circuitPhase"]=="probe" and cfg["claimAllowed"]
+    work=c.get(wd.PREFIX,headers=auth()).json()
+    assert work["workerHealth"]==cfg["workerHealth"]
+    assert work["queueDiscovery"]["directClaimProbeAllowed"] is True
+    with Session(eng) as db:
+        from app.modules.image_orchestrator.identity import ImageIdentity
+        assert wd.worker_health(db,ImageIdentity(TENANT,"muse-image-01","muse"))["state"]=="probe"
+
+
+def test_queue_discovery_distinguishes_idle_owned_and_manual_pause(env,monkeypatch):
+    c,eng,_,_,_=env
+    idle=c.get(wd.PREFIX,headers=auth()).json()
+    assert idle["items"]==[] and idle["workerId"]=="muse-image-01"
+    assert idle["queueDiscovery"]=={"itemsScope":"owned_reservations_only",
+        "ownedCount":0,"reconciliationCount":0,"freshClaimWhenItemsEmpty":True,
+        "localJournalMustBeSettled":True,"directClaimProbeAllowed":True,
+        "gatewayReconciliationRequired":False,"claimNextPath":wd.PREFIX+"/claim-next"}
+    job,lease=grant(c)
+    owned=c.get(wd.PREFIX,headers=auth()).json()
+    assert owned["queueDiscovery"]["ownedCount"]==1
+    assert owned["queueDiscovery"]["directClaimProbeAllowed"] is False
+    monkeypatch.setattr(wd,"manual_worker_allowed",lambda t,w:False)
+    for url in (wd.PREFIX+"/config",wd.PREFIX):
+        paused=c.get(url,headers=auth(T2)).json()
+        assert paused["claimAllowed"] is False
+        assert paused["claimBlockedReason"]=="image_worker_manually_paused"
+    assert claim(c,T2).json()["reason"]=="image_worker_manually_paused"
+    assert c.get(wd.PREFIX,headers=auth(T2)).json()["queueDiscovery"]["directClaimProbeAllowed"] is False
+    # Existing lease operations are not accidentally disabled by the new
+    # diagnostics or by a manual fresh-admission pause.
+    assert upload(c,job,lease,1).status_code==200
 
 
 def _recovered_unused_grant(env):
@@ -1789,7 +1821,11 @@ def test_pool_old_used_grant_isolated_without_transferring_partial_pack(env):
     isolated=read(c,a).json()
     assert isolated["completedRoles"]==[1]
     assert isolated["localReconciliationRequired"]
-    assert c.get(wd.PREFIX,headers=auth()).json()["reconciliationItems"][0]["jobId"]==a["jobId"]
+    work=c.get(wd.PREFIX,headers=auth()).json()
+    assert work["reconciliationItems"][0]["jobId"]==a["jobId"]
+    assert work["queueDiscovery"]["reconciliationCount"]==1
+    assert work["queueDiscovery"]["directClaimProbeAllowed"] is True
+    assert work["queueDiscovery"]["localJournalMustBeSettled"] is True
     assert upload(c,a,la,2).status_code==409
     assert read(c,a,T2).status_code==404
     # Other ready work is not blocked by the isolated reservation.

@@ -169,6 +169,28 @@ def failure_circuit(rows,now):
     return None
 
 
+def public_worker_health(health):
+    """Legacy workers use state=ready to admit a fresh claim.
+    An expired breaker permits a single probe, not another wait. Expose
+    compatible readiness without hiding the circuit phase or altering
+    the server-side cooldown/lease checks.
+    """
+    if health["state"]=="probe" and health["claimAllowed"] is True:
+        return {**health,"state":"ready","circuitPhase":"probe"}
+    return health
+
+
+def claim_admission(transport,manual,sync,health,gateway_block):
+    # Same gates and order for config and discovery. Diagnostic only;
+    # claim-next independently revalidates every gate under the lock.
+    if not transport:return False,"image_claims_stopped"
+    if not manual:return False,"image_worker_manually_paused"
+    if not health["claimAllowed"]:return False,"image_worker_"+health["state"]
+    if not sync:return False,"image_policy_sync_required"
+    if gateway_block:return False,gateway_block
+    return True,None
+
+
 def health_event(job,worker,kind,now):
     events=dict(job.payload_json.get("poolHealth",{}))
     events[worker]={"kind":kind,"at":now.isoformat()}
@@ -1092,6 +1114,8 @@ def config(response:Response,who:ConfigIdentity,db:Db):
     sync=sp.synchronized(state,who.worker)
     health=worker_health(db,who)
     gateway_block=gateway_claim_block(db,who,utc())
+    allowed,blocked=claim_admission(transport,manual_worker_allowed(who.tenant,who.worker),
+                                    sync,health,gateway_block)
     return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
         "sharedImagePolicy":sp.describe(state,who.worker,workers),
         "policySyncRequired":not sync,"resumeAllowed":transport,
@@ -1103,10 +1127,14 @@ def config(response:Response,who:ConfigIdentity,db:Db):
             "instructions":"Follow locked roleColors; when selection is required, review exact Native Master and SMS reference images and submit nine distinct allowed colors before rendering. Do not select randomly. Existing jobs keep their original contract."},
         "progressTimeoutSeconds":PROGRESS_TIMEOUT_SECONDS,
         "stallReleaseRequiresWorkerReconciliation":True,
-        "claimAllowed":transport and manual_worker_allowed(who.tenant, who.worker) and sync and health["claimAllowed"] and not gateway_block,
+        "claimAllowed":allowed,
+        "claimBlockedReason":blocked,
         **({"gatewayClaimBlockedReason":gateway_block} if gateway_block else {}),
         "rendererManagedBy":"muse",
-        "workerHealth":health,
+        "workerHealth":public_worker_health(health),
+        "queueDiscovery":{"itemsScope":"owned_reservations_only",
+            "freshClaimWhenItemsEmpty":True,"localJournalMustBeSettled":True,
+            "claimNextPath":PREFIX+"/claim-next"},
         "autonomousPool":{"protocol":POOL_PROTOCOL,"enabled":pool_enabled(),
             "releaseReconciledPath":PREFIX+"/{jobId}/release-reconciled",
             "watchdogSeconds":60,"localRecoverySeconds":PROGRESS_TIMEOUT_SECONDS,
@@ -1355,7 +1383,9 @@ def work(response:Response,who:Identity,db:Db,gatewayOffers:bool=False,
     transport=claim_enabled(db,who)
     health=worker_health(db,who)
     gateway_block=gateway_claim_block(db,who,utc())
-    allowed=transport and manual_worker_allowed(who.tenant, who.worker) and sp.synchronized(state,who.worker) and health["claimAllowed"] and not gateway_block
+    sync=sp.synchronized(state,who.worker)
+    allowed,blocked=claim_admission(transport,manual_worker_allowed(who.tenant,who.worker),
+                                    sync,health,gateway_block)
     offers=[]
     next_after=None
     if gatewayOffers:
@@ -1364,14 +1394,21 @@ def work(response:Response,who:Identity,db:Db,gatewayOffers:bool=False,
               "image_gateway_offer_cursor_invalid",422)
         if allowed and not rows and not isolated:
             offers,next_after=gateway_image_offers(db,who,utc(),retired,after=gatewayAfter)
-    return {"protocol":PROTOCOL,"claimAllowed":allowed,
+    return {"protocol":PROTOCOL,"workerId":who.worker,"claimAllowed":allowed,
+        "claimBlockedReason":blocked,
         **({"gatewayOffers":offers,"gatewayNextAfter":next_after,
             "gatewayOfferProtocol":"CAM_MUSE_GATEWAY_OFFER_V1"} if gatewayOffers else {}),
         **({"gatewayClaimBlockedReason":gateway_block} if gateway_block else {}),
-        "workerHealth":health,
-        "resumeAllowed":transport,"policySyncRequired":not sp.synchronized(state,who.worker),
+        "workerHealth":public_worker_health(health),
+        "resumeAllowed":transport,"policySyncRequired":not sync,
         "items":[view(db,j) for j in rows],
         "reconciliationItems":[view(db,j) for j in isolated],
+        "queueDiscovery":{"itemsScope":"owned_reservations_only",
+            "ownedCount":len(rows),"reconciliationCount":len(isolated),
+            "freshClaimWhenItemsEmpty":True,"localJournalMustBeSettled":True,
+            "directClaimProbeAllowed":bool(allowed and not rows and not gatewayOffers),
+            "gatewayReconciliationRequired":bool(gatewayOffers and isolated),
+            "claimNextPath":PREFIX+"/claim-next"},
         "claimNextPath":PREFIX+"/claim-next"}
 
 
