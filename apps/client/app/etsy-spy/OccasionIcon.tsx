@@ -53,7 +53,32 @@ const icons: Record<string, {color: string; background: string; path: string}> =
   anniversary: {color:"#bd4169",background:"#fceaf0",path:"M3 10h18v12H3z M1 6h22v4H1z M12 6v16 M12 6c-6 0-9-5-4-5 3 0 4 5 4 5s1-5 4-5c5 0 2 5-4 5Z"},
   baby: {color:"#3375a1",background:"#e8f3fa",path:"M12 4a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M12 4c-3-4 3-5 4-2M8 12h.1m8 0h.1 M9 16q3 3 6 0"},
   retirement: {color:"#16805b",background:"#e5f5e9",path:"M3 21h18 M12 21V9 M12 9C4 3 1 9 2 13c3-4 6-4 10-4 2-9 10-9 10-3-4-1-7 0-10 3 8-1 10 3 9 7-3-4-6-6-9-7"},
-  other: {color:"#64748b",background:"#eef2f6",path:"M4 12h.1 M12 12h.1 M20 12h.1"},
+  engagement: {color:"#bd4169",background:"#fceaf0",path:"M7 8 10 3h4l3 5-5 5z M16 11a7 7 0 1 1-8 0"},
+  family_reunion: {color:"#3375a1",background:"#e8f3fa",path:"M12 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M5 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M19 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M7 21v-5a5 5 0 0 1 10 0v5 M2 18v-3a4 4 0 0 1 3-4 M22 18v-3a4 4 0 0 0-3-4"},
+  memorial: {color:"#64748b",background:"#eef2f6",path:"M9 10h6v11H9z M12 10c-4-3 0-6 0-9 4 5 4 7 0 9z M6 21h12"},
+  housewarming: {color:"#16805b",background:"#e5f5e9",path:"M2 11 12 3l10 8 M5 10v11h14V10 M9 21v-6h6v6 M9 9l3 2 3-2"},
+  friendship: {color:"#a34c87",background:"#f8eaf4",path:"m2 12 5-6 5 2 5-2 5 6-5 5-3 3-3-2-3-3-3-1z M7 6l5 4-2 3 2 1 3-2 5 3"},
+  travel: {color:"#3375a1",background:"#e8f3fa",path:"M21 3 3 11l7 3 3 7 8-18Z M10 14 21 3"},
+  golf: {color:"#16805b",background:"#e5f5e9",path:"M10 19V3l10 4-10 4 M7 17c-4 0-5 3-1 4h8c4-1 3-4-1-4 M17 18h.1"},
+  outdoor: {color:"#087e82",background:"#e4f5f3",path:"M3 19 9 9l4 6 3-10 6 14H3z M9 9l-2 4 4 0 M16 5l-2 5 4 0"},
+  fitness: {color:"#b65b20",background:"#fff0e2",path:"M6 4v16 M18 4v16 M3 8h3v8H3z M18 8h3v8h-3z M6 11h12v2H6z"},
+  healthcare: {color:"#087e82",background:"#e4f5f3",path:"M3 7h18v14H3z M8 7V3h8v4 M10 10h4v3h3v3h-3v3h-4v-3H7v-3h3z"},
+  first_responders: {color:"#b83936",background:"#fcebea",path:"M12 2 14 9l7-1-4 5 4 5-7-1-2 5-2-5-7 1 4-5-4-5 7 1z M12 8v9 M10 12h4"},
+  teachers: {color:"#4267aa",background:"#eaf0fb",path:"M3 4h18v13H3z M7 21h10 M12 17v4 M6 8h7 M6 12h11 M17 8h1"},
+  military: {color:"#647a38",background:"#edf3e6",path:"M12 2 21 6v7c0 4-4 7-9 9-5-2-9-5-9-9V6z M12 7l1.5 3 3.5.5-2.5 2.5.6 3.5-3.1-1.6-3.1 1.6.6-3.5L7 10.5l3.5-.5z"},
+  professions: {color:"#50617b",background:"#edf1f6",path:"M3 7h18v14H3z M8 7V3h8v4 M3 12l9 3 9-3 M10 13h4v4h-4z"},
+  mental_health: {color:"#744cb5",background:"#f1ebfc",path:"M9 21v-4c-4-1-6-4-6-8a9 9 0 0 1 18 0v4h-3v5h-5v3 M12 6c-3-3-7 1 0 6 7-5 3-9 0-6z"},
+  awareness: {color:"#a34c87",background:"#f8eaf4",path:"M6 21 17 9c4-6-6-9-10-6-4 3-1 7 3 11l8 7 M9 4c-2 4 2 8 5 11"},
+  anime: {color:"#744cb5",background:"#f1ebfc",path:"M3 4h18v16H3z M6 11q6-8 12 0-6 8-12 0z M12 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M18 6l1-1"},
+  pop_culture: {color:"#a34c87",background:"#f8eaf4",path:"M12 2l2.8 6.5 7.2.7-5.5 4.7 1.6 7.1-6.1-3.7-6.1 3.7 1.6-7.1L2 9.2l7.2-.7z M20 2v3 M18.5 3.5h3"},
+  western: {color:"#a65a21",background:"#fff0dd",path:"M5 15 7 6l5 3 5-3 2 9 M2 15c2-3 6-2 10 0 4-2 8-3 10 0-2 6-18 6-20 0z M6 12h12"},
+  vehicles: {color:"#50617b",background:"#edf1f6",path:"M3 11 6 5h12l3 6v8H3z M3 11h18 M6 15h2 M16 15h2 M6 19v2 M18 19v2"},
+  food_drink: {color:"#a65a21",background:"#fff0dd",path:"M3 7h13v8a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5z M16 8h3a3 3 0 0 1 0 6h-3 M7 2v3 M12 2v3 M2 22h20"},
+  gardening: {color:"#16805b",background:"#e5f5e9",path:"M6 14h12l-2 8H8z M12 14V8 M12 9C5 10 3 5 3 2c6 0 9 3 9 7z M12 9c0-5 4-7 9-7 0 5-3 8-9 7z"},
+  nature: {color:"#16805b",background:"#e5f5e9",path:"M12 12c-8 0-8-7-2-7 2-7 9-4 8 2 7 2 3 9-3 7-3m4 1v11 M12 18q-5-5-8-1 2 5 8 4"},
+  humor: {color:"#ae7818",background:"#fff5db",path:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z M7 9l2-2 2 2 M15 9l2-2 2 2 M6 13h12c-1 6-11 6-12 0z"},
+  aesthetic: {color:"#744cb5",background:"#f1ebfc",path:"M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1"},
+  other: {color:"#64748b",background:"#eef2f6",path:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z M9 8a3 3 0 1 1 5 2c-2 1-2 2-2 3 M12 17h.1"},
 };
 export const OCCASION_ICON_KEYS = Object.keys(icons);
 
@@ -63,7 +88,7 @@ export function OccasionIcon({group}: {group: string}) {
   const icon = icons[actual];
   return <span className="etsy-occasion-icon" data-occasion-icon={actual} aria-hidden="true"
     style={{"--occasion-icon-color":icon.color,"--occasion-icon-bg":icon.background} as CSSProperties}>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={actual === "other" ? 3 : 1.7}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
       strokeLinecap="round" strokeLinejoin="round" focusable="false"><path d={icon.path}/></svg>
   </span>;
 }
