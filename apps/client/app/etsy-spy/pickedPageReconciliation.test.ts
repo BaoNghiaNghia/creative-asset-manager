@@ -38,6 +38,16 @@ describe("Picked background poll reconciliation", () => {
     expect(result.items[1].tiktokListing?.status).toBe("completed");
   });
 
+  it("refreshes an empty Eligible result when its diagnostic changes", () => {
+    const old = { ...page([]), visibilityDiagnostic: { listingKey: "911912150", reason: "later" } };
+    const identical = { ...page([]), visibilityDiagnostic: { ...old.visibilityDiagnostic } };
+    expect(reconcilePickedPage(old, identical)).toBe(old);
+    const changed = { ...page([]), visibilityDiagnostic: { listingKey: "911912150", reason: "different_observed_day" } };
+    expect(reconcilePickedPage(old, changed).visibilityDiagnostic).toEqual(changed.visibilityDiagnostic);
+    const restored = page([row("911912150")]);
+    expect(reconcilePickedPage(changed, restored)).toEqual(restored);
+  });
+
   it("respects listing reorder, removal, totals and source status", () => {
     const a = row("a"), b = row("b");
     const old = page([a, b]);

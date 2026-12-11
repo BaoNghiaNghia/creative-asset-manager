@@ -1,6 +1,7 @@
 export type SpyTab = "products" | "keywords" | "trademarks" | "logs";
 export type Page<T> = {
   items: T[]; page: number; page_size: number; total: number; pages: number;
+  visibilityDiagnostic?: { listingKey: string; reason: string };
   last_synced_at: string | null; source_status: string;
 };
 export type AgentStatus = {

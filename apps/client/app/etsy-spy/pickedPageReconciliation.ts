@@ -34,7 +34,8 @@ export function reconcilePickedPage(
     previous.page_size === incoming.page_size &&
     previous.total === incoming.total &&
     previous.pages === incoming.pages &&
-    previous.source_status === incoming.source_status) {
+    previous.source_status === incoming.source_status &&
+    JSON.stringify(previous.visibilityDiagnostic) === JSON.stringify(incoming.visibilityDiagnostic)) {
     return previous;
   }
   return { ...incoming, items };

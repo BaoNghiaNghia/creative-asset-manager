@@ -1194,7 +1194,8 @@ export function EtsySpyPage() {
     // focus. Keep their timer for Design progress, but avoid a duplicate
     // table request whenever focus fires. Picked and all-day views need
     // the immediate receipt/media refresh independently.
-    const refreshOnFocus = options.pickState === "picked" || options.observedDay === "all";
+    // Refresh Eligible on focus too, even when its day/group aggregates failed.
+    const refreshOnFocus = options.pickState === "picked" || options.pickState === "eligible";
     if (refreshOnFocus) {
       window.addEventListener("focus", poll);
       document.addEventListener("visibilitychange", poll);
@@ -1918,6 +1919,40 @@ export function EtsySpyPage() {
                   ? "Chuyển sản phẩm sang Later tại Eligible để lưu chủ đề xem sau."
                 : "Không có sản phẩm phù hợp với điều kiện khả dụng hiện tại."}
             </p>
+            {options.pickState === "eligible" && rows?.visibilityDiagnostic && (
+              <p className="etsy-empty-description" role="status">
+                {rows.visibilityDiagnostic.listingKey}: {({
+                  not_in_cam_projection: "Chưa có trong dữ liệu CAM. Kiểm tra đồng bộ hoặc điều kiện lưu tại Scout.",
+                  inactive_inventory: "Bản ghi lịch sử không còn trong inventory hiện hành.",
+                  automatic_later: "Được chuyển Later theo quy tắc occasion.",
+                  picked: "Sản phẩm đã được Pick.",
+                  later: "Sản phẩm đang ở Later.",
+                  custom_title: "Title chứa Custom.",
+                  blacklist: "Title thuộc blacklist.",
+                  qualification_or_source_evidence: "Chưa đạt bộ điều kiện hoặc thiếu bằng chứng nguồn.",
+                  different_observed_day: "Sản phẩm thuộc ngày khác. Chọn tất cả ngày.",
+                  page_or_filter: "Sản phẩm đủ điều kiện; kiểm tra trang hoặc bộ lọc.",
+                  eligible_other_filter: "Sản phẩm đủ điều kiện; kiểm tra bộ lọc đang chọn.",
+                } as Record<string, string>)[rows.visibilityDiagnostic.reason] || rows.visibilityDiagnostic.reason}
+              </p>
+            )}
+            {options.pickState === "eligible" && rows?.visibilityDiagnostic && (
+              <p className="etsy-empty-description" role="status">
+                {rows.visibilityDiagnostic.listingKey}: {({
+                  not_in_cam_projection: "Chưa có trong dữ liệu CAM. Kiểm tra đồng bộ hoặc điều kiện lưu tại Scout.",
+                  inactive_inventory: "Bản ghi lịch sử không còn trong inventory hiện hành.",
+                  automatic_later: "Được chuyển Later theo quy tắc occasion.",
+                  picked: "Sản phẩm đã được Pick.",
+                  later: "Sản phẩm đang ở Later.",
+                  custom_title: "Title chứa Custom.",
+                  blacklist: "Title thuộc blacklist.",
+                  qualification_or_source_evidence: "Chưa đạt bộ điều kiện hoặc thiếu bằng chứng nguồn.",
+                  different_observed_day: "Sản phẩm thuộc ngày khác. Chọn tất cả ngày.",
+                  page_or_filter: "Sản phẩm đủ điều kiện; kiểm tra trang hoặc bộ lọc.",
+                  eligible_other_filter: "Sản phẩm đủ điều kiện; kiểm tra bộ lọc đang chọn.",
+                } as Record<string, string>)[rows.visibilityDiagnostic.reason] || rows.visibilityDiagnostic.reason}
+              </p>
+            )}
             {summary?.source_status !== "never_synced" &&
               (rows && rows.total > 0 && options.page > 1
                 ? <button type="button" className="etsy-btn etsy-empty-action"
