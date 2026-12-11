@@ -429,6 +429,7 @@ def reserved_ids(db,tenant):
 
 
 def get_job(db,who,jid,*,lock=False,status=False):
+    from . import full_refresh as fr
     check(jid not in retired_job_ids(who),"image_job_not_found",404)
     try:
         check(str(UUID(jid))==jid,"image_job_not_found",404)
@@ -439,6 +440,7 @@ def get_job(db,who,jid,*,lock=False,status=False):
     job=db.scalar(query)
     check(job is not None and job.payload_json.get("protocol")==PROTOCOL,
           "image_job_not_found",404)
+    check(not job.payload_json.get(fr.SUPERSEDED),"image_job_superseded",404)
     check(job.claimed_by==who.worker or (status and job.payload_json.get("lastOwner")==who.worker),
           "image_job_not_found",404)
     return job
@@ -449,6 +451,7 @@ def set_data(job,**updates):
 
 
 def source(db,job):
+    from . import full_refresh as fr
     item=candidate_discovery.inspect_listing(db,job.tenant_id,job.entity_id,allow_reviewed_unknown=True)
     d=job.payload_json
     check(item.get("sourceMetadataVerified") is True
@@ -458,6 +461,10 @@ def source(db,job):
     check(db.scalar(select(ImagePack.pack_id).where(
         ImagePack.tenant_id==job.tenant_id,ImagePack.listing_key==job.entity_id).limit(1)) is None,
         "image_legacy_pack_conflict")
+    check(not d.get(fr.SUPERSEDED),"image_job_superseded")
+    if d.get(fr.KEY):
+        fr.check_remaining(db,job)
+        return item
     foreign=list(db.scalars(select(Gallery).where(Gallery.tenant_id==job.tenant_id,
         Gallery.listing_key==job.entity_id,Gallery.pack_id!=d["packId"])
         .limit(candidate_discovery.MAX_GALLERY+1)))
@@ -653,6 +660,7 @@ def final_infographic_eligible(job,saved,retired,tombstones):
 
 
 def view(db,job):
+    from . import full_refresh as fr
     d=job.payload_json
     pinned=job_policy(job)
     settings=pinned["settings"]
@@ -678,6 +686,8 @@ def view(db,job):
         "artworkSha256":d["artworkSha256"],"sourceSha256":d["sourceSha256"],
         "artworkUrl":f"{PREFIX}/{job.id}/artwork","requiredImages":13,
         "sharedImagePolicy":pinned,
+        **({"fullImageRefresh":{"protocol":fr.PROTOCOL,"generation":d[fr.KEY]["generation"],
+             "skillSha256":d[fr.KEY]["skillSha256"]}} if d.get(fr.KEY) else {}),
         **({"subjectAgePolicy":adult_subject.contract(pinned)} if adult_subject.enabled(pinned) else {}),
         "legacyPreviewPreservedCount":(d.get("legacyPreviewSnapshot") or {}).get("count",0),
         "requirements":{"aspectRatio":"1:1","minimumPixels":1600,"maximumPixels":4000,
@@ -730,6 +740,8 @@ def same_lease(job,who,epoch,lease):
 
 
 def own(job,who,epoch,lease,*,completed=False):
+    from . import full_refresh as fr
+    check(not job.payload_json.get(fr.SUPERSEDED),"image_job_superseded",404)
     check(same_lease(job,who,epoch,lease),"image_job_lease_invalid")
     if completed and job.status=="completed":
         return
@@ -742,6 +754,8 @@ class Claim(BaseModel):
     model_config=ConfigDict(extra="forbid")
     colorPlanProtocol:Literal["CAM_SMS_COLOR_PLAN_V1"]|None=None
     slotRerunProtocol:Literal["CAM_MUSE_IMAGE_SLOT_RERUN_V1"]|None=None
+    fullRefreshProtocol:Literal["CAM_MUSE_IMAGE_FULL_REFRESH_V2"]|None=None
+    fullRefreshSkillSha256:str|None=Field(default=None,pattern=SHA)
     after:str=Field(default="",pattern=r"^([0-9]{5,20})?$")
     gatewayOfferId:str|None=Field(default=None,max_length=100,pattern=r"^(?:(?:retry|rerun)-[a-f0-9-]{36}|new-[0-9]{5,20}-[a-f0-9]{64})$")
     resumeJobId:str|None=Field(default=None,max_length=36)
@@ -761,6 +775,11 @@ def claim_request(who,body):
     the resulting lease. Identical replay returns the same grant, not a new
     attempt. The secret is scoped to the job/epoch by HMAC derivation.
     """
+    check((body.fullRefreshProtocol is None)==(body.fullRefreshSkillSha256 is None),
+          "image_refresh_skill_fields_required",422)
+    if body.fullRefreshProtocol:
+        check(body.claimRequestId is not None and body.colorPlanProtocol==colors_v3.PLAN,
+              "image_refresh_replay_and_color_plan_required",422)
     check((body.claimRequestId is None)==(body.claimSecret is None),
           "image_claim_replay_fields_required",422)
     check(not (body.recoverUnstarted and body.repairFinalInfographic),
@@ -791,7 +810,9 @@ def claim_request(who,body):
         "outboxResolved":body.outboxResolved,
         **({"gatewayOfferId":body.gatewayOfferId} if body.gatewayOfferId else {}),
         **({"colorPlanProtocol":body.colorPlanProtocol} if body.colorPlanProtocol else {}),
-        **({"slotRerunProtocol":body.slotRerunProtocol} if body.slotRerunProtocol else {})
+        **({"slotRerunProtocol":body.slotRerunProtocol} if body.slotRerunProtocol else {}),
+        **({"fullRefreshProtocol":body.fullRefreshProtocol,
+            "fullRefreshSkillSha256":body.fullRefreshSkillSha256} if body.fullRefreshProtocol else {})
         },sort_keys=True,separators=(",",":")))
     return key,fingerprint,secret
 
@@ -965,6 +986,8 @@ def check_gateway_claim(db, job, who, *, renew=False):
 
 
 def bind(db,job,who,request=None,*,final_infographic=False):
+    from . import full_refresh as fr
+    check(not job.payload_json.get(fr.SUPERSEDED),"image_job_superseded",404)
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
     check(not render_blocked(db, who.tenant, job.entity_id), RENDER_HOLD_REASON)
     check(job.id not in retired_job_ids(who),"image_job_not_found",404)
@@ -1010,7 +1033,7 @@ def config(response:Response,who:ConfigIdentity,db:Db):
                 "readOnlyPreflight":True,"claimAllowed":False,
                 "resumeAllowed":False,"imageClaimAllowed":False}
 
-    from . import interrupted_upload
+    from . import interrupted_upload, full_refresh as fr
     state,workers=policy_state(who)
     transport=claim_enabled(db,who)
     sync=sp.synchronized(state,who.worker)
@@ -1069,6 +1092,10 @@ def config(response:Response,who:ConfigIdentity,db:Db):
             "claimField":"slotRerunProtocol","explicitOptIn":True,
             "requiredImages":1,"priority":"highest","preserveOldUntilComplete":True,
             "claimReplayRequired":True,"useJobEndpointPaths":True},
+        **({"fullRefresh":{"protocol":fr.PROTOCOL,"claimField":"fullRefreshProtocol",
+            "skillField":"fullRefreshSkillSha256","uploadSkillHeader":"X-CAM-Full-Refresh-Skill-Sha256",
+            "workerAttestationRequired":True,"oldBytesPurgedOnlyAfterVerifiedReplacement":True}}
+            if fr.enabled() else {}),
         "requiredImages":13,"minimumPixels":1600,"maximumPixels":4000,
         "aspectRatio":"1:1","claimNextPath":PREFIX+"/claim-next"}
 
@@ -1084,12 +1111,16 @@ def gateway_offer_binding(who):
     return binding
 
 
-def retry_candidates(db,who,now,retired,*,lock=False,only=None):
+def retry_candidates(db,who,now,retired,*,lock=False,only=None,refresh_skill=None):
+    from . import full_refresh as fr
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     q=jobs(who.tenant).where(render_allowed(who.tenant, Job.entity_id),
         Job.id.notin_(retired),Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.attempt_count<MAX_CLAIMS,Job.cancellation_requested.is_(False))
+    skill=Job.payload_json[fr.KEY]["skillSha256"].as_string()
+    q=q.where(Job.payload_json[fr.SUPERSEDED].as_string().is_(None))
+    q=q.where(or_(skill.is_(None),skill==refresh_skill) if fr.enabled() and refresh_skill else skill.is_(None))
     if only is not None:q=q.where(Job.id==only)
     q=q.order_by(Job.next_attempt_at,Job.id).limit(20)
     if lock:q=q.with_for_update()
@@ -1248,7 +1279,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     retired=retired_job_ids(who)
     check(body.resumeJobId not in retired,"image_job_not_found",404)
     request=claim_request(who,body)
-    from . import slot_rerun_worker as reruns
+    from . import slot_rerun_worker as reruns, full_refresh as fr
     replay=reruns.replay(db,who,request,body.slotRerunProtocol)
     if replay is not None:return replay
     existing_rerun=reruns.existing(db,who,body,request)
@@ -1259,6 +1290,8 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
     owned=list(db.scalars(jobs(who.tenant).where(Job.id.notin_(retired),Job.claimed_by==who.worker,
         Job.status.in_(("processing","retry"))).order_by(Job.created_at)
         .with_for_update().execution_options(populate_existing=True)))
+    for j in owned:
+        fr.validate_claim(j,body)
     if body.repairFinalInfographic:
         check(manual_worker_allowed(who.tenant, who.worker),"image_worker_manually_paused")
         # A scoped explicit repair never claims fresh work as a side effect.
@@ -1270,6 +1303,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
             Job.claimed_by==who.worker).with_for_update().execution_options(populate_existing=True))
         check(job is not None and job.payload_json.get("epoch")==body.expectedEpoch,
               "image_final_infographic_not_eligible")
+        fr.validate_claim(job,body)
         source(db,job)
         saved,retired,tombstones=receipt_state(db,job)
         check(final_infographic_eligible(job,saved,retired,tombstones),
@@ -1332,6 +1366,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
                         and all(v.get("busyUntil")==0 for v in intents.values())):
                     j=isolated
         check(j is not None and body.priorWorkReconciled,"image_resume_evidence_required")
+        fr.validate_claim(j,body)
         check(j.status in ("processing","failed") or aware(j.next_attempt_at)<=now,"image_retry_not_due")
         if j.attempt_count>=MAX_CLAIMS:
             j.status="failed";j.lease_expires_at=None;j.completed_at=now
@@ -1385,7 +1420,8 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
                                only=offer[6:] if offer else None)
         if rerun is not None:return rerun
         if offer:raise HTTPException(409,"image_gateway_offer_stale")
-    retry=(retry_candidates(db,who,now,retired,lock=True,only=offer[6:] if offer else None)
+    retry=(retry_candidates(db,who,now,retired,lock=True,only=offer[6:] if offer else None,
+             refresh_skill=body.fullRefreshSkillSha256)
            if offer is None or offer.startswith("retry-") else [])
     for j in retry:
         # A worker that just lost a provably unused recovered grant must
@@ -1394,6 +1430,7 @@ def claim_next(body:Claim,response:Response,who:Identity,db:Db):
         # The exclusion is bounded so a single healthy worker cannot starve
         # this listing indefinitely.
         if not retry_worker_eligible(j,who,now):continue
+        fr.validate_claim(j,body)
         if offer and j.payload_json.get(account_resources.ACCOUNT_LEASE_KEY) is not None:continue
         try:
             source(db,j)
@@ -1737,9 +1774,12 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     runner:Annotated[str|None,Header(alias="X-CAM-Runner-Version",pattern=r"^[A-Za-z0-9_.-]{1,100}$")]=None,
     policy_revision:Annotated[int|None,Header(alias="X-CAM-Policy-Revision",ge=1)]=None,
     policy_sha:Annotated[str|None,Header(alias="X-CAM-Policy-Sha256",pattern=SHA)]=None,
-    subject_age_qa:Annotated[adult_subject.AgeQa|None,Header(alias=adult_subject.HEADER)]=None):
+    subject_age_qa:Annotated[adult_subject.AgeQa|None,Header(alias=adult_subject.HEADER)]=None,
+    refresh_skill:Annotated[str|None,Header(alias="X-CAM-Full-Refresh-Skill-Sha256",pattern=SHA)]=None):
+    from . import full_refresh as fr
     private(response);check(role in ROLE_IDS,"image_role_invalid",422)
     job=get_job(db,who,jid);own(job,who,epoch,lease,completed=True)
+    fr.validate_upload(job,role,sha,refresh_skill,qa)
     repair=job.payload_json.get("finalInfographicRepair")
     if repair:
         check(repair.get("epoch")==epoch and role==13,"image_final_infographic_role_scope")
@@ -1757,6 +1797,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     png=bytes(data);width,height=inspect_png(png,sha)
     lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
     own(job,who,epoch,lease,completed=True)
+    fr.validate_upload(job,role,sha,refresh_skill,qa)
     check(job_policy(job)==pinned,"image_job_policy_mismatch")
     source(db,job)
     meta=color_metadata(job,role,sha,color);normalized=meta["color_name"]
@@ -1791,6 +1832,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     intents[key]={"imageSha256":sha,"color":normalized,"operationId":op,
         "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS,
         "workerQa":qa,"runnerVersion":runner,"workerId":who.worker,"epoch":epoch,
+        **({"fullRefreshSkillSha256":refresh_skill} if d.get(fr.KEY) else {}),
         **({"subjectAgeQa":age_evidence} if age_evidence else {}),
         **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"]}
            if job.payload_json.get("sharedImagePolicy") is not None else {})}
@@ -1811,6 +1853,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     observation=await asyncio.to_thread(safe_observe,png,sku="C1717",slot=role,image_sha=sha)
     lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
     own(job,who,epoch,lease);source(db,job)
+    fr.validate_upload(job,role,sha,refresh_skill,qa)
     check(job_policy(job)==pinned,"image_job_policy_mismatch")
     d=job.payload_json
     intent=d.get("intents",{}).get(key,{})
@@ -1819,6 +1862,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     reject_deleted_sha(db,job,role,sha)
     saved=reconcile_deleted_receipts(db,job)
     check(key not in saved,"image_slot_immutable")
+    fr.replace_slot(db,job,role,sha)
     db.add(Gallery(tenant_id=who.tenant,listing_key=job.entity_id,pack_id=d["packId"],slot=role,
         garment_code="C1717",placement="front",design_sha256=art_sha,source_sha256=d["sourceSha256"],
         output_sha256=sha,thumbnail_sha256=remote["thumbnail_sha256"],
@@ -1829,6 +1873,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     rec={"role":role,"imageSha256":sha,"width":width,"height":height,"color":normalized,
         "workerId":who.worker,"workerQa":qa,"independentCamVisualQa":False,
         "storageVerified":True,"runnerVersion":runner,"savedAt":utc().isoformat(),
+        **({"fullRefreshSkillSha256":refresh_skill} if d.get(fr.KEY) else {}),
         **({"subjectAgeQa":age_evidence} if age_evidence else {}),
         **({"policyRevision":pinned["revision"],"policySha256":pinned["sha256"],
             "policyApplicationAuthority":"worker_reported"}
