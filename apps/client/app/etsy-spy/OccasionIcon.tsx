@@ -78,6 +78,8 @@ const icons: Record<string, {color: string; background: string; path: string}> =
   nature: {color:"#16805b",background:"#e5f5e9",path:"M12 3c-3-3-7 0-5 4-5-1-6 5-2 7-1 4 5 6 7 2 2 4 8 2 7-2 4-2 3-8-2-7 2-4-2-7-5-4Z M12 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z M12 18v4"},
   humor: {color:"#ae7818",background:"#fff5db",path:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z M7 9l2-2 2 2 M15 9l2-2 2 2 M6 13h12c-1 6-11 6-12 0z"},
   aesthetic: {color:"#744cb5",background:"#f1ebfc",path:"M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1"},
+  // Layered poster/photo artwork for vintage bootleg-style graphics.
+  bootleg: {color:"#98572b",background:"#f9eee2",path:"M5 4h13v13H5z M3 7v14h13 M8 8h7 M8 14l3-3 3 3 M16 6h.1 M18 14l3 2-3 3"},
   other: {color:"#64748b",background:"#eef2f6",path:"M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z M9 8a3 3 0 1 1 5 2c-2 1-2 2-2 3 M12 17h.1"},
 };
 export const OCCASION_ICON_KEYS = Object.keys(icons);
