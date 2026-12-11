@@ -9,6 +9,24 @@ import html
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
+
+# Future Occasion visibility: automatic theme similarity may not hide the
+# active priority campaign. Explicit Later seeds are handled by later_queue.
+# Super Bowl dates must be verified; do not extrapolate subsequent years.
+_VERIFIED_SUPER_BOWL_DATES = (date(2027, 2, 14),)
+
+def priority_occasion_title(title: str, *, at: datetime | None = None) -> bool:
+    day = (at or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+    valentine = date(day.year, 2, 14)
+    if valentine < day:
+        valentine = date(day.year + 1, 2, 14)
+    active_valentine = 0 <= (valentine - day).days <= 89
+    active_football = any(0 <= (event - day).days <= 89 for event in _VERIFIED_SUPER_BOWL_DATES)
+    value = ' '.join(_words(title))
+    romance = bool(re.search(r'\b(?:galentines?|valentines?|cupids?|conversation hearts?|candy hearts?|xoxo|xo xo|be mine|single awareness day|(?:february|feb) 14(?:th)?|14(?:th)? (?:february|feb)|v day|love bugs?|i love you|love you more|love is in the air|kiss me|heart breaker|heartbreaker|love letters?|sweethearts?)\b', value)) or (bool(re.search(r'\bhearts?\b', value)) and bool(re.search(r'\b(?:bow|bows|coquette|lace|pink|red|candy|love|kisses)\b', value)))
+    football = not re.search(r'\b(?:basketball|baseball|soccer|hockey|volleyball|softball)\b', value) and (bool(re.search(r'\b(?:super\s*bowl|big game|football|touchdowns?|tailgat(?:e|ing))\b', value)) or (bool(re.search(r'\b(?:game day|gameday|watch party)\b', value)) and bool(re.search(r'\b(?:snacks?|party|sunday|weekend|fan|bow|valentines?|hearts?)\b', value))))
+    return bool((active_valentine and romance) or (active_football and football))
 
 from .auto_later_keywords import title_occasion_scope
 

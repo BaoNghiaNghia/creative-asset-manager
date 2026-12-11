@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .later_matching import analyze_title, match_title
+from .later_matching import analyze_title, match_title, priority_occasion_title
 from .model import EtsySpyLaterMatch as LaterMatch
 from .model import EtsySpyLaterSeed as LaterSeed
 from .model import EtsySpyListing as Listing, utcnow
@@ -65,7 +65,9 @@ def refresh_later_matches(
         best_reason = None
         if listing_key in seed_by_id and listing_key in titles:
             best_score, best_seed, best_reason = 100, listing_key, "Được chọn Later"
-        elif listing_key in titles:
+        elif listing_key in titles and not any(priority_occasion_title(title) for title in titles[listing_key]):
+            # Keep current Valentine / Super Bowl candidates reviewable.
+            # Explicit Later seed and dismissal branches above remain authoritative.
             for seed in seeds:
                 if seed.listing_key == listing_key:
                     continue

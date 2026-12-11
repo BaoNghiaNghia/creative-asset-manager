@@ -191,35 +191,42 @@ def _seasonal_listing_condition(source: str | None = None):
     return future_occasion_condition(Listing, Keyword.__table__, source=source)
 
 
-def _qualified_listing_condition():
-    """Ordinary source badge/reviews and the Future Occasion V2 path.
-
-    Search/Shop own-badge + observed demand; OR a source-owned first-20 Shop
-    listing with literal 'In 20+ carts' and >3 reviews for THIS listing.
-    No Search or shop-wide aggregate can borrow the Shop exception.
-    """
-    badge_demand = and_(
-        or_(Listing.views24h > 5, Listing.in_carts >= 20),
-        or_(_valid_source_badge("search"), _valid_source_badge("shop")),
-    )
+def _shop_reviews_condition():
+    """Mirror Scout's persisted Shop proof, not an obsolete first-20 cap."""
     discovery = Listing.metadata_json["shopReviewDiscovery"]
     review_source = and_(Listing.shop_position.is_(None),
                          discovery["version"].as_integer() == 1,
                          discovery["page"].as_integer().between(1, 10000),
                          discovery["stars"].as_integer().in_((4, 5)))
-    shop_reviews = and_(
+    shop_url = func.coalesce(Listing.source_shop_url, "").regexp_match(
+        r"^https://(?:www[.])?etsy[.]com/shop/[A-Za-z0-9_-]{3,100}(?:[/?#].*)?$")
+    return and_(
         Listing.source_kind == "shop",
-        Listing.has_shop.is_(True),
-        or_(
-            Listing.source_shop_url.like("https://www.etsy.com/shop/%"),
-            Listing.source_shop_url.like("https://etsy.com/shop/%"),
-        ),
-        or_(Listing.shop_position.between(1, 20), review_source),
+        Listing.has_shop.is_(True), shop_url,
+        or_(Listing.shop_position >= 1, review_source),
         Listing.cart_lower_bound.is_(True),
         Listing.in_carts >= 20,
         Listing.item_reviews > 3,
     )
-    return or_(badge_demand, shop_reviews, _seasonal_listing_condition())
+
+
+def _qualified_listing_condition():
+    """Own-source badge+demand, verified Shop carts/reviews, or Future Occasion."""
+    badge_demand = and_(
+        or_(Listing.views24h > 5, Listing.in_carts >= 20),
+        or_(_valid_source_badge("search"), _valid_source_badge("shop")),
+    )
+    return or_(badge_demand, _shop_reviews_condition(), _seasonal_listing_condition())
+
+
+def _source_qualified_condition(source: str):
+    # The source facet/count must include the same source-owned Shop review
+    # fallback as Eligible. Do not borrow badge or review evidence across sources.
+    badge_demand = and_(_valid_source_badge(source),
+                        or_(Listing.views24h > 5, Listing.in_carts >= 20))
+    if source == "shop":
+        return or_(badge_demand, _shop_reviews_condition(), _seasonal_listing_condition(source))
+    return or_(badge_demand, _seasonal_listing_condition(source))
 
 
 def _picked_condition(tenant: str):
@@ -647,7 +654,7 @@ def _listings_query(
     if session_id and session_id != "all":
         condition.append(Listing.source_session_id == session_id[:150])
     if source in {"search", "shop"}:
-        condition.append(or_(_valid_source_badge(source), _seasonal_listing_condition(source)))
+        condition.append(_source_qualified_condition(source))
     if badge and badge != "all":
         # Match the source's respective badge, not a badge from another view.
         if source == "search":
@@ -963,9 +970,9 @@ def summary(
                      "missing": len(picked_sources) - complete_count}
     later_count = int(db.scalar(select(unique).where(*later)) or 0)
     search_count = int(db.scalar(select(unique).where(
-        *eligible, or_(_valid_source_badge("search"), _seasonal_listing_condition("search")))) or 0)
+        *eligible, _source_qualified_condition("search"))) or 0)
     shop_count = int(db.scalar(select(unique).where(
-        *eligible, or_(_valid_source_badge("shop"), _seasonal_listing_condition("shop")))) or 0)
+        *eligible, _source_qualified_condition("shop"))) or 0)
     tm_join = and_(
         Trademark.tenant_id == Listing.tenant_id,
         Trademark.agent_id == Listing.agent_id,
@@ -1106,6 +1113,49 @@ def listing_observed_day_groups(
             "total": sum(values.values()), "items": groups}
 
 
+def _eligible_visibility_diagnostic(db: Session, tenant: str, listing_key: str,
+                                    observed_day: date | None, page: int) -> dict:
+    """Explain an empty exact-ID Eligible search using the real read predicates."""
+    rows = db.execute(select(
+        Listing.is_current.label("current"),
+        Listing.observed_at.label("observed"),
+        _qualified_listing_condition().label("qualified"),
+        _blacklist_condition(tenant, pg_array=db.get_bind().dialect.name == "postgresql").label("blacklist_ok"),
+        (~Listing.title.ilike("%custom%")).label("custom_ok"),
+        _picked_condition(tenant).label("picked"),
+        _later_condition(tenant).label("later"),
+        _auto_later_condition(tenant).label("auto_later"),
+    ).where(Listing.tenant_id == tenant, Listing.listing_key == listing_key)).mappings().all()
+    result = {"listingKey": listing_key, "reason": "not_in_cam_projection"}
+    if not rows:
+        return result
+    current = [row for row in rows if row["current"]]
+    if not current:
+        return {**result, "reason": "inactive_inventory"}
+    if any(row["auto_later"] for row in current):
+        return {**result, "reason": "automatic_later"}
+    if any(row["picked"] for row in current):
+        return {**result, "reason": "picked"}
+    if any(row["later"] for row in current):
+        return {**result, "reason": "later"}
+    admitted = [row for row in current if row["qualified"] and row["blacklist_ok"] and row["custom_ok"]]
+    if not admitted:
+        if all(not row["custom_ok"] for row in current):
+            reason = "custom_title"
+        elif all(not row["blacklist_ok"] for row in current):
+            reason = "blacklist"
+        else:
+            reason = "qualification_or_source_evidence"
+        return {**result, "reason": reason}
+    if observed_day is not None:
+        since, before = _observed_day_bounds(observed_day)
+        if not any(row["observed"] is not None and
+                   since <= (row["observed"] if row["observed"].tzinfo else row["observed"].replace(tzinfo=timezone.utc)) < before
+                   for row in admitted):
+            return {**result, "reason": "different_observed_day"}
+    return {**result, "reason": "page_or_filter" if page > 1 else "eligible_other_filter"}
+
+
 @router.get("/listings")
 def listings(
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
@@ -1235,7 +1285,7 @@ def listings(
         ).order_by(desc(ProcessingJobModel.created_at),
                    desc(ProcessingJobModel.id))).all():
             tiktok_by_key.setdefault(job.entity_id, project_tiktok_skill(job))
-    return _response([
+    response = _response([
         {**_listing_item(listing, tmcheck, picked=pick_state == "picked",
                        later_match=later_by_key.get(listing.listing_key),
                        later_manual=listing.listing_key in seed_ids,
@@ -1262,6 +1312,9 @@ def listings(
             if pick_state in {"picked", "eligible"} else {})}
         for listing, tmcheck in rows
     ], total, page, page_size, freshness(db, tenant))
+    if not rows and pick_state == "eligible" and re.fullmatch(r"[0-9]{5,20}", q.strip()):
+        response["visibilityDiagnostic"] = _eligible_visibility_diagnostic(db, tenant, q.strip(), observed_day, page)
+    return response
 
 
 def _color_feedback_asset(db: Session, tenant: str, listing_key: str,
