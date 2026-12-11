@@ -17,6 +17,7 @@ from app.modules.render_resources.model import RenderResource
 # 0225 adds a processing_jobs index; 0226 adds an SMS Listing Ideas table.
 # 0227 adds only a generated occasion rank and index to Etsy listings.
 # 0228 adds another generated Etsy occasion rank/index only.
+# 0229 adds only the V4 generated Etsy occasion rank/index.
 # None changes the central image/resource tables. Review every later migration.
 EXPECTED_REVISION = "0222_cam_image_v7_crop"
 COMPATIBLE_REVISIONS = frozenset({
@@ -27,6 +28,7 @@ COMPATIBLE_REVISIONS = frozenset({
     "0226_etsy_listing_idea_status",
     "0227_etsy_occasion_rank_v2",
     "0228_etsy_occasion_rank_v3",
+    "0229_etsy_occasion_rank_v4",
 })
 
 def compatible_revision(revision):

@@ -27,6 +27,18 @@ from app.modules.etsy_spy.router import _day_group_listing_ranks
     ("Happy New Year Tee", "shirt", "new_year"),
     ("Happy Birthday Mama", "shirt", "birthday"),
     ("Educate Tee", "abstract", "other"),
+    ("Vintage 90s Bootleg Style Conrad Fisher T-Shirt", "shirt", "bootleg"),
+    ("Vintage 90s Bootleg Style Connor RK800 T-Shirt Detroit Become Human", "gaming", "bootleg"),
+    ("Vintage 90s Bootleg Style Silent Hill II James Sunderland T-shirt", "shirt", "bootleg"),
+    ("Vintage 90s Bootleg Style Five Nights at Freddy's T-Shirt", "shirt", "bootleg"),
+    ("Vintage 90s Bootleg Style Bucky Barnes T-Shirt", "movie", "bootleg"),
+    ("90s BOOT-LEG Football T-Shirt", "football", "bootleg"),
+    ("Retro Boot leg Music Tee", "music", "bootleg"),
+    ("Retro Graphic Tee", "bootleg shirt", "bootleg"),
+    ("Vintage 90s Graphic Tee", "retro shirt", "other"),
+    ("Bootlegger Vintage Tee", "shirt", "other"),
+    ("Christmas Bootleg Shirt", "bootleg", "christmas"),
+    ("Valentine Bootleg T-Shirt", "bootleg", "valentine"),
     ("May The Course Be With You T-Shirt - Funny Golf", "shirt", "golf"),
     ("Universal Studios Family Shirts", "shirt", "travel"),
     ("Cousin Crew Shirts", "shirt", "family"),
@@ -72,8 +84,8 @@ def test_persisted_rank_migration_matches_runtime_vocabulary():
     from pathlib import Path
     from sqlalchemy import column, String
     migration_path = (Path(__file__).resolve().parents[5] /
-                      "database/migrations/versions/0228_etsy_occasion_rank_v3.py")
-    spec = importlib.util.spec_from_file_location("occasion_v3_migration", migration_path)
+                      "database/migrations/versions/0229_etsy_occasion_rank_v4.py")
+    spec = importlib.util.spec_from_file_location("occasion_v4_migration", migration_path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     # Changing precedence or keywords requires a new versioned migration,
@@ -88,14 +100,14 @@ def test_persisted_rank_migration_matches_runtime_vocabulary():
     ranks = _day_group_listing_ranks("tenant", None, pick_state="picked",
                                     persisted_rank=True)
     sql = str(select(ranks.c.rank).compile(dialect=postgresql.dialect()))
-    assert "min(etsy_spy_listings.occasion_rank_v3)" in sql
+    assert "min(etsy_spy_listings.occasion_rank_v4)" in sql
     assert "AS MATERIALIZED" in sql
 
 
 def test_postgresql_occasion_filter_shares_one_scope_and_blacklist_array():
     from app.modules.etsy_spy.router import _listings_query, _blacklist_condition
     query, total = _listings_query("tenant", pick_state="eligible",
-        group_key="valentine", sort="views24h", persisted_rank=True)
+        group_key="bootleg", sort="views24h", persisted_rank=True)
     for statement in (query, total):
         sql = str(statement.compile(dialect=postgresql.dialect()))
         assert sql.count("etsy_occasion_scope AS MATERIALIZED") == 1
@@ -103,7 +115,7 @@ def test_postgresql_occasion_filter_shares_one_scope_and_blacklist_array():
         assert sql.count("array_agg(") == 1
         assert sql.count("WITH RECURSIVE") == 1
         assert "LIKE ANY" in sql
-        assert "occasion_rank_v3" in sql
+        assert "occasion_rank_v4" in sql
     legacy = str(_blacklist_condition("tenant").compile(dialect=postgresql.dialect()))
     assert "EXISTS" in legacy and "array_agg" not in legacy
 

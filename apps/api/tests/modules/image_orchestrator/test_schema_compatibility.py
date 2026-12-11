@@ -16,6 +16,7 @@ DEFERRED = "0225_deferred_error_lookup"
 LISTING_IDEA = "0226_etsy_listing_idea_status"
 OCCASION = "0227_etsy_occasion_rank_v2"
 OCCASION_V3 = "0228_etsy_occasion_rank_v3"
+OCCASION_V4 = "0229_etsy_occasion_rank_v4"
 
 
 def database(revisions, missing=None, dialect="postgresql"):
@@ -31,7 +32,7 @@ def database(revisions, missing=None, dialect="postgresql"):
     return db
 
 
-@pytest.mark.parametrize("revision", [OLD, NEW, POD, DEFERRED, LISTING_IDEA, OCCASION, OCCASION_V3])
+@pytest.mark.parametrize("revision", [OLD, NEW, POD, DEFERRED, LISTING_IDEA, OCCASION, OCCASION_V3, OCCASION_V4])
 def test_reviewed_revision_and_complete_columns_ready(revision):
     result = readiness.schema_evidence(database([revision]))
     assert result["migrationRevision"] == revision
@@ -46,7 +47,7 @@ def test_unknown_revision_is_not_ready_even_with_all_columns(revision):
     assert result["imageSchemaTablesVerified"] == 11
 
 
-@pytest.mark.parametrize("revision", [OLD, NEW, POD, DEFERRED, LISTING_IDEA, OCCASION, OCCASION_V3])
+@pytest.mark.parametrize("revision", [OLD, NEW, POD, DEFERRED, LISTING_IDEA, OCCASION, OCCASION_V3, OCCASION_V4])
 def test_missing_required_column_stays_fail_closed(revision):
     table, columns = next(iter(readiness.REQUIRED_COLUMNS.items()))
     result = readiness.schema_evidence(database([revision], missing=(table, next(iter(columns)))))
@@ -72,6 +73,7 @@ def test_sqlite_and_query_errors_do_not_report_readiness():
     (LISTING_IDEA, True, True), (LISTING_IDEA, False, False),
     (OCCASION, True, True), (OCCASION, False, False),
     (OCCASION_V3, True, True), (OCCASION_V3, False, False),
+    (OCCASION_V4, True, True), (OCCASION_V4, False, False),
     ("0224_unreviewed", True, False),
 ])
 def test_v7_gate_uses_same_compatibility_but_never_enables_render(revision, ready, compatible):
@@ -103,3 +105,4 @@ def test_migration_heads_reviewed_for_image_compatibility():
     assert scripts.get_revision(LISTING_IDEA).down_revision == DEFERRED
     assert scripts.get_revision(OCCASION).down_revision == LISTING_IDEA
     assert scripts.get_revision(OCCASION_V3).down_revision == OCCASION
+    assert scripts.get_revision(OCCASION_V4).down_revision == OCCASION_V3

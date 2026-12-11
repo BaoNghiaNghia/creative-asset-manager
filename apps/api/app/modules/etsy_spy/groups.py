@@ -58,6 +58,9 @@ CATEGORY_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("autumn", "Fall / Autumn", ("fall vibes", "autumn vibes", "hello fall", "hello autumn")),
     ("winter", "Winter", ("winter vacation", "winter vibes", "hello winter")),
     ("spring", "Spring", ("spring break", "spring vibes", "hello spring")),
+    # Bootleg is a separately filterable commercial design style. Explicit
+    # seasonal occasions still win; generic vintage/retro is not bootleg.
+    ("bootleg", "Bootleg", ("bootleg", "bootlegs", "boot leg", "boot legs")),
     ("birthday", "Birthday", ("birthday",)),
     ("wedding", "Wedding", ("wedding", "bachelorette", "bridesmaid", "bride to be", "bridal shower", "groomsman", "groomsmen")),
     ("anniversary", "Anniversary", ("anniversary",)),
