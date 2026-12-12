@@ -218,6 +218,7 @@ export function MuseMonitor() {
           <summary>Worker diagnostics</summary>
           {data.storageHealth && <section aria-label="Storage health">
             <h3>Storage Health · Google Drive</h3>
+            <a href="/ai-operations?tab=providers#imagegen-drive-oauth">Kiểm tra kết nối ImageGen Drive · Quản trị viên</a>
             {data.storageHealth.enabled ? <div className="cam-muse-metrics">
               <div><small>Upload slots</small><strong>{data.storageHealth.active ?? 0} / {data.storageHealth.limit ?? "—"}</strong><small>Active / adaptive limit</small></div>
               <div><small>Waiting for Drive</small><strong>{data.storageHealth.waiting ?? 0}</strong><small>FIFO · shared CAM host</small></div>

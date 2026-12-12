@@ -10,6 +10,7 @@ import { formatCost } from "./presentation";
 import { InventoryGeminiCredentialSettings } from "../inventory/InventoryGeminiCredentialSettings";
 import { CreativeGeminiCredentialSettings } from "./CreativeGeminiCredentialSettings";
 import { GeminiBackupPoolSettings } from "./GeminiBackupPoolSettings";
+import { ImageGenDriveCard } from "./ImageGenDriveCard";
 import { ManagedStorageCredentialSettings } from "./ManagedStorageCredentialSettings";
 import { VideoCdnDeliverySettings } from "./VideoCdnDeliverySettings";
 import { ConfigurationCardHeader, type ConfigurationCardIconName } from "./ConfigurationCardHeader";
@@ -247,6 +248,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     </div>
     <ActionMessageToast message={error} tone="error" />
     {audit && <AuditNotice audit={audit} />}
+    {configuration.permissions.platform_admin && <ImageGenDriveCard />}
     <div className="ops-provider-grid">{configuration.providers.map(provider => {
       const metric = metricByProvider.get(provider.id)!;
       const configureDisabled = pending === provider.id || !(configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant);

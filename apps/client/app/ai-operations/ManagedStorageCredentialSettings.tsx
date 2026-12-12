@@ -40,12 +40,15 @@ export function ManagedStorageCredentialStatus({ status }: { status: ManagedStor
       <ManagedStorageHeading />
       <div className="ops-managed-storage-actions">
         <span className={`ops-connection ${ready ? "ok" : "off"}`}>
-          {ready ? "Đã kết nối" : "Cần kết nối lại"}
+          {ready ? "Đã kết nối" : !status.reconnect_required ? "Chưa xác minh" : "Cần kết nối lại"}
         </span>
       </div>
     </header>
-    {!ready && <p className="ops-managed-storage-guidance">
-      <strong>Cần thao tác:</strong> Nhập và kiểm tra refresh token có quyền quản lý thư mục hoạt động.
+    {!ready && status.root_folder_configured && <p className="ops-managed-storage-guidance">
+      {!status.reconnect_required ? "Chưa đọc được trạng thái. Hãy kiểm tra lại sau." : <>
+        <strong>Cần thao tác:</strong> Chọn tài khoản quản lý kho tạm của CAM. Đây là kết nối riêng với ImageGen.{" "}
+        <a href="/api/auth/google/connect-managed-storage">Kết nối lại Managed Storage</a>
+      </>}
     </p>}
     <dl className="ops-managed-storage-facts">
       <div><dt>Tài khoản Google</dt><dd>{status.account_email || "Chưa xác định"}</dd></div>
@@ -167,14 +170,18 @@ export function ManagedStorageCredentialSettings() {
       {error} <button type="button" onClick={() => void load()}>Thử lại</button>
     </p>}
     {!loading && status && <ManagedStorageCredentialStatus status={status} />}
-    {!loading && status?.root_folder_configured && <ManagedStorageRefreshTokenForm
-      token={token}
-      visible={tokenVisible}
-      busy={busy}
-      result={checkResult}
-      onTokenChange={(value) => { setToken(value); setCheckResult(null); }}
-      onToggleVisible={() => setTokenVisible((value) => !value)}
-      onSubmit={(save) => void submitToken(save)}
-    />}
+    {!loading && status && <button type="button" className="secondary" onClick={() => void load()}>Kiểm tra lại Managed Storage</button>}
+    {!loading && status?.root_folder_configured && <details>
+      <summary style={{ cursor: "pointer", paddingBlock: "var(--cam-space-3)" }}>Nâng cao · Nhập token thủ công</summary>
+      <ManagedStorageRefreshTokenForm
+        token={token}
+        visible={tokenVisible}
+        busy={busy}
+        result={checkResult}
+        onTokenChange={(value) => { setToken(value); setCheckResult(null); }}
+        onToggleVisible={() => setTokenVisible((value) => !value)}
+        onSubmit={(save) => void submitToken(save)}
+      />
+    </details>}
   </section>;
 }

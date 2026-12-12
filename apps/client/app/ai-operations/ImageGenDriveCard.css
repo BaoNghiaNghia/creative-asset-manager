@@ -1,0 +1,39 @@
+.cam-providers-v18 .cam-drive-card {
+  background: var(--cam-color-surface); color: var(--cam-color-text); min-width: 0;
+  margin: 0 0 var(--cam-space-4); padding: var(--cam-space-4);
+  border: 1px solid var(--cam-color-border); border-radius: var(--cam-radius-lg);
+  scroll-margin-top: var(--cam-space-4); overflow-wrap: anywhere; text-align: left;
+}
+.cam-drive-card header, .cam-drive-card .cam-drive-actions {
+  display: flex; flex-wrap: wrap; gap: var(--cam-space-3); align-items: center;
+}
+.cam-drive-card header > div { flex: 1 1 210px; min-width: 0; }
+.cam-drive-card header h3 { font-size: var(--cam-font-lg); margin: 0; }
+.cam-drive-card p { margin: var(--cam-space-2) 0 0; line-height: 1.55; font-size: var(--cam-font-base); color: #46566d; }
+.cam-drive-card header p { margin: 0; font-size: var(--cam-font-sm); }
+.cam-drive-card [role="status"] {
+  padding: var(--cam-space-1) var(--cam-space-3); border-radius: var(--cam-radius-xl);
+  font-size: var(--cam-font-sm); background: #edf2fa; color: #41526b;
+}
+.cam-drive-card [data-tone="ok"] { background: #dcfce7; color: #166534; }
+.cam-drive-card [data-tone="warn"] { background: #fff3d5; color: #884305; }
+.cam-drive-card [role="alert"] { color: #a32a16; }
+.cam-drive-card .cam-drive-actions { margin-top: var(--cam-space-3); gap: var(--cam-space-2); }
+.cam-drive-card a { color: #174fc6; }
+.cam-drive-card .cam-drive-actions :is(a,button), .cam-drive-card summary {
+  min-height: var(--cam-control-touch); box-sizing: border-box; cursor: pointer;
+  font-size: var(--cam-font-md); font-weight: 600; padding: var(--cam-space-3);
+  border-radius: var(--cam-radius-sm); text-align: center;
+}
+.cam-drive-card .cam-drive-actions :is(a,button) { display: inline-flex; align-items: center; justify-content: center; }
+.cam-drive-card .cam-drive-actions button { background: white; color: #22374e; border: 1px solid #c8d4e6; }
+.cam-drive-card .cam-drive-actions button:disabled { cursor: wait; opacity: .7; }
+.cam-drive-card .cam-drive-actions .cam-drive-connect { color: white; background: #2052cf; text-decoration: none; }
+.cam-drive-card .cam-drive-actions .cam-drive-connect:hover { background: #153f9f; }
+.cam-drive-card details { border-top: 1px solid var(--cam-color-border); margin-top: var(--cam-space-3); }
+.cam-drive-card summary { padding-inline: 0; text-align: left; color: #405474; }
+.cam-drive-card :is(a,button,summary):focus-visible { outline: 2px solid var(--cam-color-focus); outline-offset: 2px; }
+@media (max-width: 680px) {
+  .cam-providers-v18 .cam-drive-card { padding: var(--cam-space-3); }
+  .cam-drive-card .cam-drive-actions > * { flex: 1 1 100%; }
+}

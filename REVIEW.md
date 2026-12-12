@@ -3428,3 +3428,7 @@ cases until a genuinely different worker-side renderer path has evidence.
 
 ### Muse recovery continuity (2026-12-02)
 - Scoped image recovery: autonomous_pool.py, worker_driven.py and test_worker_driven.py. Existing tenant/worker identity, exact receipt SHA and source checks, immutable media, attempt budget and single-renderer contract retained. Never infer local idle or outbox resolution from heartbeat/lease expiry. CAM receipt completion is a durable ledger decision; original worker ACK is independently recorded. Rollback uses prior immutable backend release; completed receipts and fenced lease history remain valid. No migration, new dependency or credential change.
+
+### 2026-12-12 | Drive recovery UI
+
+Providers shows the ImageGen panel only to platform administrators. The API continues to enforce permissions. Fixed same-origin OAuth paths, allowlisted folder links, masked accounts and no token in the panel. The callback query cannot mark a failed upload check successful. No migration or dependency. Deploy the reviewed frontend artifact independently and roll back using the frontend rollback script. Browser checks use synthetic accounts with the OAuth link focused but never followed.
