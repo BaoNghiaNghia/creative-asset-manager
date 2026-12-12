@@ -133,11 +133,13 @@ async def store_central_output(ticket: UploadTicket,png: bytes) -> SavedOutput:
     p.require((remote.get("native_width"),remote.get("native_height"))==
               (ticket.width,ticket.height),"drive_native_dimensions_mismatch")
     evidence=DriveEvidence(**{key:remote[key] for key in DriveEvidence.__dataclass_fields__})
-    # Read back actual bytes, not merely appProperties asserted by a worker.
-    # The existing Drive service enforces tenant/asset identity and SHA.
+    # Only provider-computed SHA256 plus exact provenance permits skipping
+    # media readback. Older providers and missing evidence keep the original path.
     for label,remote_id,sha,limit in (
         ("original",evidence.drive_file_id,ticket.image_sha,32*1024*1024),
         ("thumbnail",evidence.drive_thumbnail_id,evidence.thumbnail_sha256,2*1024*1024+1)):
+        if (remote.get("drive_checksum_verified") or {}).get(label) is True:
+            continue
         saved=await read_design_from_drive(
             tenant_id=ticket.tenant,asset_id=f"{ticket.gallery_id}:listing-{ticket.role:02d}:{label}",
             remote_id=remote_id,sha256=sha,max_bytes=limit)

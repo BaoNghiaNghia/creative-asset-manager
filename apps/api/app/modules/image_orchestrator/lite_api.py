@@ -651,6 +651,8 @@ async def upload(cid:str,request:Request,identity:Identity,db:Db,
     for label,id_key,hash_value,limit in (
         ("original","drive_file_id",sha,MAX_BYTES),
         ("thumbnail","drive_thumbnail_id",remote["thumbnail_sha256"],2*1024*1024+1)):
+        if (remote.get("drive_checksum_verified") or {}).get(label) is True:
+            continue
         saved=await read_design_from_drive(tenant_id=identity.tenant,
             asset_id=f"{gallery_id}:listing-01:{label}",remote_id=remote[id_key],
             sha256=hash_value,max_bytes=limit)

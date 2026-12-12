@@ -88,7 +88,19 @@ async def verify_private_drive_destination(provider: GoogleDriveAssetStorage, fo
         token = await provider.get_access_token()
     except StorageProviderError as exc:
         raise HTTPException(503, "ImageGen Drive credentials require reconnection") from exc
-    return await verify_imagegen_oauth_token(token, folder, verified_parent=verified_parent, return_sharing_status=True)
+    try:
+        return await verify_imagegen_oauth_token(token, folder, verified_parent=verified_parent, return_sharing_status=True)
+    except HTTPException as exc:
+        cause = exc.__cause__
+        refresh = getattr(provider, "refresh_rejected_access_token", None)
+        if (not isinstance(cause, StorageProviderError) or
+                cause.code != "managed_storage_unauthorized" or refresh is None):
+            raise
+        try:
+            replacement = await refresh(token)
+        except StorageProviderError as refresh_error:
+            raise HTTPException(503, "ImageGen Drive OAuth refresh unavailable") from refresh_error
+        return await verify_imagegen_oauth_token(replacement, folder, verified_parent=verified_parent, return_sharing_status=True)
 
 
 async def verify_imagegen_oauth_token(
@@ -116,6 +128,9 @@ async def verify_imagegen_oauth_token(
                         "fields": ("id,mimeType,owners(emailAddress),"
                                    "parents,permissions(id,type,role,allowFileDiscovery),capabilities(canAddChildren)")},
             )
+        if identity_response.status_code == 401 or response.status_code == 401:
+            raise HTTPException(503, "ImageGen Drive access token rejected") from StorageProviderError(
+                "Drive access token rejected", code="managed_storage_unauthorized", retryable=False)
         if identity_response.status_code != 200:
             raise HTTPException(503, "Cannot verify CAM Google Drive OAuth identity")
         identity = identity_response.json()
@@ -412,6 +427,7 @@ async def store_listing_output_to_drive(
 
     revision_suffix = (f":rerun-{replacement_revision_id}" if replacement_revision_id else
                        f":rev-{main_revision_number:04d}" if main_revision_number else "")
+    verified_checksums = {}
     async def put(label: str, body: bytes, sha: str,
                   destination: str, filename: str):
         asset_id = f"{pack_id}:listing-{slot:02d}:{label}{revision_suffix}"
@@ -433,11 +449,12 @@ async def store_listing_output_to_drive(
         if (not _DRIVE_ID.fullmatch(remote_id) or
             stored.remote_folder_id != destination):
             raise HTTPException(502, "ImageGen output Drive file location mismatch")
-        await verify_listing_file_provenance(
+        checksum_ok = await verify_listing_file_provenance(
             provider=provider, remote_file_id=remote_id,
             folder_id=destination, tenant_id=tenant_id,
-            asset_id=asset_id, sha256=sha,
+            asset_id=asset_id, sha256=sha, expected_size=len(body),
         )
+        verified_checksums[label] = checksum_ok is True
         return remote_id
 
     if role_contract == _CENTRAL_ROLE_CONTRACT:
@@ -463,6 +480,7 @@ async def store_listing_output_to_drive(
             "drive_folder_id": hierarchy["garment_folder_id"],
             "drive_thumbnail_folder_id": hierarchy["thumbnail_folder_id"],
             "drive_relative_path": hierarchy["relative_path"],
+            "drive_checksum_verified": verified_checksums,
             "thumbnail_sha256": thumb_sha, "native_width": dimensions[0],
             "native_height": dimensions[1]}
 
@@ -701,7 +719,7 @@ async def store_listing_pack_manifest_to_drive(
             content_hash=digest, filename=manifest_file,
             destination_folder_id=hierarchy["garment_folder_id"],
             content_type="application/json", size_bytes=len(body),
-            body=_body(body),
+            body=_body(body), replay_bytes=body,
         ))
     except StorageProviderError as exc:
         raise HTTPException(503 if exc.retryable else 502,

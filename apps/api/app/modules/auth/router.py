@@ -234,11 +234,17 @@ async def managed_storage_status(
     principal: CurrentPrincipal = Depends(require_platform_admin),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return await managed_storage_folder_status(
+    state = await managed_storage_folder_status(
         get_settings(),
         imagegen_root=os.getenv("CAM_ETSY_IMAGEGEN_DRIVE_FOLDER_ID", ""),
         expected_email=os.getenv("CAM_ETSY_IMAGEGEN_DRIVE_OWNER_EMAIL", ""),
     )
+    from app.providers.google import drive_io
+    try:
+        state["storage_health"] = drive_io.health()
+    except Exception:
+        state["storage_health"] = {"enabled": False, "unavailable": True}
+    return state
 
 
 @router.post("/managed-storage/credential/test", deprecated=True)

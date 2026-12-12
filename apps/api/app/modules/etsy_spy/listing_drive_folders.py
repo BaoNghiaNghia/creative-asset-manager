@@ -29,7 +29,7 @@ _FOLDER_MIME = "application/vnd.google-apps.folder"
 _API = "https://www.googleapis.com/drive/v3/files"
 # Positive metadata only, scoped to the current OAuth bearer and complete
 # immutable folder provenance. Recovery/read-only discovery always bypasses it.
-_FOLDER_TTL = 20.0
+_FOLDER_TTL = 90.0
 _FOLDER_CACHE = OrderedDict()
 _FOLDER_LOCK = Lock()
 
@@ -147,7 +147,8 @@ async def _ensure_child_locked(client, parent, name, props, *, create):
 async def verify_listing_file_provenance(
     *, provider, remote_file_id: str, folder_id: str, tenant_id: str,
     asset_id: str, sha256: str, transport: httpx.AsyncBaseTransport | None = None,
-) -> None:
+    expected_size: int | None = None,
+) -> bool:
     """Read back exact SHA, parent, tenant and asset identity after upload.
 
     The generic managed provider discovers saved files by asset ID, so a
@@ -166,12 +167,15 @@ async def verify_listing_file_provenance(
         timeout=httpx.Timeout(25, connect=8), transport=transport if transport is not None else drive_io.transport(),
     ) as client:
         try:
-            response = await drive_io.get(client,
-                f"{_API}/{remote_file_id}", params={
-                    "supportsAllDrives": "true",
-                    "fields": "id,parents,trashed,appProperties",
-                },
-            )
+            params = {
+                "supportsAllDrives": "true",
+                "fields": "id,parents,trashed,appProperties,size,sha256Checksum",
+            }
+            response = await drive_io.get(client, f"{_API}/{remote_file_id}", params=params)
+            refresh = getattr(provider, "refresh_rejected_access_token", None)
+            if response.status_code == 401 and refresh is not None:
+                client.headers["Authorization"] = "Bearer " + await refresh(token)
+                response = await drive_io.get(client, f"{_API}/{remote_file_id}", params=params)
             response.raise_for_status()
             data = response.json()
         except (httpx.HTTPError, ValueError, TypeError) as exc:
@@ -185,6 +189,17 @@ async def verify_listing_file_provenance(
         props.get("cam_content_hash") != sha256):
         invalidate_folder_metadata()
         raise HTTPException(409, "Drive output SHA, tenant or folder proof mismatch")
+    # Only Google's output-only checksum, plus exact size and provenance,
+    # qualifies to replace the existing full-media SHA256 readback.
+    checksum = data.get("sha256Checksum")
+    if (checksum is not None and checksum != sha256) or (
+            expected_size is not None and data.get("size") is not None and
+            str(data["size"]) != str(expected_size)):
+        invalidate_folder_metadata()
+        raise HTTPException(409, "Drive content checksum or size mismatch")
+    return bool(expected_size is not None and checksum == sha256 and
+                data.get("trashed") is False and
+                str(data.get("size")) == str(expected_size))
 
 async def ensure_listing_output_folders(
     *, provider, root_folder_id: str, tenant_id: str,

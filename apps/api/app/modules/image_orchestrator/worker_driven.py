@@ -73,6 +73,32 @@ POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_
     "renderer_unavailable","renderer_failed","image_generation_failed"))
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
+
+
+def storage_retry_policy(exc):
+    """Keep immutable upload intents; shorten only typed, safe retry classes."""
+    cause = exc
+    for _ in range(6):
+        if isinstance(cause, StorageProviderError):
+            code = cause.code
+            if code in {"drive_admission_busy", "managed_storage_refresh_busy",
+                        "managed_storage_refresh_lost", "managed_storage_refresh_transient"}:
+                return 45, code
+            if code == "drive_upload_retry_same_sha":
+                return 90, code
+            if code in {"managed_storage_refresh_rejected", "managed_storage_client_invalid",
+                        "managed_storage_unauthorized", "managed_storage_forbidden",
+                        "managed_storage_connection_changed", "drive_identity_conflict",
+                        "drive_identity_journal_full", "managed_storage_object_missing"}:
+                return UPLOAD_FENCE_SECONDS, code
+        cause = getattr(cause, "__cause__", None)
+        if cause is None:
+            break
+    if isinstance(exc, asyncio.TimeoutError):
+        return UPLOAD_FENCE_SECONDS, "storage_timeout_ambiguous"
+    if isinstance(exc, HTTPException) and exc.status_code in (409, 422):
+        return UPLOAD_FENCE_SECONDS, "storage_proof_conflict"
+    return UPLOAD_FENCE_SECONDS, "storage_unclassified"
 STORAGE_ONLY_ERRORS = frozenset(('worker_upload_retry', 'storage_retry', 'image_upload_retry_same_sha', 'drive_upload_retry_same_sha'))
 MAX_CLAIMS = 5
 AUTO_MISSING_RECOVERY = "CAM_IMAGE_AUTO_MISSING_RECOVERY_V1"
@@ -785,7 +811,8 @@ def view(db,job):
             "color":v["color"]} for r,v in d.get("intents",{}).items()
             if r not in saved and r not in retired},
         "storageRetry":{r:{"attempts":v.get("storageAttempts",1),
-            "retryAt":v.get("storageRetryAt"),"class":"storage","renderRetryAllowed":False}
+            "retryAt":v.get("storageRetryAt"),"reason":v.get("storageRetryReason","storage_unknown"),
+            "class":"storage","renderRetryAllowed":False}
             for r,v in d.get("intents",{}).items() if r not in saved and r not in retired and v.get("storageRetryAt")},
         "deletedRoles":sorted(deleted_roles),
         "deletedImageShas":{str(role):sorted(sha for k,sha in tombstones if int(k)==role)
@@ -1919,6 +1946,8 @@ async def store(job_data,role,sha,png):
         expected_slots=13,role_contract=p.ROLE_CONTRACT)
     for label,key,expected,limit in (("original","drive_file_id",sha,MAX_BYTES),
            ("thumbnail","drive_thumbnail_id",remote["thumbnail_sha256"],2*1024*1024+1)):
+        if (remote.get("drive_checksum_verified") or {}).get(label) is True:
+            continue
         raw=await read_design_from_drive(tenant_id=job_data["tenant"],
             asset_id=f"{job_data['packId']}:listing-{role:02d}:{label}",
             remote_id=remote[key],sha256=expected,max_bytes=limit)
@@ -2033,17 +2062,9 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
         DriveEvidence(**{k:remote[k] for k in DriveEvidence.__dataclass_fields__})
     except (HTTPException,asyncio.TimeoutError,p.Conflict,StorageProviderError) as exc:
         # Storage attempts are independent of claims/rendering. Preserve SHA,
-        # epoch and ownership. Shorten admission-only waits, never an ambiguous
-        # remote write or a timed-out upload.
-        delay = UPLOAD_FENCE_SECONDS
-        cause = exc
-        for _ in range(4):
-            if isinstance(cause, StorageProviderError) and cause.code == "drive_admission_busy":
-                delay = 45
-                break
-            cause = getattr(cause, "__cause__", None)
-            if cause is None:
-                break
+        # epoch and ownership. Shorten typed admission/refresh waits and
+        # journaled retries; unknown or timed-out writes retain the fence.
+        delay, storage_reason = storage_retry_policy(exc)
         try:
             db.rollback()
             lock_tenant(db,who.tenant);failed=get_job(db,who,jid,lock=True)
@@ -2054,7 +2075,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
                     and current.get("epoch")==epoch and item.get("operationId")==op
                     and item.get("imageSha256")==sha and key not in current.get("receipts",{})):
                 retry_time=min(int(utc().timestamp())+delay, item["busyUntil"])
-                intents[key]={**item,"busyUntil":retry_time,
+                intents[key]={**item,"busyUntil":retry_time,"storageRetryReason":storage_reason,
                     "storageRetryAt":datetime.fromtimestamp(retry_time,timezone.utc).isoformat()}
                 set_data(failed,intents=intents)
                 db.commit()
@@ -2065,6 +2086,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
             db.rollback() # Original durable intent remains available for recovery.
         raise HTTPException(503,"image_upload_retry_same_sha",headers={
             "Retry-After":str(delay),"X-CAM-Retry-Class":"storage",
+            "X-CAM-Storage-Retry-Reason":storage_reason,
             "X-CAM-Render-Retry-Allowed":"false"}) from None
     from app.modules.etsy_spy.garment_color_observation import safe_observe
     observation=await asyncio.to_thread(safe_observe,png,sku="C1717",slot=role,image_sha=sha)

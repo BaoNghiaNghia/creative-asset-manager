@@ -131,7 +131,7 @@ def _owned_row(repository, connection_id, owner):
     ).with_for_update())
 
 
-async def get_managed_storage_access_token(settings: Settings, connection_id: str, refresh_token: str) -> str:
+async def get_managed_storage_access_token(settings: Settings, connection_id: str, refresh_token: str, *, rejected_access_token: str | None = None) -> str:
     """Encrypted DB cache plus the existing cross-process OAuth refresh lease.
 
     Every call checks the pinned connection. Network I/O never holds a DB row
@@ -143,7 +143,8 @@ async def get_managed_storage_access_token(settings: Settings, connection_id: st
     while True:
         with auth_repository() as repository:
             conn = _load_pinned(repository, settings, connection_id, refresh_token)
-            if conn.expires_at > time.time() + 60 and conn.access_token != "pending-refresh":
+            if (conn.expires_at > time.time() + 60 and conn.access_token != "pending-refresh"
+                    and conn.access_token != rejected_access_token):
                 return conn.access_token
             claimed = repository.claim_refresh(tenant_id=conn.tenant_id,
                 connection_id=connection_id, owner=owner, lease_seconds=max(60, settings.AUTH_REFRESH_LEASE_SECONDS))
@@ -159,7 +160,8 @@ async def get_managed_storage_access_token(settings: Settings, connection_id: st
             if row is None:
                 raise _refresh_error(True, "managed_storage_refresh_lost")
             current = _load_pinned(repository, settings, connection_id, refresh_token)
-            if current.expires_at > time.time() + 60 and current.access_token != "pending-refresh":
+            if (current.expires_at > time.time() + 60 and current.access_token != "pending-refresh"
+                    and current.access_token != rejected_access_token):
                 row.refresh_claimed_by = None
                 row.refresh_lease_expires_at = None
                 committed = True

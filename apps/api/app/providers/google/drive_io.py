@@ -169,26 +169,27 @@ def _available_slots(root):
     for index in range(MAX_SLOTS):
         probe = _try_lock(root / f"upload-{index}.lock")
         if probe is not None:
-            free.append(probe)
+            free.append((index, probe))
     return free
 
 
 @asynccontextmanager
-async def upload_slot():
+async def upload_slot(*, large=False):
     root = directory()
     if root is None:
         yield
         return
     deadline = time.monotonic() + WAIT_SECONDS
     ticket = None
-    ticket_fd = fd = None
+    ticket_fd = fd = lane_fd = None
     try:
         gate = await _lock_until(root / "admission.lock", deadline)
         try:
             if len(_live_tickets(root)) >= MAX_WAITERS:
                 raise StorageProviderError("Drive admission queue full; retry same bytes",
                                            retryable=True, code="drive_admission_busy")
-            ticket = root / f"wait-{time.monotonic_ns():020d}-{uuid.uuid4().hex}.lock"
+            lane = "large" if large else "small"
+            ticket = root / f"wait-{time.monotonic_ns():020d}-{uuid.uuid4().hex}-{lane}.lock"
             ticket_fd = _try_lock(ticket)
             if ticket_fd is None:
                 raise StorageProviderError("Drive admission ticket unavailable", retryable=True)
@@ -199,17 +200,28 @@ async def upload_slot():
             try:
                 waiting = _live_tickets(root, ticket)
                 s = _state(root)
-                if waiting and waiting[0] == ticket and time.time() >= s["until"]:
+                # Keep one slot available for short writes when limit > 1.
+                # Eligible tickets retain FIFO order, including global FIFO
+                # when adaptive throttling reduces capacity to one.
+                active_large = sum(_held(root / f"large-{i}.lock") for i in range(MAX_SLOTS))
+                def eligible(path, limit):
+                    return (not path.name.endswith("-large.lock") or
+                            active_large < max(1, limit - 1))
+                first = next((path for path in waiting if eligible(path, s["limit"])), None)
+                if first == ticket and time.time() >= s["until"]:
                     free = _available_slots(root)
                     try:
-                        # Count every live writer, including high-numbered slots
-                        # which were admitted before an adaptive limit reduction.
                         latest = _state(root)
-                        if MAX_SLOTS-len(free) < latest["limit"] and free and time.time() >= latest["until"]:
-                            fd = free.pop(0)
-                            ticket.unlink(missing_ok=True)
+                        if (MAX_SLOTS-len(free) < latest["limit"] and free and
+                                eligible(ticket, latest["limit"]) and time.time() >= latest["until"]):
+                            index, candidate_fd = free[0]
+                            if large:
+                                lane_fd = _try_lock(root / f"large-{index}.lock")
+                            if not large or lane_fd is not None:
+                                _, fd = free.pop(0)
+                                ticket.unlink(missing_ok=True)
                     finally:
-                        for unused in free:
+                        for _, unused in free:
                             os.close(unused)
             finally:
                 os.close(gate)
@@ -224,6 +236,8 @@ async def upload_slot():
             ticket.unlink(missing_ok=True)
         if ticket_fd is not None:
             os.close(ticket_fd)
+        if lane_fd is not None:
+            os.close(lane_fd)
         if fd is not None:
             os.close(fd)
 
@@ -244,16 +258,47 @@ def _held(path):
         os.close(fd)
 
 
+_journal_health_cache = {}
+
+
+def journal_health(root):
+    """Bounded aggregate diagnostics; never return file IDs, hashes or sessions."""
+    now = time.monotonic()
+    cached = _journal_health_cache.get(str(root))
+    if cached and now - cached[0] < 30:
+        return cached[1]
+    result = {"journalPending": 0, "journalVerified": 0,
+              "journalMaxStripe": 0, "journalUnreadable": 0}
+    for index in range(256):
+        try:
+            data = _read_journal(root / f"asset-{index}.json")
+            result["journalMaxStripe"] = max(result["journalMaxStripe"], len(data))
+            for entry in data.values():
+                if not isinstance(entry, dict):
+                    result["journalUnreadable"] += 1
+                elif entry.get("verified") is True:
+                    result["journalVerified"] += 1
+                else:
+                    result["journalPending"] += 1
+        except StorageProviderError:
+            result["journalUnreadable"] += 1
+    _journal_health_cache.clear()
+    _journal_health_cache[str(root)] = (now, result)
+    return result
+
+
 def health():
     root = directory()
     if root is None:
         return {"enabled": False}
     s = _state(root)
-    return {**s, "enabled": True,
+    return {**s, **journal_health(root), "enabled": True,
             "active": sum(_held(root / f"upload-{i}.lock") for i in range(MAX_SLOTS)),
             "waiting": sum(_held(path) for path in _queue_tickets(root)),
             "cooldownSeconds": max(0, int(s["until"] - time.time() + 0.999)),
-            "scope": "cam-host", "queuePolicy": "fifo"}
+            "activeLarge": sum(_held(root / f"large-{i}.lock") for i in range(MAX_SLOTS)),
+            "waitingLarge": sum(_held(path) for path in _queue_tickets(root) if path.name.endswith("-large.lock")),
+            "scope": "cam-host", "queuePolicy": "fifo-two-lanes"}
 
 
 class _BorrowedTransport(httpx.AsyncBaseTransport):
@@ -344,7 +389,7 @@ async def get(client, url, **kwargs):
         await response.aclose()
 
 
-def write_admission(namespace, key):
+def write_admission(namespace, key, *, large=None):
     """Serialize an immutable identity and acquire a shared writer slot."""
     def decorate(fn):
         @wraps(fn)
@@ -352,11 +397,14 @@ def write_admission(namespace, key):
             if directory() is None:
                 return await fn(self, *args, **kwargs)
             async with identity_lock(namespace, key(self, *args, **kwargs)):
-                async with upload_slot():
+                async with upload_slot(large=bool(large and large(self, *args, **kwargs))):
                     try:
                         result = await fn(self, *args, **kwargs)
                     except StorageProviderError as exc:
-                        await note("transient" if exc.retryable else "permanent")
+                        if exc.code not in {"drive_admission_busy", "drive_admission_unavailable",
+                                             "managed_storage_refresh_busy", "managed_storage_connection_changed",
+                                             "managed_storage_refresh_lost", "drive_identity_journal_full"}:
+                            await note("transient" if exc.retryable else "permanent")
                         raise
                     except (httpx.TimeoutException, httpx.NetworkError):
                         await note("transient")
@@ -398,6 +446,25 @@ def journal_entry(identity, sha):
         raise StorageProviderError("Drive asset identity has conflicting content",
                                    retryable=False, code="drive_identity_conflict")
     return entry
+
+
+def pending_reconcile_candidates(identity, *, limit=2):
+    """Inspect the caller-locked stripe only when it approaches capacity.
+
+    Unknown or incomplete entries are preserved, never evicted. The caller
+    must verify the exact provider-calculated SHA and recomputed identity.
+    """
+    root = directory()
+    path, current = _journal_path(root, identity)
+    data = _read_journal(path)
+    if len(data) < 96:
+        return []
+    candidates = [(key, entry) for key, entry in data.items()
+                  if key != current and isinstance(entry, dict)
+                  and entry.get("verified") is not True
+                  and isinstance(entry.get("updated"), (int, float))
+                  and time.time() - entry["updated"] > 600]
+    return sorted(candidates, key=lambda pair: pair[1]["updated"])[:max(0, min(limit, 4))]
 
 
 def journal_save(identity, sha, file_id, *, verified=False, encrypted_session=None):

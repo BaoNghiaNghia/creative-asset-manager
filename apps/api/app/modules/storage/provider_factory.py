@@ -58,6 +58,9 @@ def build_managed_storage_provider(settings: Settings) -> AssetStorageProvider:
         transport=drive_io.transport(),
         shared_token=(lambda: get_managed_storage_access_token(settings, connection_id, credentials.refresh_token))
             if connection_id and credentials.refresh_token else None,
+        refresh_rejected=(lambda rejected: get_managed_storage_access_token(
+            settings, connection_id, credentials.refresh_token, rejected_access_token=rejected))
+            if connection_id and credentials.refresh_token else None,
         client_id=settings.GOOGLE_CLIENT_ID,
         client_secret=settings.GOOGLE_CLIENT_SECRET,
         credentials_rejected=lambda: mark_managed_storage_reconnect_required(

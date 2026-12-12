@@ -48,6 +48,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         clock: Callable[[], float] = time.monotonic,
         credentials_rejected: Callable[[], None] | None = None,
         shared_token: Callable[[], Awaitable[str]] | None = None,
+        refresh_rejected: Callable[[str], Awaitable[str]] | None = None,
     ):
         if not root_folder_id:
             raise ValueError("managed storage root folder ID is required")
@@ -69,6 +70,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         self._clock = clock
         self._credentials_rejected = credentials_rejected
         self._shared_token = shared_token
+        self._refresh_rejected = refresh_rejected
         self._credentials_invalid = False
 
     @property
@@ -132,6 +134,12 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         Refresh tokens and client secrets remain encapsulated by this provider.
         """
         return await self._get_access_token()
+
+    async def refresh_rejected_access_token(self, rejected: str) -> str:
+        if self._refresh_rejected is None:
+            raise StorageProviderError("Drive access token was rejected",
+                                       code="managed_storage_unauthorized", retryable=False)
+        return await self._refresh_rejected(rejected)
 
     async def count_folder_files_up_to(self, folder_id: str, limit: int) -> int:
         """Count active direct children, stopping once ``limit`` is reached.
@@ -321,28 +329,45 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
 
     @drive_io.write_admission("asset", lambda self, input:
         drive_io.asset_identity(input.destination_folder_id or self._root_folder_id,
-                                input.tenant_id, input.asset_id))
+                                input.tenant_id, input.asset_id),
+        large=lambda self, input: input.content_type == "video/mp4" or (input.size_bytes or 0) >= 8 * 1024 * 1024)
     async def store_asset(self, input: StoreAssetInput) -> StoredAsset:
         try:
-            return await self._store_asset_impl(input)
+            access_token = await self._get_access_token()
+            try:
+                return await self._store_asset_impl(input, access_token)
+            except StorageProviderError as exc:
+                # Replay only immutable, journal-backed input. The exact
+                # generated file ID/session will be reconciled before writing.
+                if (exc.code != "managed_storage_unauthorized" or
+                        self._refresh_rejected is None or
+                        input.replay_bytes is None or not self._can_resume(input)):
+                    raise
+                replacement = await self.refresh_rejected_access_token(access_token)
+                return await self._store_asset_impl(input, replacement)
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
             raise StorageProviderError(
                 "Google Drive managed asset upload temporarily unavailable.",
                 code="managed_storage_network_error", retryable=True,
             ) from exc
 
-    async def _store_asset_impl(self, input: StoreAssetInput) -> StoredAsset:
-        access_token = await self._get_access_token()
+    @staticmethod
+    def _can_resume(input: StoreAssetInput) -> bool:
+        media_limit = {"image/png": 80 * 1024 * 1024, "video/mp4": 40 * 1024 * 1024}.get(input.content_type, 0)
+        if input.replay_bytes is not None:
+            media_limit = max(media_limit, 80 * 1024 * 1024)
+        return bool(drive_io.directory() is not None and
+                    isinstance(input.size_bytes, int) and 0 < input.size_bytes <= media_limit
+                    and re.fullmatch(r"[a-f0-9]{64}", input.content_hash))
+
+    async def _store_asset_impl(self, input: StoreAssetInput, access_token: str) -> StoredAsset:
         headers = {"Authorization": f"Bearer {access_token}"}
         async with httpx.AsyncClient(
             headers=headers,
             timeout=httpx.Timeout(60, connect=10, read=60),
             transport=self._transport,
         ) as client:
-            media_limit = {"image/png": 80 * 1024 * 1024, "video/mp4": 40 * 1024 * 1024}.get(input.content_type, 0)
-            if (drive_io.directory() is not None
-                    and isinstance(input.size_bytes, int) and 0 < input.size_bytes <= media_limit
-                    and re.fullmatch(r"[a-f0-9]{64}", input.content_hash)):
+            if self._can_resume(input):
                 return await self._store_replayable_media(client, input)
             existing = await self._find_existing(client, input)
             if existing is not None:
@@ -601,12 +626,43 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             pass
         return None
 
+    async def _reconcile_pending_stripe(self, client, identity, folder):
+        """Recover old committed uploads under the existing identity stripe lock.
+
+        Read at most two exact IDs, only when the stripe approaches capacity.
+        No writes to Drive, no deletion, and no receipt for unproven bytes.
+        """
+        for key, entry in drive_io.pending_reconcile_candidates(identity):
+            file_id, sha = entry.get("id"), entry.get("sha")
+            if not (isinstance(file_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{10,128}", file_id)
+                    and isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{64}", sha)):
+                continue
+            try:
+                response = await client.get("https://www.googleapis.com/drive/v3/files/" + file_id,
+                    params={"fields": "id,parents,trashed,appProperties,sha256Checksum",
+                            "supportsAllDrives": "true"}, timeout=5)
+                if response.status_code != 200:
+                    continue
+                data = response.json()
+                props = data.get("appProperties") or {}
+                tenant, asset = props.get("cam_tenant_id"), props.get("cam_asset_id")
+                if not isinstance(tenant, str) or not isinstance(asset, str):
+                    continue
+                exact_identity = drive_io.asset_identity(folder, tenant, asset)
+                if (data.get("id") == file_id and data.get("trashed") is False
+                        and folder in (data.get("parents") or [])
+                        and data.get("sha256Checksum") == sha and props.get("cam_content_hash") == sha
+                        and hashlib.sha256(exact_identity.encode()).hexdigest() == key):
+                    drive_io.journal_save(exact_identity, sha, file_id, verified=True)
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError, StorageProviderError):
+                continue
+
     async def _store_replayable_media(self, client, input):
         """Resume bounded, checksum-verified media. Never persist media bytes."""
         folder = input.destination_folder_id or self._root_folder_id
         identity = drive_io.asset_identity(folder, input.tenant_id, input.asset_id)
         entry = drive_io.journal_entry(identity, input.content_hash)
-        fields = "id,parents,webViewLink,size,appProperties,trashed"
+        fields = "id,parents,webViewLink,size,appProperties,trashed,sha256Checksum"
         props = {"cam_tenant_id": input.tenant_id, "cam_asset_id": input.asset_id,
                  "cam_content_hash": input.content_hash}
 
@@ -615,6 +671,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                     or expected_id is not None and data["id"] != expected_id
                     or data.get("trashed") is True or folder not in (data.get("parents") or [])
                     or str(data.get("size")) != str(input.size_bytes)
+                    or (data.get("sha256Checksum") is not None and data["sha256Checksum"] != input.content_hash)
                     or any((data.get("appProperties") or {}).get(k) != v for k, v in props.items())):
                 raise StorageProviderError("Drive stored media identity mismatch",
                                            code="drive_identity_conflict", retryable=False)
@@ -658,6 +715,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             raise StorageProviderError("Drive media checksum mismatch", retryable=False)
 
         if not file_id:
+            await self._reconcile_pending_stripe(client, identity, folder)
             ids = await drive_io.get(client, "https://www.googleapis.com/drive/v3/files/generateIds",
                                      params={"count": "1", "space": "drive", "type": "files"})
             self._raise_for_status(ids)
@@ -778,14 +836,15 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                 "q": query,
                 "spaces": "drive",
                 "pageSize": "2",
-                "fields": "files(id,name,parents,webViewLink,size,appProperties)",
+                "fields": "nextPageToken,files(id,name,parents,webViewLink,size,appProperties,sha256Checksum)",
                 "supportsAllDrives": "true",
                 "includeItemsFromAllDrives": "true",
             },
         )
         self._raise_for_status(response)
-        files = response.json().get("files") or []
-        if len(files) > 1:
+        result = response.json()
+        files = result.get("files") or []
+        if len(files) > 1 or result.get("nextPageToken"):
             raise StorageProviderError(
                 "Multiple managed files exist for one internal asset", retryable=False
             )
