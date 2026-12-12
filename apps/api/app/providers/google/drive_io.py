@@ -464,7 +464,20 @@ def pending_reconcile_candidates(identity, *, limit=2):
                   and entry.get("verified") is not True
                   and isinstance(entry.get("updated"), (int, float))
                   and time.time() - entry["updated"] > 600]
-    return sorted(candidates, key=lambda pair: pair[1]["updated"])[:max(0, min(limit, 4))]
+    def priority(pair):
+        checked = pair[1].get("reconcile_checked_at")
+        return (checked if isinstance(checked, (int, float)) else 0,
+                pair[1]["updated"], pair[0])
+
+    selected = sorted(candidates, key=priority)[:max(0, min(limit, 4))]
+    if selected:
+        # Persist only an attempt timestamp under the existing stripe lock.
+        # Unreachable records must not starve the rest of the stripe.
+        now = time.time()
+        for _, entry in selected:
+            entry["reconcile_checked_at"] = now
+        _write_journal(root, path, data)
+    return selected
 
 
 def journal_save(identity, sha, file_id, *, verified=False, encrypted_session=None):
@@ -486,6 +499,10 @@ def journal_save(identity, sha, file_id, *, verified=False, encrypted_session=No
                                    retryable=True, code="drive_identity_journal_full")
     data[key] = {"id": file_id, "sha": sha, "verified": verified, "updated": now,
                  **({"session": encrypted_session} if encrypted_session and not verified else {})}
+    _write_journal(root, path, data)
+
+
+def _write_journal(root, path, data):
     temp = path.with_suffix(f".{os.getpid()}.tmp")
     fd = os.open(temp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:

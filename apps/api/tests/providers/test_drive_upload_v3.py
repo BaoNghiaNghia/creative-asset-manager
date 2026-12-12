@@ -178,6 +178,19 @@ def test_reconcile_only_verified_same_identity_in_pending_stripe(state):
     assert health["journalPending"] == 95
     assert health["journalMaxStripe"] == 96
     assert "file_" not in str(health)
+    # A missing or mismatched oldest entry must not starve later entries.
+    # Keep its immutable evidence and advance using persisted attempt stamps.
+    with_next = [pair[1] for pair in candidates[2:4]]
+    async def next_pass():
+        async with drive_io.identity_lock("asset", original):
+            return drive_io.pending_reconcile_candidates(original)
+    assert [key for key, _ in asyncio.run(next_pass())] == with_next
+    after = json.loads(path.read_text())
+    assert after[second[1]]["id"] == result[second[1]]["id"]
+    assert after[second[1]]["sha"] == sha
+    assert after[second[1]]["verified"] is False
+    assert after[second[1]]["updated"] == result[second[1]]["updated"]
+    assert len(after) == 96
 
 
 def test_file_proof_refresh_once_then_verify():
