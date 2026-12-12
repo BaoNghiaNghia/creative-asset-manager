@@ -17,7 +17,9 @@ type GatewayAccount = {accountId: string; image: GatewayState; video: GatewaySta
 };
 type Counts = {byStatus: Record<string, number>; expiredClaims: number; missingLeaseExpiry: number};
 type ManualControl = {revision: number; enabled: Record<string, boolean>; canManage: boolean};
+type StorageHealth = {enabled: boolean; unavailable?: boolean; limit?: number; active?: number; waiting?: number; ok?: number; transient?: number; permanent?: number; cooldownSeconds?: number; queuePolicy?: string; scope?: string};
 type Report = {
+  storageHealth?: StorageHealth;
   manualControl?: ManualControl | null;
   bridgeVersion: string; asOfUtc: string; videoAspectPhase: string;
   workers: Worker[]; commands: Counts; jobs: Counts;
@@ -214,6 +216,15 @@ export function MuseMonitor() {
           </section>
           <details open={!data.gatewayAccounts} className="cam-muse-diagnostics">
           <summary>Worker diagnostics</summary>
+          {data.storageHealth && <section aria-label="Storage health">
+            <h3>Storage Health · Google Drive</h3>
+            {data.storageHealth.enabled ? <div className="cam-muse-metrics">
+              <div><small>Upload slots</small><strong>{data.storageHealth.active ?? 0} / {data.storageHealth.limit ?? "—"}</strong><small>Active / adaptive limit</small></div>
+              <div><small>Waiting for Drive</small><strong>{data.storageHealth.waiting ?? 0}</strong><small>FIFO · shared CAM host</small></div>
+              <div><small>Completed writes</small><strong className="good">{data.storageHealth.ok ?? 0}</strong><small>Cumulative storage operations</small></div>
+              <div><small>Transient / permanent</small><strong>{data.storageHealth.transient ?? 0} / {data.storageHealth.permanent ?? 0}</strong><small>{data.storageHealth.cooldownSeconds ? "Cooldown " + data.storageHealth.cooldownSeconds + "s" : "No shared cooldown"}</small></div>
+            </div> : <p>{data.storageHealth.unavailable ? "Storage diagnostics unavailable." : "Drive admission is not enabled."}</p>}
+          </section>}
           <div className="cam-muse-metrics">
             <div><small>Queue recovery</small><strong className={tone(data.queueRecovery.status)}>{labels[data.queueRecovery.status] ?? data.queueRecovery.status}</strong><small>{age(data.queueRecovery.lastSweepAgeSeconds)}</small></div>
             <div><small>Renderer circuit</small><strong className={tone(data.rendererCircuit?.state ?? "")}>{data.rendererCircuit?.state ?? "Unknown"}</strong><small>{data.rendererCircuit?.retryAfterSeconds ? "Retry in " + data.rendererCircuit.retryAfterSeconds + "s" : "CAM-side policy"}</small></div>
