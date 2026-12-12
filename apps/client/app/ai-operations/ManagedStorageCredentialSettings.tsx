@@ -42,11 +42,11 @@ export function ManagedStorageCredentialStatus({ status, onReload, sharedAccount
       {invalidClient && <p>Kiểm tra OAuth Client trong Google Cloud.</p>}
       {!invalidClient && !unavailable && status.reconnect_required && <p>Cấp lại quyền trên Google.</p>}
     </div>
-    <div className="cam-drive-actions">
-      {onReload && <button type="button" onClick={onReload}>Kiểm tra lại</button>}
-      {validFolder && <a href={folder!} rel="noopener noreferrer" target="_blank">Mở thư mục Drive ↗</a>}
+    <div className="cam-drive-actions cam-drive-row-actions">
+      {onReload && <button type="button" aria-label="Kiểm tra lại Managed Storage" onClick={onReload}>Kiểm tra</button>}
+      {validFolder && <a aria-label="Mở thư mục Managed Storage" href={folder!} rel="noopener noreferrer" target="_blank">Mở thư mục ↗</a>}
+      {canReconnect && <a aria-label="Kết nối lại Managed Storage" className={status.reconnect_required ? "cam-drive-reconnect cam-drive-connect" : "cam-drive-reconnect"} href="/api/auth/google/connect-managed-storage">Kết nối lại</a>}
     </div>
-    {canReconnect && <div className="cam-drive-actions cam-drive-reconnect"><a className={status.reconnect_required ? "cam-drive-connect" : ""} href="/api/auth/google/connect-managed-storage">Kết nối lại</a></div>}
   </>;
 }
 

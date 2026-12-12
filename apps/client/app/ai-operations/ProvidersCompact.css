@@ -98,12 +98,6 @@ body:has(.cam-providers-workspace) .app-route-content {background:#fff}
 .cam-provider-table .cam-drive-card > [role="alert"],.cam-provider-table .ops-managed-storage-card > :is(.ops-inline-error,.ops-managed-storage-loading) {grid-column:1 / -1;margin:0;font-size:12px}
 .cam-provider-table .ops-managed-storage-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:6px;margin-top:8px;padding-top:0;border:0}
 .cam-provider-table .ops-managed-storage-facts dd {white-space:normal;overflow-wrap:anywhere}
-.cam-provider-table .cam-provider-manual {margin-top:8px;border-top:1px solid var(--provider-line);padding-top:6px}
-.cam-provider-table .cam-provider-manual > summary {cursor:pointer;font-size:12px;font-weight:600;padding:6px 0}
-.cam-provider-table .ops-managed-storage-token-form {grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%;box-sizing:border-box}
-.cam-provider-table .ops-managed-storage-token-controls,.cam-provider-table .ops-managed-storage-token-controls label,.cam-provider-table .ops-managed-storage-token-input {min-width:0;max-width:100%}
-.cam-provider-table .ops-managed-storage-token-input input {width:0;min-width:0;max-width:100%}
-.cam-provider-table .ops-managed-storage-token-actions {flex-wrap:wrap}
 .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .ops-provider-card .ops-provider-summary {grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));margin:8px 0;gap:6px}
 .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .ops-provider-summary > div {min-height:0;padding:7px}
 .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .ops-provider-gemini-credentials-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
@@ -124,7 +118,6 @@ body:has(.cam-providers-workspace) .app-route-content {background:#fff}
  .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .cam-provider-config {grid-column:1;justify-self:stretch}
  .cam-provider-table .cam-drive-actions > * {min-height:40px}
  .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .cam-provider-config > summary {min-height:40px}
- .cam-provider-table .ops-managed-storage-token-input input {width:100%;box-sizing:border-box}
 }
 
 .cam-provider-table .cam-drive-account-header {display:flex;align-items:center;gap:9px;min-width:0;padding:7px 0 9px}
@@ -136,5 +129,26 @@ body:has(.cam-providers-workspace) .app-route-content {background:#fff}
 .cam-provider-table .cam-drive-folder-icon {display:grid;place-items:center;width:24px;height:24px;border-radius:5px;background:#edf3fb;color:#5277ae;flex:none}
 .cam-provider-table .cam-drive-folder-icon svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
 
-.cam-provider-table .cam-drive-reconnect {justify-content:flex-end}
-@media(max-width:620px){.cam-provider-table .cam-drive-reconnect {justify-content:flex-start}}
+
+
+/* OAuth rows use a single action cluster rather than empty proportional columns. */
+.ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] > :is(.cam-providers-heading-v18,.cam-provider-group) {max-width:1280px}
+.ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] :is(.cam-drive-card,.ops-managed-storage-card) {
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:4px 16px; padding:7px 12px; min-height:0;
+}
+.cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > header {grid-column:1;grid-row:1;max-width:520px}
+.cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > .cam-provider-note {grid-column:1 / -1;grid-row:2}
+.cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > .cam-provider-note:empty {display:none}
+.cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > .cam-drive-row-actions {grid-column:2;grid-row:1;justify-content:flex-end;gap:6px;margin:0}
+.cam-provider-table .cam-drive-row-actions > :is(a,button) {flex:0 0 auto;white-space:nowrap;min-height:32px}
+.cam-provider-table .cam-drive-card [data-tone="ok"] {display:inline-flex;align-items:center;gap:5px}
+.cam-provider-table .cam-drive-card [data-tone="ok"]::before {content:"";width:6px;height:6px;border-radius:50%;background:#529768;flex:none}
+.cam-provider-table .cam-drive-account-header {padding:5px 0 7px}
+@media(max-width:760px) {
+  .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] :is(.cam-drive-card,.ops-managed-storage-card) {grid-template-columns:minmax(0,1fr);gap:7px;padding:9px 10px}
+  .cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > header {max-width:none}
+  .cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > .cam-provider-note {grid-column:1;grid-row:auto}
+  .cam-provider-table :is(.cam-drive-card,.ops-managed-storage-card) > .cam-drive-row-actions {grid-column:1;grid-row:auto;justify-content:flex-start}
+  .cam-provider-table .cam-drive-row-actions > :is(a,button) {white-space:normal;min-height:40px;flex:0 1 auto}
+}

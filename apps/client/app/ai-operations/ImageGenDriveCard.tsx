@@ -104,10 +104,10 @@ export function ImageGenDriveCard({ onStatus, sharedAccount = false }: { onStatu
       {status && !status.ready && <p>{status.help}</p>}
       {!sharedAccount && typeof account === "string" && account.includes("*") && <p>{data?.expected_account_email ? "Chủ thư mục" : "Tài khoản đã lưu"} · <b>{account}</b></p>}
     </div>
-    <div className="cam-drive-actions">
-      <button type="button" disabled={busy} onClick={() => setRound(n => n + 1)}>Kiểm tra lại</button>
-      {validFolder && <a href={folder} rel="noopener noreferrer" target="_blank">Mở thư mục Drive ↗</a>}
+    <div className="cam-drive-actions cam-drive-row-actions">
+      <button type="button" aria-label="Kiểm tra lại ImageGen" disabled={busy} onClick={() => setRound(n => n + 1)}>Kiểm tra</button>
+      {validFolder && <a aria-label="Mở thư mục ImageGen" href={folder} rel="noopener noreferrer" target="_blank">Mở thư mục ↗</a>}
+      {(status?.connect || status?.ready) && <a aria-label="Kết nối lại ImageGen" className={status?.connect ? "cam-drive-reconnect cam-drive-connect" : "cam-drive-reconnect"} href={connectPath}>Kết nối lại</a>}
     </div>
-    {(status?.connect || status?.ready) && <div className="cam-drive-actions cam-drive-reconnect"><a className={status?.connect ? "cam-drive-connect" : ""} href={connectPath}>Kết nối lại</a></div>}
   </section>;
 }
