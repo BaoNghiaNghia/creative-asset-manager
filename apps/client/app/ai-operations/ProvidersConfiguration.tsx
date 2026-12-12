@@ -211,7 +211,26 @@ export function GoogleDriveFolderGroup() {
       <ImageGenDriveCard onStatus={setImage} sharedAccount={shared} />
       <ManagedStorageCredentialSettings onStatus={setManaged} sharedAccount={shared} />
     </div>
+    <DriveStorageHealth health={managed?.storage_health} />
   </section>;
+}
+
+export function DriveStorageHealth({health}: {health?: ManagedStorageOAuthStatus["storage_health"]}) {
+  const display = (value?: number) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? String(value) : "—";
+  if (!health?.enabled) return <div className="cam-drive-health" aria-label="Storage Health">
+    <strong>Storage Health</strong><span>{health?.unavailable ? "Chưa đọc được trạng thái" : health ? "Chưa bật điều phối chung" : "Chưa có số liệu"}</span>
+  </div>;
+  return <div className="cam-drive-health" aria-label="Storage Health">
+    <strong>Storage Health</strong>
+    <span>Đang ghi <b>{display(health.active)}/{display(health.limit)}</b></span>
+    <span>Chờ <b>{display(health.waiting)}</b></span>
+    <span>File lớn <b>{display(health.activeLarge)}</b></span>
+    <span>Lỗi tạm thời (tích lũy) <b>{display(health.transient)}</b></span>
+    <span>Journal chờ <b>{display(health.journalPending)}</b></span>
+    {typeof health.cooldownSeconds === "number" && health.cooldownSeconds > 0 && <span className="cam-drive-health-warning">Backoff {display(health.cooldownSeconds)}s</span>}
+    {((health.journalMaxStripe ?? 0) >= 96 || (health.journalUnreadable ?? 0) > 0) && <span className="cam-drive-health-warning">Journal cần đối soát</span>}
+    <small>Ảnh chụp tại lần kiểm tra gần nhất · toàn VPS</small>
+  </div>;
 }
 
 export function ProviderCards({ configuration, metrics, onChanged, onReload, inventoryPermissions = [] }: {
