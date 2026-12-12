@@ -6,7 +6,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, select
-from pydantic import BaseModel, Field, SecretStr
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.core.config import get_settings
@@ -25,10 +24,6 @@ from app.modules.auth.desktop_oauth import handoff_id_from_intent
 from app.modules.auth_persistence.model import DesktopOAuthHandoffModel
 from app.modules.auth.desktop_router import complete_provider_callback
 from app.modules.storage.managed_oauth import (
-    ManagedStorageCredentialUnavailableError,
-    ManagedStorageCredentialValidationError,
-    check_managed_storage_refresh_token,
-    save_managed_storage_refresh_token_unverified,
     managed_storage_oauth_status,
     managed_storage_folder_status,
     persist_managed_storage_connection,
@@ -50,10 +45,6 @@ from app.providers.google.auth import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth/google", tags=["auth"])
-
-
-class ManagedStorageRefreshTokenRequest(BaseModel):
-    refresh_token: SecretStr = Field(min_length=16, max_length=4096)
 
 
 def client_redirect(**params: str) -> RedirectResponse:
@@ -250,60 +241,14 @@ async def managed_storage_status(
     )
 
 
-async def _check_manual_managed_storage_token(
-    body: ManagedStorageRefreshTokenRequest,
-    principal: CurrentPrincipal,
-    *,
-    save: bool,
-) -> dict[str, Any]:
-    try:
-        result = await check_managed_storage_refresh_token(
-            get_settings(),
-            body.refresh_token.get_secret_value(),
-            tenant_id=principal.active_tenant_id,
-            initiating_user_id=principal.user_id,
-            save=save,
-        )
-    except ManagedStorageCredentialValidationError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except ManagedStorageCredentialUnavailableError as exc:
-        raise HTTPException(503, str(exc)) from exc
-    return {
-        "status": "VALID",
-        "account_email": result.account_email,
-        "folder_access": "READ_WRITE",
-        "saved": result.saved,
-    }
-
-
-@router.post("/managed-storage/credential/test")
-async def test_managed_storage_refresh_token(
-    body: ManagedStorageRefreshTokenRequest,
+@router.post("/managed-storage/credential/test", deprecated=True)
+@router.put("/managed-storage/credential", deprecated=True)
+async def retired_manual_managed_storage_credential(
     principal: CurrentPrincipal = Depends(require_platform_admin),
 ):
-    return await _check_manual_managed_storage_token(body, principal, save=False)
-
-
-@router.put("/managed-storage/credential")
-async def save_managed_storage_refresh_token(
-    body: ManagedStorageRefreshTokenRequest,
-    principal: CurrentPrincipal = Depends(require_platform_admin),
-):
-    try:
-        result = await save_managed_storage_refresh_token_unverified(
-            get_settings(),
-            body.refresh_token.get_secret_value(),
-            tenant_id=principal.active_tenant_id,
-            initiating_user_id=principal.user_id,
-        )
-    except ManagedStorageCredentialValidationError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {
-        "status": "SAVED_UNVERIFIED",
-        "account_email": result.account_email,
-        "folder_access": "UNVERIFIED",
-        "saved": result.saved,
-    }
+    # Never let stale clients overwrite a valid grant with an unverified token.
+    # Existing encrypted credentials and automatic refresh are not affected.
+    raise HTTPException(410, "Manual credential entry is retired. Reconnect Google Drive using OAuth.")
 
 
 @router.get("/callback")

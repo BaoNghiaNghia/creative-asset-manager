@@ -201,3 +201,22 @@ def test_managed_folder_check_does_not_infer_account_on_network_failure(monkeypa
     assert result["identity_verified"] is False
     assert result["account_matches_imagegen_owner"] is None
     assert result["folder_write_ready"] is False
+
+
+def test_legacy_manual_credential_routes_require_admin_and_cannot_replace_grant(monkeypatch):
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api")
+    client = TestClient(app)
+    paths = [("POST", "/api/auth/google/managed-storage/credential/test"),
+             ("PUT", "/api/auth/google/managed-storage/credential")]
+    def deny():
+        raise HTTPException(403)
+    app.dependency_overrides[routes.require_platform_admin] = deny
+    for method, path in paths:
+        assert client.request(method, path, json={"refresh_token": "synthetic-old-client-token"}).status_code == 403
+    app.dependency_overrides[routes.require_platform_admin] = lambda: object()
+    for method, path in paths:
+        result = client.request(method, path, json={"refresh_token": "synthetic-old-client-token"})
+        assert result.status_code == 410
+        assert "synthetic-old-client-token" not in result.text
+        assert "Reconnect Google Drive" in result.text

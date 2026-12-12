@@ -124,13 +124,14 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Settings(AI_JOB_RATE_LIMIT_SAFETY_SECONDS=-0.1)
 
-    def test_managed_storage_refresh_credentials_load_from_environment(self) -> None:
+    def test_legacy_managed_storage_credentials_are_ignored(self) -> None:
         with patch.dict(
             os.environ,
             {
                 "GOOGLE_CLIENT_ID": "client-id",
                 "GOOGLE_CLIENT_SECRET": "client-secret",
                 "GOOGLE_MANAGED_STORAGE_REFRESH_TOKEN": "refresh-token",
+                "GOOGLE_MANAGED_STORAGE_ACCESS_TOKEN": "access-token",
             },
             clear=True,
         ):
@@ -138,10 +139,8 @@ class SettingsTest(unittest.TestCase):
 
         self.assertEqual(settings.GOOGLE_CLIENT_ID, "client-id")
         self.assertEqual(settings.GOOGLE_CLIENT_SECRET, "client-secret")
-        self.assertEqual(
-            settings.GOOGLE_MANAGED_STORAGE_REFRESH_TOKEN,
-            "refresh-token",
-        )
+        self.assertNotIn("GOOGLE_MANAGED_STORAGE_REFRESH_TOKEN", type(settings).model_fields)
+        self.assertNotIn("GOOGLE_MANAGED_STORAGE_ACCESS_TOKEN", type(settings).model_fields)
 
     def test_gemini_model_pool_defaults_and_configured_limits(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
