@@ -308,6 +308,72 @@ def managed_storage_oauth_status(settings: Settings) -> dict[str, Any]:
     return result
 
 
+async def managed_storage_folder_status(settings: Settings, *, imagegen_root: str, expected_email: str) -> dict[str, Any]:
+    """Admin-only presentation check. Keep both root-scoped grants independent.
+
+    A stored email (especially a masked email) is not proof of account identity.
+    Ask Drive for the actual OAuth identity and exact folder's write capability.
+    Never modify sharing, create files or replace tokens to establish identity.
+    """
+    import re
+    from app.modules.storage.provider_factory import build_managed_storage_provider
+    from app.providers.google.storage import GoogleDriveAssetStorage
+
+    state = managed_storage_oauth_status(settings)
+    root = str(settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID or "").strip()
+    imagegen_root = str(imagegen_root or "").strip()
+    expected = str(expected_email or "").strip().casefold()
+    valid = bool(re.fullmatch(r"[A-Za-z0-9_-]{10,128}", root))
+    state.update(
+        folder_url=f"https://drive.google.com/drive/folders/{root}" if valid else None,
+        folder_name=None, folder_write_ready=False, identity_verified=False,
+        account_matches_imagegen_owner=None,
+        distinct_from_imagegen=bool(valid and re.fullmatch(r"[A-Za-z0-9_-]{10,128}", imagegen_root) and root != imagegen_root),
+        folder_check="not_verified",
+    )
+    if not valid or not state["connected"] or state["reconnect_required"]:
+        return state
+
+    async def inspect_folder():
+        provider = build_managed_storage_provider(settings)
+        if not isinstance(provider, GoogleDriveAssetStorage):
+            return
+        token = await provider.get_access_token()
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), transport=drive_io.transport()) as client:
+            headers = {"Authorization": f"Bearer {token}"}
+            about, folder = await asyncio.gather(
+                drive_io.get(client, "https://www.googleapis.com/drive/v3/about", headers=headers,
+                             params={"fields": "user(emailAddress)"}),
+                drive_io.get(client, f"https://www.googleapis.com/drive/v3/files/{root}", headers=headers,
+                             params={"fields": "id,name,mimeType,trashed,capabilities(canAddChildren)", "supportsAllDrives": "true"}),
+            )
+        if about.status_code == 200:
+            email = str((about.json().get("user") or {}).get("emailAddress") or "").strip().casefold()
+            if "@" in email:
+                state.update(account_email=_masked_email(email), identity_verified=True,
+                             account_matches_imagegen_owner=(email == expected) if "@" in expected else None)
+        if folder.status_code == 200:
+            value = folder.json()
+            exact = value.get("id") == root and value.get("mimeType") == GOOGLE_DRIVE_FOLDER_MIME_TYPE and value.get("trashed") is not True
+            if exact:
+                state["folder_name"] = str(value.get("name") or "")[:160] or None
+                state["folder_write_ready"] = (value.get("capabilities") or {}).get("canAddChildren") is True
+            state["folder_check"] = "ready" if state["folder_write_ready"] else "no_write_access"
+        elif folder.status_code in (403, 404):
+            state["folder_check"] = "no_write_access"
+
+    try:
+        await asyncio.wait_for(inspect_folder(), timeout=15)
+    except Exception as exc:
+        logger.info("managed_storage_folder_check_unavailable type=%s", type(exc).__name__)
+    # A rejected token can have changed the persisted connection while checking.
+    latest = managed_storage_oauth_status(settings)
+    if latest.get("reconnect_required") or not latest.get("connected"):
+        state.update(latest, folder_write_ready=False, identity_verified=False,
+                     account_matches_imagegen_owner=None, folder_check="not_verified")
+    return state
+
+
 def _persist_validated_connection(
     *,
     tenant_id: str,

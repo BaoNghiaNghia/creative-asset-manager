@@ -145,3 +145,59 @@ def test_cancelled_drive_consent_returns_to_recovery_without_echoing_provider_in
     assert "managed_storage=imagegen_error" in target
     assert target.endswith("#imagegen-drive-oauth")
     assert "private" not in target and "bound" not in target
+
+
+@pytest.mark.parametrize("email,writable,root,expected_match", [
+    ("owner@example.com", True, "m" * 30, True),
+    ("other@example.com", True, "m" * 30, False),
+    ("owner@example.com", False, "m" * 30, True),
+    ("owner@example.com", True, "i" * 30, True),
+])
+def test_managed_folder_identity_is_live_and_not_inferred_from_masked_email(monkeypatch, email, writable, root, expected_match):
+    from app.modules.storage import provider_factory
+    from app.providers.google.storage import GoogleDriveAssetStorage
+    cfg = settings(root)
+    original = dict(root_folder_configured=True, connected=True, reconnect_required=False, account_email=None)
+    monkeypatch.setattr(oauth, "managed_storage_oauth_status", lambda _: dict(original))
+    provider = GoogleDriveAssetStorage("test-access", root_folder_id=root)
+    monkeypatch.setattr(provider_factory, "build_managed_storage_provider", lambda _: provider)
+    seen = []
+    def google(req):
+        seen.append(req.method)
+        if req.url.path.endswith("/about"):
+            return httpx.Response(200, json={"user": {"emailAddress": email}})
+        assert req.url.path.endswith("/files/" + root)
+        return httpx.Response(200, json={"id": root, "name": "Managed test folder",
+            "mimeType": oauth.GOOGLE_DRIVE_FOLDER_MIME_TYPE,
+            "trashed": False, "capabilities": {"canAddChildren": writable}})
+    monkeypatch.setattr(drive_io, "transport", lambda: httpx.MockTransport(google))
+    result = asyncio.run(oauth.managed_storage_folder_status(cfg, imagegen_root="i" * 30, expected_email="OWNER@example.com"))
+    assert result["identity_verified"] is True
+    assert result["account_matches_imagegen_owner"] is expected_match
+    assert result["folder_write_ready"] is writable
+    assert result["distinct_from_imagegen"] is (root != "i" * 30)
+    assert result["folder_name"] == "Managed test folder"
+    assert result["folder_url"].endswith(root)
+    assert result["account_email"] == email[0] + "***@example.com"
+    assert email not in str(result)
+    assert "test-access" not in str(result)
+    assert seen == ["GET", "GET"]
+
+
+def test_managed_folder_check_does_not_infer_account_on_network_failure(monkeypatch):
+    from app.modules.storage import provider_factory
+    from app.providers.google.storage import GoogleDriveAssetStorage
+    cfg = settings("m" * 30)
+    monkeypatch.setattr(oauth, "managed_storage_oauth_status", lambda _: dict(
+        connected=True, reconnect_required=False, account_email="o***@example.com"))
+    provider = GoogleDriveAssetStorage("test-access", root_folder_id="m" * 30)
+    monkeypatch.setattr(provider_factory, "build_managed_storage_provider", lambda _: provider)
+    async def unavailable(*args, **kwargs):
+        raise httpx.ConnectError("temporary outage")
+    monkeypatch.setattr(drive_io, "get", unavailable)
+    result = asyncio.run(oauth.managed_storage_folder_status(cfg, imagegen_root="i" * 30, expected_email="owner@example.com"))
+    assert result["connected"] is True
+    assert result["reconnect_required"] is False
+    assert result["identity_verified"] is False
+    assert result["account_matches_imagegen_owner"] is None
+    assert result["folder_write_ready"] is False

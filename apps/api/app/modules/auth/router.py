@@ -30,6 +30,7 @@ from app.modules.storage.managed_oauth import (
     check_managed_storage_refresh_token,
     save_managed_storage_refresh_token_unverified,
     managed_storage_oauth_status,
+    managed_storage_folder_status,
     persist_managed_storage_connection,
 )
 from app.providers.google.auth import (
@@ -242,7 +243,11 @@ async def managed_storage_status(
     principal: CurrentPrincipal = Depends(require_platform_admin),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return managed_storage_oauth_status(get_settings())
+    return await managed_storage_folder_status(
+        get_settings(),
+        imagegen_root=os.getenv("CAM_ETSY_IMAGEGEN_DRIVE_FOLDER_ID", ""),
+        expected_email=os.getenv("CAM_ETSY_IMAGEGEN_DRIVE_OWNER_EMAIL", ""),
+    )
 
 
 async def _check_manual_managed_storage_token(
