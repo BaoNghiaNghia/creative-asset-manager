@@ -4,7 +4,7 @@ import secrets
 from urllib.parse import urlencode
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import case, func, select
 from pydantic import BaseModel, Field, SecretStr
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -63,7 +63,8 @@ def client_redirect(**params: str) -> RedirectResponse:
 def managed_storage_redirect(status: str, **params: str) -> RedirectResponse:
     client_url = get_settings().PUBLIC_APP_URL.rstrip("/") + "/ai-operations"
     query = {"tab": "providers", "managed_storage": status, **params}
-    return RedirectResponse(client_url + "?" + urlencode(query))
+    anchor = "#imagegen-drive-oauth" if status.startswith("imagegen_") else ""
+    return RedirectResponse(client_url + "?" + urlencode(query) + anchor)
 
 
 def _authorization_response(flow, *, redirect_intent: str, prompt: str | None = None) -> RedirectResponse:
@@ -172,38 +173,64 @@ async def connect_imagegen_drive(
 
 @router.get("/imagegen-drive/status")
 async def imagegen_drive_status(
+    response: Response,
     principal: CurrentPrincipal = Depends(require_platform_admin),
 ):
-    """Independent OAuth and scoped storage sharing readiness; no token leakage."""
+    """Check the dedicated ImageGen grant without exposing token material."""
     from app.modules.etsy_spy.imagegen_drive import (
-        provider_and_folder, verify_private_drive_destination,
+        _DRIVE_ID, provider_and_folder, verify_private_drive_destination,
     )
+    from app.modules.storage.managed_oauth import _masked_email
+    response.headers["Cache-Control"] = "no-store"
     folder = os.getenv("CAM_ETSY_IMAGEGEN_DRIVE_FOLDER_ID", "").strip()
-    if not folder:
+    owner = os.getenv("CAM_ETSY_IMAGEGEN_DRIVE_OWNER_EMAIL", "").strip()
+    if not _DRIVE_ID.fullmatch(folder) or "@" not in owner:
         return {"configured": False, "connected": False,
-                "reconnect_required": True, "upload_ready": False,
-                "sharing_status": "not_configured"}
+                "reconnect_required": False, "upload_ready": False,
+                "sharing_status": "not_configured", "reason": "configuration_missing"}
     settings = get_settings().model_copy(update={
         "GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID": folder,
     })
     state = managed_storage_oauth_status(settings)
     ready = False
     sharing = "not_connected"
+    reason = "oauth_reconnect_required" if state["reconnect_required"] else "verification_unavailable"
     if state["connected"] and not state["reconnect_required"]:
         try:
             provider, target = provider_and_folder()
             sharing = await verify_private_drive_destination(provider, target)
             ready = sharing in {"restricted", "link_viewer"}
+            reason = None if ready else "sharing_policy"
+            if ready and state.get("credential_state") == "refresh_error":
+                state = managed_storage_oauth_status(settings)
+                ready = bool(state["connected"] and not state["reconnect_required"])
+                if not ready:
+                    reason = "oauth_reconnect_required" if state["reconnect_required"] else "verification_unavailable"
         except HTTPException as exc:
-            if str(exc.detail) in {"Set ImageGen Drive folder sharing to Restricted",
-                                   "ImageGen Drive sharing must be Restricted or Anyone with the link - Viewer"}:
+            detail = str(exc.detail)
+            sharing = "unverified"
+            reason = {
+                "Set ImageGen Drive folder sharing to Restricted": "sharing_policy",
+                "ImageGen Drive sharing must be Restricted or Anyone with the link - Viewer": "sharing_policy",
+                "CAM OAuth is connected to another Google account": "wrong_account",
+                "ImageGen Drive folder owner or write access differs": "owner_or_write_access",
+            }.get(detail, "verification_unavailable")
+            if reason == "sharing_policy":
                 sharing = "public"
-            else:
-                sharing = "unverified"
+            # The live check can detect a newly rejected grant.
+            state = managed_storage_oauth_status(settings)
+            if state["reconnect_required"]:
+                reason = "oauth_reconnect_required"
     return {
         "configured": True, "connected": state["connected"],
         "reconnect_required": state["reconnect_required"],
         "account_email": state["account_email"],
+        "expected_account_email": _masked_email(owner),
+        "credential_state": state.get("credential_state"),
+        "error_code": state.get("error_code"),
+        "updated_at": state.get("updated_at"),
+        "last_refresh_at": state.get("last_refresh_at"),
+        "reason": reason,
         "upload_ready": ready, "sharing_status": sharing,
         "folder_url": f"https://drive.google.com/drive/folders/{folder}",
     }
@@ -211,8 +238,10 @@ async def imagegen_drive_status(
 
 @router.get("/managed-storage/status")
 async def managed_storage_status(
+    response: Response,
     principal: CurrentPrincipal = Depends(require_platform_admin),
 ):
+    response.headers["Cache-Control"] = "no-store"
     return managed_storage_oauth_status(get_settings())
 
 
@@ -283,16 +312,17 @@ async def callback(
     request_id = secrets.token_hex(6)
 
     if error:
-        logger.warning(
-            "Google OAuth was denied request_id=%s error=%s",
-            request_id,
-            error,
-        )
-        return client_redirect(
-            auth_error="denied",
-            auth_request=request_id,
-            auth_message=error_description or error,
-        )
+        logger.warning("Google OAuth was denied request_id=%s", request_id)
+        if state:
+            try:
+                _, intent = consume_state_details(state, request.cookies.get(OAUTH_BINDING_COOKIE))
+            except HTTPException:
+                intent = ""
+            if intent and intent.startswith("imagegen_storage_connect:"):
+                return managed_storage_redirect("imagegen_error", auth_request=request_id)
+            if intent and intent.startswith("managed_storage_connect:"):
+                return managed_storage_redirect("error", auth_request=request_id)
+        return client_redirect(auth_error="denied", auth_request=request_id)
 
     if not state or not code:
         logger.warning("Google OAuth callback is incomplete request_id=%s", request_id)
@@ -364,6 +394,8 @@ async def callback(
             request_id,
             type(exc).__name__,
         )
+        if imagegen_storage_connect:
+            return managed_storage_redirect("imagegen_error", auth_request=request_id)
         return client_redirect(auth_error="token_exchange", auth_request=request_id)
 
     if desktop_handoff_id:
@@ -435,15 +467,13 @@ async def callback(
                            request_id, exc.status_code)
             return managed_storage_redirect(
                 "imagegen_error", auth_request=request_id,
-                auth_message=str(exc.detail),
             )
         raise
     except PermissionError as exc:
         logger.warning("Google Drive scope was not granted request_id=%s", request_id)
         if managed_storage_connect or imagegen_storage_connect:
             return managed_storage_redirect(
-                "error", auth_request=request_id,
-                auth_message=str(exc),
+                "imagegen_error" if imagegen_storage_connect else "error", auth_request=request_id,
             )
         return client_redirect(auth_error="insufficient_drive_scope", auth_request=request_id)
     except Exception as exc:
@@ -453,7 +483,7 @@ async def callback(
             type(exc).__name__,
         )
         if managed_storage_connect or imagegen_storage_connect:
-            return managed_storage_redirect("error", auth_request=request_id)
+            return managed_storage_redirect("imagegen_error" if imagegen_storage_connect else "error", auth_request=request_id)
         return client_redirect(auth_error="profile", auth_request=request_id)
 
 

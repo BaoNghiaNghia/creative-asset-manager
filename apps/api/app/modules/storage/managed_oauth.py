@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import secrets
 import time
@@ -51,12 +52,12 @@ class ManagedStorageCredentialUnavailableError(RuntimeError):
     """Google could not be reached to validate a supplied refresh token."""
 
 
-def _matching_rows(repository, root_folder_id: str):
+def _matching_rows(repository, root_folder_id: str, statuses=("active", "refresh_error")):
     rows = repository.session.scalars(
         select(OAuthConnectionModel)
         .where(
             OAuthConnectionModel.provider == MANAGED_STORAGE_OAUTH_PROVIDER,
-            OAuthConnectionModel.status.in_(("active", "refresh_error")),
+            OAuthConnectionModel.status.in_(statuses),
         )
         .order_by(OAuthConnectionModel.updated_at.desc())
     )
@@ -173,7 +174,9 @@ async def get_managed_storage_access_token(settings: Settings, connection_id: st
                 })
             payload = response.json()
             if response.status_code >= 400:
-                permanent = response.status_code in (400, 401) and payload.get("error") in ("invalid_grant", "invalid_client")
+                if response.status_code in (400, 401) and payload.get("error") == "invalid_client":
+                    raise _refresh_error(True, "managed_storage_client_invalid")
+                permanent = response.status_code in (400, 401) and payload.get("error") == "invalid_grant"
                 raise _refresh_error(not permanent, "managed_storage_refresh_rejected" if permanent else "managed_storage_refresh_transient")
             token = payload.get("access_token")
             lifetime = float(payload.get("expires_in", 3600))
@@ -263,37 +266,45 @@ def managed_storage_oauth_status(settings: Settings) -> dict[str, Any]:
     root_folder_id = str(settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID or "").strip()
     result: dict[str, Any] = {
         "root_folder_configured": bool(root_folder_id),
-        "connected": False,
-        "source": "none",
-        "account_email": None,
-        "updated_at": None,
+        "connected": False, "source": "none", "account_email": None,
+        "updated_at": None, "last_refresh_at": None,
         "reconnect_required": bool(root_folder_id),
+        "credential_state": "not_connected", "error_code": None,
     }
+    if root_folder_id and not settings.PERSISTENT_AUTH_ENABLED:
+        result.update(credential_state="status_unavailable", reconnect_required=False)
     if root_folder_id and settings.PERSISTENT_AUTH_ENABLED:
         try:
             with auth_repository() as repository:
                 rows = _matching_rows(repository, root_folder_id)
+                rejected = not rows
+                if rejected:
+                    rows = _matching_rows(repository, root_folder_id, ("reconnect_required",))
                 if rows:
                     row = rows[0]
-                    connection = repository.load_connection(
-                        provider=MANAGED_STORAGE_OAUTH_PROVIDER,
-                        connection_id=row.id,
-                    )
+                    connection = None if rejected else repository.load_connection(
+                        provider=MANAGED_STORAGE_OAUTH_PROVIDER, connection_id=row.id)
+                    connected = bool(connection and connection.refresh_token)
+                    err = getattr(row, "refresh_error_json", None)
+                    code = err.get("code") if isinstance(err, dict) else None
+                    refresh_at = getattr(row, "last_refresh_at", None)
                     result.update({
-                        "connected": bool(connection and connection.refresh_token),
-                        "source": "database",
+                        "connected": connected, "source": "database",
                         "account_email": _masked_email(row.account_email),
                         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-                        "reconnect_required": connection is None or not connection.refresh_token,
+                        "last_refresh_at": refresh_at.isoformat() if isinstance(refresh_at, datetime) else None,
+                        "reconnect_required": not connected,
+                        "credential_state": row.status,
+                        "error_code": code if isinstance(code, str) and code in {
+                            "google_refresh_token_rejected", "managed_storage_refresh_rejected",
+                            "managed_storage_refresh_transient", "managed_storage_credentials_rejected",
+                            "token_decryption_failed", "managed_storage_client_invalid",
+                        } else None,
                     })
-                    return result
         except Exception as exc:
-            logger.warning(
-                "managed_storage_oauth_status_failed error_type=%s",
-                type(exc).__name__,
-            )
-            result["reconnect_required"] = True
-            return result
+            logger.warning("managed_storage_oauth_status_failed error_type=%s", type(exc).__name__)
+            result["credential_state"] = "status_unavailable"
+            result["reconnect_required"] = False
     return result
 
 
@@ -309,11 +320,15 @@ def _persist_validated_connection(
     expires_at: datetime,
     scopes: Iterable[str],
 ) -> None:
+    # Scope new grants to the destination. Legacy grants remain readable.
+    scoped_account_id = "root:" + hashlib.sha256(
+        (root_folder_id + chr(0) + account_id).encode()
+    ).hexdigest()
     with auth_repository() as repository:
         connection = repository.upsert_connection(
             tenant_id=tenant_id,
             provider=MANAGED_STORAGE_OAUTH_PROVIDER,
-            provider_account_id=account_id,
+            provider_account_id=scoped_account_id,
             connection_purpose="managed_storage",
             account_email=account_email,
             access_token=access_token,
@@ -334,6 +349,8 @@ def _persist_validated_connection(
             if row.id != connection.id:
                 row.status = "revoked"
                 row.revoked_at = datetime.now(timezone.utc)
+                row.refresh_claimed_by = None
+                row.refresh_lease_expires_at = None
         repository.session.flush()
 
 
@@ -548,29 +565,13 @@ async def persist_managed_storage_connection(
     expiry = credentials.expiry or datetime.now(timezone.utc) + timedelta(seconds=3500)
     if expiry.tzinfo is None:
         expiry = expiry.replace(tzinfo=timezone.utc)
-    with auth_repository() as repository:
-        connection = repository.upsert_connection(
-            tenant_id=tenant_id,
-            provider=MANAGED_STORAGE_OAUTH_PROVIDER,
-            provider_account_id=account_id,
-            connection_purpose="managed_storage",
-            account_email=profile.get("email"),
-            access_token=credentials.token,
-            refresh_token=refresh_token,
-            expires_at=expiry,
-            scopes=list(scopes or (DRIVE_WRITE_SCOPE,)),
-            token_type="Bearer",
-            provider_metadata={
-                "connection_purpose": "managed_storage",
-                "root_folder_id": root_folder_id,
-                "connected_by_user_id": initiating_user_id,
-            },
-        )
-        for row in _matching_rows(repository, root_folder_id):
-            if row.id != connection.id:
-                row.status = "revoked"
-                row.revoked_at = datetime.now(timezone.utc)
-        repository.session.flush()
+    _persist_validated_connection(
+        tenant_id=tenant_id, initiating_user_id=initiating_user_id,
+        root_folder_id=root_folder_id, account_id=account_id,
+        account_email=profile.get("email"), access_token=credentials.token,
+        refresh_token=refresh_token, expires_at=expiry,
+        scopes=scopes or (DRIVE_WRITE_SCOPE,),
+    )
     return {
         "connected": True,
         "account_email": _masked_email(profile.get("email")),

@@ -773,3 +773,7 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 
 ### Muse recovery continuity (2026-12-02)
 - Recover proven-unused image grants after 600 seconds under the existing pool lock, including consecutive fenced epochs. Finalize isolated 13-role verified ledgers without rerender; separately require owner local reconciliation. No schema changes. Video source/placement and provider holds remain authoritative.
+
+### 2026-12-12 | Drive OAuth recovery
+
+Platform admins can check the ImageGen destination independently of Managed Storage. After Google consent CAM verifies account, write access and the sharing policy again. A rejected Google grant still requires the folder owner. For recurring seven-day expiry review the Google Cloud consent publishing status.
