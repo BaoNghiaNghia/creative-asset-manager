@@ -630,6 +630,9 @@ export type ManagedStorageOAuthStatus = {
   folder_url?: string | null;
   folder_name?: string | null;
   folder_write_ready?: boolean;
+  credential_state?: string;
+  error_code?: string | null;
+  last_refresh_at?: string | null;
   identity_verified?: boolean;
   account_matches_imagegen_owner?: boolean | null;
   distinct_from_imagegen?: boolean;
@@ -641,17 +644,6 @@ export const deleteBackup2GeminiCredential = (fetcher: Fetcher = fetch) => mutat
 export const replaceBackup2GeminiCredential = (api_key:string, label?:string, fetcher: Fetcher = fetch) => mutate<CreativeGeminiCredential>("/api/v1/admin/ai-operations/configuration/credentials/gemini-backup-2", "PUT", {api_key,label}, fetcher);
 export const getManagedStorageOAuthStatus = (fetcher: Fetcher = fetch) =>
   read<ManagedStorageOAuthStatus>("/api/auth/google/managed-storage/status", fetcher);
-export type ManagedStorageCredentialCheck = {
-  status: "VALID";
-  account_email: string | null;
-  folder_access: "READ_WRITE";
-  saved: boolean;
-};
-export const testManagedStorageRefreshToken = (refresh_token: string, fetcher: Fetcher = fetch) =>
-  mutate<ManagedStorageCredentialCheck>("/api/auth/google/managed-storage/credential/test", "POST", { refresh_token }, fetcher);
-export const saveManagedStorageRefreshToken = (refresh_token: string, fetcher: Fetcher = fetch) =>
-  mutate<ManagedStorageCredentialCheck>("/api/auth/google/managed-storage/credential", "PUT", { refresh_token }, fetcher);
-
 export type GeminiBackupCredential = Omit<CreativeGeminiCredential, "provider"> & { provider: string; slot: number };
 export const listGeminiBackupCredentials = (fetcher: Fetcher = fetch) =>
   read<GeminiBackupCredential[]>("/api/v1/admin/ai-operations/configuration/credentials/gemini-backups", fetcher);

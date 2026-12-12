@@ -101,16 +101,13 @@ export function ImageGenDriveCard({ onStatus, sharedAccount = false }: { onStatu
     {callbackError && <p role="alert">Kết nối vừa rồi chưa thành công. Kiểm tra tài khoản và quyền Google đã cấp.</p>}
     {failed && <p role="alert">Không thể kiểm tra Drive. Hãy thử lại hoặc đăng nhập CAM bằng tài khoản quản trị nền tảng.</p>}
     <div className="cam-provider-note">
-      {status && <p>{status.help}</p>}
+      {status && !status.ready && <p>{status.help}</p>}
       {!sharedAccount && typeof account === "string" && account.includes("*") && <p>{data?.expected_account_email ? "Chủ thư mục" : "Tài khoản đã lưu"} · <b>{account}</b></p>}
     </div>
     <div className="cam-drive-actions">
-      {status?.connect && <a className="cam-drive-connect" href={connectPath}>Kết nối lại ImageGen</a>}
       <button type="button" disabled={busy} onClick={() => setRound(n => n + 1)}>Kiểm tra lại</button>
       {validFolder && <a href={folder} rel="noopener noreferrer" target="_blank">Mở thư mục Drive ↗</a>}
     </div>
-    <details className="cam-provider-details cam-provider-config"><summary>Trợ giúp OAuth</summary>
-      <p>Quản trị viên dự án Google Cloud cần kiểm tra mục <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">Google Auth Platform → Audience ↗</a>. Nếu ứng dụng External đang ở Testing, chuyển sang Production theo yêu cầu của Google, rồi kết nối lại Drive. Google vẫn có thể thu hồi quyền đã cấp.</p>
-    </details>
+    {(status?.connect || status?.ready) && <div className="cam-drive-actions cam-drive-reconnect"><a className={status?.connect ? "cam-drive-connect" : ""} href={connectPath}>Kết nối lại</a></div>}
   </section>;
 }

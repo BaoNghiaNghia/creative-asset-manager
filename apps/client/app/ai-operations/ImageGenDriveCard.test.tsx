@@ -52,6 +52,7 @@ it("uses fresh admin status on return and retry, never URL success, arbitrary UR
     expect(host.querySelector('[role="alert"]')).toBeTruthy();
     await act(async () => host.querySelector("button")!.click());
     expect(host.textContent).toContain("Sẵn sàng tải lên");
-    expect(host.innerHTML).not.toContain("connect-imagegen-drive");
+    expect(host.innerHTML).toContain("connect-imagegen-drive");
+    expect(host.innerHTML).not.toContain("Trợ giúp OAuth");
   } finally { await act(async () => root.unmount()); }
 });

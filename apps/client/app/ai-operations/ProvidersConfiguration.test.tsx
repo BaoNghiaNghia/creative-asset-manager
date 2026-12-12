@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AiOpsConfiguration, AiOpsProviderBreakdown } from "../../features/ai_operations";
-import { fetchAiOperationsConfiguration, getManagedStorageOAuthStatus, saveManagedStorageRefreshToken, testManagedStorageRefreshToken, updateAiBudget, updateAiProvider } from "../../features/ai_operations";
+import { fetchAiOperationsConfiguration, getManagedStorageOAuthStatus, updateAiBudget, updateAiProvider } from "../../features/ai_operations";
 import { ConfigurationForm, JOB_PRIORITY_MODES, ProviderCards, jobPriorityModeFor, masonryRowSpan, replaceProviderConfiguration } from "./ProvidersConfiguration";
-import { ManagedStorageCredentialStatus, ManagedStorageRefreshTokenForm } from "./ManagedStorageCredentialSettings";
+import { ManagedStorageCredentialStatus } from "./ManagedStorageCredentialSettings";
 
 const configuration: AiOpsConfiguration = {
   tenant_id: "tenant-a",
@@ -136,51 +136,17 @@ describe("AI Operations provider and configuration tabs", () => {
     expect(fetcher).toHaveBeenCalledWith("/api/auth/google/managed-storage/status", expect.any(Object));
   });
 
-  it("tests and saves Managed Storage refresh tokens without returning the secret", async () => {
-    const payload = { status: "VALID", account_email: "m***@example.com", folder_access: "READ_WRITE", saved: false };
-    const fetcher = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
-    await expect(testManagedStorageRefreshToken("refresh-token-value", fetcher)).resolves.toEqual(payload);
-    await expect(saveManagedStorageRefreshToken("refresh-token-value", fetcher)).resolves.toEqual(payload);
-    expect(fetcher).toHaveBeenNthCalledWith(
-      1,
-      "/api/auth/google/managed-storage/credential/test",
-      expect.objectContaining({ method: "POST", body: JSON.stringify({ refresh_token: "refresh-token-value" }) }),
-    );
-    expect(fetcher).toHaveBeenNthCalledWith(
-      2,
-      "/api/auth/google/managed-storage/credential",
-      expect.objectContaining({ method: "PUT", body: JSON.stringify({ refresh_token: "refresh-token-value" }) }),
-    );
-  });
-
-  it("renders a compact and actionable Managed Storage status", () => {
+  it("uses OAuth-only actions for both ready and disconnected Managed Storage", () => {
     const status = { root_folder_configured: true, connected: false, source: "none" as const, account_email: null, updated_at: null, reconnect_required: true };
-    const markup = renderToStaticMarkup(<ManagedStorageCredentialStatus status={status} />);
-    for (const value of [
-      "Cần kết nối lại",
-      "Cần thao tác:",
-      "Chưa kết nối",
-      "Nhận diện bằng Folder ID",
-    ]) expect(markup).toContain(value);
-    expect(markup).not.toContain("Biến môi trường");
-    expect(markup).toContain("/api/auth/google/connect-managed-storage");
-    expect(markup).not.toContain("/api/auth/google/connect-imagegen-drive");
-  });
-
-  it("renders a masked refresh-token form with separate test and save actions", () => {
-    const markup = renderToStaticMarkup(<ManagedStorageRefreshTokenForm
-      token=""
-      visible={false}
-      busy={null}
-      result={{ status: "VALID", account_email: "m***@example.com", folder_access: "READ_WRITE", saved: false }}
-      onTokenChange={noop}
-      onToggleVisible={noop}
-      onSubmit={noop}
-    />);
-    expect(markup).toContain('type="password"');
-    expect(markup).toContain("Kiểm tra token");
-    expect(markup).toContain("Save token");
-    expect(markup).toContain("Token is valid");
+    const disconnected = renderToStaticMarkup(<ManagedStorageCredentialStatus status={status} />);
+    const ready = renderToStaticMarkup(<ManagedStorageCredentialStatus status={{...status, connected: true, reconnect_required: false, folder_write_ready: true, account_email: "m***@example.com", source: "database"}} />);
+    expect(disconnected).toContain("Cần kết nối lại");
+    expect(ready).toContain("Sẵn sàng tải lên");
+    for (const markup of [disconnected, ready]) {
+      expect(markup).toContain("/api/auth/google/connect-managed-storage");
+      expect(markup).not.toMatch(/refresh.token|Token thủ công|type="password"|connect-imagegen-drive|<details/);
+    }
+    expect(renderToStaticMarkup(<ManagedStorageCredentialStatus status={{...status, credential_state: "status_unavailable"}} />)).not.toContain("connect-managed-storage");
   });
 
   it("shows platform-only global emergency action to platform administrators", () => {
