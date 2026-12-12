@@ -728,7 +728,10 @@ def claim_image_job(
             EtsySpyPicked.tenant_id == agent.tenant_id,
             EtsySpyPicked.listing_key == ProcessingJobModel.entity_id,
         ).correlate(ProcessingJobModel).exists()
-        picked_backlog = db.scalar(select(ProcessingJobModel.id).where(
+        # Only legacy devices require the entire Picked queue to drain.
+        # An idle orchestrator may take Eligible when all Picked rows are
+        # leased, delayed, locked or awaiting provider reconciliation.
+        picked_backlog = not requested_orchestrator and db.scalar(select(ProcessingJobModel.id).where(
             ProcessingJobModel.tenant_id == agent.tenant_id,
             ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
             ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
@@ -769,7 +772,8 @@ def claim_image_job(
                 .is_distinct_from(GEMINI_WEB_PROVIDER),
                 extraction_access_condition(agent.tenant_id),
             )
-            .order_by(desc(ProcessingJobModel.priority), ProcessingJobModel.created_at)
+            .order_by(desc(picked), desc(ProcessingJobModel.priority),
+                      ProcessingJobModel.created_at, ProcessingJobModel.id)
             .with_for_update(skip_locked=True).limit(1)
         )
     if job is None and previous is None and not picked_backlog:

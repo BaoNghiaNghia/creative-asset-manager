@@ -4172,6 +4172,70 @@ def test_shop_review_discovery_preserves_explicit_source_and_existing_demand_gat
     assert eligible["1234567890"]["shopReviewDiscovery"] == {"version": 1, "page": 3, "stars": 5}
     assert eligible["8234567890"]["shopReviewDiscovery"]["stars"] == 4
 
+@pytest.mark.parametrize("gemini_index", [0, 3])
+@pytest.mark.parametrize("materialized", [False, True])
+def test_image_fleet_keeps_four_distinct_leases(scenario, monkeypatch, tmp_path, gemini_index, materialized):
+    """One ready Picked, a future retry, and a mixed pool of four workers."""
+    from uuid import uuid4
+    from app.modules.etsy_spy import image_agent
+    from app.modules.etsy_spy.extraction import create_extraction_on_pick, EXTRACTION_JOB_TYPE
+
+    for flag in ("EXTRACTION_WORKER", "ELIGIBLE_EXTRACTION", "IMAGE_ORCHESTRATOR", "GEMINI_WEB"):
+        monkeypatch.setenv(f"CAM_ETSY_{flag}_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAM_AGENT_HARNESS_EXECUTOR_SESSION_FENCE_ENABLED", "1")
+    monkeypatch.setattr(image_agent, "design_storage_capacity", lambda: {"ready": True})
+    client, db, _ = scenario
+    scout, headers = pair(client, db)
+    payload = batch("fleet-claim")
+    listings = payload["records"]["listings"]
+    listings[0]["fullImageUrl"] = "https://i.etsystatic.com/123/il_fullxfull.art.jpg"
+    keys = ["1234567890", "1234567881", "1234567882", "1234567883", "1234567884"]
+    for key in keys[1:]:
+        listings.append({**listings[0], "listingKey": key, "pageTitle": "Shirt " + key,
+                         "url": f"https://www.etsy.com/listing/{key}/shirt",
+                         "fullImageUrl": f"https://i.etsystatic.com/123/il_fullxfull.{key}.jpg"})
+    assert sync(client, scout, headers, payload).status_code == 200
+    base = "/api/v1/etsy-spy"
+    for key in keys[:2]:
+        assert client.put(f"{base}/listings/{key}/pick", json={"picked": True}).status_code == 200
+    now = datetime.now(timezone.utc)
+    jobs = db.query(ProcessingJobModel).filter_by(job_type=EXTRACTION_JOB_TYPE)
+    delayed = jobs.filter_by(entity_id=keys[1]).one()
+    delayed.status = "retry"
+    delayed.next_attempt_at = now + timedelta(minutes=20)
+    if materialized:
+        for key in keys[2:]:
+            listing = db.query(EtsySpyListing).filter_by(listing_key=key).one()
+            eligible = create_extraction_on_pick(db, "boostgame", listing, now, source_scope="eligible")
+            eligible.priority = 100
+    db.commit()
+    workers = []
+    for i in range(4):
+        gemini = i == gemini_index
+        name = "DESKTOP-3FR0LF0-Gemini-Web" if gemini else f"ChatGPT worker {i}"
+        device = client.post(base + "/image-agents", json={"name": name}).json()
+        endpoint = base + "/image-agents/" + device["agent_id"] + "/claim"
+        auth = {"Authorization": "Bearer " + device["token"], "X-CAM-Executor-Session": str(uuid4()),
+                "X-CAM-Image-Worker": "gemini-web-v1" if gemini else "orchestrator-v1"}
+        response = client.post(endpoint, headers=auth)
+        assert response.status_code == 200, response.text
+        claim = response.json()
+        assert claim["task"], claim
+        workers.append((endpoint, auth, claim))
+    assigned = [claim["task"]["listing_key"] for _, _, claim in workers]
+    assert assigned[0] == keys[0]
+    assert set(assigned[1:]) == set(keys[2:])
+    assert len({claim["task"]["id"] for _, _, claim in workers}) == 4
+    for endpoint, auth, claim in reversed(workers):
+        replay = client.post(endpoint, headers=auth).json()
+        assert replay["task"]["id"] == claim["task"]["id"]
+        assert replay["lease_token"] == claim["lease_token"]
+    db.expire_all()
+    assert delayed.status == "retry" and delayed.claimed_by is None
+    assert jobs.filter_by(status="processing").count() == 4
+
+
 def test_gemini_web_dedicated_worker_provider_and_lease_fence(scenario, monkeypatch, tmp_path):
     from uuid import uuid4
     from app.modules.etsy_spy import image_agent as image_agent_module
