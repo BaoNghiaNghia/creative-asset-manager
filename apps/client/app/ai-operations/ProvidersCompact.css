@@ -92,6 +92,9 @@ body:has(.cam-providers-workspace) .app-route-content {background:#fff}
 }
 .cam-provider-table .cam-provider-details > summary:focus-visible {outline:2px solid #3970cd;outline-offset:2px}
 .cam-provider-table .cam-provider-config[open] > summary {width:fit-content}
+.cam-provider-table details:not([open]) > :not(summary) {display:none}
+.ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .ops-provider-controls {flex-wrap:wrap;min-width:0;max-width:100%}
+.ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .ops-provider-switches {min-width:0;max-width:100%;flex-wrap:wrap}
 .cam-provider-table .cam-drive-card > [role="alert"],.cam-provider-table .ops-managed-storage-card > :is(.ops-inline-error,.ops-managed-storage-loading) {grid-column:1 / -1;margin:0;font-size:12px}
 .cam-provider-table .ops-managed-storage-facts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:6px;margin-top:8px;padding-top:0;border:0}
 .cam-provider-table .ops-managed-storage-facts dd {white-space:normal;overflow-wrap:anywhere}
