@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import driveLogo from "../../assets/logos/google-drive-logo.svg";
 import "./ImageGenDriveCard.css";
 
 export type DriveStatus = {
@@ -42,7 +41,7 @@ export function describeDrive(s: DriveStatus) {
   return { title: "Chưa xác minh được", help: "CAM chưa xác nhận được quyền ghi. Kiểm tra lại sau ít phút." };
 }
 
-export function ImageGenDriveCard() {
+export function ImageGenDriveCard({ onStatus, sharedAccount = false }: { onStatus?: (value: DriveStatus | null) => void; sharedAccount?: boolean } = {}) {
   const [data, setData] = useState<DriveStatus | null>(null);
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -65,6 +64,7 @@ export function ImageGenDriveCard() {
     setBusy(true);
     setFailed(false);
     setData(null);
+    onStatus?.(null);
     const timer = window.setTimeout(() => controller.abort(), 30000);
     void (async () => {
       try {
@@ -73,7 +73,7 @@ export function ImageGenDriveCard() {
         const value = await response.json();
         if (!["configured", "connected", "reconnect_required", "upload_ready"].every(k => typeof value?.[k] === "boolean")
           || typeof value.sharing_status !== "string") throw new Error();
-        if (active) setData(value);
+        if (active) { setData(value); onStatus?.(value); }
       } catch {
         if (active) setFailed(true);
       } finally {
@@ -82,7 +82,7 @@ export function ImageGenDriveCard() {
       }
     })();
     return () => { active = false; clearTimeout(timer); controller.abort(); };
-  }, [round]);
+  }, [round, onStatus]);
 
   const status = data && describeDrive(data);
   const folder = data?.folder_url;
@@ -91,8 +91,8 @@ export function ImageGenDriveCard() {
   const callbackError = round === 0 && outcome === "imagegen_error";
   return <section className="cam-drive-card" ref={card} tabIndex={-1} id="imagegen-drive-oauth" aria-labelledby="imagegen-drive-title">
     <header>
-      <img width="32" height="32" src={driveLogo} alt="" />
-      <div><h3 id="imagegen-drive-title">Google Drive · ImageGen</h3>
+      <span className="cam-drive-folder-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3z" /></svg></span>
+      <div><h3 id="imagegen-drive-title">ImageGen</h3>
         <p>Lưu ảnh &amp; video tạo từ CAM</p></div>
       <strong role="status" data-tone={busy ? "pending" : status?.ready ? "ok" : "warn"}>
         {busy ? "Đang kiểm tra…" : failed ? "Không tải được trạng thái" : status?.title}
@@ -102,7 +102,7 @@ export function ImageGenDriveCard() {
     {failed && <p role="alert">Không thể kiểm tra Drive. Hãy thử lại hoặc đăng nhập CAM bằng tài khoản quản trị nền tảng.</p>}
     <div className="cam-provider-note">
       {status && <p>{status.help}</p>}
-      {typeof account === "string" && account.includes("*") && <p>{data?.expected_account_email ? "Chủ thư mục" : "Tài khoản đã lưu"} · <b>{account}</b></p>}
+      {!sharedAccount && typeof account === "string" && account.includes("*") && <p>{data?.expected_account_email ? "Chủ thư mục" : "Tài khoản đã lưu"} · <b>{account}</b></p>}
     </div>
     <div className="cam-drive-actions">
       {status?.connect && <a className="cam-drive-connect" href={connectPath}>Kết nối lại ImageGen</a>}

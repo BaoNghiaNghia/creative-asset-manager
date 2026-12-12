@@ -4,13 +4,13 @@ import {
   fetchAiOperationsConfiguration, setAiProviderPaused, setGlobalAiEmergencyStop,
   setTenantAiPaused, updateAiBudget, updateAiDefaults, updateAiMetadataPromptTemplate, updateAiVideoPromptTemplate, updateAiOperationsConfiguration,
   updateAiProvider, type AiOpsAudit, type AiOpsConfiguration,
-  type AiOpsProvider, type AiOpsProviderBreakdown,
+  type AiOpsProvider, type AiOpsProviderBreakdown, type ManagedStorageOAuthStatus,
 } from "../../features/ai_operations";
 import { formatCost } from "./presentation";
 import { InventoryGeminiCredentialSettings } from "../inventory/InventoryGeminiCredentialSettings";
 import { CreativeGeminiCredentialSettings } from "./CreativeGeminiCredentialSettings";
 import { GeminiBackupPoolSettings } from "./GeminiBackupPoolSettings";
-import { ImageGenDriveCard } from "./ImageGenDriveCard";
+import { ImageGenDriveCard, type DriveStatus } from "./ImageGenDriveCard";
 import "./ProvidersCompact.css";
 import { ManagedStorageCredentialSettings } from "./ManagedStorageCredentialSettings";
 import { VideoCdnDeliverySettings } from "./VideoCdnDeliverySettings";
@@ -18,6 +18,7 @@ import { ConfigurationCardHeader, type ConfigurationCardIconName } from "./Confi
 import { AiOperationsActionIcon } from "./AiOperationsActionIcon";
 import geminiSparkle from "../../assets/gemini-sparkle.svg";
 import openAiLogo from "../../assets/openai-logo.svg";
+import driveLogo from "../../assets/logos/google-drive-logo.svg";
 
 type JobPriorityKey = "source_asset_download" | "asset_store" | "asset_analyze" | "asset_index" | "video_analyze" | "video_search_index";
 type JobPriorities = Record<JobPriorityKey, number>;
@@ -186,6 +187,33 @@ export function replaceProviderConfiguration(configuration: AiOpsConfiguration, 
   return { ...configuration, providers: configuration.providers.map(item => item.id === provider ? { ...item, ...changes } : item) };
 }
 
+export function GoogleDriveFolderGroup() {
+  const [image, setImage] = useState<DriveStatus | null>(null);
+  const [managed, setManaged] = useState<ManagedStorageOAuthStatus | null>(null);
+  const [round, setRound] = useState(0);
+  const shared = image?.upload_ready === true && managed?.identity_verified === true &&
+    managed.account_matches_imagegen_owner === true && managed.distinct_from_imagegen === true;
+  const mismatch = managed?.identity_verified === true && managed.account_matches_imagegen_owner === false;
+  const sameFolder = managed?.distinct_from_imagegen === false && !!image?.folder_url && image.folder_url === managed.folder_url;
+  return <section className="cam-provider-group" aria-labelledby="provider-storage-title">
+    <div className="cam-drive-account-header">
+      <img src={driveLogo} alt="" width="24" height="24" />
+      <div>
+        <h3 id="provider-storage-title">Google Drive</h3>
+        <p>{shared ? <>Một tài khoản · <b>{managed.account_email || image.expected_account_email}</b> · 2 thư mục</> :
+          mismatch ? "Hai thư mục đang dùng tài khoản khác nhau" :
+          sameFolder ? "Cảnh báo: hai cấu hình trùng thư mục" :
+          "2 thư mục lưu trữ · Chưa xác minh cùng tài khoản"}</p>
+      </div>
+      <button className="cam-providers-refresh-v18" type="button" onClick={() => { setImage(null); setManaged(null); setRound(n => n + 1); }}>Kiểm tra cả hai</button>
+    </div>
+    <div className="cam-provider-storage-grid" key={round}>
+      <ImageGenDriveCard onStatus={setImage} sharedAccount={shared} />
+      <ManagedStorageCredentialSettings onStatus={setManaged} sharedAccount={shared} />
+    </div>
+  </section>;
+}
+
 export function ProviderCards({ configuration, metrics, onChanged, onReload, inventoryPermissions = [] }: {
   configuration: AiOpsConfiguration; metrics: AiOpsProviderBreakdown[];
   onChanged: (value: AiOpsConfiguration) => void; onReload: () => void;
@@ -247,10 +275,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     </div>
     <ActionMessageToast message={error} tone="error" />
     {audit && <AuditNotice audit={audit} />}
-    {configuration.permissions.platform_admin && <section className="cam-provider-group" aria-labelledby="provider-storage-title">
-      <h3 id="provider-storage-title">Google Drive</h3>
-      <div className="cam-provider-storage-grid"><ImageGenDriveCard /><ManagedStorageCredentialSettings /></div>
-    </section>}
+    {configuration.permissions.platform_admin && <GoogleDriveFolderGroup />}
     <section className="cam-provider-group" aria-labelledby="provider-ai-title">
     <h3 id="provider-ai-title">Dịch vụ AI</h3>
     <div className="ops-provider-grid">{configuration.providers.map(provider => {

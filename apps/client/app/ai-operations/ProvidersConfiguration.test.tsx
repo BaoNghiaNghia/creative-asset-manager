@@ -121,11 +121,11 @@ describe("AI Operations provider and configuration tabs", () => {
   it("shows Managed Storage reconnect only to platform administrators", () => {
     const elevated = { ...configuration, permissions: { ...configuration.permissions, platform_admin: true } };
     const elevatedMarkup = renderToStaticMarkup(<ProviderCards configuration={elevated} metrics={metrics} onChanged={noop} onReload={noop} />);
-    expect(elevatedMarkup).toContain("Google Drive Managed Storage");
+    expect(elevatedMarkup).toContain("Managed Storage");
     expect(elevatedMarkup).toContain("imagegen-drive-oauth");
     expect(elevatedMarkup).toContain("Đang tải thông tin kết nối");
     const tenantMarkup = renderToStaticMarkup(<ProviderCards configuration={configuration} metrics={metrics} onChanged={noop} onReload={noop} />);
-    expect(tenantMarkup).not.toContain("Google Drive Managed Storage");
+    expect(tenantMarkup).not.toContain("Managed Storage");
     expect(tenantMarkup).not.toContain("imagegen-drive-oauth");
   });
 

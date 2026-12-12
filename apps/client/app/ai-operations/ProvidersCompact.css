@@ -126,3 +126,12 @@ body:has(.cam-providers-workspace) .app-route-content {background:#fff}
  .ops-content.cam-providers-v18.cam-provider-table[aria-labelledby="providers-title"] .cam-provider-config > summary {min-height:40px}
  .cam-provider-table .ops-managed-storage-token-input input {width:100%;box-sizing:border-box}
 }
+
+.cam-provider-table .cam-drive-account-header {display:flex;align-items:center;gap:9px;min-width:0;padding:7px 0 9px}
+.cam-provider-table .cam-drive-account-header > img {flex:none;width:24px;height:24px}
+.cam-provider-table .cam-drive-account-header > div {flex:1;min-width:0;overflow-wrap:anywhere}
+.cam-provider-table .cam-drive-account-header h3 {font-size:13px;font-weight:750;line-height:1.3;margin:0 0 2px;color:var(--provider-ink)}
+.cam-provider-table .cam-drive-account-header p {margin:0;font-size:12px;line-height:1.4;color:var(--provider-muted)}
+.cam-provider-table .cam-drive-account-header button {flex:none}
+.cam-provider-table .cam-drive-folder-icon {display:grid;place-items:center;width:24px;height:24px;border-radius:5px;background:#edf3fb;color:#5277ae;flex:none}
+.cam-provider-table .cam-drive-folder-icon svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}

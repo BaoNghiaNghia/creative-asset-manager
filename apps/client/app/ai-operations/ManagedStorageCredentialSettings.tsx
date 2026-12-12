@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   getManagedStorageOAuthStatus,
   saveManagedStorageRefreshToken,
@@ -16,8 +16,7 @@ const credentialSource = (source: ManagedStorageOAuthStatus["source"]) =>
 function ManagedStorageIcon() {
   return <span className="ops-managed-storage-icon" aria-hidden="true">
     <svg viewBox="0 0 24 24">
-      <path d="M8.1 3.5h7.8l4 6.9-3 5.2H7.1l-3-5.2 4-6.9Z" />
-      <path d="m8.1 3.5 4 6.9m7.8 0H12m4.9 5.2-4-6.9M7.1 15.6l4-6.9" />
+      <path d="M3 7h7l2 2h9v10H3z" />
     </svg>
   </span>;
 }
@@ -26,40 +25,49 @@ function ManagedStorageHeading() {
   return <div className="ops-managed-storage-heading">
     <ManagedStorageIcon />
     <div>
-      <h3 id="managed-storage-title">Google Drive Managed Storage</h3>
+      <h3 id="managed-storage-title">Managed Storage</h3>
       <p>Kho tệp tạm của CAM</p>
     </div>
   </div>;
 }
 
-export function ManagedStorageCredentialStatus({ status, onReload, children }: { status: ManagedStorageOAuthStatus; onReload?: () => void; children?: ReactNode }) {
-  const ready = status.connected && !status.reconnect_required;
+export function ManagedStorageCredentialStatus({ status, onReload, children, sharedAccount = false }: { status: ManagedStorageOAuthStatus; onReload?: () => void; children?: ReactNode; sharedAccount?: boolean }) {
+  const ready = status.connected && !status.reconnect_required && status.folder_write_ready === true;
+  const connected = status.connected && !status.reconnect_required;
+  const folder = status.folder_url;
+  const validFolder = typeof folder === "string" && /^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]{10,128}$/.test(folder);
+  const label = ready ? "Sẵn sàng tải lên" : status.reconnect_required ? "Cần kết nối lại" : status.folder_check === "no_write_access" ? "Thiếu quyền ghi" : connected ? "Chờ xác minh quyền ghi" : "Chưa xác minh";
   return <>
     <header className="ops-managed-storage-header">
       <ManagedStorageHeading />
       <div className="ops-managed-storage-actions">
         <span className={`ops-connection ${ready ? "ok" : "off"}`}>
-          {ready ? "Đã kết nối" : !status.reconnect_required ? "Chưa xác minh" : "Cần kết nối lại"}
+          {label}
         </span>
       </div>
     </header>
     <div className="cam-provider-note">
-    {!ready && status.root_folder_configured && <p className="ops-managed-storage-guidance">
+    {!connected && status.root_folder_configured && <p className="ops-managed-storage-guidance">
       {!status.reconnect_required ? "Chưa đọc được trạng thái. Hãy kiểm tra lại sau." : <>
-        <strong>Cần thao tác:</strong> Chọn tài khoản quản lý kho tạm của CAM. Đây là kết nối riêng với ImageGen.{" "}
+        <strong>Cần thao tác:</strong> Chọn tài khoản Google Drive dùng cho CAM. CAM lưu kết nối riêng cho thư mục này.{" "}
         <a href="/api/auth/google/connect-managed-storage">Kết nối lại Managed Storage</a>
       </>}
     </p>}
-    {ready && <p>Tài khoản · <b>{status.account_email || "Chưa xác định"}</b></p>}
+    {connected && <p>{ready ? "Có quyền ghi vào thư mục." : "Chưa xác minh được quyền ghi vào thư mục."}</p>}
+    {connected && !sharedAccount && <p>Tài khoản · <b>{status.account_email || "Chưa xác định"}</b></p>}
+    {status.account_matches_imagegen_owner === false && <p className="ops-managed-storage-guidance">Tài khoản khác với tài khoản ImageGen.</p>}
     {!status.root_folder_configured && <p>Chưa cấu hình thư mục.</p>}
     </div>
-    {onReload && <div className="cam-drive-actions"><button type="button" onClick={onReload}>Kiểm tra lại</button></div>}
+    <div className="cam-drive-actions">
+      {onReload && <button type="button" onClick={onReload}>Kiểm tra lại</button>}
+      {validFolder && <a href={folder!} rel="noopener noreferrer" target="_blank">Mở thư mục Drive ↗</a>}
+    </div>
     <details className="cam-provider-details cam-provider-config"><summary>Chi tiết</summary><dl className="ops-managed-storage-facts">
       <div><dt>Tài khoản Google</dt><dd>{status.account_email || "Chưa xác định"}</dd></div>
       <div><dt>Nguồn xác thực</dt><dd>{credentialSource(status.source)}</dd></div>
       <div>
         <dt>Thư mục hoạt động</dt>
-        <dd>{status.root_folder_configured ? "Đã cấu hình" : "Chưa cấu hình"}</dd>
+        <dd>{status.folder_name || (status.root_folder_configured ? "Đã cấu hình" : "Chưa cấu hình")}</dd>
         {status.root_folder_configured && <small>Nhận diện bằng Folder ID</small>}
       </div>
       <div><dt>Cập nhật gần nhất</dt><dd>{formattedTime(status.updated_at)}</dd></div>
@@ -123,7 +131,7 @@ export function ManagedStorageRefreshTokenForm({
   </form>;
 }
 
-export function ManagedStorageCredentialSettings() {
+export function ManagedStorageCredentialSettings({ onStatus, sharedAccount = false }: { onStatus?: (value: ManagedStorageOAuthStatus | null) => void; sharedAccount?: boolean } = {}) {
   const [status, setStatus] = useState<ManagedStorageOAuthStatus | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -132,18 +140,25 @@ export function ManagedStorageCredentialSettings() {
   const [busy, setBusy] = useState<"test" | "save" | null>(null);
   const [checkResult, setCheckResult] = useState<ManagedStorageCredentialCheck | null>(null);
 
+  const generation = useRef(0);
   const load = async () => {
+    const request = ++generation.current;
     setLoading(true);
+    setStatus(null);
+    onStatus?.(null);
     setError("");
     try {
-      setStatus(await getManagedStorageOAuthStatus());
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Không thể tải trạng thái Managed Storage.");
+      const value = await getManagedStorageOAuthStatus();
+      if (request !== generation.current) return;
+      setStatus(value);
+      onStatus?.(value);
+    } catch {
+      if (request === generation.current) setError("Không thể tải trạng thái Managed Storage.");
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); return () => { generation.current++; }; }, []);
 
   const submitToken = async (save: boolean) => {
     if (!token.trim() || busy) return;
@@ -173,7 +188,7 @@ export function ManagedStorageCredentialSettings() {
     {!loading && error && <p className="ops-inline-error" role="alert">
       {error} <button type="button" onClick={() => void load()}>Thử lại</button>
     </p>}
-    {!loading && status && <ManagedStorageCredentialStatus status={status} onReload={() => void load()}>
+    {!loading && status && <ManagedStorageCredentialStatus status={status} onReload={() => void load()} sharedAccount={sharedAccount}>
     {status.root_folder_configured && <details className="cam-provider-details cam-provider-manual"><summary>Token thủ công</summary>
       <ManagedStorageRefreshTokenForm
         token={token}

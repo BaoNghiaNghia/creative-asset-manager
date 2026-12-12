@@ -627,6 +627,13 @@ export type ManagedStorageOAuthStatus = {
   account_email: string | null;
   updated_at: string | null;
   reconnect_required: boolean;
+  folder_url?: string | null;
+  folder_name?: string | null;
+  folder_write_ready?: boolean;
+  identity_verified?: boolean;
+  account_matches_imagegen_owner?: boolean | null;
+  distinct_from_imagegen?: boolean;
+  folder_check?: "ready" | "no_write_access" | "not_verified";
 };
 export const getBackup2GeminiCredential = (fetcher: Fetcher = fetch) => read<CreativeGeminiCredential>("/api/v1/admin/ai-operations/configuration/credentials/gemini-backup-2", fetcher);
 export const testBackup2GeminiCredential = (api_key?:string, label?:string, fetcher: Fetcher = fetch) => mutate<GeminiCredentialTestResult>("/api/v1/admin/ai-operations/configuration/credentials/gemini-backup-2/test", "POST", api_key ? {api_key,label} : {}, fetcher);
