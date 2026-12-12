@@ -18,7 +18,7 @@ from app.modules.ai_metadata.projection import SearchProjectionBuilder
 from app.modules.ai_metadata.projection_service import SearchProjectionService
 from app.modules.ai_metadata.repository import AiMetadataRepository
 from app.modules.assets.model import AssetSourceLinkModel, ExternalSourceModel, SourceAssetModel
-from app.modules.pipeline.errors import InvalidPipelineContent, TransientPipelineContent
+from app.modules.pipeline.errors import InvalidPipelineContent, TransientPipelineContent, StorageSourceIdentityMismatch
 from app.modules.pipeline.mime_types import (
     SourceContentTooLarge, UnsupportedSourceMimeType,
     is_supported_google_drive_image_mime_type,
@@ -345,6 +345,12 @@ class AssetStoreJobHandler(_PipelineHandler):
                 retryable=exc.retryable,
                 error_code=exc.code,
             )
+        except StorageSourceIdentityMismatch as exc:
+            # No upload was attempted. Do not fall back or retry a different file.
+            return self._failed(context, exc, retryable=False,
+                                error_code="storage_source_identity_mismatch")
+        except (InvalidPipelineContent, SourceContentTooLarge) as exc:
+            return self._failed(context, exc, retryable=False)
         except StagingCapacityExceeded as exc:
             # This should be a race-only fallback now that the claimer applies
             # staging backpressure at the critical watermark. A longer defer

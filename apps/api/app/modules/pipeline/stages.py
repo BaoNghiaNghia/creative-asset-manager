@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -15,7 +16,7 @@ from app.domain.providers.contracts import AssetDownloadStream, AssetStorageProv
 from app.modules.assets.content_dedup_service import ContentDeduplicationService
 from app.modules.assets.repository import AssetRegistryRepository
 from app.modules.pipeline.handlers import DownloadStageResult
-from app.modules.pipeline.errors import InvalidPipelineContent
+from app.modules.pipeline.errors import InvalidPipelineContent, StorageSourceIdentityMismatch
 from app.modules.ai_metadata.image_codecs import register_heif_decoder
 from app.modules.pipeline.mime_types import SourceContentTooLarge, TemporaryDownloadCapacityReached, normalize_source_mime_type
 from app.modules.pipeline.model import AssetPipelineModel
@@ -209,34 +210,64 @@ class ProviderDownloadStage:
 
 
 class ProviderStorageStage:
-    """Reopens authoritative source bytes and delegates idempotent storage."""
+    """Verify reopened source bytes before any managed storage write."""
 
     def __init__(self, session_factory: Callable[[], Session], resolver: PipelineContentResolver,
                  provider: AssetStorageProvider, *, staging_folder_id: str | None = None,
-                 staging_max_bytes: int = 0):
+                 staging_max_bytes: int = 0, max_source_bytes: int = 25_000_000,
+                 download_timeout_seconds: float = 120.0):
+        if max_source_bytes <= 0 or download_timeout_seconds <= 0:
+            raise ValueError("storage source limits must be positive")
         self.session_factory = session_factory
         self.resolver = resolver
         self.provider = provider
         self.staging_folder_id = staging_folder_id
         self.staging_max_bytes = staging_max_bytes
+        self.max_source_bytes = max_source_bytes
+        self.download_timeout_seconds = download_timeout_seconds
 
     async def execute(self, *, tenant_id: str, pipeline: AssetPipelineModel) -> None:
-        if not pipeline.asset_id or not pipeline.content_hash:
+        if pipeline.tenant_id != tenant_id or not pipeline.asset_id or not pipeline.content_hash:
             raise InvalidPipelineContent("pipeline asset identity is incomplete")
-        async with self.resolver.open(tenant_id=tenant_id, pipeline=pipeline) as stream:
-            try:
-                with self.session_factory() as session:
-                    await ManagedAssetStorageService(
-                        AssetRegistryRepository(session), ManagedStorageRepository(session), enabled=True,
-                        staging_folder_id=self.staging_folder_id,
-                        staging_max_bytes=self.staging_max_bytes,
-                    ).store(
-                        StoreAssetInput(
-                            tenant_id=tenant_id, asset_id=pipeline.asset_id,
-                            content_hash=pipeline.content_hash, body=stream.body,
-                            content_type=stream.content_type,
-                        ),
-                        self.provider,
-                    )
-            finally:
-                await stream.close()
+
+        # The initial download stage already caps source bytes at 25 MB.
+        # Validate a bounded immutable snapshot before acquiring a Drive slot.
+        # Reopening the provider stream during upload could race a source edit.
+        async def snapshot():
+            content = bytearray()
+            digest = hashlib.sha256()
+            async with self.resolver.open(tenant_id=tenant_id, pipeline=pipeline) as stream:
+                try:
+                    if stream.status_code != 200:
+                        raise StorageSourceIdentityMismatch("Storage requires the complete source object.")
+                    async for chunk in stream.body:
+                        if len(content) + len(chunk) > self.max_source_bytes:
+                            raise SourceContentTooLarge("Storage source exceeds the byte limit.")
+                        digest.update(chunk)
+                        content.extend(chunk)
+                    mime = stream.content_type
+                finally:
+                    await stream.close()
+            if not content or digest.hexdigest() != pipeline.content_hash:
+                raise StorageSourceIdentityMismatch("Source bytes do not match the persisted asset identity.")
+            return bytes(content), mime
+
+        raw, mime = await asyncio.wait_for(snapshot(), timeout=self.download_timeout_seconds)
+
+        async def body():
+            for offset in range(0, len(raw), 64 * 1024):
+                yield raw[offset:offset + 64 * 1024]
+
+        with self.session_factory() as session:
+            await ManagedAssetStorageService(
+                AssetRegistryRepository(session), ManagedStorageRepository(session), enabled=True,
+                staging_folder_id=self.staging_folder_id,
+                staging_max_bytes=self.staging_max_bytes,
+            ).store(
+                StoreAssetInput(
+                    tenant_id=tenant_id, asset_id=pipeline.asset_id,
+                    content_hash=pipeline.content_hash, body=body(),
+                    content_type=mime, size_bytes=len(raw), replay_bytes=raw,
+                ),
+                self.provider,
+            )

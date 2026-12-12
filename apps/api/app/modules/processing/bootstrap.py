@@ -349,6 +349,7 @@ def build_worker_runtime(
             session_factory, resolver, storage_provider,
             staging_folder_id=settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID,
             staging_max_bytes=settings.MANAGED_STORAGE_STAGING_MAX_BYTES,
+            download_timeout_seconds=settings.PIPELINE_DOWNLOAD_TIMEOUT_SECONDS,
         )
     if settings.ELASTICSEARCH_URL:
         default_resources["search_index_provider"] = ElasticsearchV3Index(
