@@ -28,6 +28,9 @@ describe("AI Operations provider and configuration tabs", () => {
     const markup = renderToStaticMarkup(<ProviderCards configuration={configuration} metrics={metrics} onChanged={noop} onReload={noop} />);
     for (const value of ["Google Gemini", "OpenAI", "Connection configured", "Connection not configured", "Requests today", "90.0%", "Highest grouped p95 latency", "225 ms", "rate_limited", "Pause provider", "Resume provider"]) expect(markup).toContain(value);
     expect(markup).toContain("cam-providers-v18");
+    expect(markup).toContain("cam-provider-table");
+    expect(markup).toContain("cam-provider-config");
+    expect(markup).not.toMatch(/<details[^>]* open=/);
     expect(markup).toContain("1 active · 1 inactive");
     expect(markup).toContain('aria-label="Refresh provider status"');
     expect(markup.toLowerCase()).not.toContain("api_key"); expect(markup).not.toContain("sk-");

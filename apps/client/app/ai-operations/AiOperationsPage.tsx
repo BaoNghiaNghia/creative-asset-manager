@@ -352,7 +352,7 @@ export function AiOperationsShell({
   tab?: AiOpsTab;
   onTab?: (tab: AiOpsTab) => void;
 }) {
-  return <main className="ops-shell cam-evo-ai-operations">
+  return <main className={"ops-shell cam-evo-ai-operations" + (tab === "providers" ? " cam-providers-workspace" : "")}>
     <aside className="ops-sidebar">
       <div className="brand"><b><BrandIcon /></b><span><strong>Creative assets</strong><small>{subtitle}</small></span></div>
       <WorkspaceNavigation active="operations" aiOperationsTab={tab} onAiOperationsTab={onTab} />
@@ -501,10 +501,11 @@ export function AiOperationsContent({
   if (unauthorized) return <div className="ops-content ops-access-state"><DashboardState kind="unauthorized" label={authorizationReason} onRetry={onRetry} /></div>;
   return <>
     <WorkspacePageHeader
-      className="ops-header"
+      className={"ops-header" + (tab === "providers" ? " ops-header-providers" : "")}
       route="operations"
       actionsClassName="ops-header-actions"
       actions={<>
+        {tab !== "providers" && <>
         <AiWorkerToggle workers={data.media?.workers ?? []} />
         <label className="ops-refresh-control"><span>Auto-refresh</span><select aria-label="Auto-refresh interval" value={refreshSeconds} onChange={event => onRefreshSeconds(Number(event.target.value) as AutoRefreshSeconds)}>
           {AUTO_REFRESH_SECONDS.map(seconds => <option key={seconds} value={seconds}>{seconds ? `${seconds}s` : "Off"}</option>)}
@@ -514,6 +515,7 @@ export function AiOperationsContent({
           <span className="ops-refresh-status-label">{loading ? "Loading dashboard" : refreshing ? "Refreshing dashboard" : lastUpdated ? "Last updated" : "Refresh status"}</span>
           {lastUpdated ? <time dateTime={lastUpdated.toISOString()}>{refreshing ? "Updating…" : lastUpdated.toLocaleTimeString()}</time> : <span className="ops-refresh-status-value">{loading ? "Connecting…" : "Manual refresh"}</span>}
         </div>
+        </>}
         <WorkspaceBackToAssets />
       </>}
     />
@@ -550,7 +552,7 @@ export function AiOperationsContent({
         <OpsControlIcon name="right" />
       </button>
     </div>
-    {tab !== "visual-search" && tab !== "creative-pipeline" && <div className="ops-query-bar">
+    {tab !== "visual-search" && tab !== "creative-pipeline" && tab !== "providers" && <div className="ops-query-bar">
       {hasMediaTabs && <MediaTypeTabs media={media} onMedia={onMedia} label={tab === "pipeline" ? "Pipeline media type" : tab === "processing" ? "Processing media type" : "AI analysis media type"} />}
       <AiOperationsFilters filters={filters} models={models} profiles={profiles} onChange={onFilters} />
       <details className="ops-export-menu">
@@ -582,7 +584,7 @@ export function AiOperationsContent({
           diagnostics={visualDiagnostics} diagnosticsLoading={visualDiagnosticsLoading}
           diagnosticsError={visualDiagnosticsError} onLoadDiagnostics={onLoadVisualDiagnostics}
         />
-        : value === "providers" ? <ProvidersTab metrics={data.todayProviders} inventoryPermissions={permissions} />
+        : value === "providers" ? <ProvidersTab metrics={data.todayProviders} inventoryPermissions={permissions} onRefresh={onRetry} />
         : <ConfigurationTab />}
     </section> : null)}
   </>;

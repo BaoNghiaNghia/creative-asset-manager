@@ -152,11 +152,11 @@ rendering style, thread colors, legibility, and exact visible embroidery text.`,
   is_draft: true,
 };
 
-export function ProvidersTab({ metrics, inventoryPermissions = [] }: { metrics: AiOpsProviderBreakdown[]; inventoryPermissions?: readonly string[] }) {
+export function ProvidersTab({ metrics, inventoryPermissions = [], onRefresh }: { metrics: AiOpsProviderBreakdown[]; inventoryPermissions?: readonly string[]; onRefresh?: () => void }) {
   const state = useConfiguration();
   if (state.loading) return <ConfigurationLoading />;
   if (state.error || !state.value) return <ConfigurationError error={state.error} retry={state.reload} />;
-  return <ProviderCards configuration={state.value} metrics={metrics} onChanged={state.apply} onReload={state.reload} inventoryPermissions={inventoryPermissions} />;
+  return <ProviderCards configuration={state.value} metrics={metrics} onChanged={state.apply} onReload={() => { state.reload(); onRefresh?.(); }} inventoryPermissions={inventoryPermissions} />;
 }
 
 export function ConfigurationTab() {
@@ -202,7 +202,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     const completed = rows.reduce((sum, row) => sum + row.completed, 0);
     const failed = rows.reduce((sum, row) => sum + row.failed, 0);
     return [provider.id, {
-      count, success: completed + failed ? completed / (completed + failed) : 0,
+      count, hasOutcome: completed + failed > 0, success: completed + failed ? completed / (completed + failed) : 0,
       highestGroupedP95: Math.max(0, ...rows.map(row => row.p95_latency_ms || 0)),
       cost: rows.reduce((sum, row) => sum + row.estimated_cost_micros, 0),
       currency: rows[0]?.currency || "USD",
@@ -235,14 +235,13 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     finally { setPending(null); }
   }
 
-  return <section className="ops-content cam-providers-v18 cam-providers-compact" aria-labelledby="providers-title">
+  return <section className="ops-content cam-providers-v18 cam-providers-compact cam-provider-table" aria-labelledby="providers-title">
     <div className="ops-section-heading cam-providers-heading-v18">
       <div className="cam-providers-heading-copy-v18">
         <div className="cam-providers-heading-title-v18">
           <h2 id="providers-title">Providers</h2>
           <span className="cam-providers-health-v18">{configuration.providers.filter(provider => provider.enabled && provider.processing_enabled && !provider.paused).length} active · {configuration.providers.filter(provider => !provider.enabled || !provider.processing_enabled || provider.paused).length} inactive</span>
         </div>
-        <p>Quản lý kết nối lưu trữ và dịch vụ AI.</p>
       </div>
       <button className="cam-providers-refresh-v18" type="button" onClick={onReload} aria-label="Refresh provider status">Làm mới</button>
     </div>
@@ -259,14 +258,14 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
       const configureDisabled = pending === provider.id || !(configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant);
       const pauseDisabled = pending === provider.id || !(configuration.permissions.can_emergency_stop ?? configuration.permissions.can_manage_tenant);
       return <article className="ops-provider-card" key={provider.id}>
-        <header><div className="ops-provider-heading">{provider.id === "gemini" && <img className="ops-provider-logo" src={geminiSparkle} alt="" />} {provider.id === "openai" && <img className="ops-provider-logo ops-provider-logo-openai" src={openAiLogo} alt="" />}<div><h3>{provider.label}</h3><span className={`ops-connection ${provider.connection_configured ? "ok" : "off"}`}>{provider.connection_configured ? "Connection configured" : "Connection not configured"}</span></div></div><Status enabled={provider.enabled && provider.processing_enabled && !provider.paused} /></header>
+        <header className="cam-provider-row-heading"><div className="ops-provider-heading">{provider.id === "gemini" && <img className="ops-provider-logo" src={geminiSparkle} alt="" />} {provider.id === "openai" && <img className="ops-provider-logo ops-provider-logo-openai" src={openAiLogo} alt="" />}<div><h3>{provider.label}</h3><span className={`ops-connection ${provider.connection_configured ? "ok" : "off"}`}>{provider.connection_configured ? "Connection configured" : "Connection not configured"}</span></div></div><Status enabled={provider.enabled && provider.processing_enabled && !provider.paused} /></header>
         <div className="cam-provider-quick">
           <span>Model mặc định <b>{provider.default_model || "Chưa đặt"}</b></span>
           <span>Yêu cầu hôm nay <b>{metric.count}</b></span>
-          <span>Thành công <b>{metric.count ? (metric.success * 100).toFixed(1) + "%" : "—"}</b></span>
+          <span>Thành công <b>{metric.hasOutcome ? (metric.success * 100).toFixed(1) + "%" : "—"}</b></span>
+          {provider.last_error && <span className="cam-provider-error">Lỗi gần nhất <code>{provider.last_error}</code></span>}
         </div>
-        {provider.last_error && <p className="cam-provider-error"><strong>Lỗi gần nhất:</strong> <code>{provider.last_error}</code></p>}
-        <details className="cam-provider-details"><summary>Thông số &amp; cấu hình xử lý</summary>
+        <details className="cam-provider-details cam-provider-config"><summary>Cấu hình</summary>
         <dl className="ops-provider-summary">
           <div className="ops-provider-summary-mode"><dt>Single</dt><dd>{provider.single_enabled ? "Enabled" : "Disabled"}</dd></div>
           <div className="ops-provider-summary-mode"><dt>Batch</dt><dd>{provider.batch_enabled ? "Enabled" : "Disabled"}</dd></div>
@@ -286,7 +285,6 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
           </fieldset>
           <button className={provider.paused ? "primary" : "danger"} type="button" disabled={pauseDisabled} onClick={() => { setConfirmProvider(provider.id); setReason(""); }}><AiOperationsActionIcon name="pause" />{provider.paused ? "Resume provider" : "Pause provider"}</button>
         </div>
-        </details>
         {provider.id === "gemini" && <section className="ops-provider-gemini-credentials" aria-label="Google Gemini credential settings">
           <div className="ops-provider-gemini-credentials-grid">
             <details className="gemini-creative-key-pool cam-provider-details"><summary>API key · Image AI</summary><CreativeGeminiCredentialSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /><GeminiBackupPoolSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /></details>
@@ -300,6 +298,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
             </details>
           </div>
         </section>}
+        </details>
         {confirmProvider === provider.id && <div className="ops-confirm" role="dialog" aria-label={`${provider.paused ? "Resume" : "Pause"} ${provider.label}`}>
           <strong>Confirm {provider.paused ? "resume" : "pause"}</strong><p>Queued work is preserved. A reason is required for the audit log.</p>
           <label>Reason<input autoFocus value={reason} onChange={event => setReason(event.target.value)} /></label>

@@ -189,7 +189,7 @@ const data: AiOpsDashboardData = {
   },
 };
 
-function render(tab: "overview" | "processing" | "cost" = "overview", overrides = {}) {
+function render(tab: "overview" | "processing" | "cost" | "providers" = "overview", overrides = {}) {
   return renderToStaticMarkup(<AiOperationsContent
     data={data}
     filters={filters}
@@ -442,6 +442,15 @@ describe("AI Operations media dashboard compatibility", () => {
 });
 
 describe("AI Operations media tab placement", () => {
+  it("keeps the Providers workspace free of unrelated metrics filters and pipeline controls", () => {
+    const markup = render("providers");
+    expect(markup).toContain("ops-header-providers");
+    expect(markup).not.toContain('class="ops-query-bar"');
+    expect(markup).not.toContain("Export usage CSV");
+    expect(markup).not.toContain('aria-label="Auto-refresh interval"');
+    expect(render("overview")).toContain('class="ops-query-bar"');
+  });
+
   it("places Image AI and Video AI before the filters for pipeline and AI analysis", () => {
     const markup = render("overview");
     const queryBar = markup.slice(markup.indexOf("ops-query-bar"), markup.indexOf("ops-partial-error"));
