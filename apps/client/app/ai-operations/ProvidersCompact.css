@@ -36,7 +36,8 @@
 .ops-content.cam-providers-compact .ops-managed-storage-token-input input { width:0; min-width:0; max-width:100%; }
 .ops-content.cam-providers-compact .ops-managed-storage-token-actions { flex-wrap:wrap; }
 @media(max-width:620px) {
- .ops-content.cam-providers-compact .ops-managed-storage-heading { flex:0 1 auto; width:100%; }
- .ops-content.cam-providers-compact .ops-managed-storage-actions { flex:0 1 auto; width:100%; }
+ .ops-content.cam-providers-compact .ops-managed-storage-header { display:grid; grid-template-columns:minmax(0,1fr); width:100%; min-width:0; box-sizing:border-box; justify-items:start; }
+ .ops-content.cam-providers-compact .ops-managed-storage-heading { flex:0 1 auto; width:100%; max-width:100%; }
+ .ops-content.cam-providers-compact .ops-managed-storage-actions { flex:0 1 auto; width:auto; max-width:100%; }
  .ops-content.cam-providers-compact .ops-managed-storage-token-input input { width:100%; box-sizing:border-box; }
 }
