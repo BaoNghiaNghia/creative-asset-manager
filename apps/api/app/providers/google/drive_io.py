@@ -9,6 +9,7 @@ import os
 import random
 import stat
 import time
+import uuid
 from contextlib import asynccontextmanager
 from functools import wraps
 from pathlib import Path
@@ -21,6 +22,7 @@ from app.domain.providers.contracts import StorageProviderError
 MAX_SLOTS = 6
 INITIAL_SLOTS = 3
 WAIT_SECONDS = 30.0
+MAX_WAITERS = 256
 
 
 def directory():
@@ -140,6 +142,37 @@ async def record(outcome):
         os.close(fd)
 
 
+def _queue_tickets(root):
+    return sorted(root.glob("wait-*.lock"))
+
+
+def _live_tickets(root, own=None):
+    live = []
+    for path in _queue_tickets(root):
+        if path == own:
+            live.append(path)
+            continue
+        probe = _try_lock(path)
+        if probe is None:
+            live.append(path)
+        else:
+            # A cancelled/crashed waiter left no live lock. No job data here.
+            try:
+                path.unlink(missing_ok=True)
+            finally:
+                os.close(probe)
+    return live
+
+
+def _available_slots(root):
+    free = []
+    for index in range(MAX_SLOTS):
+        probe = _try_lock(root / f"upload-{index}.lock")
+        if probe is not None:
+            free.append(probe)
+    return free
+
+
 @asynccontextmanager
 async def upload_slot():
     root = directory()
@@ -147,33 +180,80 @@ async def upload_slot():
         yield
         return
     deadline = time.monotonic() + WAIT_SECONDS
-    fd = None
-    while fd is None:
-        s = _state(root)
-        if time.time() >= s["until"]:
-            for index in range(s["limit"]):
-                fd = _try_lock(root / f"upload-{index}.lock")
-                if fd is not None:
-                    latest = _state(root)
-                    if index >= latest["limit"] or time.time() < latest["until"]:
-                        os.close(fd)
-                        fd = None
-                    else:
-                        break
-        if fd is None:
-            if time.monotonic() >= deadline:
-                raise StorageProviderError("Drive writers busy; retry same bytes",
-                                           retryable=True, code="drive_admission_busy")
-            await asyncio.sleep(random.uniform(0.08, 0.25))
+    ticket = None
+    ticket_fd = fd = None
     try:
+        gate = await _lock_until(root / "admission.lock", deadline)
+        try:
+            if len(_live_tickets(root)) >= MAX_WAITERS:
+                raise StorageProviderError("Drive admission queue full; retry same bytes",
+                                           retryable=True, code="drive_admission_busy")
+            ticket = root / f"wait-{time.monotonic_ns():020d}-{uuid.uuid4().hex}.lock"
+            ticket_fd = _try_lock(ticket)
+            if ticket_fd is None:
+                raise StorageProviderError("Drive admission ticket unavailable", retryable=True)
+        finally:
+            os.close(gate)
+        while fd is None:
+            gate = await _lock_until(root / "admission.lock", deadline)
+            try:
+                waiting = _live_tickets(root, ticket)
+                s = _state(root)
+                if waiting and waiting[0] == ticket and time.time() >= s["until"]:
+                    free = _available_slots(root)
+                    try:
+                        # Count every live writer, including high-numbered slots
+                        # which were admitted before an adaptive limit reduction.
+                        latest = _state(root)
+                        if MAX_SLOTS-len(free) < latest["limit"] and free and time.time() >= latest["until"]:
+                            fd = free.pop(0)
+                            ticket.unlink(missing_ok=True)
+                    finally:
+                        for unused in free:
+                            os.close(unused)
+            finally:
+                os.close(gate)
+            if fd is None:
+                if time.monotonic() >= deadline:
+                    raise StorageProviderError("Drive writers busy; retry same bytes",
+                                               retryable=True, code="drive_admission_busy")
+                await asyncio.sleep(random.uniform(0.06, 0.15))
         yield
+    finally:
+        if ticket is not None:
+            ticket.unlink(missing_ok=True)
+        if ticket_fd is not None:
+            os.close(ticket_fd)
+        if fd is not None:
+            os.close(fd)
+
+
+def _held(path):
+    # Read-only diagnostics; do not create files or expose identities.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
     finally:
         os.close(fd)
 
 
 def health():
     root = directory()
-    return _state(root) if root is not None else {"enabled": False}
+    if root is None:
+        return {"enabled": False}
+    s = _state(root)
+    return {**s, "enabled": True,
+            "active": sum(_held(root / f"upload-{i}.lock") for i in range(MAX_SLOTS)),
+            "waiting": sum(_held(path) for path in _queue_tickets(root)),
+            "cooldownSeconds": max(0, int(s["until"] - time.time() + 0.999)),
+            "scope": "cam-host", "queuePolicy": "fifo"}
 
 
 class _BorrowedTransport(httpx.AsyncBaseTransport):
@@ -310,7 +390,7 @@ def _read_journal(path):
 
 
 def journal_entry(identity, sha):
-    """Caller owns the asset stripe lock; no tokens, URLs, or bytes on disk."""
+    """Caller owns the asset stripe lock; no plaintext tokens, URLs or media."""
     root = directory()
     path, key = _journal_path(root, identity)
     entry = _read_journal(path).get(key)
@@ -320,7 +400,7 @@ def journal_entry(identity, sha):
     return entry
 
 
-def journal_save(identity, sha, file_id, *, verified=False):
+def journal_save(identity, sha, file_id, *, verified=False, encrypted_session=None):
     root = directory()
     path, key = _journal_path(root, identity)
     data = _read_journal(path)
@@ -337,7 +417,8 @@ def journal_save(identity, sha, file_id, *, verified=False):
     if key not in data and len(data) >= 128:
         raise StorageProviderError("Drive identity journal full; reconcile pending files",
                                    retryable=True, code="drive_identity_journal_full")
-    data[key] = {"id": file_id, "sha": sha, "verified": verified, "updated": now}
+    data[key] = {"id": file_id, "sha": sha, "verified": verified, "updated": now,
+                 **({"session": encrypted_session} if encrypted_session and not verified else {})}
     temp = path.with_suffix(f".{os.getpid()}.tmp")
     fd = os.open(temp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     try:

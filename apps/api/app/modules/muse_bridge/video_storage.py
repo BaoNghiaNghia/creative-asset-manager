@@ -18,7 +18,7 @@ from app.modules.etsy_spy.imagegen_drive import (
     provider_and_folder, verify_private_drive_destination,
 )
 from app.modules.etsy_spy.listing_drive_folders import (
-    ROOT_FOLDER_ID, ensure_listing_video_folder, verify_listing_file_provenance,
+    ROOT_FOLDER_ID, ensure_listing_video_folder, verify_listing_file_provenance, invalidate_folder_metadata,
 )
 
 _VIDEO_LIMIT = asyncio.Semaphore(1)
@@ -86,9 +86,10 @@ async def store_muse_video(
                 tenant_id=tenant_id, asset_id=asset_id, content_hash=digest,
                 destination_folder_id=folders["video_folder_id"],
                 filename=filename, content_type="video/mp4",
-                size_bytes=len(mp4), body=chunks(),
+                size_bytes=len(mp4), body=chunks(), replay_bytes=mp4,
             ))
         except StorageProviderError as exc:
+            invalidate_folder_metadata()
             raise HTTPException(
                 503 if exc.retryable else 502, "CAM Drive video upload failed"
             ) from exc

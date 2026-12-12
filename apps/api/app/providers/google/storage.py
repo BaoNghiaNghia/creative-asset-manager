@@ -5,7 +5,7 @@ import hashlib
 import re
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import PurePath
 from urllib.parse import urlsplit
 
@@ -47,6 +47,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         client_secret: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         credentials_rejected: Callable[[], None] | None = None,
+        shared_token: Callable[[], Awaitable[str]] | None = None,
     ):
         if not root_folder_id:
             raise ValueError("managed storage root folder ID is required")
@@ -67,6 +68,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         self._transport = transport
         self._clock = clock
         self._credentials_rejected = credentials_rejected
+        self._shared_token = shared_token
         self._credentials_invalid = False
 
     @property
@@ -337,10 +339,11 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             timeout=httpx.Timeout(60, connect=10, read=60),
             transport=self._transport,
         ) as client:
-            if (drive_io.directory() is not None and input.content_type == "image/png"
-                    and isinstance(input.size_bytes, int) and 0 < input.size_bytes <= 20 * 1024 * 1024
+            media_limit = {"image/png": 80 * 1024 * 1024, "video/mp4": 40 * 1024 * 1024}.get(input.content_type, 0)
+            if (drive_io.directory() is not None
+                    and isinstance(input.size_bytes, int) and 0 < input.size_bytes <= media_limit
                     and re.fullmatch(r"[a-f0-9]{64}", input.content_hash)):
-                return await self._store_replayable_png(client, input)
+                return await self._store_replayable_media(client, input)
             existing = await self._find_existing(client, input)
             if existing is not None:
                 return self._stored(input, existing)
@@ -475,6 +478,8 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             return self._stored_sidecar(input, data)
 
     async def _get_access_token(self) -> str:
+        if self._shared_token is not None:
+            return await self._shared_token()
         if self._credentials_invalid:
             raise StorageProviderError(
                 "Google managed storage credentials were rejected.",
@@ -583,8 +588,21 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             )
         return files[0] if files else None
 
-    async def _store_replayable_png(self, client, input):
-        """Resume only bounded, checksum-verified PNGs. Never persist image bytes."""
+    @staticmethod
+    def _session_cipher():
+        try:
+            from app.core.config import get_settings
+            from app.modules.auth_persistence.encryption import TokenCipher
+            settings = get_settings()
+            if settings.PERSISTENT_AUTH_ENABLED:
+                return TokenCipher.from_config(settings.OAUTH_TOKEN_ENCRYPTION_KEYS,
+                                               settings.OAUTH_ACTIVE_KEY_VERSION)
+        except (ValueError, TypeError):
+            pass
+        return None
+
+    async def _store_replayable_media(self, client, input):
+        """Resume bounded, checksum-verified media. Never persist media bytes."""
         folder = input.destination_folder_id or self._root_folder_id
         identity = drive_io.asset_identity(folder, input.tenant_id, input.asset_id)
         entry = drive_io.journal_entry(identity, input.content_hash)
@@ -598,7 +616,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                     or data.get("trashed") is True or folder not in (data.get("parents") or [])
                     or str(data.get("size")) != str(input.size_bytes)
                     or any((data.get("appProperties") or {}).get(k) != v for k, v in props.items())):
-                raise StorageProviderError("Drive stored PNG identity mismatch",
+                raise StorageProviderError("Drive stored media identity mismatch",
                                            code="drive_identity_conflict", retryable=False)
             return data
 
@@ -629,13 +647,15 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             if existing is not None:
                 return self._stored(input, verified(existing))
 
-        raw = bytearray()
-        async for chunk in input.body:
-            raw.extend(chunk)
-            if len(raw) > input.size_bytes:
-                raise StorageProviderError("Drive PNG length mismatch", retryable=False)
+        raw = input.replay_bytes
+        if raw is None:
+            raw = bytearray()
+            async for chunk in input.body:
+                if len(raw) + len(chunk) > input.size_bytes:
+                    raise StorageProviderError("Drive media length mismatch", retryable=False)
+                raw.extend(chunk)
         if len(raw) != input.size_bytes or hashlib.sha256(raw).hexdigest() != input.content_hash:
-            raise StorageProviderError("Drive PNG checksum mismatch", retryable=False)
+            raise StorageProviderError("Drive media checksum mismatch", retryable=False)
 
         if not file_id:
             ids = await drive_io.get(client, "https://www.googleapis.com/drive/v3/files/generateIds",
@@ -650,36 +670,58 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
         filename = (PurePath(input.filename).name if input.destination_folder_id and input.filename
                     else input.content_hash + PurePath(input.filename or ".png").suffix.lower())
         metadata = {"id": file_id, "name": filename, "parents": [folder], "appProperties": props}
-        session = None
-        offset = 0
-        probe = False
         total = len(raw)
-        for attempt in range(7):
+        aad = "cam-drive-session:" + hashlib.sha256(identity.encode()).hexdigest() + ":" + input.content_hash + ":" + file_id
+        # Reuse the existing encrypted OAuth keyring. In a standalone/test
+        # environment with no keyring, session recovery remains in-memory.
+        cipher = self._session_cipher()
+        session = None
+        encrypted = entry.get("session") if entry else None
+        if cipher is not None and isinstance(encrypted, dict):
+            try:
+                candidate = cipher.decrypt(encrypted["ciphertext"], key_version=encrypted["key_version"], aad=aad)
+                self._validate_upload_url(candidate)
+                session = candidate
+            except Exception:
+                session = None
+        offset = 0
+        probe = session is not None
+        retries = 0
+        chunk_size = 8 * 1024 * 1024
+        for step in range(48):
+            if retries >= 7:
+                break
             try:
                 if session is None:
-                    if attempt:
+                    if step:
                         found = await exact(file_id)
                         if found is not None:
                             return finish(found, file_id)
                     created = await client.post("https://www.googleapis.com/upload/drive/v3/files",
                         params={"uploadType": "resumable", "supportsAllDrives": "true", "fields": fields},
-                        headers={"X-Upload-Content-Type": "image/png", "X-Upload-Content-Length": str(total)},
+                        headers={"X-Upload-Content-Type": input.content_type, "X-Upload-Content-Length": str(total)},
                         json=metadata)
                     if created.status_code == 409 or drive_io.retryable_response(created):
-                        await drive_io.backoff(attempt, created)
+                        await drive_io.backoff(retries, created)
+                        retries += 1
                         continue
                     self._raise_for_status(created)
                     session = created.headers.get("location")
                     self._validate_upload_url(session)
+                    if cipher is not None:
+                        sealed = cipher.encrypt(session, aad=aad)
+                        drive_io.journal_save(identity, input.content_hash, file_id,
+                            encrypted_session={"ciphertext": sealed.ciphertext, "key_version": sealed.key_version})
                     offset, probe = 0, False
                 if probe or offset == total:
                     response = await client.put(session,
                         headers={"Content-Length": "0", "Content-Range": f"bytes */{total}"}, content=b"")
                 else:
+                    end = min(total, offset + chunk_size)
                     response = await client.put(session, headers={
-                        "Content-Type": "image/png", "Content-Length": str(total-offset),
-                        "Content-Range": f"bytes {offset}-{total-1}/{total}"},
-                        content=bytes(memoryview(raw)[offset:]))
+                        "Content-Type": input.content_type, "Content-Length": str(end-offset),
+                        "Content-Range": f"bytes {offset}-{end-1}/{total}"},
+                        content=bytes(memoryview(raw)[offset:end]))
                 if response.status_code in (200, 201):
                     return finish(verified(response.json(), file_id), file_id)
                 if response.status_code == 308:
@@ -690,25 +732,32 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                     new_offset = int(match[1]) + 1 if match else 0
                     if not offset <= new_offset <= total:
                         raise StorageProviderError("Drive resume range regressed", retryable=False)
+                    if new_offset == offset:
+                        retries += 1
+                        await drive_io.backoff(retries - 1)
                     offset, probe = new_offset, False
                     continue
                 if response.status_code in (404, 410, 409):
                     session, offset, probe = None, 0, False
-                    await drive_io.backoff(attempt, response)
+                    drive_io.journal_save(identity, input.content_hash, file_id)
+                    await drive_io.backoff(retries, response)
+                    retries += 1
                     continue
                 if drive_io.retryable_response(response):
                     probe = True
-                    await drive_io.backoff(attempt, response)
+                    await drive_io.backoff(retries, response)
+                    retries += 1
                     continue
                 self._raise_for_status(response)
                 raise StorageProviderError("Unexpected Drive resumable response", retryable=True)
             except (httpx.TimeoutException, httpx.NetworkError):
                 probe = session is not None
-                await drive_io.backoff(attempt)
+                await drive_io.backoff(retries)
+                retries += 1
         found = await exact(file_id)
         if found is not None:
             return finish(found, file_id)
-        raise StorageProviderError("Drive upload pending; retry original PNG",
+        raise StorageProviderError("Drive upload pending; retry original media",
                                    retryable=True, code="drive_upload_retry_same_sha")
 
     async def _find_existing(

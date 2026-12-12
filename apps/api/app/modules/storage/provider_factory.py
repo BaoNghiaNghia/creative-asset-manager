@@ -10,6 +10,7 @@ from app.domain.providers.contracts import AssetStorageProvider
 from app.modules.storage.managed_oauth import (
     mark_managed_storage_reconnect_required,
     resolve_managed_storage_credential,
+    get_managed_storage_access_token,
 )
 from app.providers.google import drive_io
 from app.providers.google.storage import GoogleDriveAssetStorage
@@ -40,8 +41,9 @@ def build_managed_storage_provider(settings: Settings) -> AssetStorageProvider:
     except RuntimeError:
         loop = None
     cache = _CACHE.setdefault(loop, OrderedDict()) if loop is not None else None
+    connection_id = getattr(credentials, "connection_id", None)
     key = hashlib.sha256(repr((settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID,
-        credentials.access_token, credentials.refresh_token, settings.GOOGLE_CLIENT_ID,
+        connection_id, credentials.refresh_token, credentials.access_token if not connection_id else None, settings.GOOGLE_CLIENT_ID,
         settings.GOOGLE_CLIENT_SECRET)).encode()).hexdigest()
     if cache is not None and key in cache:
         cached = cache[key]
@@ -54,6 +56,8 @@ def build_managed_storage_provider(settings: Settings) -> AssetStorageProvider:
         root_folder_id=settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID,
         refresh_token=credentials.refresh_token,
         transport=drive_io.transport(),
+        shared_token=(lambda: get_managed_storage_access_token(settings, connection_id, credentials.refresh_token))
+            if connection_id and credentials.refresh_token else None,
         client_id=settings.GOOGLE_CLIENT_ID,
         client_secret=settings.GOOGLE_CLIENT_SECRET,
         credentials_rejected=lambda: mark_managed_storage_reconnect_required(

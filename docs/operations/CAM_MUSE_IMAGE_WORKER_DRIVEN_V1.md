@@ -110,7 +110,11 @@ Keep a single local renderer and durable state/lock/outbox across invocations
    readback. A same-SHA acknowledged retry returns the saved receipt.
 7. GET /{jobId}/status after lost reply or upload failure. Preserve exact
    pendingUploads bytes. If upload uncertain, retry the same SHA after
-   the 600-second bounded storage fence; never render a replacement just
+   the bounded storage fence; honor Retry-After and the status storageRetry
+   field when present. X-CAM-Retry-Class: storage and
+   X-CAM-Render-Retry-Allowed: false identify a storage-only retry. Keep
+   the original PNG and SHA in the outbox and do not consume the local render
+   attempt budget or signal provider cooldown. Never render a replacement just
    because HTTP 503 or a response timeout occurred. The worker must not
    claim another renderer while its previous renderer is active/uncertain.
 8. POST /{jobId}/complete with {"epoch":1,"lease":"<lease>",

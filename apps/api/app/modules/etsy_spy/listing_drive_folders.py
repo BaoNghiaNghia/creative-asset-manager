@@ -9,6 +9,11 @@ gallery public; a browser reads images exclusively through authenticated CAM.
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+import time
+from collections import OrderedDict
+from threading import Lock
 import httpx
 from fastapi import HTTPException
 from app.domain.providers.contracts import StorageProviderError
@@ -22,6 +27,42 @@ _PLACEMENT = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 _GARMENTS = {"C1717", "G500", "G180", "G185"}
 _FOLDER_MIME = "application/vnd.google-apps.folder"
 _API = "https://www.googleapis.com/drive/v3/files"
+# Positive metadata only, scoped to the current OAuth bearer and complete
+# immutable folder provenance. Recovery/read-only discovery always bypasses it.
+_FOLDER_TTL = 20.0
+_FOLDER_CACHE = OrderedDict()
+_FOLDER_LOCK = Lock()
+
+
+def invalidate_folder_metadata():
+    with _FOLDER_LOCK:
+        _FOLDER_CACHE.clear()
+
+
+def _folder_cache_key(client, parent, name, props):
+    token = client.headers.get("Authorization", "")
+    return hashlib.sha256(json.dumps([token, parent, name, props],
+                                    sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _cached_folder(key):
+    with _FOLDER_LOCK:
+        item = _FOLDER_CACHE.get(key)
+        if item is None:
+            return None
+        if item[0] <= time.monotonic():
+            _FOLDER_CACHE.pop(key, None)
+            return None
+        _FOLDER_CACHE.move_to_end(key)
+        return item[1]
+
+
+def _remember_folder(key, child):
+    with _FOLDER_LOCK:
+        _FOLDER_CACHE[key] = (time.monotonic() + _FOLDER_TTL, child)
+        _FOLDER_CACHE.move_to_end(key)
+        while len(_FOLDER_CACHE) > 512:
+            _FOLDER_CACHE.popitem(last=False)
 
 
 def _validate_inputs(root, listing, design_sha, placement, garment):
@@ -35,8 +76,19 @@ async def _ensure_child(client: httpx.AsyncClient, parent: str, name: str,
                         props: dict[str, str], *, create=True) -> str:
     try:
         async with drive_io.identity_lock("folder", parent + ":" + name):
-            return await _ensure_child_locked(client, parent, name, props, create=create)
-    except StorageProviderError as exc:
+            cache_key = _folder_cache_key(client, parent, name, props) if create and drive_io.directory() is not None else None
+            if cache_key is not None:
+                cached = _cached_folder(cache_key)
+                if cached is not None:
+                    return cached
+            child = await _ensure_child_locked(client, parent, name, props, create=create)
+            if cache_key is not None:
+                _remember_folder(cache_key, child)
+            return child
+    except (StorageProviderError, HTTPException) as exc:
+        invalidate_folder_metadata()
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(503 if exc.retryable else 409, "ImageGen Drive folder admission unavailable") from exc
 
 
@@ -104,7 +156,11 @@ async def verify_listing_file_provenance(
     if (not _DRIVE.fullmatch(remote_file_id) or
         not _DRIVE.fullmatch(folder_id) or not _SHA.fullmatch(sha256)):
         raise HTTPException(422, "Invalid saved Drive file proof")
-    token = await provider.get_access_token()
+    try:
+        token = await provider.get_access_token()
+    except StorageProviderError as exc:
+        invalidate_folder_metadata()
+        raise HTTPException(503 if exc.retryable else 502, "Managed Drive OAuth unavailable") from exc
     async with httpx.AsyncClient(
         headers={"Authorization": f"Bearer {token}"},
         timeout=httpx.Timeout(25, connect=8), transport=transport if transport is not None else drive_io.transport(),
@@ -119,6 +175,7 @@ async def verify_listing_file_provenance(
             response.raise_for_status()
             data = response.json()
         except (httpx.HTTPError, ValueError, TypeError) as exc:
+            invalidate_folder_metadata()
             raise HTTPException(503, "ImageGen Drive saved file proof unavailable") from exc
     props = data.get("appProperties") or {}
     if (data.get("id") != remote_file_id or data.get("trashed") or
@@ -126,6 +183,7 @@ async def verify_listing_file_provenance(
         props.get("cam_tenant_id") != tenant_id or
         props.get("cam_asset_id") != asset_id or
         props.get("cam_content_hash") != sha256):
+        invalidate_folder_metadata()
         raise HTTPException(409, "Drive output SHA, tenant or folder proof mismatch")
 
 async def ensure_listing_output_folders(
@@ -144,7 +202,11 @@ async def ensure_listing_output_folders(
         raise HTTPException(422, "ImageGen tenant identity required")
     if preview_pack_id is not None and (not isinstance(preview_pack_id,str) or not re.fullmatch(r'sp-[a-f0-9]{40}',preview_pack_id)):
         raise HTTPException(422,"Invalid preview pack identity")
-    token = await provider.get_access_token()
+    try:
+        token = await provider.get_access_token()
+    except StorageProviderError as exc:
+        invalidate_folder_metadata()
+        raise HTTPException(503 if exc.retryable else 502, "Managed Drive OAuth unavailable") from exc
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(
         headers=headers, timeout=httpx.Timeout(30, connect=8),
@@ -196,7 +258,11 @@ async def ensure_listing_video_folder(
         not _LISTING.fullmatch(listing_id) or not _SHA.fullmatch(design_sha256)
         or not tenant_id or len(tenant_id) > 255):
         raise HTTPException(422, "Invalid Muse video destination identity")
-    token = await provider.get_access_token()
+    try:
+        token = await provider.get_access_token()
+    except StorageProviderError as exc:
+        invalidate_folder_metadata()
+        raise HTTPException(503 if exc.retryable else 502, "Managed Drive OAuth unavailable") from exc
     async with httpx.AsyncClient(
         headers={"Authorization": f"Bearer {token}"},
         timeout=httpx.Timeout(30, connect=8), transport=transport if transport is not None else drive_io.transport(),

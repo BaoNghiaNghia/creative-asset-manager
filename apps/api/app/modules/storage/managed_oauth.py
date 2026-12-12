@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import secrets
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -9,6 +12,8 @@ import httpx
 from sqlalchemy import select
 
 from app.core.config import Settings
+from app.domain.providers.contracts import StorageProviderError
+from app.providers.google import drive_io
 from app.modules.auth_persistence.model import OAuthConnectionModel
 from app.modules.auth_persistence.repository import PersistentOAuthConnection
 from app.modules.auth_persistence.service import auth_repository
@@ -29,6 +34,7 @@ GOOGLE_DRIVE_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 class ManagedStorageCredential:
     access_token: str | None
     refresh_token: str | None
+    connection_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +96,124 @@ def resolve_managed_storage_credential(settings: Settings) -> ManagedStorageCred
         return ManagedStorageCredential(
             access_token=connection.access_token,
             refresh_token=connection.refresh_token,
+            connection_id=getattr(connection, "connection_id", None),
         )
     return ManagedStorageCredential(access_token=None, refresh_token=None)
+
+
+def _refresh_error(retryable, code):
+    return StorageProviderError("Managed Drive OAuth temporarily unavailable" if retryable else
+                                "Managed Drive OAuth requires reconnection",
+                                retryable=retryable, code=code)
+
+
+def _load_pinned(repository, settings, connection_id, refresh_token):
+    # Never reuse a token after the operator changes the managed root/grant.
+    row = repository.session.scalar(select(OAuthConnectionModel).where(
+        OAuthConnectionModel.id == connection_id,
+        OAuthConnectionModel.provider == MANAGED_STORAGE_OAUTH_PROVIDER,
+        OAuthConnectionModel.status.in_(("active", "refresh_error")),
+    ))
+    if row is None or (row.provider_metadata_json or {}).get("root_folder_id") != settings.GOOGLE_MANAGED_STORAGE_ROOT_FOLDER_ID:
+        raise _refresh_error(False, "managed_storage_connection_changed")
+    conn = repository.load_connection(provider=MANAGED_STORAGE_OAUTH_PROVIDER, connection_id=connection_id)
+    if conn is None or conn.refresh_token != refresh_token:
+        raise _refresh_error(False, "managed_storage_connection_changed")
+    return conn
+
+
+def _owned_row(repository, connection_id, owner):
+    return repository.session.scalar(select(OAuthConnectionModel).where(
+        OAuthConnectionModel.id == connection_id,
+        OAuthConnectionModel.provider == MANAGED_STORAGE_OAUTH_PROVIDER,
+        OAuthConnectionModel.refresh_claimed_by == owner,
+    ).with_for_update())
+
+
+async def get_managed_storage_access_token(settings: Settings, connection_id: str, refresh_token: str) -> str:
+    """Encrypted DB cache plus the existing cross-process OAuth refresh lease.
+
+    Every call checks the pinned connection. Network I/O never holds a DB row
+    lock; refresh commit revalidates the owner, credential and destination.
+    """
+    owner = "managed-drive-" + secrets.token_hex(16)
+    deadline = time.monotonic() + 32
+    conn = None
+    while True:
+        with auth_repository() as repository:
+            conn = _load_pinned(repository, settings, connection_id, refresh_token)
+            if conn.expires_at > time.time() + 60 and conn.access_token != "pending-refresh":
+                return conn.access_token
+            claimed = repository.claim_refresh(tenant_id=conn.tenant_id,
+                connection_id=connection_id, owner=owner, lease_seconds=max(60, settings.AUTH_REFRESH_LEASE_SECONDS))
+        if claimed:
+            break
+        if time.monotonic() >= deadline:
+            raise _refresh_error(True, "managed_storage_refresh_busy")
+        await asyncio.sleep(0.25)
+    committed = False
+    try:
+        with auth_repository() as repository:
+            row = _owned_row(repository, connection_id, owner)
+            if row is None:
+                raise _refresh_error(True, "managed_storage_refresh_lost")
+            current = _load_pinned(repository, settings, connection_id, refresh_token)
+            if current.expires_at > time.time() + 60 and current.access_token != "pending-refresh":
+                row.refresh_claimed_by = None
+                row.refresh_lease_expires_at = None
+                committed = True
+                return current.access_token
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=5),
+                                         transport=drive_io.transport()) as client:
+                response = await client.post(GOOGLE_TOKEN_URI, data={
+                    "client_id": settings.GOOGLE_CLIENT_ID,
+                    "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                    "refresh_token": refresh_token, "grant_type": "refresh_token",
+                })
+            payload = response.json()
+            if response.status_code >= 400:
+                permanent = response.status_code in (400, 401) and payload.get("error") in ("invalid_grant", "invalid_client")
+                raise _refresh_error(not permanent, "managed_storage_refresh_rejected" if permanent else "managed_storage_refresh_transient")
+            token = payload.get("access_token")
+            lifetime = float(payload.get("expires_in", 3600))
+            if not isinstance(token, str) or not token or not 0 < lifetime <= 86400:
+                raise ValueError("invalid token response")
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+            raise _refresh_error(True, "managed_storage_refresh_transient") from exc
+        with auth_repository() as repository:
+            row = _owned_row(repository, connection_id, owner)
+            if row is None:
+                raise _refresh_error(True, "managed_storage_refresh_lost")
+            _load_pinned(repository, settings, connection_id, refresh_token)
+            repository.finish_refresh(tenant_id=conn.tenant_id, connection_id=connection_id,
+                owner=owner, access_token=token, refresh_token=payload.get("refresh_token") or refresh_token,
+                expires_at=datetime.now(timezone.utc) + timedelta(seconds=lifetime), token_type="Bearer")
+        committed = True
+        return token
+    except StorageProviderError as exc:
+        with auth_repository() as repository:
+            row = _owned_row(repository, connection_id, owner)
+            if row is not None:
+                try:
+                    _load_pinned(repository, settings, connection_id, refresh_token)
+                except StorageProviderError:
+                    pass
+                else:
+                    repository.fail_refresh(tenant_id=conn.tenant_id, connection_id=connection_id,
+                        owner=owner, code=exc.code, retryable=exc.retryable)
+        raise
+    finally:
+        if not committed:
+            # Cancellation, rotation or failure must not leave a stale claim.
+            try:
+                with auth_repository() as repository:
+                    row = _owned_row(repository, connection_id, owner)
+                    if row is not None:
+                        row.refresh_claimed_by = None
+                        row.refresh_lease_expires_at = None
+            except Exception:
+                logger.warning("managed_storage_refresh_release_failed")
 
 
 def _masked_email(value: str | None) -> str | None:
@@ -162,7 +284,7 @@ def managed_storage_oauth_status(settings: Settings) -> dict[str, Any]:
                         "source": "database",
                         "account_email": _masked_email(row.account_email),
                         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-                        "reconnect_required": row.status != "active" or connection is None,
+                        "reconnect_required": connection is None or not connection.refresh_token,
                     })
                     return result
         except Exception as exc:
@@ -205,6 +327,9 @@ def _persist_validated_connection(
                 "connected_by_user_id": initiating_user_id,
             },
         )
+        # Reconnection supersedes every in-flight refresh of this credential.
+        connection.refresh_claimed_by = None
+        connection.refresh_lease_expires_at = None
         for row in _matching_rows(repository, root_folder_id):
             if row.id != connection.id:
                 row.status = "revoked"

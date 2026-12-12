@@ -299,7 +299,7 @@ async def store_design_to_drive(
             tenant_id=tenant_id, asset_id=job_id + ":" + asset_id + ":" + label,
             content_hash=sha, filename=job_id + "-" + asset_id + "-" + label + ".png",
             destination_folder_id=folder, content_type="image/png",
-            size_bytes=len(payload), body=_body(payload),
+            size_bytes=len(payload), body=_body(payload), replay_bytes=payload,
         ))
         file_id = str(stored.remote_file_id or "")
         if not _DRIVE_ID.fullmatch(file_id):
@@ -422,9 +422,11 @@ async def store_listing_output_to_drive(
                 content_hash=sha, filename=filename,
                 destination_folder_id=destination,
                 content_type="image/png", size_bytes=len(body),
-                body=_body(body),
+                body=_body(body), replay_bytes=body,
             ))
         except StorageProviderError as exc:
+            from .listing_drive_folders import invalidate_folder_metadata
+            invalidate_folder_metadata()
             raise HTTPException(503 if exc.retryable else 502,
                                 "ImageGen Drive listing upload unavailable") from exc
         remote_id = str(stored.remote_file_id or "")

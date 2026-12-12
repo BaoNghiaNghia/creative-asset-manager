@@ -330,6 +330,11 @@ def monitor_report(response, principal, db):
     result["imageProgress"] = safe_collect(db,tenant)
     result["gatewayAccounts"] = gateway_accounts(db, tenant, workers=result.get("workers", ()))
     result["workerRegistrations"] = worker_registration_summary(tenant)
+    from app.providers.google import drive_io
+    try:
+        result["storageHealth"] = drive_io.health()
+    except Exception:
+        result["storageHealth"] = {"enabled": False, "unavailable": True}
     from .worker_failover import manual_worker_state, manual_worker_public
     try:
         result["manualControl"] = {**manual_worker_public(manual_worker_state(tenant)),

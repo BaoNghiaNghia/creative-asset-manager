@@ -21,9 +21,11 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import get_db
 from app.domain.processing.types import JOB_TYPES
+from app.domain.providers.contracts import StorageProviderError
 from app.modules.etsy_spy.model import (
     EtsySpyPicked as Picked, EtsySpyListing as Listing,
     EtsySpyListingImage as Gallery, EtsySpyListingImageDeletion as Deleted,
@@ -71,6 +73,7 @@ POOL_TRANSIENT_ERRORS = frozenset(("worker_retry","worker_stall","worker_upload_
     "renderer_unavailable","renderer_failed","image_generation_failed"))
 UPLOAD_SECONDS = 240
 UPLOAD_FENCE_SECONDS = 600
+STORAGE_ONLY_ERRORS = frozenset(('worker_upload_retry', 'storage_retry', 'image_upload_retry_same_sha', 'drive_upload_retry_same_sha'))
 MAX_CLAIMS = 5
 AUTO_MISSING_RECOVERY = "CAM_IMAGE_AUTO_MISSING_RECOVERY_V1"
 AUTO_MISSING_KEY = "autoMissingRecovery"
@@ -781,6 +784,9 @@ def view(db,job):
         "receipts":saved,"pendingUploads":{r:{"imageSha256":v["imageSha256"],
             "color":v["color"]} for r,v in d.get("intents",{}).items()
             if r not in saved and r not in retired},
+        "storageRetry":{r:{"attempts":v.get("storageAttempts",1),
+            "retryAt":v.get("storageRetryAt"),"class":"storage","renderRetryAllowed":False}
+            for r,v in d.get("intents",{}).items() if r not in saved and r not in retired and v.get("storageRetryAt")},
         "deletedRoles":sorted(deleted_roles),
         "deletedImageShas":{str(role):sorted(sha for k,sha in tombstones if int(k)==role)
                            for role in sorted(deleted_roles)},
@@ -2009,6 +2015,7 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
     op=uuid4().hex
     intents[key]={"imageSha256":sha,"color":normalized,"operationId":op,
         "busyUntil":int(now.timestamp())+UPLOAD_FENCE_SECONDS,
+        "storageAttempts":int((prior or {}).get("storageAttempts",0))+1,
         "workerQa":qa,"runnerVersion":runner,"workerId":who.worker,"epoch":epoch,
         **({"fullRefreshSkillSha256":refresh_skill} if d.get(fr.KEY) else {}),
         **({"subjectAgeQa":age_evidence} if age_evidence else {}),
@@ -2024,9 +2031,41 @@ async def upload(jid:str,role:int,request:Request,response:Response,who:Identity
               "image_storage_dimensions_mismatch",503)
         from .storage import DriveEvidence
         DriveEvidence(**{k:remote[k] for k in DriveEvidence.__dataclass_fields__})
-    except (HTTPException,asyncio.TimeoutError,p.Conflict):
-        # Keep the durable fence and SHA. Retry only identical bytes.
-        raise HTTPException(503,"image_upload_retry_same_sha") from None
+    except (HTTPException,asyncio.TimeoutError,p.Conflict,StorageProviderError) as exc:
+        # Storage attempts are independent of claims/rendering. Preserve SHA,
+        # epoch and ownership. Shorten admission-only waits, never an ambiguous
+        # remote write or a timed-out upload.
+        delay = UPLOAD_FENCE_SECONDS
+        cause = exc
+        for _ in range(4):
+            if isinstance(cause, StorageProviderError) and cause.code == "drive_admission_busy":
+                delay = 45
+                break
+            cause = getattr(cause, "__cause__", None)
+            if cause is None:
+                break
+        try:
+            db.rollback()
+            lock_tenant(db,who.tenant);failed=get_job(db,who,jid,lock=True)
+            current=failed.payload_json
+            intents=dict(current.get("intents",{}))
+            item=intents.get(key,{})
+            if (failed.status=="processing" and failed.claimed_by==who.worker
+                    and current.get("epoch")==epoch and item.get("operationId")==op
+                    and item.get("imageSha256")==sha and key not in current.get("receipts",{})):
+                retry_time=min(int(utc().timestamp())+delay, item["busyUntil"])
+                intents[key]={**item,"busyUntil":retry_time,
+                    "storageRetryAt":datetime.fromtimestamp(retry_time,timezone.utc).isoformat()}
+                set_data(failed,intents=intents)
+                db.commit()
+                delay=max(1,retry_time-int(utc().timestamp()))
+            else:
+                db.rollback()
+        except (HTTPException,SQLAlchemyError):
+            db.rollback() # Original durable intent remains available for recovery.
+        raise HTTPException(503,"image_upload_retry_same_sha",headers={
+            "Retry-After":str(delay),"X-CAM-Retry-Class":"storage",
+            "X-CAM-Render-Retry-Allowed":"false"}) from None
     from app.modules.etsy_spy.garment_color_observation import safe_observe
     observation=await asyncio.to_thread(safe_observe,png,sku="C1717",slot=role,image_sha=sha)
     lock_tenant(db,who.tenant);job=get_job(db,who,jid,lock=True)
@@ -2085,6 +2124,9 @@ def complete(jid:str,body:Finish,response:Response,who:Identity,db:Db):
     now=utc()
     check(not any(v.get("busyUntil",0)>int(now.timestamp()) for k,v in d.get("intents",{}).items()
                   if k in pending),"image_upload_in_progress")
+    if body.outcome!="success" and body.errorCode in STORAGE_ONLY_ERRORS and pending:
+        raise HTTPException(409,"image_upload_retry_same_sha",headers={
+            "Retry-After":"45","X-CAM-Retry-Class":"storage","X-CAM-Render-Retry-Allowed":"false"})
     if body.outcome!="success" and body.errorCode in HOLD_ERRORS:
         # A renderer refusal is a pack-local HOLD, never an account circuit
         # event or an invitation to transfer the same request to another worker.

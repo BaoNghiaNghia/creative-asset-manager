@@ -78,6 +78,8 @@ class StoreAssetInput:
     size_bytes: int | None = None
     filename: str | None = None
     destination_folder_id: str | None = None
+    # Optional existing immutable buffer; avoids a second full media copy on resume.
+    replay_bytes: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
