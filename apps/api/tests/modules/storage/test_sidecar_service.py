@@ -171,7 +171,7 @@ class MetadataSidecarExportServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_failure_retries_without_rolling_back_completed_analysis(self) -> None:
         provider = FakeSidecarProvider()
-        provider.failure = StorageProviderError("temporary", retryable=True)
+        provider.failure = StorageProviderError("temporary", retryable=True, code="managed_storage_temporarily_unavailable")
         with self.assertRaises(StorageProviderError):
             await self.service().export(
                 tenant_id="tenant-a",
@@ -182,6 +182,7 @@ class MetadataSidecarExportServiceTest(unittest.IsolatedAsyncioTestCase):
         self.session.refresh(self.analysis)
         self.assertEqual(self.analysis.status, "completed")
         self.assertEqual(record.status, "retry")
+        self.assertEqual(record.last_error_code, "managed_storage_temporarily_unavailable")
         self.assertEqual(record.attempt_count, 1)
         provider.failure = None
         await self.service().export(

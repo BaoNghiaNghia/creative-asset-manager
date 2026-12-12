@@ -87,7 +87,7 @@ class MetadataSidecarExportService:
             self.repository.mark_failure(
                 record,
                 retryable=exc.retryable,
-                error_code=type(exc).__name__,
+                error_code=exc.code or type(exc).__name__,
                 error_message=str(exc),
                 max_attempts=self.max_attempts,
             )

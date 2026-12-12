@@ -91,7 +91,7 @@ class ManagedAssetStorageServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_retryable_failure_updates_same_storage_record(self) -> None:
         provider = FakeStorageProvider(
-            failure=StorageProviderError("temporary", retryable=True)
+            failure=StorageProviderError("temporary", retryable=True, code="drive_admission_busy")
         )
         service = ManagedAssetStorageService(
             self.assets, self.storage, enabled=True, max_attempts=3
@@ -100,6 +100,7 @@ class ManagedAssetStorageServiceTest(unittest.IsolatedAsyncioTestCase):
             await service.store(self.input(), provider)
         record = self.storage.get("tenant-a", self.asset.id, provider.provider_name)
         self.assertEqual(record.status, "retry")
+        self.assertEqual(record.last_error_code, "drive_admission_busy")
         self.assertEqual(record.attempt_count, 1)
         self.assertIsNotNone(record.next_attempt_at)
         provider.failure = None
@@ -110,13 +111,14 @@ class ManagedAssetStorageServiceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_retryable_failure_becomes_terminal(self) -> None:
         provider = FakeStorageProvider(
-            failure=StorageProviderError("forbidden", retryable=False)
+            failure=StorageProviderError("forbidden", retryable=False, code="managed_storage_forbidden")
         )
         service = ManagedAssetStorageService(self.assets, self.storage, enabled=True)
         with self.assertRaises(StorageProviderError):
             await service.store(self.input(), provider)
         record = self.storage.get("tenant-a", self.asset.id, provider.provider_name)
         self.assertEqual(record.status, "failed")
+        self.assertEqual(record.last_error_code, "managed_storage_forbidden")
 
     async def test_disabled_service_does_not_call_provider(self) -> None:
         provider = FakeStorageProvider()
