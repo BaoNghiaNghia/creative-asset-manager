@@ -26,9 +26,8 @@ function ManagedStorageHeading() {
   return <div className="ops-managed-storage-heading">
     <ManagedStorageIcon />
     <div>
-      <p className="ops-card-kicker">Platform storage</p>
       <h3 id="managed-storage-title">Google Drive Managed Storage</h3>
-      <p>Kho Drive riêng cho file tạm của AI, tách biệt với Drive nguồn của tenant.</p>
+      <p>Kho tệp tạm của CAM</p>
     </div>
   </div>;
 }
@@ -50,7 +49,8 @@ export function ManagedStorageCredentialStatus({ status }: { status: ManagedStor
         <a href="/api/auth/google/connect-managed-storage">Kết nối lại Managed Storage</a>
       </>}
     </p>}
-    <dl className="ops-managed-storage-facts">
+    {ready && <p className="ops-managed-storage-guidance">Đã kết nối tài khoản lưu trữ riêng của CAM.</p>}
+    <details className="cam-provider-details"><summary>Chi tiết kết nối</summary><dl className="ops-managed-storage-facts">
       <div><dt>Tài khoản Google</dt><dd>{status.account_email || "Chưa xác định"}</dd></div>
       <div><dt>Nguồn xác thực</dt><dd>{credentialSource(status.source)}</dd></div>
       <div>
@@ -59,7 +59,7 @@ export function ManagedStorageCredentialStatus({ status }: { status: ManagedStor
         {status.root_folder_configured && <small>Nhận diện bằng Folder ID</small>}
       </div>
       <div><dt>Cập nhật gần nhất</dt><dd>{formattedTime(status.updated_at)}</dd></div>
-    </dl>
+    </dl></details>
   </>;
 }
 
@@ -170,9 +170,9 @@ export function ManagedStorageCredentialSettings() {
       {error} <button type="button" onClick={() => void load()}>Thử lại</button>
     </p>}
     {!loading && status && <ManagedStorageCredentialStatus status={status} />}
-    {!loading && status && <button type="button" className="secondary" onClick={() => void load()}>Kiểm tra lại Managed Storage</button>}
+    {!loading && status && <button type="button" className="secondary" onClick={() => void load()}>Kiểm tra lại</button>}
     {!loading && status?.root_folder_configured && <details>
-      <summary style={{ cursor: "pointer", paddingBlock: "var(--cam-space-3)" }}>Nâng cao · Nhập token thủ công</summary>
+      <summary style={{ cursor: "pointer", paddingBlock: "var(--cam-space-3)" }}>Nâng cao · Token thủ công</summary>
       <ManagedStorageRefreshTokenForm
         token={token}
         visible={tokenVisible}

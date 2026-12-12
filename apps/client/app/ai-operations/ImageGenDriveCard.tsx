@@ -33,8 +33,8 @@ export function describeDrive(s: DriveStatus) {
   }
   if (s.connected && s.upload_ready && ["restricted", "link_viewer"].includes(s.sharing_status)) {
     return { title: "Sẵn sàng tải lên", ready: true, help: s.sharing_status === "link_viewer"
-      ? "Đúng tài khoản, có quyền ghi. Người có liên kết chỉ được xem."
-      : "Đúng tài khoản, có quyền ghi. Thư mục đang giới hạn truy cập." };
+      ? "Có quyền ghi. Liên kết chỉ cho phép xem."
+      : "Có quyền ghi. Thư mục giới hạn truy cập." };
   }
   if (s.reason === "sharing_policy" || s.sharing_status === "public") return {
     title: "Kiểm tra chia sẻ", help: "Mở thư mục và bỏ quyền sửa công khai. Chọn chế độ Bị hạn chế hoặc chỉ cho phép xem qua liên kết nếu chính sách CAM cho phép." };
@@ -93,7 +93,7 @@ export function ImageGenDriveCard() {
     <header>
       <img width="32" height="32" src={driveLogo} alt="" />
       <div><h3 id="imagegen-drive-title">Google Drive · ImageGen</h3>
-        <p>Native Master · Muse Image · Video</p></div>
+        <p>Lưu ảnh &amp; video tạo từ CAM</p></div>
       <strong role="status" data-tone={busy ? "pending" : status?.ready ? "ok" : "warn"}>
         {busy ? "Đang kiểm tra…" : failed ? "Không tải được trạng thái" : status?.title}
       </strong>
@@ -107,7 +107,7 @@ export function ImageGenDriveCard() {
       <button type="button" disabled={busy} onClick={() => setRound(n => n + 1)}>Kiểm tra lại</button>
       {validFolder && <a href={folder} rel="noopener noreferrer" target="_blank">Mở thư mục Drive ↗</a>}
     </div>
-    <details><summary>Lỗi lặp lại sau 7 ngày?</summary>
+    <details className="cam-provider-details"><summary>Trợ giúp OAuth</summary>
       <p>Quản trị viên dự án Google Cloud cần kiểm tra mục <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">Google Auth Platform → Audience ↗</a>. Nếu ứng dụng External đang ở Testing, chuyển sang Production theo yêu cầu của Google, rồi kết nối lại Drive. Google vẫn có thể thu hồi quyền đã cấp.</p>
     </details>
   </section>;

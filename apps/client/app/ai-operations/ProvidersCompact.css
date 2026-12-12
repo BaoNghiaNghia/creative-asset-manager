@@ -1,0 +1,42 @@
+
+/* Compact provider overview; controls and permission checks remain unchanged. */
+.cam-providers-compact .cam-provider-group { min-width:0; margin:0 0 16px; }
+.cam-providers-compact .cam-provider-group > h3 { margin:0 0 9px; font-size:14px; font-weight:700; color:var(--cam-color-text); }
+.cam-providers-compact .cam-provider-storage-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:start; }
+.cam-providers-compact .cam-provider-storage-grid > :is(.cam-drive-card,.ops-managed-storage-card) { margin:0; min-width:0; padding:14px; box-sizing:border-box; border:1px solid var(--cam-color-border); border-radius:10px; background:var(--cam-color-surface); box-shadow:none; }
+.cam-providers-compact .cam-provider-storage-grid h3 { font-size:15px; overflow-wrap:anywhere; }
+.cam-providers-compact .ops-managed-storage-header { padding-bottom:0; flex-wrap:wrap; gap:8px; }
+.cam-providers-compact .ops-managed-storage-guidance { margin:8px 0; padding:0; border:0; background:none; font-size:13px; }
+.cam-providers-compact .ops-managed-storage-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.cam-providers-compact .ops-managed-storage-facts dd { white-space:normal; overflow-wrap:anywhere; }
+.cam-providers-compact .ops-managed-storage-card > button { min-height:40px; margin:8px 0 0; }
+.cam-providers-compact .cam-provider-quick { display:flex; flex-wrap:wrap; gap:10px 18px; padding:10px 0; font-size:12px; }
+.cam-providers-compact .cam-provider-quick > span { display:flex; flex-direction:column; gap:4px; color:var(--cam-color-text-muted,#64748b); min-width:0; overflow-wrap:anywhere; }
+.cam-providers-compact .cam-provider-quick b { color:var(--cam-color-text); font-size:13px; }
+.cam-providers-compact .cam-provider-error { overflow-wrap:anywhere; color:#9a3412; font-size:12px; margin:0 0 8px; }
+.cam-providers-compact .cam-provider-details { min-width:0; margin:8px 0 0; border-top:1px solid var(--cam-color-border); }
+.cam-providers-compact .cam-provider-details > summary { cursor:pointer; padding:10px 0; min-height:40px; box-sizing:border-box; font-size:12px; font-weight:600; color:var(--cam-color-text); }
+.cam-providers-compact .cam-provider-details > summary:focus-visible { outline:2px solid var(--cam-color-focus); outline-offset:2px; }
+.cam-providers-compact[aria-labelledby="providers-title"] .ops-provider-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.cam-providers-compact[aria-labelledby="providers-title"] .ops-provider-card { padding:14px; box-shadow:none; border-radius:10px; }
+.cam-providers-compact[aria-labelledby="providers-title"] .ops-provider-card > header { padding-bottom:8px; }
+.cam-providers-compact[aria-labelledby="providers-title"] .ops-provider-gemini-credentials-grid { display:block; }
+.cam-providers-compact .ops-provider-gemini-credentials .cam-provider-details { padding:0; }
+.cam-providers-compact .ops-provider-gemini-credentials { margin-top:0; padding:0; border:0; }
+@media(max-width:900px) {
+ .cam-providers-compact .cam-provider-storage-grid,.cam-providers-compact[aria-labelledby="providers-title"] .ops-provider-grid { grid-template-columns:minmax(0,1fr); }
+}
+.ops-content.cam-providers-compact .ops-managed-storage-header { display:flex; flex-wrap:wrap; align-items:flex-start; gap:8px; }
+.ops-content.cam-providers-compact .ops-managed-storage-heading { flex:1 1 160px; min-width:0; }
+.ops-content.cam-providers-compact .ops-managed-storage-heading > div { min-width:0; overflow-wrap:anywhere; }
+.ops-content.cam-providers-compact .ops-managed-storage-actions { flex:0 1 auto; min-width:0; max-width:100%; align-items:flex-start; }
+.ops-content.cam-providers-compact .ops-managed-storage-actions .ops-connection { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+.ops-content.cam-providers-compact .ops-managed-storage-token-form { grid-template-columns:minmax(0,1fr); min-width:0; max-width:100%; box-sizing:border-box; }
+.ops-content.cam-providers-compact .ops-managed-storage-token-controls,.ops-content.cam-providers-compact .ops-managed-storage-token-controls label,.ops-content.cam-providers-compact .ops-managed-storage-token-input { min-width:0; max-width:100%; }
+.ops-content.cam-providers-compact .ops-managed-storage-token-input input { width:0; min-width:0; max-width:100%; }
+.ops-content.cam-providers-compact .ops-managed-storage-token-actions { flex-wrap:wrap; }
+@media(max-width:620px) {
+ .ops-content.cam-providers-compact .ops-managed-storage-heading { flex:0 1 auto; width:100%; }
+ .ops-content.cam-providers-compact .ops-managed-storage-actions { flex:0 1 auto; width:100%; }
+ .ops-content.cam-providers-compact .ops-managed-storage-token-input input { width:100%; box-sizing:border-box; }
+}

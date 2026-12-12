@@ -11,6 +11,7 @@ import { InventoryGeminiCredentialSettings } from "../inventory/InventoryGeminiC
 import { CreativeGeminiCredentialSettings } from "./CreativeGeminiCredentialSettings";
 import { GeminiBackupPoolSettings } from "./GeminiBackupPoolSettings";
 import { ImageGenDriveCard } from "./ImageGenDriveCard";
+import "./ProvidersCompact.css";
 import { ManagedStorageCredentialSettings } from "./ManagedStorageCredentialSettings";
 import { VideoCdnDeliverySettings } from "./VideoCdnDeliverySettings";
 import { ConfigurationCardHeader, type ConfigurationCardIconName } from "./ConfigurationCardHeader";
@@ -234,27 +235,38 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     finally { setPending(null); }
   }
 
-  return <section className="ops-content cam-providers-v18" aria-labelledby="providers-title">
+  return <section className="ops-content cam-providers-v18 cam-providers-compact" aria-labelledby="providers-title">
     <div className="ops-section-heading cam-providers-heading-v18">
       <div className="cam-providers-heading-copy-v18">
-        <small className="workspace-page-header-eyebrow">AI Operations · Providers</small>
         <div className="cam-providers-heading-title-v18">
           <h2 id="providers-title">Providers</h2>
           <span className="cam-providers-health-v18">{configuration.providers.filter(provider => provider.enabled && provider.processing_enabled && !provider.paused).length} active · {configuration.providers.filter(provider => !provider.enabled || !provider.processing_enabled || provider.paused).length} inactive</span>
         </div>
-        <p>Tenant controls and today’s provider health. Google Gemini credentials are managed here with masked values only.</p>
+        <p>Quản lý kết nối lưu trữ và dịch vụ AI.</p>
       </div>
-      <button className="cam-providers-refresh-v18" type="button" onClick={onReload} aria-label="Refresh provider status">Refresh</button>
+      <button className="cam-providers-refresh-v18" type="button" onClick={onReload} aria-label="Refresh provider status">Làm mới</button>
     </div>
     <ActionMessageToast message={error} tone="error" />
     {audit && <AuditNotice audit={audit} />}
-    {configuration.permissions.platform_admin && <ImageGenDriveCard />}
+    {configuration.permissions.platform_admin && <section className="cam-provider-group" aria-labelledby="provider-storage-title">
+      <h3 id="provider-storage-title">Google Drive</h3>
+      <div className="cam-provider-storage-grid"><ImageGenDriveCard /><ManagedStorageCredentialSettings /></div>
+    </section>}
+    <section className="cam-provider-group" aria-labelledby="provider-ai-title">
+    <h3 id="provider-ai-title">Dịch vụ AI</h3>
     <div className="ops-provider-grid">{configuration.providers.map(provider => {
       const metric = metricByProvider.get(provider.id)!;
       const configureDisabled = pending === provider.id || !(configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant);
       const pauseDisabled = pending === provider.id || !(configuration.permissions.can_emergency_stop ?? configuration.permissions.can_manage_tenant);
       return <article className="ops-provider-card" key={provider.id}>
         <header><div className="ops-provider-heading">{provider.id === "gemini" && <img className="ops-provider-logo" src={geminiSparkle} alt="" />} {provider.id === "openai" && <img className="ops-provider-logo ops-provider-logo-openai" src={openAiLogo} alt="" />}<div><h3>{provider.label}</h3><span className={`ops-connection ${provider.connection_configured ? "ok" : "off"}`}>{provider.connection_configured ? "Connection configured" : "Connection not configured"}</span></div></div><Status enabled={provider.enabled && provider.processing_enabled && !provider.paused} /></header>
+        <div className="cam-provider-quick">
+          <span>Model mặc định <b>{provider.default_model || "Chưa đặt"}</b></span>
+          <span>Yêu cầu hôm nay <b>{metric.count}</b></span>
+          <span>Thành công <b>{metric.count ? (metric.success * 100).toFixed(1) + "%" : "—"}</b></span>
+        </div>
+        {provider.last_error && <p className="cam-provider-error"><strong>Lỗi gần nhất:</strong> <code>{provider.last_error}</code></p>}
+        <details className="cam-provider-details"><summary>Thông số &amp; cấu hình xử lý</summary>
         <dl className="ops-provider-summary">
           <div className="ops-provider-summary-mode"><dt>Single</dt><dd>{provider.single_enabled ? "Enabled" : "Disabled"}</dd></div>
           <div className="ops-provider-summary-mode"><dt>Batch</dt><dd>{provider.batch_enabled ? "Enabled" : "Disabled"}</dd></div>
@@ -274,17 +286,18 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
           </fieldset>
           <button className={provider.paused ? "primary" : "danger"} type="button" disabled={pauseDisabled} onClick={() => { setConfirmProvider(provider.id); setReason(""); }}><AiOperationsActionIcon name="pause" />{provider.paused ? "Resume provider" : "Pause provider"}</button>
         </div>
+        </details>
         {provider.id === "gemini" && <section className="ops-provider-gemini-credentials" aria-label="Google Gemini credential settings">
           <div className="ops-provider-gemini-credentials-grid">
-            <div className="gemini-creative-key-pool"><CreativeGeminiCredentialSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /><GeminiBackupPoolSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /></div>
-            <div className="gemini-creative-key-pool gemini-inventory-key-pool">
+            <details className="gemini-creative-key-pool cam-provider-details"><summary>API key · Image AI</summary><CreativeGeminiCredentialSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /><GeminiBackupPoolSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /></details>
+            <details className="gemini-creative-key-pool gemini-inventory-key-pool cam-provider-details"><summary>API key · Inventory AI</summary>
               <InventoryGeminiCredentialSettings canManage={inventoryPermissions.includes("inventory.credentials.manage")} embedded />
               <GeminiBackupPoolSettings kind="inventory" canManage={inventoryPermissions.includes("inventory.credentials.manage")} embedded />
-            </div>
-            <div className="gemini-creative-key-pool">
+            </details>
+            <details className="gemini-creative-key-pool cam-provider-details"><summary>API key · Video AI</summary>
               <CreativeGeminiCredentialSettings kind="video" canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded />
               <GeminiBackupPoolSettings kind="video" canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded />
-            </div>
+            </details>
           </div>
         </section>}
         {confirmProvider === provider.id && <div className="ops-confirm" role="dialog" aria-label={`${provider.paused ? "Resume" : "Pause"} ${provider.label}`}>
@@ -294,7 +307,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
         </div>}
       </article>;
     })}</div>
-    {configuration.permissions.platform_admin && <ManagedStorageCredentialSettings />}
+    </section>
   </section>;
 }
 
