@@ -23,6 +23,7 @@ from app.core.config import get_settings
 from app.domain.providers.contracts import OpenStoredAssetInput, StoreAssetInput, StorageProviderError
 from app.modules.storage.provider_factory import build_managed_storage_provider
 from app.modules.storage.managed_oauth import managed_storage_oauth_status
+from app.providers.google import drive_io
 from app.providers.google.storage import GoogleDriveAssetStorage
 from .thumbnail_memory_cache import ThumbnailMemoryCache
 from .request_metrics import ETSY_PERFORMANCE
@@ -102,13 +103,13 @@ async def verify_imagegen_oauth_token(
     """
     expected_email = os.environ["CAM_ETSY_IMAGEGEN_DRIVE_OWNER_EMAIL"].strip().lower()
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), transport=drive_io.transport()) as client:
             headers = {"Authorization": f"Bearer {token}"}
-            identity_response = await client.get(
+            identity_response = await drive_io.get(client,
                 "https://www.googleapis.com/drive/v3/about",
                 headers=headers, params={"fields": "user(emailAddress)"},
             )
-            response = await client.get(
+            response = await drive_io.get(client,
                 f"https://www.googleapis.com/drive/v3/files/{folder}",
                 headers=headers,
                 params={"supportsAllDrives": "true",
@@ -167,7 +168,7 @@ async def verify_imagegen_oauth_token(
             return False
         raise HTTPException(503, "Cannot identify public Google Drive permissions")
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15, connect=5), transport=drive_io.transport()) as client:
             for permission in public:
                 result = await client.delete(
                     f"https://www.googleapis.com/drive/v3/files/{folder}"
@@ -181,7 +182,7 @@ async def verify_imagegen_oauth_token(
                     if allow_public_sharing:
                         return False
                     raise HTTPException(503, "Could not set ImageGen Drive sharing to Restricted")
-            checked = await client.get(
+            checked = await drive_io.get(client,
                 f"https://www.googleapis.com/drive/v3/files/{folder}",
                 headers={"Authorization": f"Bearer {token}"},
                 params={"supportsAllDrives": "true",
@@ -465,32 +466,50 @@ async def store_listing_output_to_drive(
 
 
 async def readback_interrupted_listing_output(*, tenant_id: str, pack_id: str,
-        slot: int, digest: str, garment_folder_id: str, thumbnail_folder_id: str,
-        max_bytes: int) -> dict | None:
+        slot: int, digest: str, garment_folder_id: str | None, thumbnail_folder_id: str | None,
+        max_bytes: int, listing_id: str | None = None, design_sha256: str | None = None) -> dict | None:
     """Read-only, exact private Drive proof for an interrupted upload.
     Never creates a folder, rewrites bytes, or resolves ambiguous matches.
     Existing folder identities must come from the same verified CAM pack.
     """
-    from .listing_drive_folders import ROOT_FOLDER_ID, verify_listing_file_provenance
+    from .listing_drive_folders import (ROOT_FOLDER_ID, verify_listing_file_provenance,
+                                        ensure_listing_output_folders)
+    discover = garment_folder_id is None and thumbnail_folder_id is None
     if (not re.fullmatch(r"sp-[a-f0-9]{40}", pack_id)
             or type(slot) is not int or not 1 <= slot <= 13
             or not re.fullmatch(r"[a-f0-9]{64}", digest)
-            or not all(_DRIVE_ID.fullmatch(x) for x in (garment_folder_id, thumbnail_folder_id))
-            or garment_folder_id == thumbnail_folder_id):
+            or (not discover and (not all(isinstance(x, str) and _DRIVE_ID.fullmatch(x)
+                     for x in (garment_folder_id, thumbnail_folder_id))
+                     or garment_folder_id == thumbnail_folder_id))
+            or (discover and (slot != 1 or not listing_id or not design_sha256))):
         raise HTTPException(409, "ImageGen readback identity invalid")
     provider, root = provider_and_folder()
     if root != ROOT_FOLDER_ID:
         raise HTTPException(503, "ImageGen Drive root mismatch")
     await verify_private_drive_destination(provider, root)
+    if discover:
+        try:
+            hierarchy = await ensure_listing_output_folders(provider=provider,
+                root_folder_id=root, tenant_id=tenant_id, listing_id=listing_id,
+                design_sha256=design_sha256, placement="front", garment_code="C1717",
+                create=False)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        garment_folder_id = hierarchy["garment_folder_id"]
+        thumbnail_folder_id = hierarchy["thumbnail_folder_id"]
+        if garment_folder_id == thumbnail_folder_id:
+            raise HTTPException(409, "Interrupted listing folder identity mismatch")
     token = await provider.get_access_token()
     outputs = {}
     async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"},
-            timeout=httpx.Timeout(15, connect=5), follow_redirects=False) as client:
+            timeout=httpx.Timeout(15, connect=5), follow_redirects=False, transport=drive_io.transport()) as client:
         for label, parent in (("original", garment_folder_id), ("thumbnail", thumbnail_folder_id)):
             asset = f"{pack_id}:listing-{slot:02d}:{label}"
             query = (f"'{parent}' in parents and trashed = false and "
                      f"appProperties has {{ key='cam_asset_id' and value='{asset}' }}")
-            response = await client.get("https://www.googleapis.com/drive/v3/files", params={
+            response = await drive_io.get(client, "https://www.googleapis.com/drive/v3/files", params={
                 "q": query, "pageSize": "3", "fields": "nextPageToken,files(id,parents,appProperties)",
                 "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"})
             response.raise_for_status()
@@ -519,7 +538,9 @@ async def readback_interrupted_listing_output(*, tenant_id: str, pack_id: str,
         raise HTTPException(409, "Interrupted listing thumbnail mismatch")
     return {"png": original[2], "drive_file_id": original[0], "drive_thumbnail_id": small[0],
         "drive_folder_id": garment_folder_id, "drive_thumbnail_folder_id": thumbnail_folder_id,
-        "thumbnail_sha256": small[1], "native_width": dimensions[0], "native_height": dimensions[1]}
+        "thumbnail_sha256": small[1], "native_width": dimensions[0], "native_height": dimensions[1],
+        **({"discovered_listing_id": listing_id, "discovered_design_sha256": design_sha256}
+           if discover else {})}
 
 
 async def delete_listing_output_files_from_drive(
@@ -573,7 +594,7 @@ async def delete_listing_output_files_from_drive(
             timeout=httpx.Timeout(30, connect=8),
         ) as client:
             for label, file_id, expected_parent, expected_sha in targets:
-                response = await client.get(
+                response = await drive_io.get(client,
                     url + file_id, params={
                         "supportsAllDrives": "true",
                         "fields": "id,parents,trashed,appProperties",

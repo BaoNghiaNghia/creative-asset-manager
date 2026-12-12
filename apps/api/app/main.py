@@ -210,6 +210,8 @@ async def lifespan(_app: FastAPI):
     muse_image_admission_task = None
     muse_image_readback_task = None
     try:
+        from app.providers.google import drive_io
+        drive_io.start_pool()
         init_database(settings)
         SHADOW_SEARCH.start()
         shadow_started = True
@@ -265,6 +267,10 @@ async def lifespan(_app: FastAPI):
                 )
         finally:
             try:
+                from app.providers.google import drive_io
+                from app.modules.storage.provider_factory import clear_managed_storage_provider_cache
+                clear_managed_storage_provider_cache()
+                await drive_io.close_pool()
                 await google_drive_stream_client.aclose()
                 await onedrive_stream_client.aclose()
                 await API_SEARCH_INDEX_POOL.aclose_current_loop()

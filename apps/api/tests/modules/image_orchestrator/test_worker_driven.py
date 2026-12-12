@@ -2445,3 +2445,35 @@ def test_sms_discard_skips_fresh_pack_preserves_inflight_and_blocks_new_retry(en
     assert b["listingId"]==L3
     with Session(eng) as db:
         assert not list(db.scalars(select(Job).where(Job.entity_id==L1,Job.job_type==wd.TYPE)))
+
+def test_interrupted_first_slot_exact_discovery_no_new_render(env):
+    from app.modules.image_orchestrator import interrupted_upload as recovery
+    from app.modules.etsy_spy.imagegen_drive import _listing_output_thumbnail
+    c, eng, remote, _, _ = env
+    job, lease = grant(c)
+    raw = png(1)
+    remote.side_effect = wd.HTTPException(503, "fixture")
+    assert upload(c, job, lease, 1, raw).status_code == 503
+    with Session(eng) as db, db.begin():
+        db.info["muse_image_lite_test"] = True
+        row = db.get(Job, job["jobId"])
+        row.lease_expires_at = wd.utc() - timedelta(minutes=31)
+        intent = {**row.payload_json["intents"]["1"], "busyUntil": 0}
+        wd.set_data(row, intents={"1": intent})
+        db.flush()
+        snap = recovery.snapshot(db, row)
+        assert snap is not None and snap.folder is None and snap.role == 1
+        thumb, (width, height) = _listing_output_thumbnail(raw)
+        proof = {"png": raw, "drive_file_id": "fixture_original_01",
+            "drive_thumbnail_id": "fixture_thumbnail_01",
+            "drive_folder_id": "fixture_garment_folder",
+            "drive_thumbnail_folder_id": "fixture_thumbnail_folder",
+            "thumbnail_sha256": wd.digest(thumb), "native_width": width,
+            "native_height": height, "discovered_listing_id": snap.listing,
+            "discovered_design_sha256": snap.artwork_sha}
+        assert recovery.apply_readback(db, TENANT, snap,
+                    {**proof, "discovered_listing_id": "wrong"}) is False
+        assert recovery.apply_readback(db, TENANT, snap, proof)
+        assert row.attempt_count == 1
+        assert wd.receipts(db, row)["1"]["recoveryEvidence"]["noNewRender"] is True
+    assert read(c, job).json()["completedRoles"] == [1]

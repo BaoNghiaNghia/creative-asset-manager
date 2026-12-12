@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import re
 import json
 import time
 from collections.abc import Callable
@@ -8,6 +10,8 @@ from pathlib import PurePath
 from urllib.parse import urlsplit
 
 import httpx
+
+from app.providers.google import drive_io
 
 from app.domain.providers.contracts import (
     AssetStorageProvider,
@@ -158,7 +162,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                     }
                     if page_token:
                         params["pageToken"] = page_token
-                    response = await client.get(
+                    response = await drive_io.get(client,
                         "https://www.googleapis.com/drive/v3/files", params=params
                     )
                     self._raise_for_status(response)
@@ -175,6 +179,8 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             ) from exc
         return files
 
+    @drive_io.write_admission("delivery", lambda self, **kw:
+        drive_io.asset_identity(kw["destination_folder_id"], kw["tenant_id"], kw["delivery_item_id"]))
     async def copy_asset_to_folder(
         self,
         *,
@@ -212,7 +218,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                     "and appProperties has { key='cam_rrugc_delivery_item' "
                     f"and value='{_escape_query(delivery_item_id)}' }}"
                 )
-                existing_response = await client.get(
+                existing_response = await drive_io.get(client,
                     "https://www.googleapis.com/drive/v3/files",
                     params={
                         "q": query,
@@ -283,7 +289,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                 timeout=httpx.Timeout(60, connect=10, read=60),
                 transport=self._transport,
             ) as client:
-                metadata_response = await client.get(
+                metadata_response = await drive_io.get(client,
                     f"https://www.googleapis.com/drive/v3/files/{input.remote_file_id}",
                     params={
                         "fields": "id,parents,trashed",
@@ -311,6 +317,9 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                 retryable=True,
             ) from exc
 
+    @drive_io.write_admission("asset", lambda self, input:
+        drive_io.asset_identity(input.destination_folder_id or self._root_folder_id,
+                                input.tenant_id, input.asset_id))
     async def store_asset(self, input: StoreAssetInput) -> StoredAsset:
         try:
             return await self._store_asset_impl(input)
@@ -328,6 +337,10 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             timeout=httpx.Timeout(60, connect=10, read=60),
             transport=self._transport,
         ) as client:
+            if (drive_io.directory() is not None and input.content_type == "image/png"
+                    and isinstance(input.size_bytes, int) and 0 < input.size_bytes <= 20 * 1024 * 1024
+                    and re.fullmatch(r"[a-f0-9]{64}", input.content_hash)):
+                return await self._store_replayable_png(client, input)
             existing = await self._find_existing(client, input)
             if existing is not None:
                 return self._stored(input, existing)
@@ -384,6 +397,8 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
                 raise StorageProviderError("Google Drive upload returned no file ID", retryable=True)
             return self._stored(input, data)
 
+    @drive_io.write_admission("sidecar", lambda self, input:
+        drive_io.asset_identity(self._root_folder_id, input.tenant_id, input.asset_id + ":" + input.analysis_id))
     async def store_metadata_sidecar(
         self, input: StoreMetadataSidecarInput
     ) -> StoredMetadataSidecar:
@@ -548,7 +563,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             f"appProperties has {{ key='cam_asset_id' and value='{_escape_query(input.asset_id)}' }} and "
             f"appProperties has {{ key='cam_analysis_id' and value='{_escape_query(input.analysis_id)}' }}"
         )
-        response = await client.get(
+        response = await drive_io.get(client,
             "https://www.googleapis.com/drive/v3/files",
             params={
                 "q": query,
@@ -568,6 +583,134 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             )
         return files[0] if files else None
 
+    async def _store_replayable_png(self, client, input):
+        """Resume only bounded, checksum-verified PNGs. Never persist image bytes."""
+        folder = input.destination_folder_id or self._root_folder_id
+        identity = drive_io.asset_identity(folder, input.tenant_id, input.asset_id)
+        entry = drive_io.journal_entry(identity, input.content_hash)
+        fields = "id,parents,webViewLink,size,appProperties,trashed"
+        props = {"cam_tenant_id": input.tenant_id, "cam_asset_id": input.asset_id,
+                 "cam_content_hash": input.content_hash}
+
+        def verified(data, expected_id=None):
+            if (not isinstance(data, dict) or not data.get("id")
+                    or expected_id is not None and data["id"] != expected_id
+                    or data.get("trashed") is True or folder not in (data.get("parents") or [])
+                    or str(data.get("size")) != str(input.size_bytes)
+                    or any((data.get("appProperties") or {}).get(k) != v for k, v in props.items())):
+                raise StorageProviderError("Drive stored PNG identity mismatch",
+                                           code="drive_identity_conflict", retryable=False)
+            return data
+
+        async def exact(file_id):
+            response = await drive_io.get(client, "https://www.googleapis.com/drive/v3/files/" + file_id,
+                                         params={"fields": fields, "supportsAllDrives": "true"})
+            if response.status_code == 404:
+                return None
+            self._raise_for_status(response)
+            return verified(response.json(), file_id)
+
+        def finish(data, file_id):
+            drive_io.journal_save(identity, input.content_hash, file_id, verified=True)
+            return self._stored(input, data)
+
+        file_id = entry.get("id") if entry else None
+        if file_id:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", file_id):
+                raise StorageProviderError("Invalid journaled Drive ID", retryable=False)
+            found = await exact(file_id)
+            if found is not None:
+                return finish(found, file_id)
+            if entry.get("verified") is True:
+                raise StorageProviderError("Previously verified Drive file is missing",
+                                           retryable=False, code="drive_identity_conflict")
+        else:
+            existing = await self._find_existing(client, input)
+            if existing is not None:
+                return self._stored(input, verified(existing))
+
+        raw = bytearray()
+        async for chunk in input.body:
+            raw.extend(chunk)
+            if len(raw) > input.size_bytes:
+                raise StorageProviderError("Drive PNG length mismatch", retryable=False)
+        if len(raw) != input.size_bytes or hashlib.sha256(raw).hexdigest() != input.content_hash:
+            raise StorageProviderError("Drive PNG checksum mismatch", retryable=False)
+
+        if not file_id:
+            ids = await drive_io.get(client, "https://www.googleapis.com/drive/v3/files/generateIds",
+                                     params={"count": "1", "space": "drive", "type": "files"})
+            self._raise_for_status(ids)
+            file_id = (ids.json().get("ids") or [None])[0]
+            if not isinstance(file_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", file_id):
+                raise StorageProviderError("Drive did not allocate file ID", retryable=True)
+            # Record before any write so even a process crash can recover the same ID.
+            drive_io.journal_save(identity, input.content_hash, file_id)
+
+        filename = (PurePath(input.filename).name if input.destination_folder_id and input.filename
+                    else input.content_hash + PurePath(input.filename or ".png").suffix.lower())
+        metadata = {"id": file_id, "name": filename, "parents": [folder], "appProperties": props}
+        session = None
+        offset = 0
+        probe = False
+        total = len(raw)
+        for attempt in range(7):
+            try:
+                if session is None:
+                    if attempt:
+                        found = await exact(file_id)
+                        if found is not None:
+                            return finish(found, file_id)
+                    created = await client.post("https://www.googleapis.com/upload/drive/v3/files",
+                        params={"uploadType": "resumable", "supportsAllDrives": "true", "fields": fields},
+                        headers={"X-Upload-Content-Type": "image/png", "X-Upload-Content-Length": str(total)},
+                        json=metadata)
+                    if created.status_code == 409 or drive_io.retryable_response(created):
+                        await drive_io.backoff(attempt, created)
+                        continue
+                    self._raise_for_status(created)
+                    session = created.headers.get("location")
+                    self._validate_upload_url(session)
+                    offset, probe = 0, False
+                if probe or offset == total:
+                    response = await client.put(session,
+                        headers={"Content-Length": "0", "Content-Range": f"bytes */{total}"}, content=b"")
+                else:
+                    response = await client.put(session, headers={
+                        "Content-Type": "image/png", "Content-Length": str(total-offset),
+                        "Content-Range": f"bytes {offset}-{total-1}/{total}"},
+                        content=bytes(memoryview(raw)[offset:]))
+                if response.status_code in (200, 201):
+                    return finish(verified(response.json(), file_id), file_id)
+                if response.status_code == 308:
+                    header = response.headers.get("range")
+                    match = re.fullmatch(r"bytes=0-(\d+)", header or "")
+                    if header and not match:
+                        raise StorageProviderError("Invalid Drive resume range", retryable=False)
+                    new_offset = int(match[1]) + 1 if match else 0
+                    if not offset <= new_offset <= total:
+                        raise StorageProviderError("Drive resume range regressed", retryable=False)
+                    offset, probe = new_offset, False
+                    continue
+                if response.status_code in (404, 410, 409):
+                    session, offset, probe = None, 0, False
+                    await drive_io.backoff(attempt, response)
+                    continue
+                if drive_io.retryable_response(response):
+                    probe = True
+                    await drive_io.backoff(attempt, response)
+                    continue
+                self._raise_for_status(response)
+                raise StorageProviderError("Unexpected Drive resumable response", retryable=True)
+            except (httpx.TimeoutException, httpx.NetworkError):
+                probe = session is not None
+                await drive_io.backoff(attempt)
+        found = await exact(file_id)
+        if found is not None:
+            return finish(found, file_id)
+        raise StorageProviderError("Drive upload pending; retry original PNG",
+                                   retryable=True, code="drive_upload_retry_same_sha")
+
     async def _find_existing(
         self, client: httpx.AsyncClient, input: StoreAssetInput
     ) -> dict | None:
@@ -580,7 +723,7 @@ class GoogleDriveAssetStorage(AssetStorageProvider):
             f"appProperties has {{ key='cam_tenant_id' and value='{_escape_query(input.tenant_id)}' }} and "
             f"appProperties has {{ key='cam_asset_id' and value='{_escape_query(input.asset_id)}' }}"
         )
-        response = await client.get(
+        response = await drive_io.get(client,
             "https://www.googleapis.com/drive/v3/files",
             params={
                 "q": query,

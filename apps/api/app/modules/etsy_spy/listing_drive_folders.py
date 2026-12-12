@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 import httpx
 from fastapi import HTTPException
+from app.domain.providers.contracts import StorageProviderError
+from app.providers.google import drive_io
 
 ROOT_FOLDER_ID = "1JdCzemUBcLhfro5IbOq5jPze7rdDIJMl"
 _DRIVE = re.compile(r"^[A-Za-z0-9_-]{10,128}$")
@@ -30,7 +32,15 @@ def _validate_inputs(root, listing, design_sha, placement, garment):
 
 
 async def _ensure_child(client: httpx.AsyncClient, parent: str, name: str,
-                        props: dict[str, str]) -> str:
+                        props: dict[str, str], *, create=True) -> str:
+    try:
+        async with drive_io.identity_lock("folder", parent + ":" + name):
+            return await _ensure_child_locked(client, parent, name, props, create=create)
+    except StorageProviderError as exc:
+        raise HTTPException(503 if exc.retryable else 409, "ImageGen Drive folder admission unavailable") from exc
+
+
+async def _ensure_child_locked(client, parent, name, props, *, create):
     if not _DRIVE.fullmatch(parent) or not re.fullmatch(r"[A-Za-z0-9_-]{2,100}", name):
         raise HTTPException(422, "Invalid ImageGen Drive child identity")
     # All inputs are validated to safe fixed alphabets; Drive q needs no user
@@ -45,7 +55,7 @@ async def _ensure_child(client: httpx.AsyncClient, parent: str, name: str,
         "supportsAllDrives": "true", "includeItemsFromAllDrives": "true",
     }
     try:
-        response = await client.get(_API, params=params)
+        response = await drive_io.get(client, _API, params=params)
         response.raise_for_status()
         payload = response.json()
         found = payload.get("files") or []
@@ -54,13 +64,18 @@ async def _ensure_child(client: httpx.AsyncClient, parent: str, name: str,
         if found:
             child = found[0]
         else:
-            created = await client.post(_API, params={
-                "fields": "id,name,parents,mimeType,appProperties",
-                "supportsAllDrives": "true",
-            }, json={"name": name, "mimeType": _FOLDER_MIME,
-                     "parents": [parent], "appProperties": props})
-            created.raise_for_status()
-            child = created.json()
+            if not create:
+                raise HTTPException(404, "ImageGen Drive folder not yet present")
+            async with drive_io.upload_slot():
+                created = await client.post(_API, params={
+                    "fields": "id,name,parents,mimeType,appProperties",
+                    "supportsAllDrives": "true",
+                }, json={"name": name, "mimeType": _FOLDER_MIME,
+                         "parents": [parent], "appProperties": props})
+                if drive_io.retryable_response(created):
+                    await drive_io.note("transient")
+                created.raise_for_status()
+                child = created.json()
     except HTTPException:
         raise
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
@@ -92,10 +107,10 @@ async def verify_listing_file_provenance(
     token = await provider.get_access_token()
     async with httpx.AsyncClient(
         headers={"Authorization": f"Bearer {token}"},
-        timeout=httpx.Timeout(25, connect=8), transport=transport,
+        timeout=httpx.Timeout(25, connect=8), transport=transport if transport is not None else drive_io.transport(),
     ) as client:
         try:
-            response = await client.get(
+            response = await drive_io.get(client,
                 f"{_API}/{remote_file_id}", params={
                     "supportsAllDrives": "true",
                     "fields": "id,parents,trashed,appProperties",
@@ -117,7 +132,7 @@ async def ensure_listing_output_folders(
     *, provider, root_folder_id: str, tenant_id: str,
     listing_id: str, design_sha256: str, placement: str,
     garment_code: str, transport: httpx.AsyncBaseTransport | None = None,
-    preview_pack_id: str | None = None,
+    preview_pack_id: str | None = None, create: bool = True,
 ) -> dict[str, str]:
     """Return stable private Drive folders after exact folder provenance checks.
 
@@ -133,19 +148,19 @@ async def ensure_listing_output_folders(
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(
         headers=headers, timeout=httpx.Timeout(30, connect=8),
-        transport=transport,
+        transport=transport if transport is not None else drive_io.transport(),
     ) as client:
         listing = await _ensure_child(
             client, root_folder_id, "listing_" + listing_id,
             {"cam_imagegen_node": "listing-v1", "cam_tenant": tenant_id,
-             "cam_listing": listing_id},
+             "cam_listing": listing_id}, create=create,
         )
         design = await _ensure_child(
             client, listing,
             "design_" + design_sha256[:16] + "_" + placement,
             {"cam_imagegen_node": "design-v1", "cam_tenant": tenant_id,
              "cam_listing": listing_id, "cam_design_sha": design_sha256,
-             "cam_placement": placement},
+             "cam_placement": placement}, create=create,
         )
         name=garment_code if preview_pack_id is None else garment_code+'-preview-'+preview_pack_id
         garment_props={"cam_imagegen_node":"garment-v1" if preview_pack_id is None else "preview-pack-v1",
@@ -153,12 +168,12 @@ async def ensure_listing_output_folders(
             "cam_target":garment_code}
         if preview_pack_id is not None:
             garment_props["cam_preview_pack"]=preview_pack_id
-        garment = await _ensure_child(client,design,name,garment_props)
+        garment = await _ensure_child(client,design,name,garment_props,create=create)
         thumbnails = await _ensure_child(
             client, garment, "thumbnails",
             {"cam_imagegen_node": "thumbnail-v1", "cam_tenant": tenant_id,
              "cam_listing": listing_id, "cam_design_sha": design_sha256,
-             "cam_target": garment_code},
+             "cam_target": garment_code}, create=create,
         )
     return {"listing_folder_id": listing, "design_folder_id": design,
             "garment_folder_id": garment, "thumbnail_folder_id": thumbnails,
@@ -184,7 +199,7 @@ async def ensure_listing_video_folder(
     token = await provider.get_access_token()
     async with httpx.AsyncClient(
         headers={"Authorization": f"Bearer {token}"},
-        timeout=httpx.Timeout(30, connect=8), transport=transport,
+        timeout=httpx.Timeout(30, connect=8), transport=transport if transport is not None else drive_io.transport(),
     ) as client:
         listing_folder = await _ensure_child(
             client, root_folder_id, "listing_" + listing_id,

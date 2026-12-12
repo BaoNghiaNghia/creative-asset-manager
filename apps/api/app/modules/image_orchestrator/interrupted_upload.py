@@ -49,8 +49,8 @@ class Snapshot:
     source_sha: str
     policy_revision: int
     policy_sha: str
-    folder: str
-    thumb_folder: str
+    folder: str | None
+    thumb_folder: str | None
 
 
 def enabled():
@@ -79,7 +79,7 @@ def snapshot(db, job, now=None):
     saved, retired, tombstones = wd.receipt_state(db, job)
     intents = d.get("intents", {})
     pending = set(intents) - set(saved)
-    if (not saved or retired or tombstones or len(pending) != 1
+    if (retired or tombstones or len(pending) != 1
             or not set(saved) <= set(intents)
             or any(intents[k].get("busyUntil") != 0 for k in saved)):
         return None
@@ -87,6 +87,10 @@ def snapshot(db, job, now=None):
     if key not in {str(x) for x in wd.ROLE_IDS}:
         return None
     intent = intents[key]
+    # Empty galleries may recover only slot 1 with current authenticated intent.
+    if not saved and (key != "1" or intent.get("workerQa") not in ("pass", "warn")
+                      or intent.get("workerId") != job.claimed_by or intent.get("epoch") != d["epoch"]):
+        return None
     sha = intent.get("imageSha256")
     busy = intent.get("busyUntil")
     if (not isinstance(sha, str) or not re.fullmatch(wd.SHA, sha)
@@ -133,13 +137,13 @@ def snapshot(db, job, now=None):
         wd.Gallery.pack_id == d["packId"])))
     folders = {r.drive_folder_id for r in rows}
     thumbs = {r.drive_thumbnail_folder_id for r in rows}
-    if len(folders) != 1 or len(thumbs) != 1:
+    if (saved and (len(folders) != 1 or len(thumbs) != 1)) or (not saved and rows):
         return None
     return Snapshot(job.id, job.entity_id, d["packId"], job.claimed_by,
         d["epoch"], expiry, int(key), dict(intent),
         tuple(sorted((k, v["imageSha256"]) for k, v in saved.items())),
         d["artworkSha256"], d["sourceSha256"], pin["revision"], pin["sha256"],
-        next(iter(folders)), next(iter(thumbs)))
+        next(iter(folders), None), next(iter(thumbs), None))
 
 
 def apply_readback(db, tenant, snap, proof, now=None):
@@ -151,9 +155,14 @@ def apply_readback(db, tenant, snap, proof, now=None):
     raw = proof["png"]
     width, height = wd.inspect_png(raw, sha)
     evidence = DriveEvidence(**{k: proof[k] for k in DriveEvidence.__dataclass_fields__})
-    if ((evidence.drive_folder_id, evidence.drive_thumbnail_folder_id) !=
-            (snap.folder, snap.thumb_folder)
-            or (width, height) != (proof["native_width"], proof["native_height"])):
+    if snap.folder is None:
+        if (snap.role != 1 or snap.saved_shas or proof.get("discovered_listing_id") != snap.listing
+                or proof.get("discovered_design_sha256") != snap.artwork_sha
+                or evidence.drive_folder_id == evidence.drive_thumbnail_folder_id):
+            return False
+    elif (evidence.drive_folder_id, evidence.drive_thumbnail_folder_id) != (snap.folder, snap.thumb_folder):
+        return False
+    if (width, height) != (proof["native_width"], proof["native_height"]):
         return False
     generated, dimensions = imagegen_drive._listing_output_thumbnail(raw)
     if dimensions != (width, height) or hashlib.sha256(generated).hexdigest() != evidence.thumbnail_sha256:
@@ -248,7 +257,9 @@ def run_configured():
             return await asyncio.wait_for(imagegen_drive.readback_interrupted_listing_output(
                 tenant_id=tenant, pack_id=snap.pack, slot=snap.role,
                 digest=snap.intent["imageSha256"], garment_folder_id=snap.folder,
-                thumbnail_folder_id=snap.thumb_folder, max_bytes=wd.MAX_BYTES),
+                thumbnail_folder_id=snap.thumb_folder, max_bytes=wd.MAX_BYTES,
+                **({"listing_id": snap.listing, "design_sha256": snap.artwork_sha}
+                   if snap.folder is None else {})),
                 timeout=PROBE_TIMEOUT)
         try:
             proof = asyncio.run(read())
