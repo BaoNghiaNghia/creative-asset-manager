@@ -51,6 +51,7 @@ from .extraction import (
     extraction_access_condition, extraction_job_allowed, enqueue_next_eligible,
     eligible_available_count, eligible_extraction_enabled,
 )
+from .extension_observations import device_view
 from .model import EtsySpyAgent, EtsySpyPicked, utcnow
 from .service import (
     IMAGE_AGENT_NAME_PREFIX, authenticate_agent, create_agent, text,
@@ -503,7 +504,7 @@ def list_image_agents(principal: CurrentPrincipal = Depends(READ),
     ).order_by(desc(EtsySpyAgent.created_at))).all()
     return {"items": [
         {"id": a.id, "name": a.name, "active": a.active,
-         "last_seen_at": a.last_seen_at} for a in agents
+         "last_seen_at": a.last_seen_at, "extension_monitor": device_view(a, utcnow())} for a in agents
     ]}
 
 
@@ -1360,6 +1361,29 @@ def _checked_design_media(
     if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest:
         raise HTTPException(404, "Design asset missing or changed")
     return source, digest
+
+
+
+@image_router.post("/{agent_id}/listing-observations")
+async def report_listing_observations(
+    agent_id: str, request: Request, authorization: str | None = Header(None),
+    db: Session = Depends(get_db),
+):
+    """A paired worker can only annotate its own completed handoffs."""
+    from . import extension_observations as obs
+    agent = _authenticate(db, agent_id, authorization)
+    data = await _bounded_json(request, 32768)
+    now = utcnow()
+    try:
+        report = obs.decode(data, now)
+        if report.rows and _gemini_web_agent(agent):
+            raise ValueError("Gemini lease state is server-managed")
+        receipt = obs.sync(db, agent, report, now)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(422, "Invalid extension inventory") from exc
+    db.commit()
+    return receipt
 
 
 @image_router.post("/{agent_id}/source-review")

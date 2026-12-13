@@ -777,3 +777,6 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 ### 2026-12-12 | Drive OAuth recovery
 
 Platform admins can check the ImageGen destination independently of Managed Storage. After Google consent CAM verifies account, write access and the sharing policy again. A rejected Google grant still requires the folder owner. For recurring seven-day expiry review the Google Cloud consent publishing status.
+
+## 2026-12-13 • Etsy extraction observations
+Paired workers report bounded per-listing progress. Expose extension_progress on listing extraction and extension_monitor on the device list. Follow partial timeouts even after a first placement arrived. Retain original job outcomes and no-replay holds.

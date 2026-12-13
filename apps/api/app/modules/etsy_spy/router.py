@@ -47,6 +47,7 @@ from .auto_later_keywords import (keywords_for_tenant, batch_auto_later_labels,
                                   title_occasion_sql, other_occasion_sql)
 from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY,
                      category_rank_expression, listing_occasion_badges)
+from .extension_observations import projection as extension_progress
 from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
 from . import commercial_garment as commercial
@@ -1263,6 +1264,7 @@ def listings(
                               and source_review.get("reason") == "watermark_protected_source"
                               and source_review.get("source_sha256") == result.get("source_sha256"))
             extraction_by_key[job.entity_id] = {
+                **extension_progress(job, utcnow()),
                 "job_id": job.id, "source_scope": detail.get("source_scope", "picked"),
                 "status": "watermark_hold" if watermark_hold else result.get("status") or
                     ("cancelled" if job.cancellation_requested else job.status),
@@ -1789,6 +1791,7 @@ def listing_extraction_status(
                       and source_review.get("reason") == "watermark_protected_source"
                       and source_review.get("source_sha256") == result.get("source_sha256"))
     return {
+        **extension_progress(job, utcnow()),
         "listingKey": listing_key, "job_id": job.id,
         "status": "watermark_hold" if watermark_hold else result.get("status") or job.status,
         "job_status": job.status,
