@@ -1319,6 +1319,14 @@ def test_valentine_occasion_badge_filters_real_daily_listings(scenario):
     filtered = client.get(path, params={"observed_day": today.isoformat(), "group": "valentine"})
     assert filtered.status_code == 200
     assert {row["listingKey"] for row in filtered.json()["items"]} == {"1234567890"}
+    assert filtered.json()["items"][0]["occasions"] == [
+        {"key": "valentine", "label": "Valentine", "primary": True},
+        {"key": "animals", "label": "Animals", "primary": False},
+    ]
+    unfiltered = client.get(path, params={"observed_day": today.isoformat()}).json()["items"]
+    by_key = {row["listingKey"]: row["occasions"] for row in unfiltered}
+    assert by_key["1234567890"] == filtered.json()["items"][0]["occasions"]
+    assert by_key["1234567891"] == [{"key": "animals", "label": "Animals", "primary": True}]
 
 
 def test_picked_and_later_date_groups_follow_parent_state_and_action_time(scenario):

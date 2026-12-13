@@ -139,6 +139,32 @@ def _words(value):
     return literal(" ") + func.trim(value) + literal(" ")
 
 
+def _phrase_pattern(phrases: tuple[str, ...]) -> str:
+    alternatives = "|".join(re.escape(phrase).replace(r"\ ", "[^a-z0-9]+") for phrase in phrases)
+    return r"(^|[^a-z0-9])(" + alternatives + r")([^a-z0-9]|$)"
+
+
+_OCCASION_PATTERNS = {code: re.compile(_phrase_pattern(phrases))
+                      for code, _, phrases in CATEGORY_GROUPS}
+
+
+def listing_occasion_badges(title: str | None, keyword: str | None,
+                            primary_rank: int | None) -> list[dict]:
+    """Primary uses the parent/day facet rank; extras require title evidence."""
+    if primary_rank is None:
+        source = ((title or "") + " " + (keyword or "")).lower()
+        primary_rank = next((GROUP_RANKS[code] for code, pattern in _OCCASION_PATTERNS.items()
+                             if pattern.search(source)), len(CATEGORY_GROUPS))
+    primary = (CATEGORY_GROUPS[primary_rank][0]
+               if 0 <= primary_rank < len(CATEGORY_GROUPS) else OTHER_GROUP_KEY)
+    keys = [primary]
+    if primary != OTHER_GROUP_KEY:
+        keys.extend(code for code, pattern in _OCCASION_PATTERNS.items()
+                    if code != primary and pattern.search((title or "").lower()))
+    return [{"key": code, "label": GROUP_LABELS[code], "primary": index == 0}
+            for index, code in enumerate(keys)]
+
+
 def category_phrase_condition(listing, group_code: str):
     """Match the same word-bounded phrases used by the topic badge.
 
@@ -156,10 +182,7 @@ def category_phrase_condition(listing, group_code: str):
     # avoids embedding the sixteen nested punctuation REPLACE operations once
     # per phrase inside every distinct/day-group query. SQLAlchemy compiles
     # regexp_match for PostgreSQL (~) and SQLite (REGEXP via re.search).
-    phrases_regex = "|".join(
-        re.escape(phrase).replace(r"\ ", "[^a-z0-9]+") for phrase in phrases
-    )
-    pattern = r"(^|[^a-z0-9])(" + phrases_regex + r")([^a-z0-9]|$)"
+    pattern = _OCCASION_PATTERNS[group_code].pattern
     source = func.lower(func.coalesce(listing.title, "") + literal(" ") +
                         func.coalesce(listing.keyword, ""))
     return source.regexp_match(pattern)

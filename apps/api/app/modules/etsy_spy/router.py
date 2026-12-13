@@ -46,7 +46,7 @@ from .future_occasion import future_occasion_condition
 from .auto_later_keywords import (keywords_for_tenant, batch_auto_later_labels,
                                   title_occasion_sql, other_occasion_sql)
 from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY,
-                     category_rank_expression)
+                     category_rank_expression, listing_occasion_badges)
 from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
 from . import commercial_garment as commercial
@@ -1180,6 +1180,22 @@ def listings(
                         .limit(page_size).offset((page - 1) * page_size)).all()
     total = int(result[0][2]) if result else (int(db.scalar(total_q) or 0) if page > 1 else 0)
     rows = [(row[0], row[1]) for row in result]
+    # Resolve the same exclusive primary occasion as the sidebar, only for
+    # IDs on this page. The generated PostgreSQL rank avoids regex per row.
+    occasion_ranks: dict[str, int] = {}
+    if rows:
+        page_keys = {listing.listing_key for listing, _ in rows}
+        if group_key:
+            occasion_ranks = dict.fromkeys(page_keys, GROUP_RANKS.get(group_key, len(CATEGORY_GROUPS)))
+        else:
+            persisted = db.get_bind().dialect.name == "postgresql"
+            rank = Listing.occasion_rank_v4 if persisted else category_rank_expression(Listing)
+            scope = ([Listing.tenant_id == tenant, _picked_condition(tenant)] if image_gallery else
+                     _listing_state_conditions(tenant, pick_state, observed_day, pg_array=persisted))
+            occasion_ranks = {key: int(value) for key, value in db.execute(
+                select(Listing.listing_key, func.min(rank)).where(
+                    *scope, Listing.listing_key.in_(page_keys)
+                ).group_by(Listing.listing_key)).all()}
     later_by_key: dict[str, LaterMatch] = {}
     auto_by_key: dict[str, str] = {}
     seed_ids: set[str] = set()
@@ -1290,6 +1306,8 @@ def listings(
                        later_match=later_by_key.get(listing.listing_key),
                        later_manual=listing.listing_key in seed_ids,
                        auto_later_keyword=auto_by_key.get(listing.listing_key)),
+         "occasions": listing_occasion_badges(listing.title, listing.keyword,
+                                               occasion_ranks.get(listing.listing_key)),
          "smsListingIdeas": sms_ideas_by_key.get(listing.listing_key, []),
          **({"thumbnailUrl": overrides_by_key[listing.listing_key],
              "fullImageUrl": overrides_by_key[listing.listing_key],
