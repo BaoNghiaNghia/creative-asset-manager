@@ -40,6 +40,7 @@ import { SmsSyncReceipts } from "./SmsSyncReceipts";
 import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 import "./EtsySpyOccasionBadges.css";
 import "./EtsySpyTableLayout.css";
+import { EtsyProductTableSkeleton } from "./EtsyProductTableSkeleton";
 
 // Keep the service workflows and handlers intact, but hide these four admin panels
 // from Etsy Spy. Actions remain available through the rest of CAM and APIs.
@@ -1905,7 +1906,11 @@ export function EtsySpyPage() {
           </section>
         )}
       <div className="etsy-table-card" id="etsy-product-results">
-      {loading ? <div role="status" className="etsy-skeleton">Loading synchronized records…</div>
+      {loading ? (fitProductViewport && (options.pickState === "eligible" || options.pickState === "picked")
+        ? <EtsyTableViewport scope={selectionScope} fillViewport={fitProductViewport}>
+            <EtsyProductTableSkeleton columns={columns} scope={options.pickState} selectable={selectable} />
+          </EtsyTableViewport>
+        : <div role="status" className="etsy-skeleton">Loading synchronized records…</div>)
         : !rows?.items.length ? <div className="etsy-empty etsy-empty-guided" aria-live="polite">
           {activeTab === "products" && !isBlacklistView && !isWinKeywordsView ? <>
             {isPickedSelection && <ListingIdeasFilter value={options.listingIdeas}
