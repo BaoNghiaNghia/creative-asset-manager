@@ -290,6 +290,22 @@ describe("Picked TikTok Shop listing column", () => {
     expect(dialog?.querySelector(".etsy-tiktok-qa-details")).toBeNull();
   });
 
+  it("limits the Picked SEO preview to three rows without truncating modal research", async () => {
+    const keywords = Array.from({length: 5}, (_, i) => ({
+      keyword: "keyword " + (i + 1), status: "connected", listings: 100 + i,
+      competition: "high", as_of_date: "2026-11-12",
+    }));
+    await render("needs_fact_check", true, true, {
+      status: "connected", source: "trends.ytuong.ai", marketplace: "etsy",
+      query: "keyword", dataset_note: "Indexed Etsy subset; not TikTok Shop search data.", keywords,
+    });
+    const trigger = document.querySelector<HTMLButtonElement>(".etsy-tiktok-listing-open");
+    expect(Array.from(trigger?.querySelectorAll(".etsy-tiktok-term") || [], row => row.textContent))
+      .toEqual(["keyword 1", "keyword 2", "keyword 3"]);
+    await act(async () => {trigger?.click();});
+    expect(document.querySelectorAll('.etsy-tiktok-keyword-table tbody tr')).toHaveLength(5);
+  });
+
   it("refreshes YTrends for an existing draft without Gemini or listing queue", async () => {
     const {fetchMock, onQueued} = await render("needs_fact_check");
     await act(async () => {

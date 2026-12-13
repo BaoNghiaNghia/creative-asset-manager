@@ -10,6 +10,7 @@ const LABELS: Record<string, string> = {
   failed: "Tạo lỗi", cancelled: "Đã hủy",
 };
 const ACTIVE_STATUSES = ["pending", "retry", "processing"];
+const MAX_PREVIEW_KEYWORDS = 3;
 
 function formatCompetition(value: string | null | undefined) {
   return ({
@@ -105,8 +106,8 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const hasDraft = Boolean(listing?.title_preview?.trim()) || status === "needs_fact_check";
   const seoTerms = [...new Set((listing?.search_terms_preview ?? [])
     .filter((term): term is string => typeof term === "string")
-    .map(term => term.trim()).filter(Boolean))].slice(0, 2);
-  const researchRows = (listing?.ytrends_keywords_preview ?? []).slice(0, 5);
+    .map(term => term.trim()).filter(Boolean))].slice(0, MAX_PREVIEW_KEYWORDS);
+  const researchRows = (listing?.ytrends_keywords_preview ?? []).slice(0, MAX_PREVIEW_KEYWORDS);
   const previewRows = researchRows.length ? researchRows : seoTerms.map(keyword => ({
     keyword, status: "unavailable", listings: null, competition: null, as_of_date: null,
   }));
