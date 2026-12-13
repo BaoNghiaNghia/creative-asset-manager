@@ -157,7 +157,7 @@ export function recentObservedDays(today: string): string[] {
 }
 
 const baseOptions: Options = {
-  tab: "products", page: 1, pageSize: 50, q: "", pickState: "eligible", listingIdeas: "active",
+  tab: "products", page: 1, pageSize: 200, q: "", pickState: "eligible", listingIdeas: "active",
   blacklistView: false, winKeywordsView: false, observedDay: vietnamCalendarDay(), group: "",
   sessionId: "", source: "", badge: "", status: "", level: "", phase: "",
   sort: "observedAt", dir: "desc",
@@ -182,7 +182,7 @@ function fromLocation(): Options {
     listingIdeas: parseListingIdeaView(p.get("listing_ideas")),
     group: (p.get("group") || "").slice(0,40),
     page: Math.max(1, Math.min(100000, Number(p.get("page")) || 1)),
-    pageSize: [50, 100, 200].includes(Number(p.get("page_size"))) ? Number(p.get("page_size")) : 50,
+    pageSize: [200, 400, 1000].includes(Number(p.get("page_size"))) ? Number(p.get("page_size")) : 200,
     q: wasLogsTab ? "" : p.get("q") || "", sessionId: p.get("session_id") || "",
     source: p.get("source") || "", badge: p.get("badge") || "",
     status: p.get("status") || "",
@@ -2098,7 +2098,7 @@ export function EtsySpyPage() {
         <label className="etsy-page-size">Dòng
           <select aria-label="Rows per page" value={options.pageSize} disabled={loading}
             onChange={event => update({ pageSize: Number(event.target.value) })}>
-            {[50, 100, 200].map(n => <option value={n} key={n}>{n}</option>)}
+            {[200, 400, 1000].map(n => <option value={n} key={n}>{n}</option>)}
           </select>
         </label>
         </div>
