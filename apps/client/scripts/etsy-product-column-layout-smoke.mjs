@@ -57,6 +57,9 @@ try {
       const textRange=document.createRange();textRange.selectNodeContents(productTitle);
       const fragments=[...textRange.getClientRects()].filter(r=>r.width>0&&r.height>0);
       const lineCount=new Set(fragments.map(r=>Math.round(r.top))).size;
+      result.keywordWidth=rect(row.querySelector('[data-etsy-col="keywordSms"]')).width;
+      result.designWidth=row.querySelector('[data-etsy-col="design"]')?rect(row.querySelector('[data-etsy-col="design"]')).width:0;
+      result.titleTrailingSpace=rect(title).right-rect(copy).right;
       result.titleGeometry={align:getComputedStyle(productTitle).textAlign,wrap:getComputedStyle(productTitle).whiteSpace,copyWidth:Math.round(rect(copy).width),triggerWidth:Math.round(rect(trigger).width),lines:lineCount,firstTextOffset:fragments.length?Math.round(fragments[0].left-rect(copy).left):null,metaOffset:Math.round(rect(meta).left-rect(copy).left),metaBelow:rect(meta).top>=rect(trigger).bottom-1,thumbGap:Math.round(rect(copy).left-rect(thumb).right)};
       wrap.scrollLeft=wrap.scrollWidth;
       result.stickyTitle=rect(title).left-rect(wrap).left;
@@ -71,6 +74,9 @@ try {
     assert(m.singleFits,label+" single occasion text clipped");
     if(scope==="eligible") {
       const g=m.titleGeometry;
+      assert(m.title<=482&&m.titleTrailingSpace<=14,label+" product column has excess space "+JSON.stringify({title:m.title,gap:m.titleTrailingSpace}));
+      assert(m.keywordWidth>=134&&m.designWidth>=102,label+" redistribution shrank a column");
+      if(m.wrap>=1850) assert(m.keywordWidth>=190&&m.designWidth>=130,label+" unused width was not redistributed");
       assert(g.align==="left"&&g.wrap==="normal"&&g.copyWidth<=400&&g.lines>=2&&Math.abs(g.firstTextOffset)<=2&&Math.abs(g.metaOffset)<=2&&g.metaBelow&&g.thumbGap>=0&&g.thumbGap<=12,label+" eligible title layout "+JSON.stringify(g));
     }
     if(m.table>m.wrap+2) assert(m.stickyTitle>=-2&&m.stickyTitle<=44,label+" sticky identity "+m.stickyTitle);
