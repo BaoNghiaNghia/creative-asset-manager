@@ -1,0 +1,25 @@
+/* Same occasion glyphs as the sidebar. Secondary title themes do not change facet counts. */
+.etsy-spy-page .etsy-occasion-badges {display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;}
+.etsy-spy-page .etsy-occasion-badge {display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0;padding:3px 5px;border:1px solid #e1e7ef;border-radius:5px;background:#fff;color:#506179;font-size:10px;font-weight:550;line-height:1.2;box-sizing:border-box;}
+.etsy-spy-page .etsy-occasion-badge.is-primary {background:#f3f6fa;color:#314762;border-color:#d7e1ed;font-weight:700;}
+.etsy-spy-page .etsy-occasion-badge > span:last-child {min-width:0;overflow-wrap:anywhere;}
+.etsy-spy-page .etsy-occasion-badge .etsy-occasion-icon {display:inline-grid;place-items:center;flex:0 0 16px;width:16px;height:16px;border-radius:4px;color:var(--occasion-icon-color);background:var(--occasion-icon-bg);}
+.etsy-spy-page .etsy-occasion-badge .etsy-occasion-icon svg {width:12px;height:12px;display:block;}
+@media(min-width:681px) {
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products col.etsy-col-occasion {width:132px;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products :is(th,td)[data-etsy-col="occasion"] {width:132px;min-width:132px;vertical-align:middle;}
+}
+@container etsyTableFit (min-width:1120px) {
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="eligible"] {min-width:1350px!important;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] {min-width:1560px!important;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-keywordSms {width:11%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-badge {width:10%;}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-pageTitle {width:calc(61% - var(--etsy-demand-column) - var(--etsy-observed-column) - var(--etsy-action-width) - var(--etsy-ideas-width) - 132px);}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-pageTitle {width:calc(39.9% - var(--etsy-demand-column) - var(--etsy-observed-column) - var(--etsy-action-width) - var(--etsy-ideas-width) - 132px);}
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-etsy-layout="later"] col.etsy-col-pageTitle {width:calc(64% - var(--etsy-demand-column) - var(--etsy-observed-column) - var(--etsy-action-width) - var(--etsy-ideas-width) - 132px);}
+}
+@media(max-width:680px) {
+  .etsy-spy-page .etsy-table-wrap .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="occasion"] {display:flex!important;grid-column:1/-1!important;width:auto!important;min-width:0!important;max-width:none!important;align-items:center;gap:8px;justify-content:space-between;}
+  .etsy-spy-page .etsy-table-wrap .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="occasion"]::before {content:"Occasion"!important;position:static;white-space:nowrap;}
+  .etsy-spy-page .etsy-occasion-badges {justify-content:flex-end;}
+}

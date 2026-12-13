@@ -193,7 +193,9 @@ export type SmsListingIdea = {
   status: "open" | "discarded" | "deleted" | "unverified" | "reported";
   workflow: string | null; observedAt: string | null; evidence: string;
 };
+export type ListingOccasion = { key: string; label: string; primary: boolean };
 export type Listing = {
+  occasions?: ListingOccasion[];
   smsListingIdeas?: SmsListingIdea[];
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
   picked: boolean;

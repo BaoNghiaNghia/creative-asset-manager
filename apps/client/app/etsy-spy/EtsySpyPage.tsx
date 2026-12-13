@@ -38,6 +38,7 @@ import { pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliat
 import { TikTokListingCell, canQueueTikTokDraft } from "./TikTokListingCell";
 import { SmsSyncReceipts } from "./SmsSyncReceipts";
 import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
+import "./EtsySpyOccasionBadges.css";
 
 // Keep the service workflows and handlers intact, but hide these four admin panels
 // from Etsy Spy. Actions remain available through the rest of CAM and APIs.
@@ -53,6 +54,7 @@ const TABS: { id: VisibleSpyTab; title: string; subtitle: string }[] = [
 const SORTS: Record<VisibleSpyTab, readonly { id: string; text: string }[]> = {
   products: [
     { id: "pageTitle", text: "Product / Etsy" }, { id: "keywordSms", text: "Keyword SMS" },
+    { id: "occasion", text: "Occasion" },
     { id: "badge", text: "Etsy Badge" },
     { id: "metrics", text: "Demand" }, { id: "observedAt", text: "Observed" },
     { id: "listingIdeas", text: "Listing Ideas" },
@@ -624,6 +626,15 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           "Chưa có gợi ý hợp lệ · " + smsStatus}>
         {smsStatus === "not_checked" ? "Chưa kiểm tra" : "None"}
       </span>}
+    </td>
+    <td data-etsy-col="occasion" className="etsy-occasion-cell">
+      {item.occasions?.length ? <div className="etsy-occasion-badges">
+        {item.occasions.map(occasion => <span key={occasion.key}
+          className={"etsy-occasion-badge" + (occasion.primary ? " is-primary" : "")}
+          data-occasion-key={occasion.key} title={(occasion.primary ? "Primary occasion: " : "Title theme: ") + occasion.label}>
+          <OccasionIcon group={occasion.key}/><span>{occasion.label}</span>
+        </span>)}
+      </div> : <span className="etsy-muted">—</span>}
     </td>
     <td data-etsy-col="badge"><div className="etsy-badge-stack">
       <EtsyDemandBadge label={item.badge || item.searchBadge} />
@@ -2037,7 +2048,7 @@ export function EtsySpyPage() {
                   {MEDIA_SORTS.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
                 </select>
               </div>
-            </th> : col.id === "redesign" ? <th key={col.id} data-etsy-col="redesign">Redesign</th> : <th key={col.id}
+            </th> : col.id === "redesign" || col.id === "occasion" ? <th key={col.id} data-etsy-col={col.id}>{col.text}</th> : <th key={col.id}
               data-etsy-col={col.id}
               className={options.sort === col.id ? "etsy-header-sorted" : undefined}
               aria-sort={options.sort === col.id ? (options.dir === "asc" ? "ascending" : "descending") : undefined}>

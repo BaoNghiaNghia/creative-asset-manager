@@ -57,6 +57,8 @@ const summary = {
 };
 const listing = {
   sessionId: "one", keyword: "Rudolph", sourceKind: "search",
+  occasions: [{key: "christmas", label: "Christmas", primary: true},
+    {key: "animals", label: "Animals", primary: false}],
   sourceKinds: ["search", "shop"],
   listingKey: "123456789", pageTitle: "Rudolph Shirt", url: "https://www.etsy.com/listing/123456789",
   thumbnailUrl: "https://i.etsystatic.com/123/il_170x135.primary.jpg",
@@ -834,10 +836,14 @@ describe("Etsy Spy native CAM dashboard", () => {
       .map(x => x.getAttribute("data-etsy-col") === "metrics" ? "Demand" : x.querySelector(".etsy-column-sort-label")?.textContent ??
         (x.textContent || "").trim());
     expect(headings).toEqual([
-      "Product / Etsy", "Design", "Redesign", "Keyword SMS", "Etsy Badge",
+      "Product / Etsy", "Design", "Redesign", "Keyword SMS", "Occasion", "Etsy Badge",
       "Demand", "Observed", "Listing Ideas", "Action",
     ]);
-    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(10);
+    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(11);
+    const occasion = container?.querySelector(".etsy-product-row td[data-etsy-col='occasion']");
+    expect(occasion?.querySelector(".etsy-occasion-badge.is-primary")?.textContent).toBe("Christmas");
+    expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge") || [], badge => badge.textContent)).toEqual(["Christmas", "Animals"]);
+    expect(occasion?.querySelector("[data-occasion-icon='christmas'] svg")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout=\'eligible\'] .etsy-design-cell")).toBeTruthy();
     expect(container?.querySelector(".etsy-select-header input[type='checkbox']")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products .etsy-keyword-cell")).toBeNull();
@@ -926,7 +932,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-pager button[aria-label='Next page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='First page']")).toBeNull();
     expect(container?.querySelector(".etsy-pager button[aria-label='Last page']")).toBeNull();
-    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(10);
+    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(11);
     expect(container?.querySelector(".etsy-product-glyph")?.textContent).toBe("E");
     expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeNull();
     expect(container?.querySelector(".etsy-title-meta a[href*='etsy.com/listing']")).toBeTruthy();
@@ -1165,7 +1171,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     const pickedTable = container?.querySelector<HTMLTableElement>(
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
-    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(13);
+    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(14);
     expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ I-1742");
