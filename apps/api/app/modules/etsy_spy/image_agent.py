@@ -542,6 +542,7 @@ def probe_image_agent(
         "orchestrator_enabled": orchestrator_enabled(),
         "orchestrator_contract": "v1",
         "native_master_supported": True,
+        "local_upscale_v1": True,
         "native_master_contract": "native_master_v2",
         "gemini_web_supported": _gemini_web_agent(agent),
         "gemini_web_contract": "v1" if _gemini_web_agent(agent) else None,
@@ -1505,14 +1506,25 @@ async def upload_design_mapping(
     except (binascii.Error, ValueError):
         raise HTTPException(422, "Invalid design base64") from None
     artwork_kind = data.get("artwork_kind", "print_png_v1")
-    if gemini_job and (method != "imagegen" or artwork_kind != "native_master_v2"
+    from . import local_upscale
+    derivative = None
+    if artwork_kind == local_upscale.KIND:
+        if method != "imagegen" or position == "unknown":
+            raise HTTPException(422, "Verified derivative slot required")
+        try:
+            derivative = local_upscale.validate(data.get(local_upscale.KIND), digest, raw)
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid local upscale evidence") from exc
+    elif local_upscale.KIND in data:
+        raise HTTPException(422, "Derivative metadata requires a derivative")
+    if gemini_job and (method != "imagegen" or artwork_kind not in ("native_master_v2", local_upscale.KIND)
                        or inventory_v3 is None or position == "unknown"):
         raise HTTPException(422, "Gemini requires verified source placement")
     if gemini_job and data.get("execution_provider") != GEMINI_WEB_PROVIDER:
         raise HTTPException(422, "Gemini design provider evidence required")
     if not gemini_job and data.get("execution_provider") == GEMINI_WEB_PROVIDER:
         raise HTTPException(422, "Gemini requires native master with source inventory evidence")
-    if artwork_kind not in {"print_png_v1", "native_master_v2"}:
+    if artwork_kind not in ("print_png_v1", "native_master_v2", local_upscale.KIND):
         raise HTTPException(422, "Unsupported design artwork kind")
     if artwork_kind == "print_png_v1":
         _verify_png(raw, max_bytes=MAX_DESIGN_PNG_BYTES)
@@ -1524,7 +1536,8 @@ async def upload_design_mapping(
     assets = payload.get("design_assets") if isinstance(payload.get("design_assets"), list) else []
     for current in assets:
         if current.get("position") == position and current.get("variant") == variant:
-            if (current.get("output_sha256") != digest or current.get("method") != method or
+            if (not local_upscale.same_evidence(current, derivative)
+                    or current.get("output_sha256") != digest or current.get("method") != method or
                     (inventory_v3 is not None and current.get("inventory_v3") != inventory_v3)):
                 raise HTTPException(409, "Position/variant already has another immutable PNG or inventory")
             return {"ok": True, "job_id": job.id, "design_id": current["id"],
@@ -1542,7 +1555,7 @@ async def upload_design_mapping(
     storage = await store_design_to_drive(
         tenant_id=tenant_id, job_id=task_id,
         asset_id=asset_id, digest=digest, png=raw,
-        native_master=(artwork_kind == "native_master_v2"),
+        native_master=(artwork_kind in ("native_master_v2", local_upscale.KIND)),
     )
     job = db.scalar(select(ProcessingJobModel).where(
         ProcessingJobModel.id == task_id,
@@ -1564,7 +1577,8 @@ async def upload_design_mapping(
     assets = payload.get("design_assets") if isinstance(payload.get("design_assets"), list) else []
     for current in assets:
         if current.get("position") == position and current.get("variant") == variant:
-            if (current.get("output_sha256") != digest or current.get("method") != method or
+            if (not local_upscale.same_evidence(current, derivative)
+                    or current.get("output_sha256") != digest or current.get("method") != method or
                     (inventory_v3 is not None and current.get("inventory_v3") != inventory_v3)):
                 raise HTTPException(409, "Drive mapping identity changed")
             db.commit()
@@ -1574,6 +1588,11 @@ async def upload_design_mapping(
                     "status": "needs_review", "already_mapped": True}
     if len(assets) >= MAX_DESIGNS_PER_JOB:
         raise HTTPException(409, "Drive mapping limit reached")
+    if derivative is not None:
+        # The shared transparent PNG transport preserves bytes. The artifact
+        # itself must stay a review derivative in every projection.
+        storage = {k: v for k, v in storage.items() if k not in ("native_width", "native_height")}
+        storage.update({"artwork_kind": local_upscale.KIND, local_upscale.KIND: derivative})
     entry = {**storage,
         "id": asset_id, "position": position, "variant": variant,
         "method": method, "output_sha256": digest,

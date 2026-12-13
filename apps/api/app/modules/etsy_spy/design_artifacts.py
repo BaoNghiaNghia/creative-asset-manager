@@ -251,6 +251,14 @@ def project_design_assets(job: Any) -> list[dict]:
         )
         if raw.get("execution_provider") == "gemini_web":
             mapped["execution_provider"] = "gemini_web"
+        if raw.get("artwork_kind") == "local_upscale_v1":
+            from . import local_upscale
+            try:
+                evidence = local_upscale.validate(raw.get(local_upscale.KIND), digest)
+            except ValueError:
+                continue
+            mapped["artwork_kind"] = local_upscale.KIND
+            mapped[local_upscale.KIND] = evidence
         if raw.get("artwork_kind") == "native_master_v2":
             mapped["artwork_kind"] = "native_master_v2"
             for key in ("native_width", "native_height"):
