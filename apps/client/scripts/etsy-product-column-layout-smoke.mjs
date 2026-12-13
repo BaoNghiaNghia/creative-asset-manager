@@ -19,7 +19,7 @@ const labels = {pageTitle:"Product / Etsy",design:"Design",redesign:"Redesign",t
 function badge(label) { return '<span class="etsy-occasion-badge"><span class="etsy-occasion-icon">•</span><span>'+label+'</span></span>'; }
 function rowContents(id,single) {
   if(id==="pageTitle") return '<div class="etsy-product-identity"><a class="etsy-product-thumbnail-link" style="background:#d9e1ea"></a><div class="etsy-product-copy"><button class="etsy-v2-inspect-trigger etsy-product-title-trigger"><strong>Just a Love Goose Shirt, Cute Valentine Goose Tee, Valentines Day Shirt, Duck Valentine Tee, Valentine Gift, Retro Goose Heart Shirt</strong></button><div class="etsy-title-meta"><small>#4604742957</small><a>View on Etsy ↗</a></div></div></div>';
-  if(id==="occasion") return '<div class="etsy-occasion-badges">'+(single?badge("Humor & Sarcasm"):["Valentine","Animals","Sports","Gaming"].map(badge).join(""))+'</div>';
+  if(id==="occasion") return '<div class="etsy-occasion-badges">'+(single?[["Humor & Sarcasm"]]:[["Valentine","Animals"],["Sports","Gaming"]]).map(row=>'<div class="etsy-occasion-badge-row">'+row.map(badge).join("")+'</div>').join("")+'</div>';
   if(id==="badge") return '<div class="etsy-badge-stack"><span class="etsy-pill etsy-demand bestseller">Bestseller</span><span class="etsy-review-proof-waiting">!</span></div>';
   if(id==="select") return '<input type="checkbox">';
   if(id==="listingImage") return '<div class="etsy-listing-image-layout"><div class="etsy-listing-image-primary"><button class="etsy-listing-image-main"></button></div><div class="etsy-listing-image-badges"><span class="etsy-listing-image-count">13 ảnh</span></div></div>';
@@ -70,7 +70,7 @@ try {
     assert(m.copy>=180,label+" title text width "+m.copy);
     assert(m.alignment,label+" header/cell mismatch");
     assert(m.wrap<=width+2&&m.document<=width+2,label+" page overflow "+JSON.stringify(m));
-    assert(m.grid==="grid"&&m.tags.length===4&&Math.abs(m.tags[0].y-m.tags[1].y)<1&&m.tags[2].y>m.tags[0].y&&Math.abs(m.tags[2].y-m.tags[3].y)<1&&m.tags[0].right<=m.tags[1].x+1,label+" badge grid");
+    assert(m.grid==="flex"&&m.tags.length===4&&Math.abs(m.tags[0].y-m.tags[1].y)<1&&Math.abs(m.tags[2].y-m.tags[0].y-28)<1&&Math.abs(m.tags[2].y-m.tags[3].y)<1&&Math.abs(m.tags[1].x-m.tags[0].right-6)<1&&Math.abs(m.tags[3].x-m.tags[2].right-6)<1&&Math.abs(m.tags[0].x-m.tags[2].x)<1,label+" compact badge rows "+JSON.stringify(m.tags));
     assert(m.singleFits,label+" single occasion text clipped");
     if(scope==="eligible") {
       const g=m.titleGeometry;

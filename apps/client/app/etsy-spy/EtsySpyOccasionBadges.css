@@ -1,11 +1,11 @@
 /* Same occasion glyphs as the sidebar. Secondary title themes do not change facet counts. */
-.etsy-spy-page .etsy-occasion-badges {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:4px;min-width:0;width:100%;}
-.etsy-spy-page .etsy-occasion-badge {display:inline-flex;align-items:center;justify-self:start;gap:3px;max-width:100%;min-width:0;padding:3px 4px;border:1px solid #e1e7ef;border-radius:5px;background:#fff;color:#506179;font-size:10px;font-weight:550;line-height:1.2;box-sizing:border-box;}
+.etsy-spy-page .etsy-occasion-badges {display:flex;flex-direction:column;align-items:flex-start;gap:var(--cam-space-1,4px);min-width:0;width:100%;}
+.etsy-spy-page .etsy-occasion-badge-row {display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:0;max-width:100%;}
+.etsy-spy-page .etsy-occasion-badge {display:inline-flex;align-items:center;flex:0 1 auto;gap:4px;max-width:100%;min-width:0;height:24px;padding:2px 4px;border:1px solid #e1e7ef;border-radius:var(--cam-radius-xs,6px);background:#fff;color:#506179;font-size:var(--cam-font-xs,11px);font-weight:550;line-height:1.2;box-sizing:border-box;}
 .etsy-spy-page .etsy-occasion-badge.is-primary {background:#f3f6fa;color:#314762;border-color:#d7e1ed;font-weight:700;}
 .etsy-spy-page .etsy-occasion-badge > span:last-child {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .etsy-spy-page .etsy-occasion-badge .etsy-occasion-icon {display:inline-grid;place-items:center;flex:0 0 16px;width:16px;height:16px;border-radius:4px;color:var(--occasion-icon-color);background:var(--occasion-icon-bg);}
-.etsy-spy-page .etsy-occasion-badge .etsy-occasion-icon svg {width:12px;height:12px;display:block;}
-.etsy-spy-page .etsy-occasion-badge:last-child:nth-child(odd) {grid-column:1/-1;}
+.etsy-spy-page .etsy-occasion-badge .etsy-occasion-icon svg {width:14px;height:14px;display:block;}
 @media(max-width:680px) {
   .etsy-spy-page .etsy-table-wrap .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="occasion"] {display:flex!important;grid-column:1/-1!important;width:auto!important;min-width:0!important;max-width:none!important;align-items:center;gap:8px;justify-content:space-between;}
   .etsy-spy-page .etsy-table-wrap .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="occasion"]::before {content:"Occasion"!important;position:static;white-space:nowrap;}

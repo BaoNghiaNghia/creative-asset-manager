@@ -531,6 +531,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
     .filter(Boolean);
   const fallback = sourceSms.length ? "" : titleKeywordFallback(item.pageTitle);
   const smsText = (sourceSms.length ? sourceSms : fallback ? [fallback] : []).join(", ");
+  const visibleOccasions = item.occasions?.slice(0, 4) ?? [];
   const smsStatus = sourceSms.length
     ? item.keywordSmsStatus || item.metadata?.keywordSmsStatus || "ready"
     : fallback ? "title_fallback" : item.keywordSmsStatus || item.metadata?.keywordSmsStatus || "not_checked";
@@ -630,12 +631,14 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
       </span>}
     </td>
     <td data-etsy-col="occasion" className="etsy-occasion-cell">
-      {item.occasions?.length ? <div className="etsy-occasion-badges">
-        {item.occasions.slice(0, 4).map(occasion => <span key={occasion.key}
-          className={"etsy-occasion-badge" + (occasion.primary ? " is-primary" : "")}
-          data-occasion-key={occasion.key} title={(occasion.primary ? "Primary occasion: " : "Title theme: ") + occasion.label}>
-          <OccasionIcon group={occasion.key}/><span>{occasion.label}</span>
-        </span>)}
+      {visibleOccasions.length ? <div className="etsy-occasion-badges">
+        {[0, 2].filter(start => start < visibleOccasions.length).map(start => <div className="etsy-occasion-badge-row" key={start}>
+          {visibleOccasions.slice(start, start + 2).map(occasion => <span key={occasion.key}
+            className={"etsy-occasion-badge" + (occasion.primary ? " is-primary" : "")}
+            data-occasion-key={occasion.key} title={(occasion.primary ? "Primary occasion: " : "Title theme: ") + occasion.label}>
+            <OccasionIcon group={occasion.key}/><span>{occasion.label}</span>
+          </span>)}
+        </div>)}
       </div> : <span className="etsy-muted">—</span>}
     </td>
     <td data-etsy-col="badge"><div className="etsy-badge-stack">

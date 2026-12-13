@@ -15,7 +15,7 @@
 .etsy-spy-page .etsy-product-skeleton .etsy-loading-seo-row,.etsy-spy-page .etsy-product-skeleton .etsy-loading-metrics>div {display:flex;align-items:center;justify-content:space-between;gap:5px;}
 .etsy-spy-page .etsy-product-skeleton .etsy-loading-metrics {display:flex;flex-direction:column;gap:7px;}
 .etsy-spy-page .etsy-product-skeleton .etsy-loading-actions {display:flex;align-items:center;justify-content:center;gap:4px;}
-.etsy-spy-page .etsy-product-skeleton .etsy-occasion-badges {grid-template-columns:repeat(2,minmax(0,1fr));}
+.etsy-spy-page .etsy-product-skeleton .etsy-occasion-badge-row .etsy-loading-shape.is-pill {height:24px;border-radius:var(--cam-radius-xs,6px);}
 @keyframes etsy-listing-placeholder-pulse {0%,100% {opacity:1;} 50% {opacity:.55;}}
 @media(prefers-reduced-motion:reduce) {.etsy-spy-page .etsy-product-skeleton .etsy-loading-shape {animation:none;}}
 @media(max-width:680px) {

@@ -846,6 +846,10 @@ describe("Etsy Spy native CAM dashboard", () => {
     const occasion = container?.querySelector(".etsy-product-row td[data-etsy-col='occasion']");
     expect(occasion?.querySelector(".etsy-occasion-badge.is-primary")?.textContent).toBe("Christmas");
     expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge") || [], badge => badge.textContent)).toEqual(["Christmas", "Animals", "Sports", "Gaming"]);
+    expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge-row") || [], row =>
+      Array.from(row.querySelectorAll(".etsy-occasion-badge"), badge => badge.textContent))).toEqual([
+      ["Christmas", "Animals"], ["Sports", "Gaming"],
+    ]);
     expect(occasion?.querySelector("[data-occasion-key='family']")).toBeNull();
     expect(occasion?.querySelector("[data-occasion-icon='christmas'] svg")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout=\'eligible\'] .etsy-design-cell")).toBeTruthy();
