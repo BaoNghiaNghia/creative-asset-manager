@@ -65,3 +65,10 @@
 .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] :is(.etsy-product-title-trigger,.etsy-product-copy strong,.etsy-sms-preview,.etsy-sms-list) {
   text-align:left;white-space:normal;overflow-wrap:anywhere;word-break:normal;
 }
+
+/* Keep title and metadata together beside the thumbnail on wide Eligible tables. */
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] td[data-etsy-col="pageTitle"] .etsy-product-identity {justify-content:flex-start;text-align:left;}
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] td[data-etsy-col="pageTitle"] .etsy-product-copy {flex:1 1 0;min-width:0;max-width:400px;text-align:left;}
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] td[data-etsy-col="pageTitle"] .etsy-product-title-trigger {display:block!important;width:100%;max-width:100%;min-width:0;min-height:0;padding:0;text-align:left!important;justify-content:flex-start;justify-items:start;white-space:normal!important;}
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] td[data-etsy-col="pageTitle"] .etsy-product-title-trigger strong {display:-webkit-box!important;-webkit-box-orient:vertical;-webkit-line-clamp:2;width:100%;max-width:100%;overflow:hidden;white-space:normal!important;text-align:left!important;overflow-wrap:anywhere;word-break:normal;}
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] td[data-etsy-col="pageTitle"] .etsy-title-meta {display:flex;flex-direction:column;align-items:flex-start;text-align:left;}

@@ -18,7 +18,7 @@ const scopeColumns = {
 const labels = {pageTitle:"Product / Etsy",design:"Design",redesign:"Redesign",tiktokListing:"TikTok SEO",listingImage:"Media",videoUgc:"Video UGC",keywordSms:"Keyword SMS",occasion:"Occasion",badge:"Etsy Badge",metrics:"Demand",observedAt:"Observed",listingIdeas:"Listing Ideas",action:"Action"};
 function badge(label) { return '<span class="etsy-occasion-badge"><span class="etsy-occasion-icon">•</span><span>'+label+'</span></span>'; }
 function rowContents(id,single) {
-  if(id==="pageTitle") return '<div class="etsy-product-identity"><a class="etsy-product-thumbnail-link" style="background:#d9e1ea"></a><div class="etsy-product-copy"><button class="etsy-v2-inspect-trigger etsy-product-title-trigger"><strong>I Saw You on 8th Avenue Drinking a Smoothie and You Paid Me No Mind T-shirt</strong></button><div class="etsy-title-meta"><small>#4604742957</small><a>View on Etsy ↗</a></div></div></div>';
+  if(id==="pageTitle") return '<div class="etsy-product-identity"><a class="etsy-product-thumbnail-link" style="background:#d9e1ea"></a><div class="etsy-product-copy"><button class="etsy-v2-inspect-trigger etsy-product-title-trigger"><strong>Just a Love Goose Shirt, Cute Valentine Goose Tee, Valentines Day Shirt, Duck Valentine Tee, Valentine Gift, Retro Goose Heart Shirt</strong></button><div class="etsy-title-meta"><small>#4604742957</small><a>View on Etsy ↗</a></div></div></div>';
   if(id==="occasion") return '<div class="etsy-occasion-badges">'+(single?badge("Humor & Sarcasm"):["Valentine","Animals","Sports","Gaming"].map(badge).join(""))+'</div>';
   if(id==="badge") return '<div class="etsy-badge-stack"><span class="etsy-pill etsy-demand bestseller">Bestseller</span><span class="etsy-review-proof-waiting">!</span></div>';
   if(id==="select") return '<input type="checkbox">';
@@ -53,6 +53,11 @@ try {
       result.dayStacked=getComputedStyle(day).textAlign==="left"&&Math.abs(rect(dayLabel).left-rect(dayCount).left)<1&&rect(dayCount).top>rect(dayLabel).top&&(!pickedCount||(Math.abs(rect(pickedCount).left-rect(dayCount).left)<1&&rect(pickedCount).top>=rect(dayCount).bottom));
       const keyword=row.querySelector(".etsy-sms-list"), productTitle=title.querySelector("strong");
       result.textWrap=[keyword,productTitle].every(el=>getComputedStyle(el).textAlign==="left"&&getComputedStyle(el).whiteSpace==="normal");
+      const copy=title.querySelector(".etsy-product-copy"), trigger=title.querySelector(".etsy-product-title-trigger"), meta=title.querySelector(".etsy-title-meta"), thumb=title.querySelector(".etsy-product-thumbnail-link");
+      const textRange=document.createRange();textRange.selectNodeContents(productTitle);
+      const fragments=[...textRange.getClientRects()].filter(r=>r.width>0&&r.height>0);
+      const lineCount=new Set(fragments.map(r=>Math.round(r.top))).size;
+      result.titleGeometry={align:getComputedStyle(productTitle).textAlign,wrap:getComputedStyle(productTitle).whiteSpace,copyWidth:Math.round(rect(copy).width),triggerWidth:Math.round(rect(trigger).width),lines:lineCount,firstTextOffset:fragments.length?Math.round(fragments[0].left-rect(copy).left):null,metaOffset:Math.round(rect(meta).left-rect(copy).left),metaBelow:rect(meta).top>=rect(trigger).bottom-1,thumbGap:Math.round(rect(copy).left-rect(thumb).right)};
       wrap.scrollLeft=wrap.scrollWidth;
       result.stickyTitle=rect(title).left-rect(wrap).left;
       return result;
@@ -64,7 +69,10 @@ try {
     assert(m.wrap<=width+2&&m.document<=width+2,label+" page overflow "+JSON.stringify(m));
     assert(m.grid==="grid"&&m.tags.length===4&&Math.abs(m.tags[0].y-m.tags[1].y)<1&&m.tags[2].y>m.tags[0].y&&Math.abs(m.tags[2].y-m.tags[3].y)<1&&m.tags[0].right<=m.tags[1].x+1,label+" badge grid");
     assert(m.singleFits,label+" single occasion text clipped");
-    if(scope==="eligible") assert(m.dayStacked&&m.textWrap,label+" eligible left alignment or wrapping failed");
+    if(scope==="eligible") {
+      const g=m.titleGeometry;
+      assert(g.align==="left"&&g.wrap==="normal"&&g.copyWidth<=400&&g.lines>=2&&Math.abs(g.firstTextOffset)<=2&&Math.abs(g.metaOffset)<=2&&g.metaBelow&&g.thumbGap>=0&&g.thumbGap<=12,label+" eligible title layout "+JSON.stringify(g));
+    }
     if(m.table>m.wrap+2) assert(m.stickyTitle>=-2&&m.stickyTitle<=44,label+" sticky identity "+m.stickyTitle);
     console.log(label+": product "+Math.round(m.title)+"px, text "+Math.round(m.copy)+"px, table "+m.table+"px, wrap "+m.wrap+"px, grid PASS");
     count++;
