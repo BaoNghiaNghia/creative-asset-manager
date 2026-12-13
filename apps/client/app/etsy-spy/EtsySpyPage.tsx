@@ -39,6 +39,7 @@ import { TikTokListingCell, canQueueTikTokDraft } from "./TikTokListingCell";
 import { SmsSyncReceipts } from "./SmsSyncReceipts";
 import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 import "./EtsySpyOccasionBadges.css";
+import "./EtsySpyTableLayout.css";
 
 // Keep the service workflows and handlers intact, but hide these four admin panels
 // from Etsy Spy. Actions remain available through the rest of CAM and APIs.

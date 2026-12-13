@@ -191,45 +191,7 @@
     display: none;
   }
 
-  /* Picked table, 11 columns (checkbox + 9 data fields + Action), 100%. */
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-select {width: 2.6%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-pageTitle {width: calc(31.5% - var(--etsy-demand-column) - var(--etsy-observed-column));}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-design {width: 8.3%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-tiktokListing {width: 10.5%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-listingImage {width: 9.5%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-videoUgc {width: 7.5%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-keywordSms {width: 7.7%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-badge {width: 11.5%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-metrics {width: var(--etsy-demand-column);}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-observedAt {width: var(--etsy-observed-column);}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="picked"] col.etsy-col-action {width: 10.9%;}
-
-  /* Eligible and Later use seven columns, leaving room for all actions. */
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-select {width: 3%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-pageTitle {width: calc(49% - var(--etsy-demand-column) - var(--etsy-observed-column));}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-keywordSms {width: 17%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-badge {width: 16%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-metrics {width: var(--etsy-demand-column);}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-observedAt {width: var(--etsy-observed-column);}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products:not([data-etsy-layout="picked"]) col.etsy-col-action {width: 15%;}
+  /* Semantic column widths are owned by EtsySpyTableLayout.css. */
 }
 
 /* Smaller pagination: a single, light 30px control bar; keyboard jump is kept.
@@ -284,15 +246,5 @@
     height: 27px;
     padding: 2px 5px;
     font-size: 11px;
-  }
-}
-
-/* Eligible now includes Design; keep its width within the existing budget. */
-@container etsyTableFit (min-width: 1120px) {
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-design {width: 9%;}
-  .etsy-spy-page .etsy-v2-results-layout
-  .etsy-data-table.is-products[data-etsy-layout="eligible"] col.etsy-col-pageTitle {
-    width: calc(40% - var(--etsy-demand-column) - var(--etsy-observed-column));
   }
 }
