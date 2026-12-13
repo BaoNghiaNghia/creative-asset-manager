@@ -54,3 +54,14 @@
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout] .etsy-listing-image-layout {grid-template-columns:var(--etsy-listing-thumb-size) minmax(0,1fr);gap:4px;max-width:100%;}
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout] .etsy-design-cell {--etsy-design-thumbnail-height:var(--etsy-row-thumbnail-height);}
 }
+
+/* Text columns use semantic alignment, not legacy column positions. */
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] :is(th,td)[data-etsy-col]:not([data-etsy-col="action"]):not([data-etsy-col="metrics"]):not([data-etsy-col="redesign"]) {
+  text-align:left;
+}
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] th[data-etsy-col] .etsy-column-sort {
+  text-align:left;justify-content:flex-start;
+}
+.etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="eligible"] :is(.etsy-product-title-trigger,.etsy-product-copy strong,.etsy-sms-preview,.etsy-sms-list) {
+  text-align:left;white-space:normal;overflow-wrap:anywhere;word-break:normal;
+}

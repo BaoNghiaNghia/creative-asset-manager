@@ -30,8 +30,9 @@ function rowContents(id,single) {
 const cellClass={select:"etsy-select-cell",pageTitle:"etsy-title",design:"etsy-design-cell",redesign:"etsy-redesign-cell",tiktokListing:"etsy-tiktok-listing-cell",listingImage:"etsy-listing-image-cell",videoUgc:"etsy-video-ugc-cell",keywordSms:"etsy-sms-cell",occasion:"etsy-occasion-cell",action:"etsy-action-cell",observedAt:"etsy-time"};
 const html=(scope,selectable)=>{
  const cols=[...(selectable?["select"]:[]),...scopeColumns[scope]];
+ const days='<div class="etsy-observed-day-carousel"><div class="etsy-observed-day-grid"><button class="etsy-observed-day" data-pick-state="'+scope+'"><span class="etsy-observed-day-label">11/12</span><span class="etsy-observed-day-metrics"><span class="etsy-observed-day-eligible"><strong>24</strong><small>'+(scope==="eligible"?"Khả dụng":"Picked")+'</small></span>'+(scope==="eligible"?'<span class="etsy-observed-day-pick"><strong>11</strong><small>Picked</small></span>':'')+'</span></button></div></div>';
  const rows=[false,true].map(single=>'<tr class="etsy-product-row">'+cols.map(id=>'<td class="'+(cellClass[id]||"")+'" data-etsy-col="'+id+'">'+rowContents(id,single)+'</td>').join("")+'</tr>').join("");
- return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{margin:0}</style></head><body><main class="etsy-spy-page etsy-product-viewport"><section class="etsy-stage-canvas"><div class="etsy-v2-results-layout"><div class="etsy-table-card" id="etsy-product-results"><div class="etsy-table-wrap is-viewport-fit"><table class="etsy-data-table is-products '+(selectable?"is-selectable ":"")+(scope==="picked"?"is-picked-listings":"")+'" data-etsy-layout="'+scope+'"><colgroup>'+cols.map(id=>'<col class="etsy-col-'+id+'">').join("")+'</colgroup><thead><tr>'+cols.map(id=>'<th data-etsy-col="'+id+'">'+(labels[id]||"")+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div></div></div></section></main></body></html>';
+ return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{margin:0}</style></head><body><main class="etsy-spy-page etsy-product-viewport"><section class="etsy-stage-canvas">'+days+'<div class="etsy-v2-results-layout"><div class="etsy-table-card" id="etsy-product-results"><div class="etsy-table-wrap is-viewport-fit"><table class="etsy-data-table is-products '+(selectable?"is-selectable ":"")+(scope==="picked"?"is-picked-listings":"")+'" data-etsy-layout="'+scope+'"><colgroup>'+cols.map(id=>'<col class="etsy-col-'+id+'">').join("")+'</colgroup><thead><tr>'+cols.map(id=>'<th data-etsy-col="'+id+'">'+(labels[id]||"")+'</th>').join("")+'</tr></thead><tbody>'+rows+'</tbody></table></div></div></div></section></main></body></html>';
 };
 const browser=await chromium.launch({channel:"chrome",headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
 let count=0;
@@ -48,6 +49,10 @@ try {
       const single=table.tBodies[0].rows[1].querySelector(".etsy-occasion-badge");
       const text=single.lastElementChild;
       const result={table:Math.round(rect(table).width),wrap:wrap.clientWidth,viewport:innerWidth,title:rect(title).width,copy:rect(title.querySelector(".etsy-product-copy")).width,alignment:[...row.cells].every((e,i)=>Math.abs(rect(e).width-rect(header.cells[i]).width)<1.5),tags,grid:getComputedStyle(row.querySelector(".etsy-occasion-badges")).display,singleFits:text.scrollWidth<=text.clientWidth+1,document:document.documentElement.scrollWidth};
+      const day=document.querySelector(".etsy-observed-day"), dayLabel=day.querySelector(".etsy-observed-day-label"), dayCount=day.querySelector(".etsy-observed-day-eligible"), pickedCount=day.querySelector(".etsy-observed-day-pick");
+      result.dayStacked=getComputedStyle(day).textAlign==="left"&&Math.abs(rect(dayLabel).left-rect(dayCount).left)<1&&rect(dayCount).top>rect(dayLabel).top&&(!pickedCount||(Math.abs(rect(pickedCount).left-rect(dayCount).left)<1&&rect(pickedCount).top>=rect(dayCount).bottom));
+      const keyword=row.querySelector(".etsy-sms-list"), productTitle=title.querySelector("strong");
+      result.textWrap=[keyword,productTitle].every(el=>getComputedStyle(el).textAlign==="left"&&getComputedStyle(el).whiteSpace==="normal");
       wrap.scrollLeft=wrap.scrollWidth;
       result.stickyTitle=rect(title).left-rect(wrap).left;
       return result;
@@ -59,6 +64,7 @@ try {
     assert(m.wrap<=width+2&&m.document<=width+2,label+" page overflow "+JSON.stringify(m));
     assert(m.grid==="grid"&&m.tags.length===4&&Math.abs(m.tags[0].y-m.tags[1].y)<1&&m.tags[2].y>m.tags[0].y&&Math.abs(m.tags[2].y-m.tags[3].y)<1&&m.tags[0].right<=m.tags[1].x+1,label+" badge grid");
     assert(m.singleFits,label+" single occasion text clipped");
+    if(scope==="eligible") assert(m.dayStacked&&m.textWrap,label+" eligible left alignment or wrapping failed");
     if(m.table>m.wrap+2) assert(m.stickyTitle>=-2&&m.stickyTitle<=44,label+" sticky identity "+m.stickyTitle);
     console.log(label+": product "+Math.round(m.title)+"px, text "+Math.round(m.copy)+"px, table "+m.table+"px, wrap "+m.wrap+"px, grid PASS");
     count++;

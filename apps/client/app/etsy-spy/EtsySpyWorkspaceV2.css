@@ -585,3 +585,13 @@ body:has(.etsy-spy-page) .etsy-spy-route-main { background:#fff!important; }
   outline:2px solid #536eac;
   outline-offset:2px;
 }
+
+/* Eligible daily cards: match the left-aligned Picked reading order. */
+.etsy-spy-page .etsy-observed-day-carousel .etsy-observed-day[data-pick-state="eligible"] {
+  flex:0 0 auto;width:max-content;min-width:95px;max-width:none;
+  align-items:flex-start;text-align:left;gap:3px;
+}
+.etsy-spy-page .etsy-observed-day-carousel .etsy-observed-day[data-pick-state="eligible"] .etsy-observed-day-metrics {
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;
+  width:auto;gap:3px;text-align:left;
+}
