@@ -629,7 +629,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
     </td>
     <td data-etsy-col="occasion" className="etsy-occasion-cell">
       {item.occasions?.length ? <div className="etsy-occasion-badges">
-        {item.occasions.map(occasion => <span key={occasion.key}
+        {item.occasions.slice(0, 4).map(occasion => <span key={occasion.key}
           className={"etsy-occasion-badge" + (occasion.primary ? " is-primary" : "")}
           data-occasion-key={occasion.key} title={(occasion.primary ? "Primary occasion: " : "Title theme: ") + occasion.label}>
           <OccasionIcon group={occasion.key}/><span>{occasion.label}</span>

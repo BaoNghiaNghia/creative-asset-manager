@@ -58,7 +58,10 @@ const summary = {
 const listing = {
   sessionId: "one", keyword: "Rudolph", sourceKind: "search",
   occasions: [{key: "christmas", label: "Christmas", primary: true},
-    {key: "animals", label: "Animals", primary: false}],
+    {key: "animals", label: "Animals", primary: false},
+    {key: "sports", label: "Sports", primary: false},
+    {key: "gaming", label: "Gaming", primary: false},
+    {key: "family", label: "Family", primary: false}],
   sourceKinds: ["search", "shop"],
   listingKey: "123456789", pageTitle: "Rudolph Shirt", url: "https://www.etsy.com/listing/123456789",
   thumbnailUrl: "https://i.etsystatic.com/123/il_170x135.primary.jpg",
@@ -842,7 +845,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(11);
     const occasion = container?.querySelector(".etsy-product-row td[data-etsy-col='occasion']");
     expect(occasion?.querySelector(".etsy-occasion-badge.is-primary")?.textContent).toBe("Christmas");
-    expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge") || [], badge => badge.textContent)).toEqual(["Christmas", "Animals"]);
+    expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge") || [], badge => badge.textContent)).toEqual(["Christmas", "Animals", "Sports", "Gaming"]);
+    expect(occasion?.querySelector("[data-occasion-key='family']")).toBeNull();
     expect(occasion?.querySelector("[data-occasion-icon='christmas'] svg")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout=\'eligible\'] .etsy-design-cell")).toBeTruthy();
     expect(container?.querySelector(".etsy-select-header input[type='checkbox']")).toBeTruthy();
