@@ -3436,3 +3436,6 @@ Reviewed the Google callback and managed storage lookup. New grants use a destin
 ## 2026-12-13 • Paired extraction status
 Only the authenticated tenant and claiming image device can annotate a completed ChatGPT handoff matching the original job, listing and source hash. Gemini status derives from its server receipts. No activation claims, lease renewals, approval, provider calls, migration or secrets. Optional device reporting starts with the local monitor. Stop by disabling that task. Roll back the API with the prior immutable release. Existing observations are additive and ignored by older code.
 Tested the patched API import and twenty observation cases including wrong device and tenant, stale samples, untrusted fields, partial Gemini timeouts, final receipt precedence and cancellation. Field checks use the actual agent inventory timestamp independently of the job clock.
+
+Live Gemini review • 2026-12-13
+Expose fresh monitor health for the processing listing in its tenant, using one agent lookup per page. A single pending Gemini task can report a hold. Expired leases retain precedence. Old observations cannot label the next task. Reads never mutate an active job. Thirty-one focused tests passed including wrong agent, wrong tenant, previous task, missing samples, stale worker, multiple tasks expired lease and partial ChatGPT recovery.

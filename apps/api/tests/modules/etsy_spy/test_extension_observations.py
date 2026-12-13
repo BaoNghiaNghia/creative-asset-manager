@@ -89,3 +89,44 @@ def test_partial_gemini_remains_partial():
     view=o.projection(j,now)["extension_progress"]
     assert view["state"]=="partial_timeout" and view["accepted"]==1
     assert "print_ready" not in view
+
+
+@pytest.mark.parametrize("device,expected",[
+    ("stalled","stalled"), ("offline","offline"), ("paused","paused"),
+    ("stale","processing"), ("wrong","processing"), ("old","processing"),
+    ("multiple","processing"), ("expired","lease_expired"), ("other","processing")])
+def test_live_hold_is_scoped(device, expected):
+    now,ms,a,j,b=sample()
+    j.status="processing"
+    j.payload_json={"execution_provider":"gemini_web"}
+    j.claimed_at=now-timedelta(minutes=10)
+    j.lease_expires_at=now+timedelta(minutes=1)
+    a.last_inventory_at=a.last_synced_at=now
+    a.extension_version="0.2.20"
+    a.last_error=o.FAULT+(device if device in o.HEALTH else "stalled")
+    a.last_inventory_count=1
+    if device=="wrong":a.tenant_id="other"
+    if device=="old":a.last_synced_at=j.claimed_at-timedelta(seconds=1)
+    if device=="stale":a.last_synced_at=now-timedelta(minutes=5)
+    if device=="multiple":a.last_inventory_count=2
+    if device=="expired":j.lease_expires_at=now
+    if device=="other":a.id=str(uuid4())
+    v=o.projection(j,now,{j.claimed_by:a})["extension_progress"]
+    assert v["state"]==expected
+    if device=="stale":assert v["worker_state"]=="monitor_offline"
+    if device in {"wrong","old","other"}:assert "worker_state" not in v
+    assert j.status=="processing" and o.FIELD not in j.payload_json
+
+
+def test_no_monitor_query_for_completed_jobs():
+    now,ms,a,j,b=sample()
+    assert o.processing_monitors(None,j.tenant_id,[j])=={}
+
+
+def test_one_recovered_position_cannot_close_a_second_timeout():
+    now,ms,a,j,b=sample()
+    r=o.decode(b,now).rows[0].model_copy(update={"expected":2,"captured":1,"state":"recovered_review"})
+    assert o.bind(j,a,r,ms,now)=="stored"
+    j.payload_json["design_assets"]=[dict(position="front",variant=1,source_sha256="a"*64,output_sha256="b"*64)]
+    view=o.projection(j,now)["extension_progress"]
+    assert view["state"]=="partial_timeout" and view["expected"]==2 and view["accepted"]==1

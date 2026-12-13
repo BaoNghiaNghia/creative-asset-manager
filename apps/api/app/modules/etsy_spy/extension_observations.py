@@ -114,14 +114,38 @@ def device_view(agent, now):
             "version": agent.extension_version}
 
 
-def projection(job, now):
+def processing_monitors(db, tenant, jobs):
+    """One scoped read for live image workers. Never overwrite an active job."""
+    from .model import EtsySpyAgent
+    ids = {j.claimed_by.removeprefix("etsy-image:") for j in jobs
+           if j.tenant_id == tenant and j.status == "processing" and not j.cancellation_requested
+           and (j.claimed_by or "").startswith("etsy-image:")}
+    if not ids:
+        return {}
+    return {"etsy-image:" + agent.id: agent for agent in db.scalars(select(EtsySpyAgent).where(
+        EtsySpyAgent.tenant_id == tenant, EtsySpyAgent.id.in_(ids), EtsySpyAgent.active.is_(True)))}
+
+
+def projection(job, now, monitors=None):
     if not job or job.cancellation_requested or job.status not in {"completed", "processing"}:
         return {}
     data = job.payload_json or {}
     result = data.get("result") or {}
     if job.status == "processing":
-        return {"extension_progress": {"state": "lease_expired" if job.lease_expires_at and
-                job.lease_expires_at <= now else "processing"}}
+        if job.lease_expires_at and job.lease_expires_at <= now:
+            return {"extension_progress": {"state": "lease_expired"}}
+        view = {"state": "processing"}
+        agent = (monitors or {}).get(getattr(job, "claimed_by", None))
+        if (agent and agent.active and agent.tenant_id == job.tenant_id and
+                job.claimed_by == "etsy-image:" + agent.id and job.claimed_at and
+                agent.last_synced_at and agent.last_synced_at >= job.claimed_at):
+            monitor = device_view(agent, now)
+            view["worker_state"] = monitor["state"]
+            view["as_of"] = monitor.get("last_sync")
+            if (data.get("execution_provider") == "gemini_web" and monitor.get("pending") == 1
+                    and monitor["state"] in {"stalled", "paused", "offline"}):
+                view["state"] = monitor["state"]
+        return {"extension_progress": view}
     row = data.get(FIELD) or {}
     assets = [x for x in data.get("design_assets") or [] if isinstance(x, dict) and
               x.get("source_sha256") == result.get("source_sha256") and x.get("output_sha256")]
@@ -138,6 +162,9 @@ def projection(job, now):
         state = "send_unconfirmed"
     elif accepted and (not target or accepted >= target):
         state = "received"
+    elif (valid and 0 < accepted < target and row.get("state") in {"timeout_review", "recovered_review"}
+          and row.get("captured", 0) < target):
+        state = "partial_timeout"
     elif valid:
         state = row["state"]
         if state in {"queued", "waiting_result", "preparing", "waiting_sync"} and (
