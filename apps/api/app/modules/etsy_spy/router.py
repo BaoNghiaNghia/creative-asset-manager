@@ -1158,7 +1158,7 @@ def _eligible_visibility_diagnostic(db: Session, tenant: str, listing_key: str,
 
 @router.get("/listings")
 def listings(
-    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000),
     q: str = "", session_id: str | None = None, source: str = "",
     badge: str = "", tm: str = "", sort: str = "observedAt", dir: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
@@ -2752,7 +2752,7 @@ async def bulk_listing_decision(
 
 @router.get("/keywords")
 def keywords(
-    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000),
     q: str = "", session_id: str | None = None, status: str = "",
     sort: str = "updatedAt", dir: str = "desc",
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
@@ -2783,7 +2783,7 @@ def keywords(
 
 @router.get("/trademarks")
 def trademarks(
-    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000),
     q: str = "", status: str = "", kind: str = "",
     sort: str = "checkedAt", dir: str = "desc",
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
@@ -2874,7 +2874,7 @@ def _log_item(row: Log) -> dict:
 
 @router.get("/logs")
 def logs(
-    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=1000),
     q: str = "", level: str = "", source: str = "",
     phase: str = "", session_id: str | None = None, keyword: str = "",
     sort: str = "at", dir: str = "desc",

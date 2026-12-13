@@ -770,6 +770,11 @@ def test_offline_data_retention_search_sort_pagination_and_csv(scenario):
     })
     assert response.status_code == 200 and response.json()["total"] == 1
     assert response.json()["source_status"] == "offline"
+    for size in (200, 400, 1000):
+        page = client.get("/api/v1/etsy-spy/listings", params={"page_size": size})
+        assert page.status_code == 200
+        assert page.json()["page_size"] == size
+    assert client.get("/api/v1/etsy-spy/listings", params={"page_size": 1001}).status_code == 422
     csv_response = client.get("/api/v1/etsy-spy/export.csv", params={"q": "Rudolph"})
     assert csv_response.status_code == 200 and "Rudolph T-Shirt" in csv_response.text
     logs_csv = client.get("/api/v1/etsy-spy/logs/export.csv")
