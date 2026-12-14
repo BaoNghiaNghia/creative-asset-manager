@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import {join,hash} from '../rc-sync-v1/core.mjs';
-import {syncPreviews} from './private-previews.mjs';
+import {syncPreviews,deferredDigest} from './private-previews.mjs';
 
 test('private viewer requires a matching source and CAM receipt, never an active or watermark job',async t=>{
  const rt=fs.mkdtempSync(join(os.tmpdir(),'cam-view-test-'));
@@ -43,4 +43,21 @@ test('private viewer requires a matching source and CAM receipt, never an active
  assert.deepEqual(await syncPreviews(c,[row],{live:true}),{recorded:1});
  assert.equal(post.mock.callCount(),1);
  assert.equal(JSON.stringify([p,j]),before);
+});
+
+test('deferred native PNG must match the original dispatch, child, lease, prompt and source',()=>{
+ const lease=hash('lease'),source=hash('original'),sha=hash('png');
+ const stamp=new Date().toISOString();
+ const j={id:'child',prompt:'prompt',status:'deferred_review',attempts:1,references:[{sha256:source}],
+  native_upscale:{schema:'cam-native-chat-upscale-v1',state:'source_ready',native_preserved:true,
+   print_ready:false,source_sha256:sha,lease_sha256:lease},
+  defer_resolution:{prior_lease_sha256:lease,reason:'local_upscale_queued',attempt_started_at:stamp,deferred_at:stamp},
+  history_send_receipts:[{job_id:'child',schema:'cam-send-provenance-v1',attempt:1,lease_sha256:lease,
+   prompt_sha256:hash('prompt'),source_sha256s:[source],dispatched_at:stamp,acknowledged_at:stamp}]};
+ assert.equal(deferredDigest(j),sha);
+ for(const change of [{attempts:2},{prompt:'stale'},{id:'other'},{send_review_hold:true},
+   {lease_token:'busy'},{references:[{sha256:sha}]},{history_send_receipts:[]},
+   {defer_resolution:{...j.defer_resolution,prior_lease_sha256:hash('another')}}]){
+  assert.equal(deferredDigest({...j,...change}),null);
+ }
 });
