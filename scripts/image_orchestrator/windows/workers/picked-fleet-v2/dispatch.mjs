@@ -143,6 +143,37 @@ export function referencePassed(w,h,scene,j){
   j.output_assistant_qa?.status!=='hold'&&j.output_quality_status!=='assistant_qa_failed'&&
   j.assistant_qa?.status!=='hold'&&j.qa_status!=='hold';
 }
+// A rotated browser job can still have a result in the original chat.
+// Keep its private journal and move the CAM plan to review. Never enqueue here.
+export async function parkReview(c,v,j,call=cam){
+ const {t,child}=v;
+ check(/^sg-[a-f0-9]{40}$/.test(child)&&j.id===child&&j.status==='deferred_review'&&
+  j.task_type==='generate_skill_image'&&j.expected_images===1&&TEN_ORDER.includes(t.slot)&&
+  j.prompt.includes('CAM_CENTRAL_PICKED_ROLE_V2='+t.listing+'|'+t.pack+'\n')&&
+  j.prompt.includes('CURRENT ROLE: IMAGE '+t.slot+' / 10 ')&&
+  JSON.stringify(j.references.map(x=>x.sha256))===JSON.stringify(v.shas),'review_child_mismatch');
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const file=join(dir(c),child+'.hold.json');
+ const ack=join(dir(c),child+'.review.json');
+ const binding=hash(JSON.stringify(v));
+ const matches=d=>d?.child===child&&['listing','slot','pack','source','design','placement'].every(k=>d[k]===t[k]);
+ check(same(opt(journal(c)),v),'review_pending_changed');
+ if(fs.existsSync(file))check(same(read(file),v),'review_hold_conflict');
+ else save(file,v);
+ check(same(read(file),v),'review_hold_unverified');
+ if(!fs.existsSync(ack)){
+  const current=(await call(c,{op:'status',...key(t)})).task;
+  check(matches(current)&&current.state==='started','review_owner_changed');
+  const reply=(await call(c,{op:'defer',...key(t),reason:'unconfirmed'})).task;
+  check(matches(reply)&&reply.state==='review','review_not_confirmed');
+  save(ack,{binding,state:'review',child,listing:t.listing,slot:t.slot,no_replay:true,at:Date.now()});
+ }
+ const receipt=read(ack);
+ check(receipt.binding===binding&&receipt.state==='review'&&receipt.child===child&&receipt.no_replay===true&&
+  same(read(file),v)&&same(opt(journal(c)),v),'review_binding_changed');
+ save(journal(c),null);
+ return {state:'review_parked',listing:t.listing,slot:t.slot};
+}
 async function finish(c,v){
  const {t,child,p}=v,j=c.jobs.get(child);
  if(!j){
@@ -159,6 +190,7 @@ async function finish(c,v){
   }
   return {state:'submission_unconfirmed',listing:t.listing,slot:t.slot};
  }
+ if(j.status==='deferred_review')return parkReview(c,v,j);
  if(j.status!=='completed'){
   if(['failed','canceled','cancelled','rejected'].includes(j.status)){
    await cam(c,{op:'defer',...key(t),reason:'unconfirmed'});
@@ -225,7 +257,7 @@ async function work(c,mode){
  try{
   check(scan.picked.some(x=>x[0]===t.listing&&x[2]===t.design&&x[3]==='ready'),'not_current');
   prepared=await prepare(c,t);
-  check(!c.jobs.has(prepared.child),'existing_child');
+  check(!c.jobs.has(prepared.child)&&!fs.existsSync(join(dir(c),prepared.child+'.hold.json')),'existing_child');
   check(available(await context(c.n),await bridge(c)),'busy');
  }catch(e){
   await cam(c,{op:'defer',...key(t),reason:e.message==='busy'?'busy':e.message==='master_qa'?'qa_hold':'source_check'});
