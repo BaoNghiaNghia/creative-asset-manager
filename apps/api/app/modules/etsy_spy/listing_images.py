@@ -193,7 +193,9 @@ async def save_listing_output(
         raise HTTPException(422, "Main revision number requires previous SHA")
     # Only a verified, listing-exclusive Muse pilot reservation fences this listing.
     from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
-    if reservation_blocks_legacy(db, agent.tenant_id, listing):
+    from .picked_fleet import upload_check
+    fleet = upload_check(db, agent, payload, final=False)
+    if not fleet and reservation_blocks_legacy(db, agent.tenant_id, listing):
         raise HTTPException(409, "Listing reserved for Muse Image pilot")
     key = (agent.tenant_id, listing, pack, slot)
     # A previously deleted PNG is never re-imported from local receipts.
@@ -283,7 +285,9 @@ async def save_listing_output(
     if db.get_bind().dialect.name == "postgresql":
         from app.modules.image_orchestrator.lite_api import lock_tenant
         lock_tenant(db, agent.tenant_id)
-    if reservation_blocks_legacy(db, agent.tenant_id, listing):
+    from .picked_fleet import upload_check
+    fleet = upload_check(db, agent, payload, final=True)
+    if not fleet and reservation_blocks_legacy(db, agent.tenant_id, listing):
         raise HTTPException(409, "Listing reserved for Muse Image pilot")
     # Recheck after remote upload in case the operator deleted this exact
     # PNG while the upload was in flight.

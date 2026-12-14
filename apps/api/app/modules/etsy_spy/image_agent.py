@@ -144,7 +144,10 @@ def daily_start_utc() -> datetime:
 
 
 def claimed_today(db: Session, tenant: str) -> int:
-    return int(db.scalar(select(func.count()).select_from(ProcessingJobModel).where(
+    from .picked_fleet import SEND, rows
+    sends = rows(tenant,SEND).with_only_columns(ProcessingJobModel.id).where(
+        ProcessingJobModel.claimed_at >= daily_start_utc()).subquery()
+    return int(db.scalar(select(func.count()).select_from(sends)) or 0) + int(db.scalar(select(func.count()).select_from(ProcessingJobModel).where(
         ProcessingJobModel.tenant_id == tenant,
         ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
         ProcessingJobModel.claimed_at >= daily_start_utc(),
@@ -277,9 +280,9 @@ def _orchestrator_scope_order(db: Session, tenant_id: str) -> tuple[str, str]:
         .limit(1)
         .scalar_subquery()
     )
-    last_scope = db.scalar(select(job.payload_json["dispatch_scope"].as_string()).where(
-        job.tenant_id == tenant_id, job.id == last_id,
-    ))
+    from .picked_fleet import last_scope as latest_scope
+    latest = db.scalar(select(job).where(job.tenant_id == tenant_id, job.id == last_id))
+    last_scope = latest_scope(db, tenant_id, latest)
     return ("eligible", "picked") if last_scope == "picked" else ("picked", "eligible")
 
 
@@ -674,6 +677,9 @@ def claim_image_job(
         raise HTTPException(401, "Image Agent credential was revoked")
     worker = "etsy-image:" + agent.id
     now = utcnow()
+    from .picked_fleet import preparing
+    if requested_orchestrator and preparing(db,agent.tenant_id,agent.id,now):
+        return {"task":None,"pause_reason":"preparing_role"}
     # Even an expired processing lease is unresolved until /check-job or a
     # fenced reclaim. Returning another task here strands the first one.
     owned = list(db.scalars(select(ProcessingJobModel).where(
@@ -805,6 +811,12 @@ def claim_image_job(
         )
         for dispatch_scope in scopes:
             job = db.scalar(candidates.where(picked if dispatch_scope == "picked" else ~picked))
+            if job is None and requested_orchestrator and dispatch_scope == "picked":
+                from .picked_fleet import maybe_yield
+                if maybe_yield(db, agent.tenant_id, agent.id, now):
+                    agent.last_seen_at = now
+                    db.commit()
+                    return {"task":None}
             if job is None and dispatch_scope == "eligible":
                 # Unqueued Eligible listings compete on their own turn too.
                 job = enqueue_next_eligible(db, agent.tenant_id)
@@ -1490,6 +1502,38 @@ async def report_extraction_source_review(
     return {"ok": True, "job_id": job.id, "listing_key": listing_key,
             "source_sha256": source_sha, "reason": "watermark_protected_source"}
 
+
+
+@image_router.post("/{agent_id}/picked-fleet")
+async def picked_fleet_command(agent_id: str, request: Request,
+        authorization: str | None = Header(None), db: Session = Depends(get_db)):
+    from . import picked_fleet as fleet
+    device = _authenticate(db, agent_id, authorization)
+    _enabled()
+    if not orchestrator_enabled() or _gemini_web_agent(device):
+        raise HTTPException(403, "Picked roles require an enabled ChatGPT Image Agent")
+    try:
+        body = fleet.Command.model_validate(await _bounded_json(request, 250000))
+    except ValidationError:
+        raise HTTPException(422, "Invalid Picked command") from None
+    reply = fleet.command(db, device, body)
+    db.commit()
+    return {"protocol":fleet.PROTOCOL, **reply}
+
+
+@image_router.post("/{agent_id}/picked-reference/{number}")
+async def picked_fleet_reference(agent_id: str, number: int, request: Request,
+        authorization: str | None = Header(None), db: Session = Depends(get_db)):
+    from . import picked_fleet as fleet
+    device = _authenticate(db, agent_id, authorization)
+    _enabled()
+    if not orchestrator_enabled() or _gemini_web_agent(device):
+        raise HTTPException(403, "Picked reference not available")
+    try:
+        body = fleet.Command.model_validate(await _bounded_json(request, 1024))
+    except ValidationError:
+        raise HTTPException(422, "Invalid reference") from None
+    return await fleet.binary(db, device, body, number)
 
 @image_router.get("/{agent_id}/recovery")
 def recoverable_image_jobs(agent_id: str, after: str = "", authorization: str | None = Header(None),

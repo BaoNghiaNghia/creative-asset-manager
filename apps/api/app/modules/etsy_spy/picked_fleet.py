@@ -1,0 +1,529 @@
+"""CAM dispatch of individual Picked roles. No image bytes in the queue.
+
+Only immutable gallery receipts count. A preparation lease is transferable,
+but a committed Send belongs to its original worker until receipt or review.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+from collections import Counter, defaultdict
+from datetime import timedelta, timezone
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, func
+
+from app.modules.processing.model import ProcessingJobModel as Job
+from .design_artifacts import project_design_assets
+from .extension_observations import projection
+from .extraction import EXTRACTION_JOB_TYPE, create_extraction_on_pick, lock_extraction_queue
+from .model import (EtsySpyPicked as Picked, EtsySpyListing as Listing,
+                    EtsySpyListingImage as Image, EtsySpyListingImageDeletion as Deleted, utcnow)
+from .sms_listing_idea_lifecycle import render_allowed
+
+KIND = "etsy_picked_fleet_v2"
+PLAN = "etsy_picked_role_plan"
+ROSTER = "etsy_picked_worker"
+SEND = "etsy_picked_dispatch"
+RECOVERY = "etsy_picked_recovery"
+ORDER = (1, 2, 4, 5, 6, 7, 8, 9, 10, 3)
+SHA = re.compile("[a-f0-9]{64}")
+ID = re.compile("[0-9]{5,20}")
+FENCE = "pickedFleetV2"
+PROTOCOL = "cam-picked-fleet-v2"
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    op: Literal["scan", "claim", "start", "defer", "status"]
+    listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
+    ticket: str = Field(default="", pattern=r"^([0-9a-f]{48})?$")
+    child: str = Field(default="", pattern=r"^(sg-[a-f0-9]{40})?$")
+    reason: Literal["", "busy", "source_check", "missing_reference", "qa_hold", "unconfirmed"] = ""
+    # Never turn a local output count into a remote receipt.
+    local: list[str] = Field(default_factory=list, max_length=5000)
+    active: list[str] = Field(default_factory=list, max_length=5000)
+
+
+def require(ok, why="picked_scope_changed"):
+    if not ok:
+        raise HTTPException(409, why)
+
+
+def rows(t, entity=PLAN):
+    return select(Job).where(Job.tenant_id == t, Job.job_type == KIND,
+                             Job.entity_type == entity, Job.cancellation_requested.is_(False))
+
+
+def record(db, t, entity, key, body):
+    # A completed dispatch record is an audit event, never a PNG receipt.
+    row = Job(tenant_id=t, entity_id=key, job_type=KIND, entity_type=entity,
+              idempotency_key=f"{KIND}:{entity}:{key}", provider_scope="external",
+              provider_key="windows_image_agent", status="completed", payload_json=body)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def lock(db, t):
+    lock_extraction_queue(db, t)
+    if db.get_bind().dialect.name == "postgresql":
+        from app.modules.image_orchestrator.lite_api import lock_tenant
+        lock_tenant(db, t)
+
+
+def when(value):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def snapshot(db, t, key=None):
+    q = select(Picked).where(Picked.tenant_id == t, render_allowed(t, Picked.listing_key))
+    if key:
+        q = q.where(Picked.listing_key == key)
+    picked = {p.listing_key: p for p in db.scalars(q.order_by(Picked.picked_at, Picked.listing_key).limit(10001))}
+    require(len(picked) <= 10000, "picked_overflow")
+    keys = set(picked)
+    jobs, images, muse = defaultdict(list), defaultdict(list), defaultdict(list)
+    from app.modules.image_orchestrator import worker_driven as wd
+    if keys:
+        history = select(Job).where(Job.tenant_id == t, Job.job_type == EXTRACTION_JOB_TYPE,
+            Job.entity_type == "etsy_listing", Job.entity_id.in_(keys),
+            Job.cancellation_requested.is_(False)).order_by(Job.created_at.desc(), Job.id.desc())
+        for j in db.scalars(history):
+            jobs[j.entity_id].append(j)
+        for i in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(keys))):
+            images[i.listing_key].append(i)
+        for m in db.scalars(wd.jobs(t).where(Job.entity_id.in_(keys))):
+            muse[m.entity_id].append(m)
+    gone = set(db.scalars(select(Deleted.listing_key).where(Deleted.tenant_id == t,
+                                                        Deleted.listing_key.in_(keys)).distinct()))
+    return picked, jobs, images, muse, gone
+
+
+def design(history):
+    if not history:
+        return None, "missing_job"
+    job = history[0]
+    if any(j.status in ("processing", "pending", "retry") for j in history):
+        return None, "processing"
+    state = projection(job, utcnow()).get("extension_progress", {})
+    why = state.get("state") or "verify_original"
+    if job.status != "completed" or job.payload_json.get("source_review"):
+        return None, "source_review"
+    if not project_design_assets(job):
+        return None, why
+    if why in ("qa_hold", "watermark_hold", "send_unconfirmed", "partial_timeout", "timeout_review"):
+        return None, why
+    if state.get("expected") and state.get("accepted", 0) < state["expected"]:
+        return None, "partial_timeout"
+    src = (job.payload_json.get("result") or {}).get("source_sha256")
+    if not SHA.fullmatch(str(src or "")):
+        return None, "source_review"
+    valid = {v["id"] for v in project_design_assets(job) if v.get("artwork_kind") == "native_master_v2"}
+    masters = [a for a in job.payload_json.get("design_assets", []) if a.get("id") in valid and
+               a.get("method") == "imagegen" and a.get("source_sha256") == src and
+               SHA.fullmatch(str(a.get("output_sha256") or ""))]
+    if len(masters) != 1:
+        return None, "master_selection"
+    a = masters[0]
+    if a.get("position") not in ("front", "back", "left_chest", "right_chest"):
+        return None, "position_review"
+    return dict(job=job.id, asset=a["id"], source=src, design=a["output_sha256"],
+                placement=a["position"]), "ready"
+
+
+def latest_listing(db, t, k):
+    return db.scalar(select(Listing).where(Listing.tenant_id == t, Listing.listing_key == k)
+                     .order_by(Listing.observed_at.desc().nullslast(), Listing.agent_id).limit(1))
+
+
+def catalog_titles(db,t,picked):
+    latest = select(Listing.listing_key.label("lid"), Listing.title.label("title"),
+        func.row_number().over(partition_by=Listing.listing_key,
+            order_by=(Listing.observed_at.desc().nullslast(),Listing.agent_id,
+                Listing.source_session_id,Listing.keyword)).label("pos")).where(
+        Listing.tenant_id==t, Listing.listing_key.in_(picked)).subquery()
+    return dict(db.execute(select(latest.c.lid,latest.c.title).where(latest.c.pos==1)).all())
+
+
+def recover(db, t, picked, history):
+    # This queue intentionally also contains holds. A send timeout alone is
+    # not evidence of a failed generation. Keep the exact source and owner.
+    issues, created = [], 0
+    for k, p in picked.items():
+        h = history.get(k, [])
+        if not h and created < 8:
+            listing = latest_listing(db, t, k)
+            if listing:
+                job = create_extraction_on_pick(db, t, listing, p.picked_at)
+                if job and not job.cancellation_requested:
+                    created += 1
+                    continue
+        if not any(project_design_assets(j) for j in h):
+            issues.append([k, design(h)[1]])
+        elif design(h)[1] == "partial_timeout":
+            issues.append([k, "partial_timeout"])
+    # Materialize an independent, replaceable recovery inbox, retaining
+    # the original source owner on each job for the late-file reconciler.
+    queue = db.scalar(rows(t, RECOVERY).where(Job.entity_id=="picked"))
+    body = {"items":[{"listing":k, "reason":why,
+             "job":history[k][0].id if history.get(k) else None,
+             "owner":history[k][0].claimed_by if history.get(k) else None} for k,why in issues]}
+    if queue is None:
+        record(db,t,RECOVERY,"picked",body)
+    elif queue.payload_json != body:
+        queue.payload_json = body
+    return issues, created
+
+
+def safe_release(db, m, master, *, prior=False):
+    from app.modules.image_orchestrator import worker_driven as wd
+    from app.modules.image_orchestrator.autonomous_pool import verified_terminal_candidate
+    d = m.payload_json
+    # Quarantine alone and an old owner's closure are both insufficient.
+    if not (m.status == "failed" and m.last_error_code in ("image_job_attempt_limit","worker_retry")
+            and not m.cancellation_requested and not m.lease_expires_at
+            and not any(d.get(k) for k in ("intents","receipts","activeClaimRequest","providerHold",
+              "providerCooldown","poolStaleReservation","leaseHash","reconciliationRequired","leaseUseObserved"))
+            and d.get("progress")=="quarantined" and d.get("sourceJobId")==master["job"]
+            and d.get("sourceAssetId")==master["asset"] and d.get("artworkSha256")==master["design"]
+            and d.get("sourceSha256")==master["source"]):
+        return False
+    if prior:
+        return bool(d.get(FENCE) and d[FENCE].get("epoch")==d.get("epoch") and
+                    d[FENCE].get("owner")==m.claimed_by and d.get("epoch")==m.attempt_count)
+    if d.get(FENCE):
+        return False
+    evidence = verified_terminal_candidate(db,m,wd.utc(),handoff=True)
+    return bool(evidence and evidence["completedRoles"]==[])
+
+
+def usable_images(saved, plan):
+    return all(i.pack_id == plan["pack"] and i.garment_code == "C1717"
+               and i.design_sha256 == plan["design"] and i.source_sha256 == plan["source"]
+               and i.placement == plan["placement"] and i.slot in ORDER for i in saved)
+
+
+def choose_slot(saved):
+    present = {i.slot for i in saved}
+    for slot in ORDER:
+        if slot not in present:
+            return slot
+    return None
+
+
+def references(slot):
+    return [4, 5, 6, 7] if slot == 3 else ([] if slot == 1 else [1])
+
+
+def tracked(db, t, k):
+    return db.scalar(rows(t).where(Job.entity_id == k).execution_options(populate_existing=True))
+
+
+def proof(ticket):
+    return hashlib.sha256(ticket.encode()).hexdigest()
+
+
+def details(plan, images, ticket):
+    d = plan.payload_json
+    needed = references(d["slot"])
+    refs = {str(i.slot): i.output_sha256 for i in images if i.slot in needed}
+    require(len(refs) == len(needed), "reference_missing")
+    return {"ticket": ticket, "listing": plan.entity_id, "references": refs,
+            **{k: d[k] for k in ("source", "design", "placement", "pack", "title", "slot", "state", "child")}}
+
+
+def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "started")):
+    d, k = row.payload_json, row.entity_id
+    require(d.get("state") in allowed, "grant_closed")
+    if owned is not None:
+        require(row.claimed_by == owned and ticket and secrets.compare_digest(
+            d.get("token_hash", ""), proof(ticket)), "not_grant_owner")
+    if d["state"] == "reserved":
+        require(row.lease_expires_at and when(row.lease_expires_at) > utcnow(), "reservation_expired")
+    picked, h, gallery, muse, deleted = snapshot(db, t, k)
+    require(k in picked and k not in deleted and d["picked_at"] == when(picked[k].picked_at).isoformat())
+    master, _ = design(h[k])
+    require(master and all(d[a] == b for a, b in master.items()), "master_changed")
+    require(usable_images(gallery[k], d) and {str(i.slot):i.output_sha256 for i in gallery[k]} ==
+          {slot:v[3] for slot,v in d.get("saved",{}).items()}, "gallery_changed")
+    require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=True) and
+                (m.payload_json.get(FENCE) or {}).get("plan") == row.id for m in muse[k]), "muse_conflict")
+    from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
+    require(not reservation_blocks_legacy(db, t, k, fleet=True), "other_reservation")
+    return gallery[k]
+
+
+def get_owned(db, device, key, ticket):
+    row = tracked(db, device.tenant_id, key)
+    require(row, "unknown_grant")
+    images = inspect_plan(db, device.tenant_id, row, owned=device.id, ticket=ticket)
+    return row, images
+
+
+def last_scope(db, t, last):
+    """Use actual dispatch, not a scan, an expired prepare, or a replay."""
+    prev = db.scalar(rows(t,SEND).where(Job.claimed_at.is_not(None))
+                     .order_by(Job.claimed_at.desc(), Job.id.desc()).limit(1))
+    preparing_until = db.scalar(select(func.max(Job.lease_expires_at)).where(
+        Job.tenant_id==t, Job.job_type==KIND, Job.entity_type==PLAN,
+        Job.lease_expires_at>utcnow(), Job.cancellation_requested.is_(False)))
+    if preparing_until and (not last or when(preparing_until)-timedelta(minutes=3)>when(last.claimed_at)):
+        return "picked"
+    if prev and (not last or when(prev.claimed_at) > when(last.claimed_at)):
+        return "picked"
+    return (last.payload_json or {}).get("dispatch_scope") if last else None
+
+
+def maybe_yield(db, tenant, agent, now):
+    # Only a ready companion on this same device can prefer a role over
+    # extraction. A stale hint cannot prevent other devices taking work.
+    row = db.scalar(rows(tenant, ROSTER).where(Job.entity_id == agent))
+    return bool(row and (row.payload_json or {}).get("ready_until", 0) > now.timestamp())
+
+
+def preparing(db,t,device,now):
+    # Never give a second job to a device preparing a role.
+    return db.scalar(rows(t).with_only_columns(Job.id).where(Job.claimed_by==device,
+        Job.lease_expires_at>now, Job.payload_json["state"].as_string()=="reserved").limit(1)) is not None
+
+
+def command(db, device, body):
+    from .image_agent import (_gemini_web_agent, _orchestrator_scope_order, daily_cap, claimed_today)
+    from .extraction import enqueue_next_eligible, extraction_access_condition
+    from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
+    t, now = device.tenant_id, utcnow()
+    require(not _gemini_web_agent(device), "gemini_extraction_only")
+    auth = device.token_hash
+    lock(db, t)
+    db.refresh(device)
+    require(device.active and device.tenant_id == t and device.token_hash==auth and not _gemini_web_agent(device))
+    now = utcnow()
+    if body.op in ("start", "defer", "status"):
+        row, images = get_owned(db, device, body.listing, body.ticket)
+        d = dict(row.payload_json)
+        if body.op == "start":
+            require(body.child and (d["state"] == "reserved" or d["child"] == body.child))
+            require(choose_slot(images) == d["slot"], "slot_already_received")
+            if d["state"] == "reserved":
+                require(claimed_today(db, t) < daily_cap(), "daily_cap")
+                require(not db.scalar(rows(t,SEND).where(Job.entity_id==body.child)), "child_already_dispatched")
+                dispatch = record(db,t,SEND,body.child,{"listing":body.listing,"slot":d["slot"],"plan":row.id})
+                dispatch.claimed_at,dispatch.claimed_by=now,device.id
+                d.update(child=body.child, state="started")
+                row.claimed_at = now
+                row.lease_expires_at = None
+        elif body.op == "defer":
+            require(body.reason)
+            # Submission uncertainty never times out into another Send.
+            seconds = 30 if body.reason == "busy" else 1800
+            hold = d["state"] == "started" or body.reason in ("qa_hold", "unconfirmed")
+            d.update(state="review" if hold else "deferred", reason=body.reason,
+                     retry_at=now.timestamp()+seconds)
+            row.lease_expires_at = None
+        row.payload_json = d
+        return {"task": details(row, images, body.ticket)}
+    picked, h, gallery, muse, deleted = snapshot(db, t)
+    plans = {r.entity_id:r for r in db.scalars(rows(t))}
+    workers = {r.entity_id:r for r in db.scalars(rows(t, ROSTER))}
+    worker = workers.get(device.id)
+    if body.op == "scan":
+        require(all(ID.fullmatch(k) for k in body.local+body.active))
+        issues, created = recover(db, t, picked, h)
+        if worker is None:
+            worker = record(db, t, ROSTER, device.id, {})
+        worker.payload_json = {**worker.payload_json, "seen": now.timestamp(),
+            "local": sorted(set(body.local)), "active":sorted(set(body.active))}
+        # The GET-like scan returns a bounded metadata inventory, never a
+        # bearer URL, file location or data from an unpicked listing.
+        titles = catalog_titles(db,t,picked)
+        index = []
+        for k in picked:
+            source, why = design(h[k])
+            item = (h[k][0].payload_json if h[k] else {})
+            index.append([k, str(titles.get(k) or item.get("listing_title") or "")[:500],
+                (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER}),
+                (plans[k].payload_json.get("state") if k in plans else None)])
+        return {"picked": index, "recovery":issues, "enqueued":created}
+    require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
+    worker.payload_json = {**worker.payload_json, "ready_until":0}
+    for row in plans.values():
+        d = row.payload_json
+        if row.claimed_by == device.id and (d["state"] == "started" or (
+                d["state"] == "reserved" and when(row.lease_expires_at)>now)):
+            return {"task":None, "reason":"owned_outstanding", "listing":row.entity_id}
+    from .image_agent import design_storage_capacity
+    if not design_storage_capacity()["ready"]:
+        return {"task":None,"reason":"storage"}
+    if claimed_today(db, t) >= daily_cap():
+        return {"task":None,"reason":"daily_cap"}
+    # Don't race an existing extraction lease, a runnable Picked retry or
+    # an Eligible turn. An absent queue gives the other all usable capacity.
+    live = select(Job.id).where(Job.tenant_id == t, Job.job_type == EXTRACTION_JOB_TYPE,
+        Job.provider_key=="windows_image_agent", Job.cancellation_requested.is_(False))
+    if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
+        return {"task":None,"reason":"extraction_owned"}
+    from .sms_listing_idea_lifecycle import render_allowed as can_render
+    ready = live.where(Job.status.in_(("pending","retry")), Job.attempt_count<Job.max_attempts,
+                       Job.next_attempt_at<=now, can_render(t,Job.entity_id),
+                       Job.payload_json["execution_provider"].as_string().is_distinct_from("gemini_web"))
+    if db.scalar(ready.where(Job.entity_id.in_(picked)).limit(1)):
+        return {"task":None,"reason":"picked_extraction"}
+    # Materialize through the real Eligible verifier. An invalid source
+    # URL must never reserve capacity indefinitely.
+    eligible_turn = _orchestrator_scope_order(db,t)[0] == "eligible"
+    if eligible_turn:
+        eligible_turn = bool(db.scalar(ready.where(extraction_access_condition(t)).limit(1))
+                             or enqueue_next_eligible(db,t))
+    local = {k for w in workers.values() for k in w.payload_json.get("local", [])}
+    active = {k for w in workers.values() for k in w.payload_json.get("active", [])}
+    reasons = Counter()
+    def reason(k):
+        if k in deleted: return "deletion"
+        if k in active: return "existing_local"
+        if k in local: return "legacy_pack"
+        if set(ORDER) <= {i.slot for i in gallery[k]} and len({i.pack_id for i in gallery[k]})==1:
+            return "covered"
+        if k not in plans and gallery[k]: return "legacy_gallery"
+        if k in plans:
+            old = plans[k]
+            if {str(i.slot):i.output_sha256 for i in gallery[k]} != {
+                    slot:v[3] for slot,v in old.payload_json.get("saved",{}).items()}:
+                return "receipt_conflict"
+            d = old.payload_json
+            if d["state"] in ("review", "started"): return d["state"]
+            if d["state"]=="reserved" and when(old.lease_expires_at)>now: return "leased"
+            if d.get("retry_at",0)>now.timestamp(): return "backoff"
+            if not usable_images(gallery[k], d): return "gallery_conflict"
+        return None
+    for k in sorted(picked, key=lambda k:(k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
+        skip = reason(k)
+        if skip:
+            reasons[skip]+=1
+            continue
+        master, why = design(h[k])
+        if not master:
+            reasons[why]+=1
+            continue
+        old = plans.get(k)
+        if old and (old.payload_json["picked_at"]!=when(picked[k].picked_at).isoformat() or
+                    any(old.payload_json[a]!=v for a,v in master.items())):
+            reasons["master_changed"]+=1
+            continue
+        if muse[k] and (len(muse[k])!=1 or not safe_release(db,muse[k][0],master,prior=bool(old))):
+            reasons["muse_held"]+=1
+            continue
+        if reservation_blocks_legacy(db,t,k,fleet=True):
+            reasons["other_reservation"]+=1
+            continue
+        if eligible_turn:
+            worker.payload_json = {**worker.payload_json,"ready_until":now.timestamp()+70}
+            return {"task":None,"reason":"eligible_turn"}
+        title = str((old.payload_json if old else {}).get("title") or
+                    catalog_titles(db,t,[k]).get(k) or h[k][0].payload_json.get("listing_title") or "")[:500].strip()
+        if len(title)<8:
+            candidate = latest_listing(db,t,k)
+            title = str(candidate.title if candidate else "")[:500].strip()
+        if len(title)<8:
+            reasons["title_missing"]+=1
+            continue
+        pack = "sp-"+proof("|".join((t,k,master["design"],master["placement"],PROTOCOL)))[:40]
+        ticket = secrets.token_hex(24)
+        slot = choose_slot(gallery[k])
+        data = {**(old.payload_json if old else {}),**master, "pack":pack, "title":title,
+                "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
+                "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
+        row = old or record(db, t, PLAN, k, data)
+        if muse[k]:
+            m = muse[k][0]
+            data["handoff"] = m.id
+            if not m.payload_json.get(FENCE):
+                m.payload_json = {**m.payload_json, FENCE:dict(plan=row.id, at=now.isoformat(), owner=m.claimed_by, epoch=m.payload_json["epoch"])}
+        row.payload_json = dict(data)
+        row.lease_expires_at = now+timedelta(minutes=3)
+        row.claimed_by = device.id
+        worker.payload_json = {**worker.payload_json, "ready_until":now.timestamp()+25}
+        return {"task":details(row,gallery[k],ticket)}
+    return {"task":None,"reason":"drained","counts":dict(reasons)}
+
+
+async def binary(db, device, body, number):
+    from .imagegen_drive import read_design_from_drive
+    from .image_agent import _checked_design_media
+    from fastapi.responses import Response
+    t, credential = device.tenant_id,device.token_hash
+    row, saved = get_owned(db, device, body.listing, body.ticket)
+    d = row.payload_json
+    if number == 0:
+        j = db.scalar(select(Job).where(Job.id == d["job"], Job.tenant_id == t))
+        raw = next((a for a in j.payload_json["design_assets"] if a["id"] == d["asset"]), None)
+        require(raw and raw["output_sha256"] == d["design"])
+        sha = d["design"]
+        remote = raw.get("drive_file_id")
+        handle = d["job"]+":"+d["asset"]+":original"
+    else:
+        require(number in references(d["slot"]), "reference_not_in_role")
+        image = next((i for i in saved if i.slot == number), None)
+        require(image and d.get("qa",{}).get(str(number)) == image.output_sha256, "reference_not_verified")
+        remote, sha = image.drive_file_id, image.output_sha256
+        handle = d["pack"]+":"+str(number)+":original"
+    if remote:
+        db.rollback()
+        data = await read_design_from_drive(tenant_id=t,asset_id=handle,remote_id=remote,
+                                           sha256=sha,max_bytes=20*1024*1024)
+    else:
+        require(number == 0)
+        path, _ = _checked_design_media(d["job"],d["asset"],db,t)
+        require(path.stat().st_size<=8_000_000)
+        data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest()==sha,"source_mismatch")
+    db.expire_all()
+    require(device.active and device.tenant_id==t and device.token_hash==credential)
+    get_owned(db,device,body.listing,body.ticket)
+    return Response(data,media_type="image/png",headers={"Cache-Control":"private, no-store",
+        "X-Content-Type-Options":"nosniff","X-CAM-SHA256":sha})
+
+
+def upload_check(db, agent, payload, *, final=False):
+    t, k = agent.tenant_id, payload["listing_id"]
+    if final and payload.get("fleet_ticket"):
+        credential=agent.token_hash
+        db.expire_all()
+        require(agent.active and agent.tenant_id == t and agent.token_hash==credential)
+    row = tracked(db, t, k)
+    if not row:
+        require("fleet_ticket" not in payload)
+        return False
+    d = row.payload_json
+    # Legacy clients cannot silently race a centrally owned listing.
+    require(not payload.get("replace_slot_sha256"), "immutable_slot")
+    slot = payload["slot"]
+    require(all((d["pack"] == payload["pack_id"], d["source"] == payload["source_sha256"],
+        d["design"] == payload["design_sha256"], d["placement"] == payload["placement"],
+        payload.get("expected_slots")==10, payload["garment_code"]=="C1717")), "wrong_pack")
+    ticket = payload.get("fleet_ticket")
+    require(isinstance(ticket,str) and re.fullmatch("[0-9a-f]{48}",ticket), "grant_required")
+    grant = d.get("saved",{}).get(str(slot))
+    if grant:
+        require(grant == [agent.id,proof(ticket),payload.get("source_job_id"),payload["sha256"]],
+                "receipt_conflict")
+        old = db.get(Image,(t,k,d["pack"],slot))
+        require(old and old.output_sha256==payload["sha256"], "receipt_gone")
+        return True
+    require(d["state"]=="started" and slot==d["slot"] and d["child"]==payload.get("source_job_id"))
+    images=inspect_plan(db,t,row,owned=agent.id,ticket=ticket)
+    require(choose_slot(images)==slot and not any(v.output_sha256==payload["sha256"] for v in images))
+    if final:
+        saved = {**d.get("saved",{}),str(slot):[agent.id,proof(ticket),d["child"],payload["sha256"]]}
+        qa = dict(d.get("qa",{}))
+        good = payload.get("fleet_reference_verified") is True
+        if good:
+            qa[str(slot)] = payload["sha256"]
+        state = "complete" if len(images)+1==10 else "available"
+        if not good and slot!=3:
+            state="review"
+        row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
+    return True

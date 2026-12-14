@@ -333,7 +333,7 @@ AUTO_PARTIAL_GRACE = timedelta(minutes=15)
 AUTO_EMPTY_GRACE = timedelta(hours=1)
 
 
-def verified_terminal_candidate(db,job,now):
+def verified_terminal_candidate(db,job,now,*,handoff=False):
     """Authorize one bounded repair using only current-epoch closure evidence."""
     from . import full_refresh as fr, slot_rerun as sr
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
@@ -343,8 +343,9 @@ def verified_terminal_candidate(db,job,now):
     epoch=d.get("epoch")
     closed_at=wd.aware(job.completed_at)
     claimed_at=wd.aware(job.claimed_at)
-    if not (job.status=="failed" and job.attempt_count==epoch==wd.MAX_CLAIMS
-            and job.max_attempts==wd.MAX_CLAIMS
+    limit=wd.MAX_CLAIMS+1 if handoff and wd.auto_missing_limit(job) else wd.MAX_CLAIMS
+    if not (job.status=="failed" and job.attempt_count==epoch==limit
+            and job.max_attempts==limit and not d.get("pickedFleetV2")
             and d.get("protocol")==wd.PROTOCOL
             and isinstance(owner,str) and wd.WORKER.fullmatch(owner)
             and owner==d.get("lastOwner")
@@ -353,7 +354,7 @@ def verified_terminal_candidate(db,job,now):
             and not job.cancellation_requested and job.lease_expires_at is None
             and d.get("leaseHash") is None and not d.get("providerHold")
             and d.get("providerCooldown") is not True
-            and not d.get(wd.AUTO_MISSING_KEY) and not d.get("finalInfographicRepair")
+            and (not d.get(wd.AUTO_MISSING_KEY) or limit>wd.MAX_CLAIMS) and not d.get("finalInfographicRepair")
             and not d.get(fr.KEY) and not d.get(fr.SUPERSEDED)
             and not d.get("poolStaleReservation")
             and not (d.get("camReceiptCompletion") or {}).get("localReconciliationPending")

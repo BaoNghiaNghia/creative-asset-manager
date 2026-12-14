@@ -158,9 +158,9 @@ def current_asset(db, job):
         fail("current_artwork_or_print_plan_changed")
 
 
-def reservation_blocks_legacy(db, tenant, listing):
+def reservation_blocks_legacy(db, tenant, listing, *, fleet=False):
     from .worker_driven import reserved
-    if reserved(db,tenant,listing):
+    if not fleet and reserved(db,tenant,listing):
         return True
     from .slot_rerun import query as rerun_query
     if db.scalar(rerun_query(tenant).where(Job.entity_id==listing,

@@ -473,13 +473,19 @@ def jobs(tenant):
 
 
 def reserved(db,tenant,listing):
+    # A dispatch plan fences new Muse and legacy grants even between roles.
+    from app.modules.etsy_spy.picked_fleet import tracked
+    if tracked(db,tenant,listing) is not None:
+        return True
     # Failed or partial jobs retain immutable slot history.
     return db.scalar(jobs(tenant).with_only_columns(Job.id).where(
         Job.entity_id==listing).limit(1)) is not None
 
 
 def reserved_ids(db,tenant):
-    return list(db.scalars(jobs(tenant).with_only_columns(Job.entity_id).distinct().limit(10001)))
+    from app.modules.etsy_spy.picked_fleet import rows
+    return list(db.scalars(jobs(tenant).with_only_columns(Job.entity_id).union(
+        rows(tenant).with_only_columns(Job.entity_id)).limit(10001)))
 
 
 def get_job(db,who,jid,*,lock=False,status=False):
@@ -492,6 +498,7 @@ def get_job(db,who,jid,*,lock=False,status=False):
     query=jobs(who.tenant).where(Job.id==jid).execution_options(populate_existing=True)
     if lock: query=query.with_for_update()
     job=db.scalar(query)
+    check(not job or not job.payload_json.get("pickedFleetV2") or status, "image_job_handed_off")
     check(job is not None and job.payload_json.get("protocol")==PROTOCOL,
           "image_job_not_found",404)
     check(not job.payload_json.get(fr.SUPERSEDED),"image_job_superseded",404)
@@ -1235,6 +1242,7 @@ def retry_candidates(db,who,now,retired,*,lock=False,only=None,refresh_skill=Non
     from . import full_refresh as fr
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     q=jobs(who.tenant).where(render_allowed(who.tenant, Job.entity_id),
+        Job.payload_json["pickedFleetV2"]["plan"].as_string().is_(None),
         Job.id.notin_(retired),Job.status=="retry",
         Job.claimed_by.is_(None),Job.next_attempt_at<=now,
         Job.cancellation_requested.is_(False))
