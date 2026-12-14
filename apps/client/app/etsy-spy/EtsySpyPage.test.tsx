@@ -2138,8 +2138,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(Array.from(container?.querySelectorAll(".etsy-data-table th .etsy-column-sort-label") || [])
       .map(x => x.textContent)).toContain("Design");
     const cell = container?.querySelector<HTMLElement>(".etsy-design-cell");
-    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(3);
-    expect(cell?.querySelectorAll("img")).toHaveLength(3);
+    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(4);
+    expect(cell?.querySelectorAll("img")).toHaveLength(4);
     expect(cell?.textContent?.trim()).toBe("");
     expect(cell?.querySelector(".etsy-design-open, .etsy-design-more, .etsy-design-review-label"))
       .toBeNull();

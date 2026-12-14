@@ -5,7 +5,7 @@
   font-size: 12px;
   margin-block-start: 4px;
 }
-.etsy-image-progress button, .etsy-internal-png a {
+.etsy-image-progress button:not(.etsy-design-thumb), .etsy-internal-png a {
   min-height: 44px;
   padding: 6px 10px;
   border-radius: 8px;

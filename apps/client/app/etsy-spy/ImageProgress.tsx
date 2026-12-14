@@ -1,12 +1,20 @@
 import { useRef, useState } from "react";
 import type { Listing } from "./api";
+import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import "./ImageProgress.css";
+
+type Preview = NonNullable<Listing["internalReview"]>[number];
+const designPreview = (x: Preview) => x.kind === "opaque_design" || x.kind === "held_design";
+const previewUrl = (x: Preview, size: "thumbnail" | "original") =>
+  `/api/v1/etsy-spy/image-agents/internal-review/${encodeURIComponent(x.id)}/${size}`;
+const title = (x: Preview) => x.kind === "opaque_design" ? "Design nền đục"
+  : x.kind === "held_design" ? "Design cần đối chiếu với ảnh gốc" : "Ảnh Picked ngoài bộ Muse";
 
 const states: Record<string, string> = {
   processing: "Đã nhận job", awaiting_observation: "Đã nhận job", queued: "Đã nhận job",
   preparing: "Đang chuẩn bị", waiting_result: "Đang tạo ảnh",
-  waiting_sync: "Chờ đồng bộ PNG", recovered_review: "Đã tìm thấy ảnh · chờ kiểm tra",
-  stopped: "Đã dừng", watermark_hold: "Giữ do watermark", qa_hold: "Chờ kiểm tra ảnh",
+  waiting_sync: "Chờ đồng bộ PNG",
+  stopped: "Đã dừng", watermark_hold: "Giữ do watermark",
   partial_timeout: "Còn vị trí quá hạn", timeout_review: "Quá hạn · kiểm tra ảnh trả muộn",
   send_unconfirmed: "Chưa xác nhận gửi", observation_stale: "Chưa có cập nhật mới",
   lease_expired: "Hết hạn nhận việc", stalled: "Kết nối gián đoạn", offline: "Mất kết nối",
@@ -14,7 +22,7 @@ const states: Record<string, string> = {
 };
 
 export function progressText(item: Listing) {
-  const hasDesign = Boolean(item.designs?.length);
+  const hasDesign = Boolean(item.designs?.length || item.internalReview?.some(designPreview));
   const job = item.extraction;
   const progress = job?.extension_progress;
   if (!progress) {
@@ -23,10 +31,15 @@ export function progressText(item: Listing) {
     return "";
   }
   const { state, accepted = 0, expected, captured } = progress;
+  if (state === "qa_hold" || state === "recovered_review") {
+    if (hasDesign) return "";
+    if (captured) return "Máy đã lưu " + captured + " PNG · chưa đồng bộ";
+    return "Chưa có PNG · lượt tách đã dừng";
+  }
   const label = states[state] || "";
   // The thumbnails already show the receipt. Keep any pending work or warning.
   if (accepted && hasDesign) return label;
-  const count = expected ? accepted + "/" + expected : String(accepted);
+  const count = expected ? `${accepted}/${expected}` : String(accepted);
   if (accepted) return "Đã nhận " + count + " PNG" +
     (state !== "received" && label ? " · " + label : "");
   if (captured && state === "waiting_sync") return "Máy đã lưu " + captured + " PNG · chờ đồng bộ";
@@ -34,7 +47,9 @@ export function progressText(item: Listing) {
 }
 
 export function ImageProgress({ item }: { item: Listing }) {
-  const rows = item.internalReview ?? [];
+  const designs = (item.internalReview ?? []).filter(designPreview);
+  const previews = (item.internalReview ?? []).filter(x => x.kind === "muse_preview");
+  const rows = [...designs, ...previews];
   const dialog = useRef<HTMLDialogElement>(null);
   const [current, select] = useState<number | null>(null);
   const [load, setLoad] = useState<"waiting" | "ready" | "error">("waiting");
@@ -46,14 +61,28 @@ export function ImageProgress({ item }: { item: Listing }) {
     select((i + rows.length) % rows.length);
   };
   if (!label && !entry) return null;
-  const url = entry && "/api/v1/etsy-spy/image-agents/internal-review/" + encodeURIComponent(entry.id) + "/original";
+  const url = entry && previewUrl(entry, "original");
+  const open = (i: number) => {
+    navigate(i);
+    dialog.current?.showModal();
+  };
   return <div className="etsy-image-progress">
     {label && <div>{label}</div>}
     {entry && <>
-      <button type="button" onClick={() => { navigate(0); dialog.current?.showModal(); }}>
-        Chờ duyệt nội bộ ({rows.length})
-      </button>
-      <dialog ref={dialog} className="etsy-internal-png" aria-label="Ảnh chờ duyệt nội bộ"
+      {designs.length > 0 && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
+        {designs.map((design, i) => (
+          <button type="button" key={design.id} className="etsy-design-thumb"
+            aria-label={`Xem ${title(design)} · ${design.label}`}
+            title={title(design) + " · " + design.label}
+            onClick={() => open(i)}>
+            <EtsyDeferredImage src={previewUrl(design, "thumbnail")} alt={design.label} />
+          </button>
+        ))}
+      </div>}
+      {previews.length > 0 && <button type="button" onClick={() => open(designs.length)}>
+        Ảnh ngoài bộ Muse ({previews.length})
+      </button>}
+      <dialog ref={dialog} className="etsy-internal-png" aria-label="Xem ảnh nội bộ"
         onClose={() => select(null)} onKeyDown={event => {
           if (rows.length > 1 && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
             event.preventDefault();
@@ -61,14 +90,14 @@ export function ImageProgress({ item }: { item: Listing }) {
           }
         }}>
         {current !== null && <>
-          <header><strong>Chờ duyệt nội bộ · {item.listingKey}</strong>
+          <header><strong>Xem ảnh · {item.listingKey}</strong>
             <button type="button" onClick={() => dialog.current?.close()}>Đóng</button></header>
-          <div>{entry.kind === "opaque_design" ? "Design nền đục" : "Ảnh Picked ngoài bộ Muse"} · {entry.label} · {entry.width} × {entry.height} px</div>
+          <div>{title(entry)} · {entry.label} · {entry.width} × {entry.height} px</div>
           <div>Chưa sẵn sàng in · Chỉ xem nội bộ</div>
           <div className="etsy-internal-stage">
             {load === "waiting" && <span role="status">Đang tải ảnh…</span>}
             {load === "error" && <span role="alert">Không tải được ảnh. Hãy kiểm tra lại quyền truy cập.</span>}
-            <img key={entry.id} src={url} alt={"Ảnh chờ duyệt " + entry.label}
+            <img key={entry.id} src={url} alt={"Bản xem trước " + entry.label}
               onLoad={() => setLoad("ready")} onError={() => setLoad("error")} hidden={load === "error"}/>
           </div>
           <footer>
