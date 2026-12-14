@@ -1,3 +1,9 @@
+## 2026-12-14 — Historical Picked review
+
+An explicit internal-review approval covers 24 existing previews across five SMS-discarded listings. The release includes only SHA-256 commitments computed over canonical compact JSON arrays in `internal_review_approvals.fingerprint`. No file contents, agent credentials or raw production keys are stored in the approval list. Review admission and original reads require the exact owner, tenant, listing, pack, slot, garment, placement and all three digests. The ordinary Picked, deletion and reservation rules still apply. No permission to render, publish or print follows from this approval.
+
+The standard authorized backend release uses `--no-migrate`. No new dependencies, secrets or schema changes. A future change in the approved evidence fails closed while held. To revoke, remove the matching commitments and redeploy. Rolling the backend back to d7b6267a7 also hides held originals and leaves the immutable receipts and all galleries intact.
+
 ## 2026-11-30 — Worker-Driven Image lease replay/recovery
 
 - Implemented CAM_IMAGE_LEASE_RECOVERY_V1: optional persisted claim UUID and 32-byte random request secret, scoped HMAC lease derivation, bounded fingerprint journal, exact same-grant replay, consumed-ID rejection. No raw lease/claim secret persisted at CAM; no epoch/attempt increment or lease extension on replay. Existing request bodies remain compatible.

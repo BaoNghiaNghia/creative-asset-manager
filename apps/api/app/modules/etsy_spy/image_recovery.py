@@ -69,7 +69,7 @@ def recovery_page(db, device, after, gemini):
     entries = []
     next_key = None
     for index, (job, rank) in enumerate(page):
-        if len(entries) == PAGE or index == scan_limit:
+        if index == scan_limit:
             last, last_rank = page[index - 1]
             next_key = ("e/" if last_rank else "p/") + last.id
             break
@@ -90,6 +90,12 @@ def recovery_page(db, device, after, gemini):
         if rank == 0 and (latest.get(job.entity_id) != job.id or
                           (job.entity_id in covered and not partial)):
             continue
+        # Only advertise another page for a deliverable entry or a bounded
+        # scan. Already covered listings after the last entry do not count.
+        if len(entries) == PAGE:
+            last, last_rank = page[index - 1]
+            next_key = ("e/" if last_rank else "p/") + last.id
+            break
         hold = data.get("source_review") or {}
         entries.append(dict(id=job.id, listing=job.entity_id, source=source,
                             group="eligible" if rank else "picked", reason=result["reason"],

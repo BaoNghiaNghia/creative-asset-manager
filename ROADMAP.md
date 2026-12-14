@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-14 — Internal review during an SMS render hold
+
+- [x] Restrict historical review to 24 approved existing Picked PNGs. Preserve SMS discard, per-image deletion, Muse reservations, tenant ownership and all rendering gates.
+
 ## 2026-11-30 — Image lease replay and safe recovery
 
 - [x] Add durable claim replay and first-unused-grant recovery with original lease fencing; backward compatibility; full Image and Video shared-policy regression 408 passed.

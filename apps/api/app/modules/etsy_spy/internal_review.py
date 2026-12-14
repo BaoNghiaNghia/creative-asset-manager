@@ -60,7 +60,11 @@ def _parse(data):
 
 def _allowed(db, tenant, listing, item, owner, *, lock=False):
     if render_blocked(db, tenant, listing):
-        return False
+        from .internal_review_approvals import approved
+        # Existing, explicitly approved previews can be inspected during a render hold.
+        # All normal tenant, Picked, Muse reservation and deletion checks still apply.
+        if not approved(tenant, owner, listing, item):
+            return False
     if item["kind"] == "muse_preview":
         from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
         q = select(Picked).where(Picked.tenant_id == tenant, Picked.listing_key == listing)
