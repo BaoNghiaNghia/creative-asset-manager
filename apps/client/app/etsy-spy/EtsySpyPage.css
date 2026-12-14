@@ -1822,7 +1822,9 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   min-height: 0;
   max-width: 100%;
   max-height: 100%;
-  padding: clamp(24px, 4vw, 48px);
+  /* Fit the artwork to the review grid without stretching or clipping. */
+  box-sizing: border-box;
+  padding: 6px;
   object-fit: contain;
   pointer-events: none;
 }
@@ -2359,9 +2361,6 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   }
   .etsy-design-gallery-viewer { gap: 7px; padding: 9px; }
   .etsy-design-gallery-stage { padding: 0; border-radius: 10px; }
-  .etsy-design-gallery-stage .etsy-design-gallery-artwork img {
-    padding: 15px;
-  }
   .etsy-design-gallery-image-footnote,
   .etsy-design-gallery-image-fallback:not(.is-empty) {
     right: 7px;
