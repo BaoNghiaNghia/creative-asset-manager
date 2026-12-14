@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {plan,request,ready} from './dispatch.mjs';
+import {plan,request,ready,referencePassed} from './dispatch.mjs';
 import {context,join,read,hash} from '../rc-sync-v1/core.mjs';
 import {TEN_ORDER} from '../../bridge/skill-ten-policy.mjs';
 const t={listing:'1234567890',design:'a'.repeat(64),source:'b'.repeat(64),pack:'sp-'+'1'.repeat(40),title:'Sample listing',placement:'front'};
@@ -13,7 +13,11 @@ for(const slot of TEN_ORDER){
 }
 assert.equal(ids.size,10);
 assert.equal(ready({}),false);
-console.log('verified 10 distinct roles');
+const scene={status:'no_center_seam_detected'};
+assert.equal(referencePassed(1254,1254,scene,{}),true);
+for(const job of [{output_assistant_qa:{status:'hold'}},{output_quality_status:'assistant_qa_failed'},
+  {output_scene_qa:{status:'suspected_collage'}}])assert.equal(referencePassed(1254,1254,scene,job),false);
+console.log('verified 10 distinct roles and reference holds');
 if(process.argv.includes('--inspect')){
  for(const n of process.env.COMPUTERNAME==='DESKTOP-KLNUCK8'?['02','03']:['01']){
  const c=await context(n),token=fs.readFileSync(join(c.rt,'bridge-token.txt'),'utf8').trim();

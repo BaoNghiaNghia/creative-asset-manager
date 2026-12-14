@@ -60,7 +60,7 @@ export function ready(s){
   s.extension_agent?.fresh===true && s.extension_agent?.script_current===true &&
   s.extension_agent.auto_enabled===true && !s.extension_agent.active_job && s.blocking_count===0 &&
   s.job_counts && !(s.job_counts.queued||0) && s.skill_picked_packs?.picked_scope?.status==='verified' &&
-  s.queue_gate?.state==='ready' && s.skill_picked_packs?.generation_paused===false;
+  s.queue_gate?.state==='ready' && s.skill_picked_packs?.generation_paused===false && s.skill_picked_packs.manual_image_qa===true;
 }
 function available(c,s){
  return ready(s)&&!stopped()&&!fs.existsSync(join(c.archive,'active.json'))&&
@@ -105,6 +105,12 @@ async function prepare(c,t){
  }
  return {p,...request(p,t.slot,refs)};
 }
+export function referencePassed(w,h,scene,j){
+ return w>=512&&h>=512&&scene.status==='no_center_seam_detected'&&
+  (!j.output_scene_qa||j.output_scene_qa.status==='no_center_seam_detected')&&
+  j.output_assistant_qa?.status!=='hold'&&j.output_quality_status!=='assistant_qa_failed'&&
+  j.assistant_qa?.status!=='hold'&&j.qa_status!=='hold';
+}
 async function finish(c,v){
  const {t,child,p}=v,j=c.jobs.get(child);
  if(!j){
@@ -138,7 +144,7 @@ async function finish(c,v){
  const b=strictRead(f,j.output_sha256);
  check(png(b),'result_png');
  const w=b.readUInt32BE(16),h=b.readUInt32BE(20),scene=inspectSkillCollage(b,{role:t.slot});
- const good=w>=512&&h>=512&&scene.status==='no_center_seam_detected'&&j.assistant_qa?.status!=='hold'&&j.qa_status!=='hold';
+ const good=referencePassed(w,h,scene,j);
  const m=listingImageRoleMetadata(p,t.slot);
  const metadata=m.ok?{image_metadata_schema:'cam-listing-image-color-v1',sms_product_id:m.sms_product_id,
   image_role:m.image_role,color_name:m.color_name,color_hex:m.color_hex,color_source:m.color_source,
@@ -190,7 +196,7 @@ async function work(c,mode){
   check(!c.jobs.has(prepared.child),'existing_child');
   check(available(await context(c.n),await bridge(c)),'busy');
  }catch(e){
-  await cam(c,{op:'defer',...key(t),reason:e.message==='busy'?'busy':'source_check'});
+  await cam(c,{op:'defer',...key(t),reason:e.message==='busy'?'busy':e.message==='master_qa'?'qa_hold':'source_check'});
   return {state:'deferred',error:tag(e),listing:t.listing,slot:t.slot};
  }
  const {child,data,p}=prepared;
