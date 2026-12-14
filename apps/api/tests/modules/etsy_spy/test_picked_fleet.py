@@ -304,3 +304,99 @@ def test_drain_and_prior_extraction_replay(scenario, monkeypatch, tmp_path):
     post("scan", local=[job.entity_id])
     assert post("claim")["reason"] == "drained"
     assert not pf.preparing(db, job.tenant_id, worker.id, pf.utcnow())
+
+
+def test_scoped_visual_claim_and_proof(scenario,monkeypatch,tmp_path):
+    post,db,worker,job=setup(scenario,monkeypatch,tmp_path)
+    url="https://i.etsystatic.com/321/r/il_fullxfull.jpg"
+    job.payload_json={**job.payload_json,"source":{"type":"etsy_cdn","url":url}}
+    db.commit()
+    assert url not in str(post("scan",visual_policy=pf.VISUAL))
+    t=post("claim",visual_policy=pf.VISUAL)["task"]
+    assert t["source_reference"]=={"url":url,"region":"front","box":None}
+    assert t["visual_policy"]==pf.VISUAL and t["main_pass"] is None
+    assert url not in str(pf.tracked(db,job.tenant_id,job.entity_id).payload_json)
+    key=dict(ticket=t["ticket"],listing=job.entity_id)
+    child="sg-"+"1"*40
+    with pytest.raises(HTTPException, match="visual_policy_changed"):
+        pf.command(db,worker,pf.Command(op="start",child=child,**key))
+    assert url not in str(post("start",child=child,visual_policy=pf.VISUAL,**key))
+    body=dict(pack_id=t["pack"],listing_id=job.entity_id,slot=1,source_sha256=t["source"],
+        design_sha256=t["design"],placement=t["placement"],expected_slots=10,garment_code="C1717",
+        fleet_ticket=t["ticket"],source_job_id=child,sha256="f"*64,fleet_reference_verified=True)
+    receipt=dict(policy=pf.VISUAL,slot=1,child=child,output=body["sha256"],source=t["source"],
+        design=t["design"],status="pass",checks=["artwork","scale","position","neckline"])
+    for invalid in [None,{}, {**receipt,"slot":True},*({**receipt,k:v} for k,v in dict(slot=4,child="sg-"+"3"*40,
+            output="4"*64,source="8"*64,design="7"*64,status="unverified",checks=["artwork"]).items())]:
+        with pytest.raises(HTTPException) as caught:
+            pf.upload_check(db,worker,{**body,"visual_check":invalid})
+        assert caught.value.detail=="visual_approval_required"
+    assert pf.upload_check(db,worker,{**body,"visual_check":receipt},final=True)
+    row=pf.tracked(db,job.tenant_id,job.entity_id)
+    assert row.payload_json["visual_passes"]=={"1":"f"*64}
+    main=[SimpleNamespace(slot=1,output_sha256="f"*64)]
+    assert pf.visual_ready(row.payload_json, main, pf.VISUAL)
+    assert not pf.visual_ready(row.payload_json, main, "")
+    assert not pf.visual_ready({"qa":{"1":"f"*64}}, main, pf.VISUAL)
+    assert not pf.visual_ready(row.payload_json,[SimpleNamespace(slot=1,output_sha256="c"*64)],pf.VISUAL)
+
+
+def test_placement_evidence(scenario,monkeypatch,tmp_path):
+    import hashlib,json
+    post,db,worker,job=setup(scenario,monkeypatch,tmp_path)
+    master,_=pf.design([job])
+    for url in ["https://bad.example/x.jpg","https://i.etsystatic.com/x.jpg?query=x","file:///tmp/source"]:
+        job.payload_json={**job.payload_json,"source":{"type":"etsy_cdn","url":url}}
+        assert pf.placement_photo(job,master)["url"] is None
+    assert pf.placement_photo(job,{**master,"source":"e"*64}) is None
+    evidence=hashlib.sha256(json.dumps(["cam-design-evidence-v3",master["source"],"front_center",
+        [1500,2000,7500,8000]],separators=(",",":")).encode()).hexdigest()
+    view=dict(view_id="V01",garment_group_id="G01",set_id=None,view_side="front",
+              bbox_normalized=[.15,.2,.75,.8])
+    inv=dict(**view,inventory_version=3,listing_type="single_design",artwork_id="D01",ink_variant_id="I01",
+             design_evidence_id=evidence,crop_sha256="b"*64,region="front_center",
+             crop_bbox_normalized=[0,0,1,1],observations=[dict(**view,observation_id="O01")])
+    job.payload_json["design_assets"][0]["inventory_v3"]=inv
+    assert pf.placement_photo(job,master)==dict(url=None,region="front_center",box=view["bbox_normalized"])
+    inv["region"]="back"
+    assert pf.placement_photo(job,master) is None
+
+def test_internal_cutover_never_claims_or_starts(scenario,monkeypatch,tmp_path):
+    post,db,worker,job=setup(scenario,monkeypatch,tmp_path)
+    monkeypatch.delenv("CAM_C1717_VISUAL_RELEASE",raising=False)
+    admission=pf.admission_mode
+    prod="creative-assets-prod"
+    assert admission(prod,"")=="visual_upgrade_required"
+    assert admission(prod,pf.VISUAL)=="internal_only"
+    monkeypatch.setattr(pf,"admission_mode",lambda tenant,policy: admission(prod,policy))
+    assert post("scan",visual_policy=pf.VISUAL)["admission"]=="internal_only"
+    assert post("claim")["reason"]=="visual_upgrade_required"
+    assert post("claim",visual_policy=pf.VISUAL)==dict(protocol=pf.PROTOCOL,task=None,reason="internal_only")
+    assert pf.tracked(db,job.tenant_id,job.entity_id) is None
+    monkeypatch.setenv("CAM_C1717_VISUAL_RELEASE",pf.VISUAL)
+    assert post("claim")["reason"]=="visual_upgrade_required"
+    t=post("claim",visual_policy=pf.VISUAL)["task"]
+    monkeypatch.delenv("CAM_C1717_VISUAL_RELEASE")
+    request=pf.Command(op="start",listing=t["listing"],ticket=t["ticket"],
+                       child="sg-"+"2"*40,visual_policy=pf.VISUAL)
+    with pytest.raises(HTTPException,match="visual_dispatch_disabled"):
+        pf.command(db,worker,request)
+    assert not db.scalar(pf.rows(job.tenant_id,pf.SEND))
+    assert post("defer",listing=t["listing"],ticket=t["ticket"],reason="busy")["task"]["state"]=="deferred"
+
+
+def test_v4_rejects_changed_placement_and_mixed_card_evidence(scenario,monkeypatch,tmp_path):
+    post,db,worker,job=setup(scenario,monkeypatch,tmp_path)
+    t=post("claim",visual_policy=pf.VISUAL)["task"]
+    row=pf.tracked(db,job.tenant_id,t["listing"])
+    row.payload_json={**row.payload_json,"view":{"region":"back","box":None}}
+    db.commit()
+    with pytest.raises(HTTPException,match="source_view_changed"):
+        pf.get_owned(db,worker,t["listing"],t["ticket"])
+    photos=[SimpleNamespace(slot=i,output_sha256=str(i)*32) for i in pf.ORDER[:-1]]
+    passes={str(i.slot):i.output_sha256 for i in photos}
+    data=dict(visual_policy=pf.VISUAL,visual_passes=passes,qa=passes)
+    assert pf.visual_ready(data, photos, pf.VISUAL)
+    for n in ["1","4","5","6","7"]:
+        assert not pf.visual_ready({**data,"visual_passes":{**passes,n:"b"*64}}, photos,pf.VISUAL)
+    assert not pf.visual_ready({**data,"visual_policy":""},photos,pf.VISUAL)

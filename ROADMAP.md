@@ -784,3 +784,8 @@ Platform admins can check the ImageGen destination independently of Managed Stor
 
 ## 2026-12-13 • Etsy extraction observations
 Paired workers report bounded per-listing progress. Expose extension_progress on listing extraction and extension_monitor on the device list. Follow partial timeouts even after a first placement arrived. Retain original job outcomes and no-replay holds.
+
+
+## 2026-12-15 · C1717 visual references
+
+Picked fleet V4 binds the original source, precise region and immutable artwork to each photo. Main and Benefit inputs require matching visual receipts. Production release defaults to internal rehearsal with new listing claims closed, preserving extraction and existing results. See scripts/image_orchestrator/windows/README.md for scope, checks and rollback.

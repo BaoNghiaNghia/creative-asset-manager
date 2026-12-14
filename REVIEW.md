@@ -3445,3 +3445,8 @@ Tested the patched API import and twenty observation cases including wrong devic
 
 Live Gemini review • 2026-12-13
 Expose fresh monitor health for the processing listing in its tenant, using one agent lookup per page. A single pending Gemini task can report a hold. Expired leases retain precedence. Old observations cannot label the next task. Reads never mutate an active job. Thirty-one focused tests passed including wrong agent, wrong tenant, previous task, missing samples, stale worker, multiple tasks expired lease and partial ChatGPT recovery.
+
+
+## 2026-12-15 · C1717 visual references
+
+Picked fleet V4 binds the original source, precise region and immutable artwork to each photo. Main and Benefit inputs require matching visual receipts. Production release defaults to internal rehearsal with new listing claims closed, preserving extraction and existing results. See scripts/image_orchestrator/windows/README.md for scope, checks and rollback.

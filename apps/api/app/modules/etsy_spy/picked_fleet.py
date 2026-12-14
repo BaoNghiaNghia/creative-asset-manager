@@ -6,6 +6,7 @@ but a committed Send belongs to its original worker until receipt or review.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import secrets
 from collections import Counter, defaultdict
@@ -34,10 +35,13 @@ SHA = re.compile("[a-f0-9]{64}")
 ID = re.compile("[0-9]{5,20}")
 FENCE = "pickedFleetV2"
 PROTOCOL = "cam-picked-fleet-v2"
+VISUAL = "C1717_SOURCE_V4"
+VISUAL_SOURCES = frozenset({1, 4, 5, 6, 7})
 
 
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    visual_policy: Literal["", "C1717_SOURCE_V4"] = ""
     op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm"]
     listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
     ticket: str = Field(default="", pattern=r"^([0-9a-f]{48})?$")
@@ -228,6 +232,66 @@ def proof(ticket):
     return hashlib.sha256(ticket.encode()).hexdigest()
 
 
+def admission_mode(tenant, policy):
+    """Keep reconciliation and extraction running during an internal-only rollout."""
+    if tenant != "creative-assets-prod":
+        return "live"
+    if policy != VISUAL:
+        return "visual_upgrade_required"
+    return "live" if os.environ.get("CAM_C1717_VISUAL_RELEASE") == VISUAL else "internal_only"
+
+
+def placement_identity(view):
+    return {k: view[k] for k in ("region", "box")} if view else None
+
+
+def placement_photo(job, master):
+    """Only for the current owner on claim. Never persist remote URLs in the plan."""
+    from .service import verified_image_url
+    from .design_inventory_v3 import validate_design_inventory_v3
+
+    body = job.payload_json
+    source = body.get("source")
+    url = (verified_image_url(source.get("url")) if isinstance(source, dict)
+           and source.get("type") == "etsy_cdn" else None)
+    raw = next((a for a in body.get("design_assets", []) if a.get("id") == master["asset"]
+                and a.get("source_sha256") == master["source"]
+                and a.get("output_sha256") == master["design"]), None)
+    if raw is None or job.id != master["job"] or raw.get("position") != master["placement"]:
+        return None
+    pos = master["placement"]
+    try:
+        view = validate_design_inventory_v3(raw.get("inventory_v3"), master["source"], pos)
+    except (ValueError, TypeError, KeyError):
+        return None
+    return {"url": url, "region": view["region"] if view else pos,
+            "box": view["bbox_normalized"] if view else None}
+
+
+def visual_ready(data, images, policy):
+    # Existing packs with no proof must not silently feed the new renderer.
+    if data.get("visual_policy") == VISUAL and policy != VISUAL:
+        return False
+    if policy != VISUAL or not images:
+        return True
+    if data.get("visual_policy") != VISUAL:
+        return False
+    by_slot = {i.slot: i.output_sha256 for i in images}
+    needed = set(references(choose_slot(images))) | {1}
+    return all(n in by_slot and data.get("visual_passes", {}).get(str(n)) == by_slot[n]
+               and data.get("qa", {}).get(str(n)) == by_slot[n] for n in needed)
+
+
+def visual_receipt(d, payload):
+    v = payload.get("visual_check")
+    return (isinstance(v, dict) and v.get("policy") == VISUAL
+            and v.get("child") == d["child"] and type(v.get("slot")) is int and v["slot"] == d["slot"]
+            and v.get("output") == payload["sha256"] and v.get("source") == d["source"]
+            and v.get("design") == d["design"] and v.get("status") == "pass"
+            and v.get("checks") == ["artwork", "scale", "position", "neckline"]
+            and payload.get("fleet_reference_verified") is True)
+
+
 def details(plan, images, ticket):
     d = plan.payload_json
     needed = references(d["slot"])
@@ -249,6 +313,10 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
     require(k in picked and k not in deleted and d["picked_at"] == when(picked[k].picked_at).isoformat())
     master, _ = design(h[k])
     require(master and all(d[a] == b for a, b in master.items()), "master_changed")
+    if d.get("visual_policy") == VISUAL:
+        require(placement_identity(placement_photo(h[k][0], master)) == d.get("view") and
+                d.get("view") is not None, "source_view_changed")
+        require(visual_ready(d, gallery[k], VISUAL), "visual_review_required")
     require(usable_images(gallery[k], d) and {str(i.slot):i.output_sha256 for i in gallery[k]} ==
           {slot:v[3] for slot,v in d.get("saved",{}).items()}, "gallery_changed")
     require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=True) and
@@ -405,6 +473,8 @@ def command(db, device, body):
             require(body.child and (d["state"] == "reserved" or d["child"] == body.child))
             require(choose_slot(images) == d["slot"], "slot_already_received")
             if d["state"] == "reserved":
+                require(admission_mode(t, d.get("visual_policy")) == "live", "visual_dispatch_disabled")
+                require(body.visual_policy == d.get("visual_policy", ""), "visual_policy_changed")
                 require(claimed_today(db, t) < daily_cap(), "daily_cap")
                 require(not db.scalar(rows(t,SEND).where(Job.entity_id==body.child)), "child_already_dispatched")
                 dispatch = record(db,t,SEND,body.child,{"listing":body.listing,"slot":d["slot"],"plan":row.id})
@@ -460,18 +530,22 @@ def command(db, device, body):
         # bearer URL, file location or data from an unpicked listing.
         titles = catalog_titles(db,t,picked)
         index = []
+        admission = admission_mode(t, body.visual_policy)
         preferred = lane(device) == "listing"
         local, active = legacy_inventory(workers)
         candidate = False
         for k in picked:
             source, why = design(h[k])
-            if preferred and source and not candidate and k not in deleted and k not in local and k not in active:
+            if preferred and admission == "live" and source and not candidate and k not in deleted and k not in local and k not in active:
                 old = plans.get(k)
                 eligible = (not gallery[k] if old is None else
                     (old.payload_json.get("state") in ("available", "deferred") or
                      (old.payload_json.get("state") == "reserved" and old.lease_expires_at and
                       when(old.lease_expires_at) <= now)) and
                     old.payload_json.get("retry_at", 0) <= now.timestamp())
+                eligible = eligible and visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy)
+                if eligible and body.visual_policy == VISUAL:
+                    eligible = placement_photo(h[k][0], source) is not None
                 candidate = bool(eligible and (not muse[k] or (len(muse[k]) == 1 and
                     safe_release(db, muse[k][0], source, prior=bool(old)))))
             item = (h[k][0].payload_json if h[k] else {})
@@ -480,7 +554,8 @@ def command(db, device, body):
                 (plans[k].payload_json.get("state") if k in plans else None)])
         if preferred:
             worker.payload_json = listing_hint(worker.payload_json, now, candidate)
-        return {"picked": index, "recovery":issues, "enqueued":created}
+        return {"picked": index, "recovery":issues, "enqueued":created, "admission":admission,
+                "visual_policy": VISUAL}
     require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
     worker.payload_json = {**worker.payload_json, "ready_until":0}
     for row in plans.values():
@@ -491,6 +566,9 @@ def command(db, device, body):
     preference = lane(device)
     if preference == "extraction":
         return {"task": None, "reason": "extraction_only"}
+    admission = admission_mode(t, body.visual_policy)
+    if admission != "live":
+        return {"task": None, "reason": admission}
     from .image_agent import design_storage_capacity
     if not design_storage_capacity()["ready"]:
         return {"task":None,"reason":"storage"}
@@ -556,6 +634,9 @@ def command(db, device, body):
                     any(old.payload_json[a]!=v for a,v in master.items())):
             reasons["master_changed"]+=1
             continue
+        if not visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy):
+            reasons["visual_review_required"] += 1
+            continue
         if muse[k] and (len(muse[k])!=1 or not safe_release(db,muse[k][0],master,prior=bool(old))):
             reasons["muse_held"]+=1
             continue
@@ -579,6 +660,18 @@ def command(db, device, body):
         data = {**(old.payload_json if old else {}),**master, "pack":pack, "title":title,
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
                 "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
+        extra = {}
+        if body.visual_policy == VISUAL:
+            view = placement_photo(h[k][0], master)
+            if not view:
+                reasons["position_review"] += 1
+                continue
+            if old and old.payload_json.get("view") and old.payload_json["view"] != placement_identity(view):
+                reasons["position_review"] += 1
+                continue
+            data.update(visual_policy=VISUAL, view=placement_identity(view))
+            extra = {"visual_policy": VISUAL, "source_reference": view,
+                     "main_pass": data.get("visual_passes", {}).get("1")}
         if k in adopted:
             data["legacy_unsent_transfer"]=True
         row = old or record(db, t, PLAN, k, data)
@@ -591,7 +684,7 @@ def command(db, device, body):
         row.lease_expires_at = now+timedelta(minutes=3)
         row.claimed_by = device.id
         worker.payload_json = {**worker.payload_json, "ready_until":now.timestamp()+25}
-        return {"task":details(row,gallery[k],ticket)}
+        return {"task":{**details(row,gallery[k],ticket), **extra}}
     if preference == "listing":
         worker.payload_json = {**worker.payload_json, "listing_until": 0, "next_window": now.timestamp() + 90}
     return {"task":None,"reason":"drained","counts":dict(reasons)}
@@ -664,6 +757,9 @@ def upload_check(db, agent, payload, *, final=False):
     require(d["state"]=="started" and slot==d["slot"] and d["child"]==payload.get("source_job_id"))
     images=inspect_plan(db,t,row,owned=agent.id,ticket=ticket)
     require(choose_slot(images)==slot and not any(v.output_sha256==payload["sha256"] for v in images))
+    visual = d.get("visual_policy") == VISUAL and slot in VISUAL_SOURCES
+    if visual:
+        require(visual_receipt(d, payload), "visual_approval_required")
     if final:
         saved = {**d.get("saved",{}),str(slot):[agent.id,proof(ticket),d["child"],payload["sha256"]]}
         qa = dict(d.get("qa",{}))
@@ -673,6 +769,8 @@ def upload_check(db, agent, payload, *, final=False):
         state = "complete" if len(images)+1==10 else "available"
         if not good and slot!=3:
             state="review"
+        if visual:
+            d = {**d, "visual_passes": {**d.get("visual_passes", {}), str(slot): payload["sha256"]}}
         row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
         after_role(db, agent, utcnow())
     return True

@@ -1,0 +1,36 @@
+// Internal rehearsal, existing inputs only. No claim, bridge submission, output write or retry.
+import assert from 'node:assert/strict';
+import {context,join,hash,strictRead,hex} from '../rc-sync-v1/core.mjs';
+import {buildSkillImageJob} from '../../bridge/skill-image.mjs';
+import {labelRevision} from './cam-plan.source-v4.mjs';
+import {prepare,visualCheck} from './dispatch.mjs';
+const net=globalThis.fetch;
+globalThis.fetch=(url,opts={})=>{
+ const u=new URL(url);
+ assert.equal(opts.method||'GET','GET');
+ assert.equal(u.protocol,'https:');
+ assert(['i.etsystatic.com','img.etsystatic.com'].includes(u.host));
+ assert.equal(opts.redirect,'error');
+ return net(url,opts);
+};
+const [n,listing,pack,design,source,main,placement,region,box,url]=process.argv.slice(2);
+assert(['01','02','03'].includes(n)&&/^\d+$/.test(listing)&&/^sp-[0-9a-f]{40}$/.test(pack)&&[design,source,main].every(hex));
+const c=await context(n);
+const old=[...c.jobs.values()].find(j=>j.status==='completed'&&j.prompt?.includes('CAM_CENTRAL_PICKED_ROLE_V2='+listing+'|'+pack+'\n')&&j.prompt.includes('CURRENT ROLE: IMAGE 1 / 10 ')&&j.output_sha256===main);
+assert(old,'No exact prior Main on this profile');
+const ref=old.references[0];
+assert.equal(ref.sha256,design);
+assert.equal(ref.file_name,'artwork-1.png');
+assert(/^sg-[a-f0-9]{40}$/.test(old.id));
+const ink=strictRead(join(c.rt,'refs',old.id,'00-artwork-1.png'),design);
+const t={listing,pack,design,source,placement,title:'Internal geometry check',slot:1,visual_policy:labelRevision,source_reference:{region,box:box==='null'?null:box.split(',').map(Number),url},references:{}};
+const {data,child}=await prepare({...c,preview:true},t,async slot=>{assert.equal(slot,0);return ink});
+const job=buildSkillImageJob(data);
+assert.equal(job.id,child);
+assert.equal(job.expected_images,1);
+assert.equal(job.references[1].sha256,source);
+assert.equal(job.references.length,placement==='back'?2:4);
+assert(job.prompt.includes(labelRevision)&&job.prompt.includes(JSON.stringify(t.source_reference.box)));
+assert(!visualCheck(old,t));
+await assert.rejects(prepare({}, {...t,slot:4,references:{1:main}}),/main_not_approved/);
+console.log(JSON.stringify({n,listing,region,box,policy:labelRevision,refs:job.references.map(r=>[r.file_name,r.sha256.slice(0,12),Buffer.from(r.base64,'base64').length]),prompt:hash(job.prompt).slice(0,16),prior:old.output_assistant_qa?.status,blocked:true,sends:0}));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-const {settlingDraft,closedJournalName,parkReview,ready,plan,request}=await import(process.argv.includes('--candidate')?'./dispatch.p0.mjs':'./dispatch.mjs');
+const {settlingDraft,closedJournalName,parkReview,ready,plan,request}=await import(process.argv.includes('--candidate')?'./dispatch.source-v4.mjs':'./dispatch.mjs');
 const root=path.dirname(fileURLToPath(import.meta.url));
 const rt=path.join(root,'test-review-'+(await import('node:crypto')).randomUUID());
 const dir=path.join(rt,'picked-fleet-v2');
@@ -10,7 +10,7 @@ fs.mkdirSync(dir,{recursive:true});
 const pending=path.join(dir,'pending.json');
 const save=(f,x)=>fs.writeFileSync(f,JSON.stringify(x));
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
-const t={listing:'1234567890',slot:4,design:'a'.repeat(64),source:'b'.repeat(64),pack:'sp-'+'1'.repeat(40),title:'Sample listing',placement:'front'};
+const t={source_reference:{region:'front_center',box:null},listing:'1234567890',slot:4,design:'a'.repeat(64),source:'b'.repeat(64),pack:'sp-'+'1'.repeat(40),title:'Sample listing',placement:'front'};
 const p=plan(t,{width:1024,height:1024,ink_rgb:[24,40,30]});
 const ids=new Set();
 for(let i=1;i<=10;i++){

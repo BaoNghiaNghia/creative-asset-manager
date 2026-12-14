@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {plan,request,ready,referencePassed} from './dispatch.mjs';
 import {context,join,read,hash} from '../rc-sync-v1/core.mjs';
 import {TEN_ORDER} from '../../bridge/skill-ten-policy.mjs';
-const t={listing:'1234567890',design:'a'.repeat(64),source:'b'.repeat(64),pack:'sp-'+'1'.repeat(40),title:'Sample listing',placement:'front'};
+const t={source_reference:{region:'front_center',box:null},listing:'1234567890',design:'a'.repeat(64),source:'b'.repeat(64),pack:'sp-'+'1'.repeat(40),title:'Sample listing',placement:'front'};
 const ids=new Set();
 for(const slot of TEN_ORDER){
  const p=plan({...t,slot},{width:1024,height:1024,ink_rgb:[24,40,30]});
