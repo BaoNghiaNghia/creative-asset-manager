@@ -102,7 +102,7 @@ def eligible_available_count(db: Session, tenant: str) -> int:
 
 
 def enqueue_next_eligible(db: Session, tenant: str) -> ProcessingJobModel | None:
-    """Lazy bounded refill after the normal Picked queue is empty. No Pick side effects."""
+    """Refill one Eligible slot on demand without changing Picked membership."""
     if not eligible_extraction_enabled():
         return None
     lock_extraction_queue(db, tenant)

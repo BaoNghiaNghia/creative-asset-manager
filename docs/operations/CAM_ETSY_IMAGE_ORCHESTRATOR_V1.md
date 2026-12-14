@@ -9,6 +9,14 @@ The existing dedicated Image Agent transport supports an opt-in, pinned `orchest
 - New Windows relay sends `X-CAM-Image-Worker: orchestrator-v1` on Claim. If disabled, the response is `{task:null,pause_reason:"orchestrator_not_enabled"}`. Old relays are paused with `orchestrator_device_upgrade_required` when the feature is on. Previously leased old-mode jobs can still complete via Check/Result, with no mode mutation.
 - Once opted in, CAM pins `execution_mode:"orchestrator_v1"` into the claimed job and response. Subsequent retries of the same device/lease are idempotent.
 
+## Scheduling across extensions
+
+CAM alternates new orchestrator claims between Picked and Eligible within each tenant, starting with Picked. Four new assignments take two from each when both have work. All ChatGPT and Gemini Web workers share the rotation under the tenant claim lock. A replay returns its original lease. The ratio applies to listing assignments. Placement counts, completion times and the number of published PNGs may differ.
+
+Current Picked membership determines the queue. CAM records the assigned queue in `dispatch_scope` and preserves `source_scope`. On an Eligible turn CAM considers ready jobs first, then creates one from an eligible listing if enabled. When a queue has no claimable work CAM tries the other immediately. Daily caps, provider holds, manual review, legacy Picked-first mode and retry rules still apply. A completed receipt with no published design is not automatically resubmitted.
+
+To roll back just the scheduling policy, redeploy the previous API release. No schema or client change is required. Existing leases remain valid.
+
 ## Durable processing
 1. Windows image agent checks its dedicated device pairing, local bridge v0.9.1 and absence of an incompatible older active journal. The preflight does not claim.
 2. After one CAM Claim, it caches the original image immutably, rejects a pre-existing direct ImageGen pilot for that same CAM job ID, and enqueues one local orchestrator job.

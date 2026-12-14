@@ -260,6 +260,29 @@ def _serialize_image_claim(db: Session, tenant_id: str) -> None:
     db.scalar(select(func.pg_advisory_xact_lock(lock_key)))
 
 
+def _orchestrator_scope_order(db: Session, tenant_id: str) -> tuple[str, str]:
+    """Alternate actual handoffs under the shared tenant claim lock."""
+    # Find the ID first so PostgreSQL reads only one JSON payload. Completed
+    # jobs still count, and source_scope can predate a change in Picked state.
+    job = ProcessingJobModel
+    last_id = (
+        select(job.id)
+        .where(
+            job.tenant_id == tenant_id,
+            job.job_type == EXTRACTION_JOB_TYPE,
+            job.provider_key == EXTRACTION_ENGINE,
+            job.claimed_at.is_not(None),
+        )
+        .order_by(job.claimed_at.desc(), job.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    last_scope = db.scalar(select(job.payload_json["dispatch_scope"].as_string()).where(
+        job.tenant_id == tenant_id, job.id == last_id,
+    ))
+    return ("eligible", "picked") if last_scope == "picked" else ("picked", "eligible")
+
+
 class IdleImageAgentReportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     protocol: Literal["cam-image-idle-report-v1"]
@@ -730,24 +753,26 @@ def claim_image_job(
             EtsySpyPicked.tenant_id == agent.tenant_id,
             EtsySpyPicked.listing_key == ProcessingJobModel.entity_id,
         ).correlate(ProcessingJobModel).exists()
-        # Only legacy devices require the entire Picked queue to drain.
-        # An idle orchestrator may take Eligible when all Picked rows are
-        # leased, delayed, locked or awaiting provider reconciliation.
-        picked_backlog = not requested_orchestrator and db.scalar(select(ProcessingJobModel.id).where(
-            ProcessingJobModel.tenant_id == agent.tenant_id,
-            ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
-            ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
-            ProcessingJobModel.status.in_(("pending", "retry", "processing")),
-            ProcessingJobModel.cancellation_requested.is_(False),
-            or_(ProcessingJobModel.status == "processing",
-                ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts),
-            picked,
-            render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
-        ).limit(1)) is not None
-        job = db.scalar(
+        if requested_orchestrator:
+            scopes = _orchestrator_scope_order(db, agent.tenant_id)
+        else:
+            # Legacy devices still require the entire Picked queue to drain.
+            picked_backlog = db.scalar(select(ProcessingJobModel.id).where(
+                ProcessingJobModel.tenant_id == agent.tenant_id,
+                ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+                ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
+                ProcessingJobModel.status.in_(("pending", "retry", "processing")),
+                ProcessingJobModel.cancellation_requested.is_(False),
+                or_(ProcessingJobModel.status == "processing",
+                    ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts),
+                picked,
+                render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
+            ).limit(1)) is not None
+            scopes = ("picked",) if picked_backlog else ("picked", "eligible")
+
+        candidates = (
             select(ProcessingJobModel)
             .where(
-                picked if picked_backlog else True,
                 render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
                 ProcessingJobModel.tenant_id == agent.tenant_id,
                 ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
@@ -774,12 +799,17 @@ def claim_image_job(
                 .is_distinct_from(GEMINI_WEB_PROVIDER),
                 extraction_access_condition(agent.tenant_id),
             )
-            .order_by(desc(picked), desc(ProcessingJobModel.priority),
-                      ProcessingJobModel.created_at, ProcessingJobModel.id)
+            .order_by(desc(ProcessingJobModel.priority), ProcessingJobModel.created_at,
+                      ProcessingJobModel.id)
             .with_for_update(skip_locked=True).limit(1)
         )
-    if job is None and previous is None and not picked_backlog:
-        job = enqueue_next_eligible(db, agent.tenant_id)
+        for dispatch_scope in scopes:
+            job = db.scalar(candidates.where(picked if dispatch_scope == "picked" else ~picked))
+            if job is None and dispatch_scope == "eligible":
+                # Unqueued Eligible listings compete on their own turn too.
+                job = enqueue_next_eligible(db, agent.tenant_id)
+            if job is not None:
+                break
     if job is None:
         agent.last_seen_at = utcnow()
         db.commit()
@@ -797,6 +827,8 @@ def claim_image_job(
         updated_payload = dict(payload)
         if requested_orchestrator:
             updated_payload["execution_mode"] = "orchestrator_v1"
+            if previous is None:
+                updated_payload["dispatch_scope"] = dispatch_scope
         if requested_gemini:
             updated_payload["execution_provider"] = GEMINI_WEB_PROVIDER
         job.payload_json = bind_session_fence(

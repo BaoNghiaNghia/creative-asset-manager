@@ -4185,6 +4185,69 @@ def test_shop_review_discovery_preserves_explicit_source_and_existing_demand_gat
     assert eligible["1234567890"]["shopReviewDiscovery"] == {"version": 1, "page": 3, "stars": 5}
     assert eligible["8234567890"]["shopReviewDiscovery"]["stars"] == 4
 
+@pytest.mark.parametrize("materialized", [False, True])
+def test_image_fleet_alternates_new_claims_across_workers(scenario, monkeypatch, tmp_path, materialized):
+    from uuid import uuid4
+    from app.modules.etsy_spy import image_agent
+    from app.modules.etsy_spy.extraction import create_extraction_on_pick, EXTRACTION_JOB_TYPE
+
+    for flag in ("EXTRACTION_WORKER", "ELIGIBLE_EXTRACTION", "IMAGE_ORCHESTRATOR", "GEMINI_WEB"):
+        monkeypatch.setenv(f"CAM_ETSY_{flag}_ENABLED", "1")
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_STORAGE_ROOT", str(tmp_path))
+    monkeypatch.setenv("CAM_AGENT_HARNESS_EXECUTOR_SESSION_FENCE_ENABLED", "1")
+    monkeypatch.setattr(image_agent, "design_storage_capacity", lambda: {"ready": True})
+    client, db, _ = scenario
+    scout, headers = pair(client, db)
+    payload = batch("balanced-claims")
+    keys = [str(1234567890 + i) for i in range(8)]
+    first = payload["records"]["listings"][0]
+    payload["records"]["listings"] = [
+        {**first, "listingKey": key, "pageTitle": "Shirt " + key,
+         "url": f"https://www.etsy.com/listing/{key}/shirt",
+         "fullImageUrl": f"https://i.etsystatic.com/123/il_fullxfull.{key}.jpg"}
+        for key in keys
+    ]
+    assert sync(client, scout, headers, payload).status_code == 200
+    base = "/api/v1/etsy-spy"
+    now = datetime.now(timezone.utc)
+    # Promote an Eligible job to Picked without rewriting its source metadata.
+    queued = keys[:1] + (keys[4:] if materialized else [])
+    for key in queued:
+        listing = db.query(EtsySpyListing).filter_by(listing_key=key).one()
+        job = create_extraction_on_pick(db, "boostgame", listing, now, source_scope="eligible")
+        job.priority = 90 if key == keys[0] else 100
+    db.commit()
+    for key in keys[:4]:
+        assert client.put(f"{base}/listings/{key}/pick", json={"picked": True}).status_code == 200
+
+    workers = []
+    for i in range(4):
+        name = "DESKTOP-3FR0LF0-Gemini-Web" if i == 1 else f"Balanced worker {i}"
+        device = client.post(base + "/image-agents", json={"name": name}).json()
+        auth = {"Authorization": "Bearer " + device["token"], "X-CAM-Executor-Session": str(uuid4()),
+                "X-CAM-Image-Worker": "gemini-web-v1" if i == 1 else "orchestrator-v1"}
+        workers.append((base + "/image-agents/" + device["agent_id"] + "/claim", auth))
+
+    claimed = []
+    for order in ((0, 1, 2, 3), (3, 0, 2, 1)):
+        for index in order:
+            endpoint, auth = workers[index]
+            claim = client.post(endpoint, headers=auth).json()
+            task = claim["task"]
+            assert task, claim
+            if not claimed:
+                assert task["listing_key"] == keys[0] and task["source_scope"] == "eligible"
+            claimed.append(task["listing_key"])
+            assert client.post(endpoint, headers=auth).json()["lease_token"] == claim["lease_token"]
+        assert [key in keys[:4] for key in claimed[-4:]] == [True, False, True, False]
+        db.query(ProcessingJobModel).filter_by(job_type=EXTRACTION_JOB_TYPE, status="processing").update(
+            {"status": "completed", "completed_at": datetime.now(timezone.utc), "lease_expires_at": None})
+        db.commit()
+    assert sorted(claimed) == keys
+    assert db.query(EtsySpyPicked).count() == 4
+    assert db.query(ProcessingJobModel).filter_by(job_type=EXTRACTION_JOB_TYPE).count() == 8
+
+
 @pytest.mark.parametrize("gemini_index", [0, 3])
 @pytest.mark.parametrize("materialized", [False, True])
 def test_image_fleet_keeps_four_distinct_leases(scenario, monkeypatch, tmp_path, gemini_index, materialized):

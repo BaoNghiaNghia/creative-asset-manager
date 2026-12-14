@@ -132,7 +132,11 @@ def projection(job, now, monitors=None):
     data = job.payload_json or {}
     result = data.get("result") or {}
     if job.status == "processing":
-        if job.lease_expires_at and job.lease_expires_at <= now:
+        expires = job.lease_expires_at
+        if expires is not None and expires.tzinfo is None:
+            # SQLite returns the claim's UTC deadline without its offset.
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires is not None and expires <= now:
             return {"extension_progress": {"state": "lease_expired"}}
         view = {"state": "processing"}
         agent = (monitors or {}).get(getattr(job, "claimed_by", None))
