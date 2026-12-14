@@ -175,3 +175,40 @@ def test_legacy_offer_expires_before_confirm(scenario,monkeypatch,tmp_path):
     assert post("claim")["task"]["slot"]==1
     peer=SimpleNamespace(payload_json={"local":[key],"active":[]})
     assert key in pf.legacy_inventory({"a":row,"b":peer})[0]
+
+
+def test_backlog_interleaves_only_after_real_picked_and_preserves_eligible(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    key = "2345678901"
+    db.add(pf.Picked(tenant_id=job.tenant_id, listing_key=key))
+    db.add(pf.Job(tenant_id=job.tenant_id, job_type=job.job_type, entity_type=job.entity_type,
+                  entity_id=key, provider_key="windows_image_agent", status="pending",
+                  idempotency_key="pending-picked", payload_json={}, max_attempts=3))
+    db.commit()
+    assert post("claim")["reason"] == "picked_extraction"
+    job.payload_json = {**job.payload_json, "dispatch_scope":"picked"}
+    job.claimed_at = pf.utcnow() - timedelta(hours=1)
+    db.commit()
+    assert post("claim")["reason"] == "picked_extraction"
+    job.claimed_at = pf.utcnow() - timedelta(seconds=2)
+    db.commit()
+    # No runnable Eligible exists in this fixture. A Picked role can run now.
+    grant = post("claim")
+    assert grant["task"], grant
+    t = grant["task"]
+    assert t["listing"] == job.entity_id and t["slot"] == 1
+    plan = pf.tracked(db, job.tenant_id, job.entity_id)
+    assert not pf.listing_turn_available(db, job.tenant_id, {job.entity_id:plan}, pf.utcnow())
+    assert not pf.listing_turn_available(db, "unrelated", {}, pf.utcnow())
+    key = dict(ticket=t["ticket"], listing=t["listing"])
+    post("start", child="sg-"+"3"*40, **key)
+    assert not pf.listing_turn_available(db, job.tenant_id, {}, pf.utcnow())
+    post("defer", reason="unconfirmed", **key)
+    receipt = post("status", **key)["task"]
+    assert receipt["state"] == "review" and receipt["reason"] == "unconfirmed"
+    assert receipt["child"] == "sg-"+"3"*40
+    with pytest.raises(HTTPException):
+        pf.command(db, worker, pf.Command(op="status", listing=t["listing"], ticket="0"*48))
+    with pytest.raises(HTTPException):
+        pf.command(db, worker, pf.Command(op="start", child="sg-"+"3"*40, **key))
+    assert post("claim")["reason"] == "picked_extraction"

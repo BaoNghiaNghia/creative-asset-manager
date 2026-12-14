@@ -314,6 +314,27 @@ def legacy_inventory(workers):
     return local,active
 
 
+def listing_turn_available(db, tenant, plans, now):
+    """Caller holds the tenant lock. Share capacity only with a live design lane."""
+    for plan in plans.values():
+        state = plan.payload_json.get("state")
+        if state == "reserved" and plan.lease_expires_at and when(plan.lease_expires_at) > now:
+            return False
+        if state == "started" and (not plan.claimed_at or when(plan.claimed_at) > now - timedelta(minutes=30)):
+            return False
+    # A stale owner keeps its exact listing fenced by command(). It cannot
+    # prevent other devices serving unrelated listings indefinitely.
+    last_role = db.scalar(rows(tenant, SEND).with_only_columns(func.max(Job.claimed_at)))
+    since = now - timedelta(minutes=20)
+    if last_role:
+        since = max(since, when(last_role))
+    return db.scalar(select(Job.id).where(
+        Job.tenant_id == tenant, Job.job_type == EXTRACTION_JOB_TYPE,
+        Job.provider_key == "windows_image_agent", Job.cancellation_requested.is_(False),
+        Job.claimed_at > since, Job.payload_json["dispatch_scope"].as_string() == "picked",
+    ).limit(1)) is not None
+
+
 def command(db, device, body):
     from .image_agent import (_gemini_web_agent, _orchestrator_scope_order, daily_cap, claimed_today)
     from .extraction import enqueue_next_eligible, extraction_access_condition
@@ -325,6 +346,13 @@ def command(db, device, body):
     db.refresh(device)
     require(device.active and device.tenant_id == t and device.token_hash==auth and not _gemini_web_agent(device))
     now = utcnow()
+    if body.op == "status":
+        # A lost defer reply may leave a durable journal on the original host.
+        # Only return the matching terminal acknowledgement, never a new grant.
+        old = tracked(db, t, body.listing)
+        if old and old.payload_json.get("state") == "review" and old.payload_json.get("reason") == "unconfirmed":
+            saved = inspect_plan(db, t, old, owned=device.id, ticket=body.ticket, allowed=("review",))
+            return {"task": {**details(old, saved, body.ticket), "reason": "unconfirmed"}}
     if body.op in ("start", "defer", "status"):
         row, images = get_owned(db, device, body.listing, body.ticket)
         d = dict(row.payload_json)
@@ -415,13 +443,16 @@ def command(db, device, body):
     ready = live.where(Job.status.in_(("pending","retry")), Job.attempt_count<Job.max_attempts,
                        Job.next_attempt_at<=now, can_render(t,Job.entity_id),
                        Job.payload_json["execution_provider"].as_string().is_distinct_from("gemini_web"))
-    if db.scalar(ready.where(Job.entity_id.in_(picked)).limit(1)):
+    # Prioritize Picked designs, but never require the entire backlog to drain.
+    # Allow one listing role after real Picked work, retaining the Eligible turn.
+    if (db.scalar(ready.where(Job.entity_id.in_(picked)).limit(1))
+            and not listing_turn_available(db, t, plans, now)):
         return {"task":None,"reason":"picked_extraction"}
     # Materialize through the real Eligible verifier. An invalid source
     # URL must never reserve capacity indefinitely.
     eligible_turn = _orchestrator_scope_order(db,t)[0] == "eligible"
     if eligible_turn:
-        eligible_turn = bool(db.scalar(ready.where(extraction_access_condition(t)).limit(1))
+        eligible_turn = bool(db.scalar(ready.where(Job.entity_id.not_in(picked), extraction_access_condition(t)).limit(1))
                              or enqueue_next_eligible(db,t))
     local,active=legacy_inventory(workers)
     adopted = {k:v for w in workers.values() if w.payload_json.get("confirmed")
