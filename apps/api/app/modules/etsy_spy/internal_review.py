@@ -1,0 +1,186 @@
+"""Private, immutable review receipts, isolated from printable designs and listing packs."""
+import base64
+import binascii
+import hashlib
+import io
+import os
+import re
+import tempfile
+from uuid import uuid4
+
+from fastapi import HTTPException, Response
+from PIL import Image
+from sqlalchemy import select
+
+from app.modules.processing.model import ProcessingJobModel as Job
+from .extraction import EXTRACTION_JOB_TYPE, extraction_job_allowed
+from .model import EtsySpyPicked as Picked, EtsySpyListingImageDeletion as Deleted
+from .sms_listing_idea_lifecycle import render_blocked
+
+REVIEW = "etsy_internal_png_review"
+LIMIT = 20 * 1024 * 1024
+SHA = re.compile("[a-f0-9]{64}")
+
+
+def _parse(data):
+    kind = data.get("kind")
+    listing = data.get("listing_id")
+    source = data.get("source_sha256")
+    digest = data.get("output_sha256")
+    if (kind not in ("opaque_design", "muse_preview")
+            or not isinstance(listing, str) or not re.fullmatch("[0-9]{5,20}", listing)
+            or not all(isinstance(x, str) and SHA.fullmatch(x) for x in (digest, source))
+            or data.get("print_ready") is not False or data.get("review_only") is not True):
+        raise HTTPException(422, "Invalid review identity")
+    evidence = {"kind": kind, "source_sha256": source, "output_sha256": digest,
+                "print_ready": False, "rights_status": "unverified", "review_only": True}
+    if kind == "opaque_design":
+        from .design_artifacts import DESIGN_POSITIONS
+        from .image_recovery import UUID
+        job, position, variant = (data.get(k) for k in ("job_id", "position", "variant"))
+        if (not isinstance(job, str) or not re.fullmatch(UUID, job)
+                or not isinstance(position, str) or position not in DESIGN_POSITIONS
+                or type(variant) is not int or not 1 <= variant <= 12):
+            raise HTTPException(422, "Invalid review position")
+        evidence.update(job_id=job, position=position, variant=variant, label=f"{position} · V{variant}")
+        key = f"{job}:{position}:{variant}"
+    else:
+        from .listing_images import verified_identity, _PLACEMENT
+        pack, slot, garment, placement, design = (data.get(k) for k in
+            ("pack_id", "slot", "garment_code", "placement", "design_sha256"))
+        if (not all(isinstance(x, str) for x in (pack, garment, placement, design))
+                or not _PLACEMENT.fullmatch(placement) or not SHA.fullmatch(design)):
+            raise HTTPException(422, "Invalid preview evidence")
+        verified_identity(listing, pack, slot, garment, expected_slots=13)
+        evidence.update(pack_id=pack, slot=slot, garment_code=garment, placement=placement,
+                        design_sha256=design, label=f"{garment} · Ảnh {slot}")
+        key = f"{pack}:{slot}"
+    return listing, evidence, f"{REVIEW}:{listing}:{kind}:{key}"
+
+
+def _allowed(db, tenant, listing, item, owner, *, lock=False):
+    if render_blocked(db, tenant, listing):
+        return False
+    if item["kind"] == "muse_preview":
+        from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
+        q = select(Picked).where(Picked.tenant_id == tenant, Picked.listing_key == listing)
+        picked = db.scalar(q.with_for_update() if lock else q)
+        return (picked is not None and reservation_blocks_legacy(db, tenant, listing)
+                and db.get(Deleted, (tenant, listing, item["pack_id"], item["slot"],
+                                     item["output_sha256"])) is None)
+    q = select(Job).where(Job.id == item["job_id"], Job.tenant_id == tenant,
+        Job.entity_id == listing, Job.entity_type == "etsy_listing", Job.job_type == EXTRACTION_JOB_TYPE,
+        Job.claimed_by == owner, Job.status == "completed", Job.cancellation_requested.is_(False))
+    job = db.scalar(q.with_for_update() if lock else q)
+    if not job or not extraction_job_allowed(db, tenant, job):
+        return False
+    payload = job.payload_json or {}
+    result = payload.get("result") or {}
+    return (payload.get("execution_provider") != "gemini_web" and not payload.get("source_review")
+            and result.get("status") == "needs_ai" and result.get("engine") == "ai_review"
+            and result.get("source_sha256") == item["source_sha256"])
+
+
+def _decode(encoded, item):
+    try:
+        if not isinstance(encoded, str) or len(encoded) > 4*((LIMIT+2)//3):
+            raise ValueError
+        png = base64.b64decode(encoded, validate=True)
+        if not 57 <= len(png) <= LIMIT or hashlib.sha256(png).hexdigest() != item["output_sha256"]:
+            raise ValueError
+        with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+            w, h = image.size
+            if (not 256 <= min(w,h) or max(w,h) > 4096 or image.is_animated
+                    or image.mode not in ("RGBA", "RGB", "P") or not png.endswith(b"IEND\xaeB\x60\x82")):
+                raise ValueError
+            image.verify()
+        with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+            image.load()
+            if item["kind"] == "opaque_design":
+                if image.convert("RGBA").getchannel("A").getextrema() != (255,255):
+                    raise ValueError
+            elif w != h or w >= 2000:
+                raise ValueError
+        item.update(width=w, height=h)
+        return png
+    except (ValueError, TypeError, OSError, SyntaxError, binascii.Error, Image.DecompressionBombError):
+        raise HTTPException(422, "Invalid internal review PNG or SHA") from None
+
+
+def _persist(tenant, identity, png):
+    from .image_agent import _storage_path, storage_capacity
+    target = _storage_path(tenant, identity)
+    if target.exists():
+        if target.is_symlink() or target.read_bytes() != png:
+            raise HTTPException(409, "Review data conflict")
+        return
+    if not storage_capacity(len(png))["ready"]:
+        raise HTTPException(507, "Review capacity unavailable")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".pending") as tmp:
+        tmp.write(png)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.link(tmp.name, target)
+
+
+def receive(db, device, data):
+    tenant, owner = device.tenant_id, "etsy-image:" + device.id
+    listing, item, key = _parse(data)
+    if not _allowed(db, tenant, listing, item, owner, lock=True):
+        raise HTTPException(409, "Review source unavailable")
+    png = _decode(data.get("png_base64"), item)
+    old = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.idempotency_key == key))
+    if old and (old.job_type != REVIEW or old.entity_id != listing or old.claimed_by != owner
+                or old.cancellation_requested or old.status != "completed" or old.payload_json != item):
+        raise HTTPException(409, "Immutable review receipt changed")
+    # Serialize the shared on-disk quota across tenants and API processes.
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy import func
+        db.scalar(select(func.pg_advisory_xact_lock(78090124471192)))
+    identity = old.id if old else str(uuid4())
+    if not old:
+        db.add(Job(id=identity, tenant_id=tenant, job_type=REVIEW, entity_type="etsy_internal_review",
+                   entity_id=listing, idempotency_key=key, status="completed", claimed_by=owner,
+                   provider_key="internal_review", provider_scope="external", payload_json=item))
+        db.flush()
+    try:
+        _persist(tenant, identity, png)
+    except OSError:
+        raise HTTPException(507, "Review storage unavailable") from None
+    db.commit()
+    return dict(ok=True, review_id=identity, listing_id=listing, output_sha256=item["output_sha256"],
+                status="internal_review", print_ready=False, already_saved=bool(old))
+
+
+def _query(tenant):
+    return select(Job).where(Job.tenant_id == tenant, Job.job_type == REVIEW,
+        Job.entity_type == "etsy_internal_review", Job.status == "completed",
+        Job.cancellation_requested.is_(False))
+
+
+def summaries(db, tenant, listings):
+    groups = {}
+    if listings:
+        rows = db.scalars(_query(tenant).where(Job.entity_id.in_(listings)).order_by(Job.idempotency_key))
+        for row in rows:
+            data = row.payload_json
+            groups.setdefault(row.entity_id, []).append(dict(id=row.id, kind=data["kind"],
+                label=data["label"], width=data["width"], height=data["height"], print_ready=False))
+    return groups
+
+
+def original(db, tenant, review_id):
+    from .image_agent import _storage_path
+    job = db.scalar(_query(tenant).where(Job.id == review_id))
+    if not job or not _allowed(db, tenant, job.entity_id, job.payload_json, job.claimed_by):
+        raise HTTPException(404, "Review not found")
+    target = _storage_path(tenant, job.id)
+    if not target.is_file() or target.is_symlink() or target.stat().st_size > LIMIT:
+        raise HTTPException(404, "Review unavailable")
+    png = target.read_bytes()
+    if hashlib.sha256(png).hexdigest() != job.payload_json["output_sha256"]:
+        raise HTTPException(409, "Review checksum mismatch")
+    return Response(png, media_type="image/png",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                 "Content-Disposition": 'inline; filename="internal-review.png"'})

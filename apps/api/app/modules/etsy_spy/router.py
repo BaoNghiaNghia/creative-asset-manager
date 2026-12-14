@@ -1280,6 +1280,8 @@ def listings(
                 "candidate_ready": candidate.get("status") == "review_candidate",
                 "candidate_method": candidate.get("method") if candidate.get("status") == "review_candidate" else None,
             }
+    from .internal_review import summaries
+    review_by_key = summaries(db, tenant, {listing.listing_key for listing, _ in rows}) if pick_state in {"picked","eligible"} and rows else {}
     listing_image_badges = listing_badges(
         db, tenant, {listing.listing_key for listing, _ in rows}
     ) if pick_state == "picked" and rows else {}
@@ -1325,7 +1327,8 @@ def listings(
                  {"status": "not_queued", "count": 0, "videos": []}),
             }
             if pick_state == "picked" else {}),
-         **({"designs": designs_by_key.get(listing.listing_key, []),
+         **({"internalReview": review_by_key.get(listing.listing_key, []),
+             "designs": designs_by_key.get(listing.listing_key, []),
              "extraction": extraction_by_key.get(listing.listing_key,
                 {"status": ("not_queued" if eligible_extraction_enabled() else "disabled")
                  if pick_state == "eligible" else ("source_missing" if extraction_enabled() else "disabled"),

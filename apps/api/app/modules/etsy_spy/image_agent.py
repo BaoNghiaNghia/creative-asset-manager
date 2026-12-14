@@ -1491,6 +1491,34 @@ async def report_extraction_source_review(
             "source_sha256": source_sha, "reason": "watermark_protected_source"}
 
 
+@image_router.get("/{agent_id}/recovery")
+def recoverable_image_jobs(agent_id: str, after: str = "", authorization: str | None = Header(None),
+                           db: Session = Depends(get_db)):
+    from .image_recovery import recovery_page
+    device = _authenticate(db, agent_id, authorization)
+    _enabled()
+    return recovery_page(db, device, after, _gemini_web_agent(device))
+
+
+@image_router.post("/{agent_id}/internal-review")
+async def receive_internal_review(agent_id: str, request: Request,
+                                  authorization: str | None = Header(None), db: Session = Depends(get_db)):
+    from .internal_review import receive
+    device = _authenticate(db, agent_id, authorization)
+    _enabled()
+    if _gemini_web_agent(device):
+        raise HTTPException(403, "Unsupported review device")
+    data = await _bounded_json(request, 29_000_000)
+    return receive(db, device, data)
+
+
+@image_router.get("/internal-review/{review_id}/original")
+def internal_review_original(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
+                             db: Session = Depends(get_db)):
+    from .internal_review import original
+    return original(db, principal.active_tenant_id, str(review_id))
+
+
 @image_router.post("/{agent_id}/designs")
 async def upload_design_mapping(
     agent_id: str, request: Request, authorization: str | None = Header(None),
