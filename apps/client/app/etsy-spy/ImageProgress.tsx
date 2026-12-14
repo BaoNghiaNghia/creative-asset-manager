@@ -14,16 +14,19 @@ const states: Record<string, string> = {
 };
 
 export function progressText(item: Listing) {
+  const hasDesign = Boolean(item.designs?.length);
   const job = item.extraction;
   const progress = job?.extension_progress;
   if (!progress) {
     if (job?.status === "processing") return "Đã nhận job";
-    if (job?.status === "needs_review" && job.job_id) return "Đã nhận PNG";
+    if (!hasDesign && job?.status === "needs_review" && job.job_id) return "Đã nhận PNG";
     return "";
   }
   const { state, accepted = 0, expected, captured } = progress;
-  const count = expected ? accepted + "/" + expected : String(accepted);
   const label = states[state] || "";
+  // The thumbnails already show the receipt. Keep any pending work or warning.
+  if (accepted && hasDesign) return label;
+  const count = expected ? accepted + "/" + expected : String(accepted);
   if (accepted) return "Đã nhận " + count + " PNG" +
     (state !== "received" && label ? " · " + label : "");
   if (captured && state === "waiting_sync") return "Máy đã lưu " + captured + " PNG · chờ đồng bộ";

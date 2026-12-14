@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-14 — Etsy Spy Design
+
+- [x] Remove PNG receipt captions below visible design thumbnails and preserve pending work and review controls.
+
 ## 2026-11-30 — Image lease replay and safe recovery
 
 - [x] Add durable claim replay and first-unused-grant recovery with original lease fencing; backward compatibility; full Image and Video shared-policy regression 408 passed.

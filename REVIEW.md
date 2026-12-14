@@ -1,3 +1,7 @@
+## 2026-12-14 — Etsy Spy Design thumbnails
+
+Hide redundant PNG receipts only when the Design cell has thumbnails. Keep job progress, timeouts, the thumbnail count in accessible button names and the internal review dialog. Check one and multiple thumbnails, no-preview states, keyboard and touch on phone, tablet and desktop. Frontend only. Revert to the previous verified frontend release if necessary.
+
 ## 2026-11-30 — Worker-Driven Image lease replay/recovery
 
 - Implemented CAM_IMAGE_LEASE_RECOVERY_V1: optional persisted claim UUID and 32-byte random request secret, scoped HMAC lease derivation, bounded fingerprint journal, exact same-grant replay, consumed-ID rejection. No raw lease/claim secret persisted at CAM; no epoch/attempt increment or lease extension on replay. Existing request bodies remain compatible.
