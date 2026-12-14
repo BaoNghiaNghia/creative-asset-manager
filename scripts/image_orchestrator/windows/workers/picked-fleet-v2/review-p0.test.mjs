@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-const {parkReview,ready,plan,request}=await import(process.argv.includes('--candidate')?'./dispatch.p0.mjs':'./dispatch.mjs');
+const {closedJournalName,parkReview,ready,plan,request}=await import(process.argv.includes('--candidate')?'./dispatch.p0.mjs':'./dispatch.mjs');
 const root=path.dirname(fileURLToPath(import.meta.url));
 const rt=path.join(root,'test-review-'+(await import('node:crypto')).randomUUID());
 const dir=path.join(rt,'picked-fleet-v2');
@@ -22,6 +22,12 @@ for(let i=1;i<=10;i++){
 }
 assert.equal(ids.size,10);
 const v={t,child:'sg-'+'c'.repeat(40),shas:[t.design]};
+const reservation={...v,t:{...t,state:'reserved',child:null,ticket:'a'.repeat(48)}};
+assert.match(closedJournalName(reservation,true),/\.expired-reservation\.json$/);
+assert.match(closedJournalName(reservation,false),/\.hold\.json$/);
+assert.match(closedJournalName({...reservation,t:{...reservation.t,state:'started'}},true),/\.hold\.json$/);
+assert.match(closedJournalName({...reservation,t:{...reservation.t,child:v.child}},true),/\.hold\.json$/);
+assert.match(closedJournalName(v,true),/\.hold\.json$/);
 const j={id:v.child,task_type:'generate_skill_image',expected_images:1,status:'deferred_review',
  prompt:'CAM_CENTRAL_PICKED_ROLE_V2='+t.listing+'|'+t.pack+'\nCURRENT ROLE: IMAGE 4 / 10 ',references:[{sha256:t.design}]};
 const hold=path.join(dir,v.child+'.hold.json'),ack=path.join(dir,v.child+'.review.json');
@@ -55,7 +61,7 @@ try{
  await assert.rejects(parkReview({rt},v,j,api));
  assert.deepEqual(read(pending),v);
  assert(!ready({}));
- console.log('PASS 10 deterministic single roles, identity, timeout, mismatched ACK, resume, hold conflict, no enqueue');
+ console.log('PASS grant expiry fences, 10 deterministic single roles, identity, timeout, mismatched ACK, resume, hold conflict, no enqueue');
 }finally{fs.rmSync(rt,{recursive:true,force:true})}
 if(process.argv.includes('--inspect')){
  const {context}=await import('../rc-sync-v1/core.mjs');

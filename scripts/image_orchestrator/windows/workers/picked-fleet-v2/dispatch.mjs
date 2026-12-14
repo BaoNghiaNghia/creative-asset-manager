@@ -174,6 +174,15 @@ export async function parkReview(c,v,j,call=cam){
  save(journal(c),null);
  return {state:'review_parked',listing:t.listing,slot:t.slot};
 }
+// A 409 reservation_expired from the exact grant is pre-start evidence.
+// Preserve this reservation separately so a later, new CAM grant can run.
+// Ownership loss, timeout and all post-start states retain their fences.
+export function closedJournalName(v,expired){
+ check(/^sg-[a-f0-9]{40}$/.test(v.child),'invalid_child_id');
+ if(expired===true&&v.t?.state==='reserved'&&!v.t.child&&/^[a-f0-9]{48}$/.test(v.t.ticket))
+  return v.child+'.'+hash(v.t.ticket).slice(0,20)+'.expired-reservation.json';
+ return v.child+'.hold.json';
+}
 async function finish(c,v){
  const {t,child,p}=v,j=c.jobs.get(child);
  if(!j){
@@ -181,11 +190,12 @@ async function finish(c,v){
   // unstarted prepare, after consulting the original server-side grant.
   if(Date.now()-v.at>180000){
    const state=await cam(c,{op:'status',...key(t)}).catch(e=>{
-    if(e.message==='cam_409_reservation_expired'||e.message==='cam_409_not_grant_owner')return null;
+    if(e.message==='cam_409_reservation_expired')return {expired:true};
+    if(e.message==='cam_409_not_grant_owner')return null;
     throw e;
    });
    if(state?.task?.state==='started')await cam(c,{op:'defer',...key(t),reason:'unconfirmed'});
-   save(join(dir(c),child+'.hold.json'),v);
+   save(join(dir(c),closedJournalName(v,state?.expired)),v);
    save(journal(c),null);
   }
   return {state:'submission_unconfirmed',listing:t.listing,slot:t.slot};
