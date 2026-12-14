@@ -1556,6 +1556,13 @@ async def receive_internal_review(agent_id: str, request: Request,
     return receive(db, device, data)
 
 
+@image_router.get("/internal-review/{review_id}/thumbnail")
+def internal_review_thumbnail(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
+                              db: Session = Depends(get_db)):
+    from .internal_review import original
+    return original(db, principal.active_tenant_id, str(review_id), thumbnail=True)
+
+
 @image_router.get("/internal-review/{review_id}/original")
 def internal_review_original(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
                              db: Session = Depends(get_db)):

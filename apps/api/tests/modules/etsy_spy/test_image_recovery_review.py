@@ -200,3 +200,38 @@ def test_inbox_owner_partial_and_pagination(scenario,monkeypatch,tmp_path):
     assert {first["entries"][0]["listing"], second["entries"][0]["listing"]} == {"1234567891","1234567892"}
     assert second["next"] is None
     assert job.status=="completed" and job.attempt_count==0
+
+
+def test_held_png_inline_without_promotion(scenario, monkeypatch, tmp_path):
+    client, db, _ = scenario
+    job, agent, headers = review_setup(scenario, monkeypatch, tmp_path)
+    before = job.payload_json.copy()
+    url = client.app.url_path_for("receive_internal_review", agent_id=agent)
+
+    def post(data):
+        return client.post(url, headers=headers, json=data)
+
+    data = dict(payload(job, 128), kind="held_design")
+    for bad in (dict(payload(job), kind="held_design"), dict(payload(job, 0), kind="held_design"),
+                dict(data, print_ready=True), dict(data, review_only=False), dict(data, output_sha256="a"*64)):
+        assert post(bad).status_code == 422
+    assert post(dict(data, source_sha256="b"*64)).status_code == 409
+    ack = post(data).json()
+    assert ack["ok"] and not ack["print_ready"] and not ack["already_saved"]
+    assert post(data).json()["already_saved"]
+    assert post(dict(payload(job, 100), kind="held_design")).status_code == 409
+    key = job.entity_id
+    assert review.summaries(db, "boostgame", [key])[key][0]["kind"] == "held_design"
+    assert not review.summaries(db, "boostgame", [key], designs={key: [data]})
+    assert not review.summaries(db, "different", [key])
+    small = client.app.url_path_for("internal_review_thumbnail", review_id=ack["review_id"])
+    full = client.app.url_path_for("internal_review_original", review_id=ack["review_id"])
+    thumb = client.get(small)
+    assert "private" in thumb.headers["cache-control"]
+    image = Image.open(BytesIO(thumb.content))
+    assert image.size == (228, 228) and image.getpixel((5, 5))[3] == 128
+    assert client.get(full).content == base64.b64decode(data["png_base64"])
+    assert job.payload_json == before and not db.query(EtsySpyListingImage).count()
+    job.cancellation_requested = True
+    db.commit()
+    assert client.get(small).status_code == client.get(full).status_code == 404

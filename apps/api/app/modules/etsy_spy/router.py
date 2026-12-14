@@ -1281,7 +1281,9 @@ def listings(
                 "candidate_method": candidate.get("method") if candidate.get("status") == "review_candidate" else None,
             }
     from .internal_review import summaries
-    review_by_key = summaries(db, tenant, {listing.listing_key for listing, _ in rows}) if pick_state in {"picked","eligible"} and rows else {}
+    review_by_key = (summaries(db, tenant, {listing.listing_key for listing, _ in rows},
+                               designs=designs_by_key)
+                     if pick_state in {"picked", "eligible"} and rows else {})
     listing_image_badges = listing_badges(
         db, tenant, {listing.listing_key for listing, _ in rows}
     ) if pick_state == "picked" and rows else {}

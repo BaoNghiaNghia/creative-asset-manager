@@ -27,14 +27,14 @@ def _parse(data):
     listing = data.get("listing_id")
     source = data.get("source_sha256")
     digest = data.get("output_sha256")
-    if (kind not in ("opaque_design", "muse_preview")
+    if (kind not in ("opaque_design", "held_design", "muse_preview")
             or not isinstance(listing, str) or not re.fullmatch("[0-9]{5,20}", listing)
             or not all(isinstance(x, str) and SHA.fullmatch(x) for x in (digest, source))
             or data.get("print_ready") is not False or data.get("review_only") is not True):
         raise HTTPException(422, "Invalid review identity")
     evidence = {"kind": kind, "source_sha256": source, "output_sha256": digest,
                 "print_ready": False, "rights_status": "unverified", "review_only": True}
-    if kind == "opaque_design":
+    if kind in ("opaque_design", "held_design"):
         from .design_artifacts import DESIGN_POSITIONS
         from .image_recovery import UUID
         job, position, variant = (data.get(k) for k in ("job_id", "position", "variant"))
@@ -94,7 +94,9 @@ def _decode(encoded, item):
             raise ValueError
         with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
             w, h = image.size
-            if (not 256 <= min(w,h) or max(w,h) > 4096 or image.is_animated
+            # Small sleeve artwork may be useful for inspection even if unprintable.
+            minimum = 1 if item["kind"] == "held_design" else 256
+            if (not minimum <= min(w,h) or max(w,h) > 4096 or image.is_animated
                     or image.mode not in ("RGBA", "RGB", "P") or not png.endswith(b"IEND\xaeB\x60\x82")):
                 raise ValueError
             image.verify()
@@ -102,6 +104,11 @@ def _decode(encoded, item):
             image.load()
             if item["kind"] == "opaque_design":
                 if image.convert("RGBA").getchannel("A").getextrema() != (255,255):
+                    raise ValueError
+            elif item["kind"] == "held_design":
+                # Keep fully opaque images on the existing immutable receipt path.
+                lo, hi = image.convert("RGBA").getchannel("A").getextrema()
+                if lo == 255 or hi == 0:
                     raise ValueError
             elif w != h or w >= 2000:
                 raise ValueError
@@ -163,18 +170,24 @@ def _query(tenant):
         Job.cancellation_requested.is_(False))
 
 
-def summaries(db, tenant, listings):
+def summaries(db, tenant, listings, *, designs=None):
     groups = {}
     if listings:
         rows = db.scalars(_query(tenant).where(Job.entity_id.in_(listings)).order_by(Job.idempotency_key))
         for row in rows:
             data = row.payload_json
+            # A later validated mapping supersedes the exact same preview in the UI.
+            if data["kind"] != "muse_preview" and designs and any(
+                x.get("output_sha256") == data["output_sha256"]
+                for x in designs.get(row.entity_id, ())
+            ):
+                continue
             groups.setdefault(row.entity_id, []).append(dict(id=row.id, kind=data["kind"],
                 label=data["label"], width=data["width"], height=data["height"], print_ready=False))
     return groups
 
 
-def original(db, tenant, review_id):
+def original(db, tenant, review_id, *, thumbnail=False):
     from .image_agent import _storage_path
     job = db.scalar(_query(tenant).where(Job.id == review_id))
     if not job or not _allowed(db, tenant, job.entity_id, job.payload_json, job.claimed_by):
@@ -185,6 +198,12 @@ def original(db, tenant, review_id):
     png = target.read_bytes()
     if hashlib.sha256(png).hexdigest() != job.payload_json["output_sha256"]:
         raise HTTPException(409, "Review checksum mismatch")
+    if thumbnail:
+        with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+            image.thumbnail((448, 228), Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+            png = buffer.getvalue()
     return Response(png, media_type="image/png",
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
                  "Content-Disposition": 'inline; filename="internal-review.png"'})
