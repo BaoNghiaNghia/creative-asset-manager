@@ -226,9 +226,31 @@ def test_fleet_lanes_and_bounded_hint():
     now = pf.utcnow()
     a = pf.listing_hint({}, now, True)
     assert a["listing_until"] > now.timestamp() + 60
-    assert pf.listing_hint(a, now + timedelta(seconds=80), True) == a
+    fresh = pf.listing_hint(a, now + timedelta(seconds=80), True)
+    assert fresh["listing_until"] > now.timestamp() + 150
+    drained = {"listing_until": 0, "next_window": now.timestamp() + 90}
+    assert pf.listing_hint(drained, now, True) == drained
+    assert pf.listing_hint(drained, now + timedelta(seconds=95), True)["listing_until"] > now.timestamp() + 155
     assert a["listing_until"] < now.timestamp() + 120
     assert pf.listing_hint(a, now, False)["listing_until"] == 0
+
+
+def test_slow_role_keeps_next_poll_for_listing_without_replay(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    monkeypatch.setattr(pf, "lane", lambda d: "listing")
+    post("scan")
+    t = post("claim")["task"]
+    key = dict(ticket=t["ticket"], listing=job.entity_id)
+    post("start", child="sg-" + "7"*40, **key)
+    now = pf.utcnow() + timedelta(minutes=12)
+    monkeypatch.setattr(pf, "utcnow", lambda: now)
+    post("defer", reason="unconfirmed", **key)
+    assert pf.preparing(db, job.tenant_id, worker.id, now + timedelta(seconds=70))
+    assert not pf.preparing(db, job.tenant_id, worker.id, now + timedelta(seconds=120))
+    post("scan")
+    assert not pf.preparing(db, job.tenant_id, worker.id, now)
+    assert post("claim")["task"] is None
+    assert pf.tracked(db, job.tenant_id, job.entity_id).payload_json["state"] == "review"
 
 
 def test_three_workers_take_distinct_listings_under_load(scenario, monkeypatch, tmp_path):

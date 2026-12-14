@@ -317,15 +317,24 @@ def preparing(db, t, device, now):
 
 
 def listing_hint(roster, now, candidate):
-    # A scan can precede idle by one full minute. Give the companion a
-    # bounded chance to claim before the faster extraction poll, even on
-    # an Eligible turn. Repeated busy scans cannot extend the same window.
+    # A fresh scan can precede idle by a full minute. Keep the preference
+    # while both the worker and inventory are live. If a real claim found
+    # no usable item, give extraction a turn even if a scan looks promising.
     stamp = now.timestamp()
     if not candidate:
-        return {**roster, "listing_until": 0}
-    if roster.get("next_window", 0) > stamp:
+        return {**roster, "listing_until": 0, "next_window": 0}
+    if not roster.get("listing_until") and roster.get("next_window", 0) > stamp:
         return roster
-    return {**roster, "listing_until": stamp + 105, "next_window": stamp + 150}
+    return {**roster, "listing_until": stamp + 105, "next_window": 0}
+
+
+def after_role(db, agent, now):
+    # While processing an image the companion may not scan for several
+    # minutes. Cover the gap until its next scan, including after a hold.
+    if lane(agent) == "listing":
+        worker = db.scalar(rows(agent.tenant_id, ROSTER).where(Job.entity_id == agent.id))
+        if worker is not None:
+            worker.payload_json = listing_hint({**worker.payload_json, "next_window": 0}, now, True)
 
 
 def legacy_exclusions(db, tenant, device):
@@ -411,6 +420,7 @@ def command(db, device, body):
             d.update(state="review" if hold else "deferred", reason=body.reason,
                      retry_at=now.timestamp()+seconds)
             row.lease_expires_at = None
+            after_role(db, device, now)
         row.payload_json = d
         return {"task": details(row, images, body.ticket)}
     picked, h, gallery, muse, deleted = snapshot(db, t)
@@ -664,4 +674,5 @@ def upload_check(db, agent, payload, *, final=False):
         if not good and slot!=3:
             state="review"
         row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
+        after_role(db, agent, utcnow())
     return True
