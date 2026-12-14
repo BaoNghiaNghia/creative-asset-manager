@@ -478,7 +478,7 @@ def read_agent_listing_image_slot_coverage(
     agent_id: str, authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    """Complete tenant-scoped metadata snapshot of Picked slots.
+    """Complete snapshot of Picked slots inside this agent’s legacy scheduling scope.
 
     Upload receipts, not queued jobs or inferred counts, are the evidence.
     Pending deletions are the latest tombstone per slot without a newer
@@ -487,8 +487,12 @@ def read_agent_listing_image_slot_coverage(
     """
     agent = authenticate_agent(db, agent_id, authorization, image_only=True)
     tenant = agent.tenant_id
+    # A worker which explicitly handed off *unsent* parents must not
+    # schedule them again. V1 uses this endpoint as its live grant list.
+    from .picked_fleet import legacy_exclusions
+    relinquished = legacy_exclusions(db,tenant,agent.id)
     picked = select(Picked.listing_key.label("listing_key")).where(
-        Picked.tenant_id == tenant
+        Picked.tenant_id == tenant, Picked.listing_key.not_in(relinquished)
     ).order_by(Picked.listing_key).limit(10001).cte("picked_slot_coverage")
     images = select(
         ListingImage.listing_key.label("listing_key"),
@@ -590,6 +594,7 @@ def read_agent_listing_image_slot_coverage(
     if len(reserved) > 10000:
         raise HTTPException(409, "Muse reservation coverage exceeds safe bound")
     return {
+        **({"scope":"legacy_agent","transferred_count":len(relinquished)} if relinquished else {}),
         "muse_reserved_listing_ids": sorted(set(reserved) & picked_set),
         "protocol": "cam-picked-listing-slot-coverage-v1", "complete": True,
         "storage_evidence": "cam_upload_receipts", "source_sha256_included": True,

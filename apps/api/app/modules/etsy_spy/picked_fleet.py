@@ -38,13 +38,14 @@ PROTOCOL = "cam-picked-fleet-v2"
 
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    op: Literal["scan", "claim", "start", "defer", "status"]
+    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm"]
     listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
     ticket: str = Field(default="", pattern=r"^([0-9a-f]{48})?$")
     child: str = Field(default="", pattern=r"^(sg-[a-f0-9]{40})?$")
     reason: Literal["", "busy", "source_check", "missing_reference", "qa_hold", "unconfirmed"] = ""
     # Never turn a local output count into a remote receipt.
     local: list[str] = Field(default_factory=list, max_length=5000)
+    offers: dict[str,str] = Field(default_factory=dict,max_length=100)
     active: list[str] = Field(default_factory=list, max_length=5000)
 
 
@@ -291,6 +292,28 @@ def preparing(db,t,device,now):
         Job.lease_expires_at>now, Job.payload_json["state"].as_string()=="reserved").limit(1)) is not None
 
 
+def legacy_exclusions(db, tenant, device):
+    """Only the volunteering device relinquishes legacy scheduling scope.
+    Full membership remains on CAM, including the v2 inventory and review UI.
+    """
+    agent = db.scalar(rows(tenant,ROSTER).where(Job.entity_id==device))
+    if not agent:
+        return set()
+    return set(agent.payload_json.get("offers",{}))
+
+
+def legacy_inventory(workers):
+    local,active=set(),set()
+    for w in workers.values():
+        d=w.payload_json
+        ceded=set(d.get("offers",{})) if d.get("confirmed") else set()
+        local.update(set(d.get("local",()))-ceded)
+        active.update(set(d.get("active",()))-ceded)
+        if not d.get("confirmed"):
+            active.update(d.get("offers",{}))
+    return local,active
+
+
 def command(db, device, body):
     from .image_agent import (_gemini_web_agent, _orchestrator_scope_order, daily_cap, claimed_today)
     from .extraction import enqueue_next_eligible, extraction_access_condition
@@ -330,6 +353,28 @@ def command(db, device, body):
     plans = {r.entity_id:r for r in db.scalars(rows(t))}
     workers = {r.entity_id:r for r in db.scalars(rows(t, ROSTER))}
     worker = workers.get(device.id)
+    if body.op in ("offer","confirm"):
+        require(worker and worker.payload_json.get("seen",0) > now.timestamp()-240, "scan_required")
+        d=worker.payload_json
+        require(body.offers and all(ID.fullmatch(k) and SHA.fullmatch(v)
+                for k,v in body.offers.items()), "invalid_offer")
+        require(not d.get("offers") or d["offers"]==body.offers, "transfer_changed")
+        if d.get("confirmed"):
+            return {"confirmed":True,"count":len(d["offers"])}
+        for k,digest in body.offers.items():
+            require(k in d["local"] and k in d["active"] and k in picked and k not in deleted
+                    and not gallery[k] and k not in plans,"not_empty")
+            master,_=design(h[k])
+            require(master and master["design"]==digest,"master_changed")
+        if body.op=="offer":
+            worker.payload_json={**d,"offers":body.offers,"offered":d.get("offered",now.timestamp())}
+        else:
+            # The legacy scope is good for at most 60 seconds. Require the
+            # original worker to verify a new scope and the empty pack again.
+            require(d.get("offers")==body.offers and now.timestamp()-d["offered"]>=90,
+                    "waiting_legacy_expiry")
+            worker.payload_json={**d,"confirmed":now.isoformat()}
+        return {"count":len(body.offers),"confirmed":body.op=="confirm"}
     if body.op == "scan":
         require(all(ID.fullmatch(k) for k in body.local+body.active))
         issues, created = recover(db, t, picked, h)
@@ -378,8 +423,9 @@ def command(db, device, body):
     if eligible_turn:
         eligible_turn = bool(db.scalar(ready.where(extraction_access_condition(t)).limit(1))
                              or enqueue_next_eligible(db,t))
-    local = {k for w in workers.values() for k in w.payload_json.get("local", [])}
-    active = {k for w in workers.values() for k in w.payload_json.get("active", [])}
+    local,active=legacy_inventory(workers)
+    adopted = {k:v for w in workers.values() if w.payload_json.get("confirmed")
+               for k,v in w.payload_json.get("offers",{}).items()}
     reasons = Counter()
     def reason(k):
         if k in deleted: return "deletion"
@@ -407,6 +453,9 @@ def command(db, device, body):
         master, why = design(h[k])
         if not master:
             reasons[why]+=1
+            continue
+        if k in adopted and master["design"]!=adopted[k]:
+            reasons["master_changed"]+=1
             continue
         old = plans.get(k)
         if old and (old.payload_json["picked_at"]!=when(picked[k].picked_at).isoformat() or
@@ -436,6 +485,8 @@ def command(db, device, body):
         data = {**(old.payload_json if old else {}),**master, "pack":pack, "title":title,
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
                 "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
+        if k in adopted:
+            data["legacy_unsent_transfer"]=True
         row = old or record(db, t, PLAN, k, data)
         if muse[k]:
             m = muse[k][0]
@@ -496,6 +547,7 @@ def upload_check(db, agent, payload, *, final=False):
     row = tracked(db, t, k)
     if not row:
         require("fleet_ticket" not in payload)
+        require(k not in legacy_exclusions(db,t,agent.id), "transferred_legacy_role")
         return False
     d = row.payload_json
     # Legacy clients cannot silently race a centrally owned listing.

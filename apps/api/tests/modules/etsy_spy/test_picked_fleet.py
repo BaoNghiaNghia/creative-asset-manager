@@ -151,3 +151,27 @@ def test_terminal_release_requires_verified_current_owner(monkeypatch):
     assert not pf.safe_release(None,m,master,prior=True)
     m.payload_json[pf.FENCE]={"epoch":6,"owner":"w"}
     assert pf.safe_release(None,m,master,prior=True)
+
+def test_legacy_offer_expires_before_confirm(scenario,monkeypatch,tmp_path):
+    post,db,worker,job=setup(scenario,monkeypatch,tmp_path)
+    key=job.entity_id
+    post("scan",local=[key],active=[key])
+    offers={key:"b"*64}
+    assert post("offer",offers=offers)["confirmed"] is False
+    assert pf.legacy_exclusions(db,job.tenant_id,worker.id)=={key}
+    from app.modules.etsy_spy.listing_images import read_agent_listing_image_slot_coverage
+    monkeypatch.setattr("app.modules.etsy_spy.listing_images.authenticate_agent",lambda *a,**kw:worker)
+    snapshot=read_agent_listing_image_slot_coverage(worker.id,db=db)
+    assert key not in snapshot["picked_listing_ids"] and snapshot["transferred_count"]==1
+    assert post("scan",local=[key],active=[key])["picked"][0][0]==key
+    assert post("claim")["task"] is None
+    with pytest.raises(HTTPException):
+        pf.command(db,worker,pf.Command(op="confirm",offers=offers))
+    db.rollback()
+    row=db.scalar(pf.rows(job.tenant_id,pf.ROSTER))
+    row.payload_json={**row.payload_json,"offered":pf.utcnow().timestamp()-100}
+    db.commit()
+    assert post("confirm",offers=offers)["confirmed"]
+    assert post("claim")["task"]["slot"]==1
+    peer=SimpleNamespace(payload_json={"local":[key],"active":[]})
+    assert key in pf.legacy_inventory({"a":row,"b":peer})[0]

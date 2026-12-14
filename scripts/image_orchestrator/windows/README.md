@@ -16,3 +16,9 @@ Paired devices use POST picked-fleet and picked-reference under the existing ima
 ## Pause and rollback
 
 Place a STOP file in the picked-fleet-v2 directory on both hosts before stopping further dispatch. Leave the recovery companion active. Review any outstanding journals and reconcile already sent results with their original agents before rolling back. Preserve the plans and receipts. Use the sanctioned backend rollback script with --rollback --no-migrate to return to the previous release only after outstanding work is accounted for. Keep local auto admission off until all transferred listings have been reconciled with the old controllers. To restore previous admission use the saved previous-admission options through the normal skill-picked-auto endpoint. Do not reset failed Muse jobs or erase image ledgers.
+
+## Relinquishing pre-existing unsent v2 packs
+
+Use the one-time handoff companion on the original owner. Preview with handoff.mjs --preview after switching off local admission. The --offer operation removes only the offered listing IDs from that paired agent's legacy scheduler scope. The full Picked inventory remains available through the CAM user interface and the new scan. Each offer is for one exact design, no child IDs, no written images and no outstanding review. Wait at least 90 seconds and run handoff.mjs --confirm. It checks the refreshed scope, child and pack history again. A failed check leaves the listing fenced. The server still checks membership, historical deletions, design evidence, competing local jobs, Lite reservations and Muse terminal evidence on each grant. An offer alone never releases a Muse job.
+
+To roll back after a handoff, pause legacy parent scheduling on that owner before restoring any version that predates the scope exclusion. Keep new admission stopped until every affected child and receipt has been checked. Existing packs, images and original job identities must remain intact.
