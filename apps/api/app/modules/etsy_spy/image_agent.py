@@ -810,16 +810,17 @@ def claim_image_job(
             .with_for_update(skip_locked=True).limit(1)
         )
         for dispatch_scope in scopes:
-            job = db.scalar(candidates.where(picked if dispatch_scope == "picked" else ~picked))
-            if job is None and requested_orchestrator and dispatch_scope == "picked":
-                from .picked_fleet import maybe_yield
-                if maybe_yield(db, agent.tenant_id, agent.id, now):
-                    agent.last_seen_at = now
-                    db.commit()
-                    return {"task":None}
-            if job is None and dispatch_scope == "eligible":
-                # Unqueued Eligible listings compete on their own turn too.
-                job = enqueue_next_eligible(db, agent.tenant_id)
+            if dispatch_scope == "eligible":
+                from .extraction import newest_eligible_job
+                job = newest_eligible_job(db, agent.tenant_id, candidates.where(~picked))
+            else:
+                job = db.scalar(candidates.where(picked))
+                if job is None and requested_orchestrator:
+                    from .picked_fleet import maybe_yield
+                    if maybe_yield(db, agent.tenant_id, agent.id, now):
+                        agent.last_seen_at = now
+                        db.commit()
+                        return {"task":None}
             if job is not None:
                 break
     if job is None:

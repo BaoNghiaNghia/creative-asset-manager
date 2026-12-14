@@ -101,16 +101,47 @@ def eligible_available_count(db: Session, tenant: str) -> int:
     return int(db.scalar(select(func.count()).select_from(q.subquery())) or 0)
 
 
-def enqueue_next_eligible(db: Session, tenant: str) -> ProcessingJobModel | None:
+def eligible_order():
+    # Same clock as the UI. Re-observed listings retain their immutable source.
+    return (EtsySpyListing.observed_at.desc().nulls_last(),
+            EtsySpyListing.demand_score.desc().nulls_last(),
+            EtsySpyListing.listing_key, EtsySpyListing.agent_id,
+            EtsySpyListing.source_session_id, EtsySpyListing.keyword, EtsySpyListing.source_kind)
+
+
+def newest_eligible_job(db: Session, tenant: str, candidates):
+    """Choose one job under the existing claim lock, including new discoveries.
+
+    Keep all the caller's lease, executor, attempt, retry and access filters.
+    Recovery of an existing lease and explicit high-priority work stay first.
+    """
+    job, listing = ProcessingJobModel, EtsySpyListing
+    query = (candidates.order_by(None).add_columns(listing.observed_at)
+             .join(listing, and_(listing.tenant_id == job.tenant_id,
+                                 listing.listing_key == job.entity_id))
+             .where(job.tenant_id == tenant, *eligible_listing_conditions(tenant))
+             .order_by((job.status == "processing").desc(), (job.priority > 10).desc(),
+                       *eligible_order(), job.priority.desc(), job.created_at, job.id)
+             .with_for_update(of=job, skip_locked=True))
+    row = db.execute(query).first()
+    if not row:
+        return enqueue_next_eligible(db, tenant)
+    queued, observed = row
+    if queued.status == "processing" or queued.priority > 10:
+        return queued
+    # An equally recent queued job wins. Never enqueue the rest of the pool.
+    return enqueue_next_eligible(db, tenant, newer_than=observed) or queued
+
+
+def enqueue_next_eligible(db: Session, tenant: str, *, newer_than: datetime | None = None) -> ProcessingJobModel | None:
     """Refill one Eligible slot on demand without changing Picked membership."""
     if not eligible_extraction_enabled():
         return None
     lock_extraction_queue(db, tenant)
-    rows = db.scalars(missing_eligible_query(tenant).order_by(
-        EtsySpyListing.demand_score.desc().nulls_last(),
-        EtsySpyListing.observed_at.desc().nulls_last(),
-        EtsySpyListing.listing_key,
-    ).limit(500)).all()
+    query = missing_eligible_query(tenant)
+    if newer_than is not None:
+        query = query.where(EtsySpyListing.observed_at > newer_than)
+    rows = db.scalars(query.order_by(*eligible_order()).limit(500)).all()
     for listing in rows:
         meta = listing.metadata_json if isinstance(listing.metadata_json, dict) else {}
         source_url = verified_image_url(meta.get("fullImageUrl")) or verified_image_url(meta.get("thumbnailUrl"))
