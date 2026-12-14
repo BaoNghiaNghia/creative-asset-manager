@@ -114,15 +114,27 @@ def test_inbox_owner_partial_and_pagination(scenario,monkeypatch,tmp_path):
     job.payload_json = {**job.payload_json,"design_assets":[asset,dict(asset,position="back")]}
     db.commit()
     assert get().json()["entries"]==[]
+    result={"status":"needs_ai","engine":"ai_review","reason":"imagegen_extension_queued","source_sha256":"a"*64}
+    # A re-used listing with an older accepted design is already covered.
+    job.payload_json = {**job.payload_json, "result":{"status":"needs_review",
+        "source_sha256":"a"*64, "output_sha256":"d"*64, "engine":"fast_cpu"}}
+    db.add(Job(tenant_id="boostgame", job_type=job.job_type, entity_type=job.entity_type,
+        entity_id=job.entity_id, idempotency_key=str(uuid4()), status="completed",
+        provider_key=job.provider_key, claimed_by=job.claimed_by,
+        payload_json={"result":result}))
+    db.commit()
     for i in range(4):
+        key = str(1234567891+i)
+        db.add(EtsySpyPicked(tenant_id="boostgame", listing_key=key))
         db.add(Job(tenant_id="boostgame",job_type=job.job_type,entity_type=job.entity_type,
-            entity_id=job.entity_id,idempotency_key=str(uuid4()),status="completed",
+            entity_id=key,idempotency_key=str(uuid4()),status="completed",
             provider_key=job.provider_key,claimed_by=job.claimed_by if i!=3 else "etsy-image:other",
-            cancellation_requested=i==2,payload_json={"result":job.payload_json["result"]}))
+            cancellation_requested=i==2,payload_json={"result":result}))
     db.commit()
     monkeypatch.setattr(image_recovery,"PAGE",1)
     first = get().json()
     second = get("?after="+first["next"]).json()
     assert first["entries"][0]["id"] != second["entries"][0]["id"]
+    assert {first["entries"][0]["listing"], second["entries"][0]["listing"]} == {"1234567891","1234567892"}
     assert second["next"] is None
     assert job.status=="completed" and job.attempt_count==0

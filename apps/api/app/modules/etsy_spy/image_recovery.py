@@ -7,6 +7,7 @@ from sqlalchemy import and_, case, or_, select
 from app.modules.processing.model import ProcessingJobModel as Job
 from .extraction import EXTRACTION_JOB_TYPE, EXTRACTION_ENGINE, extraction_access_condition
 from .extension_observations import FIELD
+from .design_artifacts import project_design_assets
 from .model import EtsySpyPicked as Picked
 from .sms_listing_idea_lifecycle import render_allowed
 
@@ -49,6 +50,22 @@ def recovery_page(db, device, after, gemini):
     # force an unbounded transaction. Advance only over inspected rows.
     scan_limit = max(400, PAGE)
     page = db.execute(q.order_by(lane, Job.id).limit(scan_limit + 1)).all()
+    # Picked includes historical extractions and skipped reuses. The UI
+    # keeps previous accepted designs visible while a retry is unresolved.
+    # Rank only the current attempt with no listing design, plus proven
+    # missing siblings of an existing multi-position result.
+    keys = {job.entity_id for job, rank in page if rank == 0}
+    latest, covered = {}, set()
+    if keys:
+        history = select(Job).where(
+            Job.tenant_id == tenant, Job.job_type == EXTRACTION_JOB_TYPE,
+            Job.entity_type == "etsy_listing", Job.entity_id.in_(keys),
+            Job.cancellation_requested.is_(False),
+        ).order_by(Job.created_at.desc(), Job.id.desc())
+        for attempt in db.scalars(history):
+            latest.setdefault(attempt.entity_id, attempt.id)
+            if project_design_assets(attempt):
+                covered.add(attempt.entity_id)
     entries = []
     next_key = None
     for index, (job, rank) in enumerate(page):
@@ -67,9 +84,11 @@ def recovery_page(db, device, after, gemini):
                   and observation.get("job_id") == job.id else None)
         slots = {(x.get("position"), x.get("variant")) for x in data.get("design_assets") or []
                  if isinstance(x, dict) and x.get("source_sha256") == source and x.get("output_sha256")}
-        if slots and ((target and len(slots) >= target) or
-                      (not target and not observation and
-                       (not gemini or result["reason"] == "gemini_web_review"))):
+        partial = bool(slots and target and len(slots) < target)
+        if slots and not partial:
+            continue
+        if rank == 0 and (latest.get(job.entity_id) != job.id or
+                          (job.entity_id in covered and not partial)):
             continue
         hold = data.get("source_review") or {}
         entries.append(dict(id=job.id, listing=job.entity_id, source=source,
