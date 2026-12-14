@@ -183,6 +183,16 @@ export function closedJournalName(v,expired){
   return v.child+'.'+hash(v.t.ticket).slice(0,20)+'.expired-reservation.json';
  return v.child+'.hold.json';
 }
+// The browser can still prove an unsent draft on its original lease.
+// Keep this exact grant while it reconciles, never create another child.
+export function settlingDraft(j,now=Date.now()){
+ const d=j.defer_resolution;
+ if(j.status!=='deferred_review'||d?.reason!=='auto_rotate_10m_v1'||
+    !['claimed','prompt_prepared'].includes(d.previous_status)||
+    j.timeout_retry_pending?.state!=='reconciliation_required')return false;
+ const stamp=Date.parse(j.updated_at);
+ return !Number.isFinite(stamp)||now-stamp<180000;
+}
 async function finish(c,v){
  const {t,child,p}=v,j=c.jobs.get(child);
  if(!j){
@@ -200,6 +210,7 @@ async function finish(c,v){
   }
   return {state:'submission_unconfirmed',listing:t.listing,slot:t.slot};
  }
+ if(settlingDraft(j))return {state:'awaiting_draft_check',listing:t.listing,slot:t.slot};
  if(j.status==='deferred_review')return parkReview(c,v,j);
  if(j.status!=='completed'){
   if(['failed','canceled','cancelled','rejected'].includes(j.status)){

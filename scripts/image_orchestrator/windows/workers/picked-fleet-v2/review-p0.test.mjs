@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-const {closedJournalName,parkReview,ready,plan,request}=await import(process.argv.includes('--candidate')?'./dispatch.p0.mjs':'./dispatch.mjs');
+const {settlingDraft,closedJournalName,parkReview,ready,plan,request}=await import(process.argv.includes('--candidate')?'./dispatch.p0.mjs':'./dispatch.mjs');
 const root=path.dirname(fileURLToPath(import.meta.url));
 const rt=path.join(root,'test-review-'+(await import('node:crypto')).randomUUID());
 const dir=path.join(rt,'picked-fleet-v2');
@@ -30,6 +30,13 @@ assert.match(closedJournalName({...reservation,t:{...reservation.t,child:v.child
 assert.match(closedJournalName(v,true),/\.hold\.json$/);
 const j={id:v.child,task_type:'generate_skill_image',expected_images:1,status:'deferred_review',
  prompt:'CAM_CENTRAL_PICKED_ROLE_V2='+t.listing+'|'+t.pack+'\nCURRENT ROLE: IMAGE 4 / 10 ',references:[{sha256:t.design}]};
+const draft={...j,updated_at:new Date(0).toISOString(),defer_resolution:{reason:'auto_rotate_10m_v1',previous_status:'prompt_prepared'},timeout_retry_pending:{state:'reconciliation_required'}};
+assert(settlingDraft(draft,17000));
+assert(settlingDraft(draft,179999));
+assert(!settlingDraft(draft,180000));
+assert(!settlingDraft({...draft,status:'queued'},17000));
+assert(!settlingDraft({...draft,defer_resolution:{...draft.defer_resolution,previous_status:'awaiting_manual_result'}},17000));
+assert(!settlingDraft({...draft,timeout_retry_pending:null},17000));
 const hold=path.join(dir,v.child+'.hold.json'),ack=path.join(dir,v.child+'.review.json');
 const started={...t,child:j.id,state:'started'};
 const trace=[];
@@ -61,7 +68,7 @@ try{
  await assert.rejects(parkReview({rt},v,j,api));
  assert.deepEqual(read(pending),v);
  assert(!ready({}));
- console.log('PASS grant expiry fences, 10 deterministic single roles, identity, timeout, mismatched ACK, resume, hold conflict, no enqueue');
+ console.log('PASS draft reconciliation, grant expiry fences, 10 deterministic single roles, identity, timeout, mismatched ACK, resume, hold conflict, no enqueue');
 }finally{fs.rmSync(rt,{recursive:true,force:true})}
 if(process.argv.includes('--inspect')){
  const {context}=await import('../rc-sync-v1/core.mjs');
