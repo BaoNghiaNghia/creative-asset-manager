@@ -6,8 +6,8 @@ import {createHash} from 'node:crypto';
 import {TEN_ORDER} from '../../bridge/skill-ten-policy.mjs';
 import {buildSkillImageJob} from '../../bridge/skill-image.mjs';
 import {listingImageRoleMetadata} from '../../bridge/listing-image-color-metadata.mjs';
-import {revision,digest} from './cam-plan.v1.mjs';
-const {plan,request,verifyReferences,referencePassed}=await import(process.argv.includes('--candidate')?'./dispatch.v1.mjs':'./dispatch.mjs');
+import {revision,digest} from './cam-plan.skill-ref-v3.mjs';
+const {plan,request,verifyReferences,referencePassed}=await import('./dispatch.mjs');
 const dir=mkdtempSync(join(tmpdir(),'cam-plan-'));
 const t={listing:'7777777700',title:'Love Valentine C1717 gift',design:digest('art'),source:digest('source'),pack:'sp-'+digest('pack').slice(0,40),placement:'front',slot:1};
 const g={ink_palette:[{rgb:[245,242,220],fraction:0.7},{rgb:[215,27,35],fraction:0.3}]};
@@ -55,13 +55,28 @@ try{
    assert.equal(meta.color_name,dye.name);
    assert.equal(meta.color_hex,dye.hex);
    assert(s.includes(dye.name+' '+dye.hex));
-   if(slot===1)assert.match(s,/unbranded inner neckline with no visible neck tag/);
+   if(slot===1)assert.match(s,/unobtrusive unbranded neckline finishing/);
    else assert.match(s,/Inspect attachment 2 .*before any image call/);
    if(slot>=4){
     assert.match(s,slot===5||slot===8?/both shoes/:/head to mid thigh/);
     assert(s.includes('outfit-catalog.json'));
     assert(s.includes(v.wearers[slot].castKey));
    }
+  }
+  assert.match(s,/C1717_SKILL_REF_V3/);
+  assert.match(s,/references\/workflow\.md/);
+  assert.match(s,/references\/render-handoff\.md/);
+  assert.doesNotMatch(s,/cam-single\.md|assets\/c1717\/|C1717_TAG_REF_V2|clearly visible sewn|line 1 COMFORT|approved tag references/i);
+  if(slot===1)assert.match(s,/references\/main-shot-handoff\.md/);
+  if(slot!==3)assert.match(s,/unobtrusive unbranded neckline finishing/);
+  if(slot===3)assert.match(s,/Do not invent or overlay any neck tag/);
+  const back=request(plan({...grant,placement:'back'},g),slot,refs).data.instruction;
+  if(slot!==3)assert.match(back,/inner label concealed/);
+  assert.doesNotMatch(back,/clearly visible sewn|line 1 COMFORT/);
+  if(slot===1)for(const placement of ['left_chest','right_chest']){
+   const chest=request(plan({...grant,placement},g),slot,refs).data.instruction;
+   assert.match(chest,/unobtrusive unbranded neckline finishing/);
+   assert.match(chest,/folded_flatlay/);
   }
   jobs.add(child);
  }
