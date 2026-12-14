@@ -212,3 +212,73 @@ def test_backlog_interleaves_only_after_real_picked_and_preserves_eligible(scena
     with pytest.raises(HTTPException):
         pf.command(db, worker, pf.Command(op="start", child="sg-"+"3"*40, **key))
     assert post("claim")["reason"] == "picked_extraction"
+
+
+def test_fleet_lanes_and_bounded_hint():
+    def device(name, tenant="creative-assets-prod"):
+        return SimpleNamespace(tenant_id=tenant, name="CAM Image Agent / " + name)
+    assert pf.lane(device("DESKTOP-3FR0LF0")) == "listing"
+    for n in ("02", "03"):
+        assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-" + n)) == "listing"
+    assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-04")) == "extraction"
+    assert pf.lane(device("DESKTOP-3FR0LF0", "other")) == "shared"
+    assert pf.lane(device("Other-ChatGPT-02")) == "shared"
+    now = pf.utcnow()
+    a = pf.listing_hint({}, now, True)
+    assert a["listing_until"] > now.timestamp() + 60
+    assert pf.listing_hint(a, now + timedelta(seconds=80), True) == a
+    assert a["listing_until"] < now.timestamp() + 120
+    assert pf.listing_hint(a, now, False)["listing_until"] == 0
+
+
+def test_three_workers_take_distinct_listings_under_load(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    client = scenario[0]
+    ids = [worker.id]
+    for name in ("Peer2", "Peer3", "Extraction"):
+        ids.append(client.post(str(client.app.url_path_for("pair_image_agent")),
+                               json={"name": name}).json()["agent_id"])
+    monkeypatch.setattr(pf, "lane", lambda d: "extraction" if d.id == ids[-1] else "listing")
+    for k in ("2345678910", "2345678911", "2345678912"):
+        db.add(pf.Picked(tenant_id=job.tenant_id, listing_key=k))
+        db.add(pf.Job(tenant_id=job.tenant_id, job_type=job.job_type, entity_type=job.entity_type,
+                      entity_id=k, provider_key="windows_image_agent", max_attempts=3,
+                      idempotency_key="ready-" + k, status="pending" if k.endswith("2") else "completed",
+                      payload_json={} if k.endswith("2") else dict(job.payload_json)))
+    db.commit()
+    def call(i, op, **kw):
+        ans = pf.command(db, db.get(EtsySpyAgent, ids[i]), pf.Command(op=op, **kw))
+        db.commit()
+        return ans
+    for i in range(4):
+        call(i, "scan")
+        assert pf.preparing(db, job.tenant_id, ids[i], pf.utcnow()) == (i < 3)
+    assert call(3, "claim")["reason"] == "extraction_only"
+    tasks = []
+    for i in range(3):
+        t = call(i, "claim")["task"]
+        assert t and t["slot"] == 1
+        tasks.append(t["listing"])
+        call(i, "start", child="sg-" + str(i + 1)*40, ticket=t["ticket"], listing=t["listing"])
+        assert call(i, "claim")["reason"] == "owned_outstanding"
+        assert pf.preparing(db, job.tenant_id, ids[i], pf.utcnow() + timedelta(hours=2))
+        assert not pf.preparing(db, "other", ids[i], pf.utcnow())
+    assert len(set(tasks)) == 3
+    assert _orchestrator_scope_order(db, job.tenant_id)[0] == "eligible"
+
+
+def test_drain_and_prior_extraction_replay(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    monkeypatch.setattr(pf, "lane", lambda d: "listing")
+    post("scan")
+    assert pf.preparing(db, job.tenant_id, worker.id, pf.utcnow())
+    assert not pf.preparing(db, job.tenant_id, worker.id, pf.utcnow() + timedelta(seconds=150))
+    job.status, job.claimed_by = "processing", "etsy-image:" + worker.id
+    db.commit()
+    assert not pf.preparing(db, job.tenant_id, worker.id, pf.utcnow())
+    assert post("claim")["reason"] == "extraction_owned"
+    job.status, job.claimed_by = "completed", None
+    db.commit()
+    post("scan", local=[job.entity_id])
+    assert post("claim")["reason"] == "drained"
+    assert not pf.preparing(db, job.tenant_id, worker.id, pf.utcnow())

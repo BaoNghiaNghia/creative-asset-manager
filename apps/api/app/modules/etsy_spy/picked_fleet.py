@@ -286,10 +286,46 @@ def maybe_yield(db, tenant, agent, now):
     return bool(row and (row.payload_json or {}).get("ready_until", 0) > now.timestamp())
 
 
-def preparing(db,t,device,now):
-    # Never give a second job to a device preparing a role.
-    return db.scalar(rows(t).with_only_columns(Job.id).where(Job.claimed_by==device,
-        Job.lease_expires_at>now, Job.payload_json["state"].as_string()=="reserved").limit(1)) is not None
+# Scheduling preferences only. Authentication, tenant checks and role grants
+# still use the paired device ID. Other installations retain shared scheduling.
+def lane(device):
+    if device.tenant_id != "creative-assets-prod":
+        return "shared"
+    from .image_agent import IMAGE_AGENT_NAME_PREFIX
+    name = (device.name or "").removeprefix(IMAGE_AGENT_NAME_PREFIX).strip()
+    if name in {"DESKTOP-3FR0LF0", "DESKTOP-KLNUCK8-ChatGPT-02", "DESKTOP-KLNUCK8-ChatGPT-03"}:
+        return "listing"
+    if name == "DESKTOP-KLNUCK8-ChatGPT-04":
+        return "extraction"
+    return "shared"
+
+
+def preparing(db, t, device, now):
+    # A started role has no lease expiry. Only its original completion
+    # or review can free that device. Never block a prior extraction replay.
+    state = Job.payload_json["state"].as_string()
+    owns = db.scalar(rows(t).with_only_columns(Job.id).where(
+        Job.claimed_by == device, (state == "started") |
+        ((state == "reserved") & (Job.lease_expires_at > now))).limit(1))
+    if not owns and not db.scalar(rows(t, ROSTER).with_only_columns(Job.id).where(
+            Job.entity_id == device, Job.payload_json["listing_until"].as_float() > now.timestamp()).limit(1)):
+        return False
+    return db.scalar(select(Job.id).where(
+        Job.tenant_id == t, Job.job_type == EXTRACTION_JOB_TYPE,
+        Job.provider_key == "windows_image_agent", Job.claimed_by == "etsy-image:" + device,
+        Job.status == "processing", Job.cancellation_requested.is_(False)).limit(1)) is None
+
+
+def listing_hint(roster, now, candidate):
+    # A scan can precede idle by one full minute. Give the companion a
+    # bounded chance to claim before the faster extraction poll, even on
+    # an Eligible turn. Repeated busy scans cannot extend the same window.
+    stamp = now.timestamp()
+    if not candidate:
+        return {**roster, "listing_until": 0}
+    if roster.get("next_window", 0) > stamp:
+        return roster
+    return {**roster, "listing_until": stamp + 105, "next_window": stamp + 150}
 
 
 def legacy_exclusions(db, tenant, device):
@@ -414,12 +450,26 @@ def command(db, device, body):
         # bearer URL, file location or data from an unpicked listing.
         titles = catalog_titles(db,t,picked)
         index = []
+        preferred = lane(device) == "listing"
+        local, active = legacy_inventory(workers)
+        candidate = False
         for k in picked:
             source, why = design(h[k])
+            if preferred and source and not candidate and k not in deleted and k not in local and k not in active:
+                old = plans.get(k)
+                eligible = (not gallery[k] if old is None else
+                    (old.payload_json.get("state") in ("available", "deferred") or
+                     (old.payload_json.get("state") == "reserved" and old.lease_expires_at and
+                      when(old.lease_expires_at) <= now)) and
+                    old.payload_json.get("retry_at", 0) <= now.timestamp())
+                candidate = bool(eligible and (not muse[k] or (len(muse[k]) == 1 and
+                    safe_release(db, muse[k][0], source, prior=bool(old)))))
             item = (h[k][0].payload_json if h[k] else {})
             index.append([k, str(titles.get(k) or item.get("listing_title") or "")[:500],
                 (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER}),
                 (plans[k].payload_json.get("state") if k in plans else None)])
+        if preferred:
+            worker.payload_json = listing_hint(worker.payload_json, now, candidate)
         return {"picked": index, "recovery":issues, "enqueued":created}
     require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
     worker.payload_json = {**worker.payload_json, "ready_until":0}
@@ -428,6 +478,9 @@ def command(db, device, body):
         if row.claimed_by == device.id and (d["state"] == "started" or (
                 d["state"] == "reserved" and when(row.lease_expires_at)>now)):
             return {"task":None, "reason":"owned_outstanding", "listing":row.entity_id}
+    preference = lane(device)
+    if preference == "extraction":
+        return {"task": None, "reason": "extraction_only"}
     from .image_agent import design_storage_capacity
     if not design_storage_capacity()["ready"]:
         return {"task":None,"reason":"storage"}
@@ -445,12 +498,12 @@ def command(db, device, body):
                        Job.payload_json["execution_provider"].as_string().is_distinct_from("gemini_web"))
     # Prioritize Picked designs, but never require the entire backlog to drain.
     # Allow one listing role after real Picked work, retaining the Eligible turn.
-    if (db.scalar(ready.where(Job.entity_id.in_(picked)).limit(1))
+    if (preference != "listing" and db.scalar(ready.where(Job.entity_id.in_(picked)).limit(1))
             and not listing_turn_available(db, t, plans, now)):
         return {"task":None,"reason":"picked_extraction"}
     # Materialize through the real Eligible verifier. An invalid source
     # URL must never reserve capacity indefinitely.
-    eligible_turn = _orchestrator_scope_order(db,t)[0] == "eligible"
+    eligible_turn = preference != "listing" and _orchestrator_scope_order(db,t)[0] == "eligible"
     if eligible_turn:
         eligible_turn = bool(db.scalar(ready.where(Job.entity_id.not_in(picked), extraction_access_condition(t)).limit(1))
                              or enqueue_next_eligible(db,t))
@@ -529,6 +582,8 @@ def command(db, device, body):
         row.claimed_by = device.id
         worker.payload_json = {**worker.payload_json, "ready_until":now.timestamp()+25}
         return {"task":details(row,gallery[k],ticket)}
+    if preference == "listing":
+        worker.payload_json = {**worker.payload_json, "listing_until": 0, "next_window": now.timestamp() + 90}
     return {"task":None,"reason":"drained","counts":dict(reasons)}
 
 
