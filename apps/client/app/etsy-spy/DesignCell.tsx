@@ -242,6 +242,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   // Picked still hides ordinary pending/QA text; a source HOLD is actionable.
   if (designs.length === 0) {
     if (watermarkBadge) return watermarkBadge;
+    if (item.extraction?.extension_progress || item.extraction?.status === "processing" ||
+        (item.extraction?.status === "needs_review" && item.extraction.job_id)) return null;
     if (!item.picked) {
       const status = item.extraction?.status;
       const label = status === "processing" ? "Đang tách design"

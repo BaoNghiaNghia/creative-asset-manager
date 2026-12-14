@@ -200,12 +200,16 @@ export type Listing = {
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
   picked: boolean;
   designs?: DesignAsset[];
+  internalReview?: Array<{ id: string; kind: "opaque_design" | "muse_preview";
+    label: string; width: number; height: number; print_ready: false }>;
   listingImages?: ListingImageBadge[]; galleryLater?: boolean;
   videoUgc?: VideoUgcView;
   tiktokListing?: TikTokListingView;
   smsPush?: { status: string; code?: string | null; sentAt?: string | null;
     updatedAt?: string | null } | null;
   extraction?: { job_id?: string | null; status: string; engine?: string;
+    extension_progress?: { state: string; accepted?: number; expected?: number | null;
+      captured?: number | null; worker_state?: string };
     manual_qa_required?: boolean; reason?: string | null;
     review_flags?: string[]; upscale_factor?: number | null;
     print_ready?: boolean; rights_status?: string;

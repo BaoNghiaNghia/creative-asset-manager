@@ -14,6 +14,7 @@ import "./EtsySpyEvo.css";
 import "./EtsySpyHeader.css";
 import { KeywordTreeView } from "./KeywordTreeView";
 import { DesignCell } from "./DesignCell";
+import { ImageProgress } from "./ImageProgress";
 import { ListingImageCell } from "./ListingImageCell";
 import { VideoUGCCell } from "./VideoUGCCell";
 import { MuseMonitor } from "./MuseMonitor";
@@ -611,7 +612,8 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
     </td>
     {showDesign && <td className="etsy-design-cell"><DesignCell item={item}
       canRetry={canPick && item.picked} onRetryQueued={onListingQueued}
-      onPreviewStart={() => setImagePreview(null)} /></td>}
+      onPreviewStart={() => setImagePreview(null)} />
+      <ImageProgress key={item.listingKey} item={item} /></td>}
     {showDesign && <td className="etsy-redesign-cell" data-etsy-col="redesign">
       <span className="etsy-redesign-placeholder" title="Chưa có dữ liệu Redesign riêng">—</span>
     </td>}
