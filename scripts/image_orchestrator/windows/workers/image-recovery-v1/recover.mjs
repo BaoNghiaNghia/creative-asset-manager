@@ -5,6 +5,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {setTimeout as wait} from 'node:timers/promises';
 import {context,read,save,opt,join,root,check,verify,tag,hash,receiptKey} from '../rc-sync-v1/core.mjs';
+import {syncPreviews} from './private-previews.mjs';
 import {transmit} from '../rc-sync-v1/upload.mjs';
 import {exclusive} from '../../scripts/fleet-v6-lock.mjs';
 import {dueIdle,ordered,classify,validSlot,focusNeeded,geminiAction,doubleCheck} from './policy.mjs';
@@ -190,6 +191,11 @@ async function cycle(n,live,init){
     }catch(e){const code=tag(e);count(sync,code);attempts++;if(/^http_(401|403|429|50)/.test(code)){attempts=8;break}}
    }
   }
+ }
+ // Review PNGs never become mapped designs or consume a generation slot.
+ if(!gem&&!unavailable&&!stopped()){
+  try{sync.private_previews=await syncPreviews(c,rows,{live,stopped})}
+  catch(e){sync.private_preview_error=tag(e)}
  }
  // A first inventory is read-only. Slow checks run after a fresh empty claim.
  // Offline/paused owners may only index file evidence, never acquire a lease.
