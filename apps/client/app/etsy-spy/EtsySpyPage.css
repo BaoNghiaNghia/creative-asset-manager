@@ -1531,6 +1531,7 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
 .etsy-spy-page .etsy-design-thumbnails {
   display: flex;
   align-items: center;
+  justify-content: safe center;
   gap: 6px;
   /* Bound the rail so wide artwork does not expand the auto-layout table. */
   width: 224px; /* 242px Design column minus its 9px inline cell padding */

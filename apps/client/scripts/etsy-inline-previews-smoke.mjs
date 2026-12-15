@@ -34,20 +34,20 @@ try{
   await page.goto('https://fixture.invalid/');
   await page.addStyleTag({content:css});
   await page.addScriptTag({content:script});
-  await page.waitForFunction(()=>[...document.querySelectorAll('#cell img')].filter(x=>x.naturalWidth>0).length===2,null,{timeout:6500});
-  assert.ok(images.length===2&&images.every(x=>x.endsWith('thumbnail')));
+  await page.waitForFunction(()=>[...document.querySelectorAll('#cell img')].filter(x=>x.naturalWidth>0).length===1,null,{timeout:6500});
+  assert.ok(images.length===1&&images.every(x=>x.endsWith('thumbnail')));
   assert.equal((await page.locator('#cell').innerText()).trim(),'');
   assert.match(await page.locator('#missing').innerText(),new RegExp('Chưa có PNG'));
-  const thumb=page.locator('.etsy-design-thumb').nth(1);
+  const thumb=page.locator('.etsy-design-thumb').first();
   const box=await thumb.boundingBox();assert.ok(box.width>=44&&box.height>=44&&box.x+box.width<=width);
   if(hasTouch)await thumb.tap();else{await thumb.focus();await page.keyboard.press('Enter')}
   const dlg=page.locator('dialog[open]');
   await dlg.waitFor({timeout:3000});
-  assert.ok((await dlg.locator('img').getAttribute('src')).endsWith('b/original'));
+  assert.ok((await dlg.locator('img').getAttribute('src')).endsWith('a/original'));
   const bounds=await dlg.boundingBox();
   assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.width<=width&&bounds.height<=height);
-  await page.keyboard.press('ArrowLeft');
-  await page.waitForFunction(()=>document.querySelector('dialog img').src.endsWith('a/original'),null,{timeout:2000});
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(()=>document.querySelector('dialog img').src.endsWith('b/original'),null,{timeout:2000});
   await page.keyboard.press('Escape');
   await dlg.waitFor({state:'hidden',timeout:2000});
   assert.deepEqual(errors,[]);

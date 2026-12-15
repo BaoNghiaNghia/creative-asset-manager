@@ -50,6 +50,7 @@ export function ImageProgress({ item }: { item: Listing }) {
   const designs = (item.internalReview ?? []).filter(designPreview);
   const previews = (item.internalReview ?? []).filter(x => x.kind === "muse_preview");
   const rows = [...designs, ...previews];
+  const hasMappedDesign = Boolean(item.designs?.length);
   const dialog = useRef<HTMLDialogElement>(null);
   const [current, select] = useState<number | null>(null);
   const [load, setLoad] = useState<"waiting" | "ready" | "error">("waiting");
@@ -69,8 +70,8 @@ export function ImageProgress({ item }: { item: Listing }) {
   return <div className="etsy-image-progress">
     {label && <div>{label}</div>}
     {entry && <>
-      {designs.length > 0 && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
-        {designs.map((design, i) => (
+      {designs.length > 0 && !hasMappedDesign && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
+        {designs.slice(0, 1).map((design, i) => (
           <button type="button" key={design.id} className="etsy-design-thumb"
             aria-label={`Xem ${title(design)} · ${design.label}`}
             title={title(design) + " · " + design.label}
@@ -79,6 +80,9 @@ export function ImageProgress({ item }: { item: Listing }) {
           </button>
         ))}
       </div>}
+      {hasMappedDesign && designs.length > 0 && <button type="button" className="etsy-internal-review-link" onClick={() => open(0)}>
+        Xem review ({designs.length})
+      </button>}
       {previews.length > 0 && <button type="button" onClick={() => open(designs.length)}>
         Ảnh ngoài bộ Muse ({previews.length})
       </button>}

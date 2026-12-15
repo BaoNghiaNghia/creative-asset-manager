@@ -390,7 +390,7 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
     {watermarkBadge}
     <div className="etsy-design-thumbnails"
       aria-label={`Ảnh thiết kế sản phẩm ${item.listingKey}`}>
-      {designs.map((design, index) => (
+      {designs.slice(0, 1).map((design, index) => (
         <button key={design.job_id + ":" + design.id} type="button"
           className="etsy-design-thumb"
           onPointerEnter={event => {

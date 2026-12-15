@@ -2115,7 +2115,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(document.body.querySelector(".etsy-design-gallery")).toBe(gallery);
   });
 
-  it("shows multiple mapped Design PNGs per Picked product and a position gallery", async () => {
+  it("shows one representative Design PNG per Picked product and all positions in its gallery", async () => {
     await start();
     pickedKeys.add(listing.listingKey);
     const job = "00000000-1111-4222-8333-444444444444";
@@ -2138,33 +2138,33 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(Array.from(container?.querySelectorAll(".etsy-data-table th .etsy-column-sort-label") || [])
       .map(x => x.textContent)).toContain("Design");
     const cell = container?.querySelector<HTMLElement>(".etsy-design-cell");
-    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(4);
-    expect(cell?.querySelectorAll("img")).toHaveLength(4);
+    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(1);
+    expect(cell?.querySelectorAll("img")).toHaveLength(1);
     expect(cell?.textContent?.trim()).toBe("");
     expect(cell?.querySelector(".etsy-design-open, .etsy-design-more, .etsy-design-review-label"))
       .toBeNull();
     // Same bottom-left body portal as Product / Etsy; mouse hover loads
     // the original PNG while preserving click-to-open multi-position gallery.
-    const secondThumb = cell?.querySelectorAll<HTMLButtonElement>(".etsy-design-thumb")[1];
+    const firstThumb = cell?.querySelector<HTMLButtonElement>(".etsy-design-thumb");
     await act(async () => {
-      secondThumb?.dispatchEvent(new MouseEvent("pointerover", {bubbles: true}));
+      firstThumb?.dispatchEvent(new MouseEvent("pointerover", {bubbles: true}));
     });
     let hoveredPreview = document.body.querySelector<HTMLElement>(".etsy-design-hover-preview");
     expect(hoveredPreview?.dataset.listingKey).toBe(listing.listingKey);
     expect(hoveredPreview?.classList.contains("etsy-product-hover-preview")).toBe(true);
-    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-1/original");
-    expect(hoveredPreview?.textContent).toContain("Ảnh Design 2/4");
+    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-0/original");
+    expect(hoveredPreview?.textContent).toContain("Ảnh Design 1/4");
     expect(document.body.querySelectorAll(".etsy-product-hover-preview")).toHaveLength(1);
     await act(async () => {
       hoveredPreview?.querySelector("img")?.dispatchEvent(new Event("error"));
     });
     hoveredPreview = document.body.querySelector<HTMLElement>(".etsy-design-hover-preview");
-    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-1/thumbnail");
+    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-0/thumbnail");
     await act(async () => { window.dispatchEvent(new Event("scroll")); });
     expect(document.body.querySelector(".etsy-design-hover-preview")).toBeNull();
 
     await act(async () => {
-      cell?.querySelectorAll<HTMLButtonElement>(".etsy-design-thumb")[2]?.click();
+      firstThumb?.click();
     });
     const gallery = document.body.querySelector<HTMLElement>(
       '[role="dialog"][aria-label*="Ảnh thiết kế sản phẩm"]');
@@ -2176,7 +2176,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(gallery?.querySelectorAll(".etsy-design-gallery-list button"))
       .toHaveLength(1);
     expect(gallery?.querySelector<HTMLImageElement>(".etsy-design-gallery-stage img")
-      ?.getAttribute("src")).toContain("mock-2/original");
+      ?.getAttribute("src")).toContain("mock-0/original");
     await act(async () => {
       gallery?.querySelectorAll<HTMLButtonElement>(
         ".etsy-design-gallery-position-list button",
