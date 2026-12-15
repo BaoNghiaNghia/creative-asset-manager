@@ -448,3 +448,20 @@ def test_empty_handoff_survives_reload_and_recovers_only_unused_lease(scenario,m
     assert pf.tracked(db,t,k).payload_json["handoff"]==m.id
     assert post("start",listing=k,ticket=second["ticket"],child="sg-"+"1"*40,
                 visual_policy=pf.VISUAL)["task"]["state"]=="started"
+
+def test_source_owner_independent_preparation_is_bounded():
+    now=pf.utcnow()
+    owner=SimpleNamespace(entity_id="original",payload_json={"confirmed":"yes","offers":{"11111":"d"}})
+    d=dict(legacy_unsent_transfer=True,visual_policy=pf.VISUAL,handoff="m",state="deferred",
+           reason="source_check",slot=1,child=None,design="d",retry_at=now.timestamp()+1680)
+    r=SimpleNamespace(entity_id="11111",claimed_by="other",payload_json=d)
+    assert pf.source_owner_retry(r,owner,now)
+    assert not pf.source_owner_retry(r,owner,now-timedelta(seconds=1))
+    for field,value in dict(legacy_unsent_transfer=False,handoff=None,slot=2,design="other",
+            child="started",saved={"1":"ok"},state="review",reason="unconfirmed",
+            visual_policy="",source_owner_retry=True).items():
+        r.payload_json={**d,field:value}
+        assert not pf.source_owner_retry(r,owner,now)
+    r.payload_json=d
+    r.claimed_by=owner.entity_id
+    assert not pf.source_owner_retry(r,owner,now)

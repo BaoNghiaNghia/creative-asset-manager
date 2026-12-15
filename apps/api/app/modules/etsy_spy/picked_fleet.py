@@ -489,6 +489,19 @@ def legacy_inventory(workers):
     return local,active
 
 
+def source_owner_retry(old, worker, now):
+    """Allow one independent source check on the original transfer device before Send."""
+    if old is None or worker is None or old.claimed_by == worker.entity_id:
+        return False
+    d, w = old.payload_json, worker.payload_json
+    return bool(d.get("state") == "deferred" and d.get("reason") == "source_check"
+        and d.get("visual_policy") == VISUAL and d.get("legacy_unsent_transfer") and d.get("handoff")
+        and d.get("slot") == 1 and not d.get("child") and not d.get("saved")
+        and not d.get("source_owner_retry") and w.get("confirmed")
+        and w.get("offers", {}).get(old.entity_id) == d.get("design")
+        and d.get("retry_at", 0) <= now.timestamp() + 1680)
+
+
 def listing_turn_available(db, tenant, plans, now):
     """Caller holds the tenant lock. Share capacity only with a live design lane."""
     for plan in plans.values():
@@ -633,7 +646,8 @@ def command(db, device, body):
                     (old.payload_json.get("state") in ("available", "deferred") or
                      (old.payload_json.get("state") == "reserved" and old.lease_expires_at and
                       when(old.lease_expires_at) <= now)) and
-                    old.payload_json.get("retry_at", 0) <= now.timestamp())
+                    (old.payload_json.get("retry_at", 0) <= now.timestamp() or
+                     source_owner_retry(old, worker, now)))
                 eligible = eligible and visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy)
                 if eligible and body.visual_policy == VISUAL:
                     eligible = placement_photo(h[k][0], source) is not None
@@ -702,7 +716,10 @@ def command(db, device, body):
             d = old.payload_json
             if d["state"] in ("review", "started"): return d["state"]
             if d["state"]=="reserved" and when(old.lease_expires_at)>now: return "leased"
-            if d.get("retry_at",0)>now.timestamp(): return "backoff"
+            if d.get("retry_at",0)>now.timestamp():
+                if not source_owner_retry(old, worker, now) or gallery[k] or db.scalar(
+                        rows(t,SEND).where(Job.payload_json["listing"].as_string()==k).limit(1)):
+                    return "backoff"
             if not usable_images(gallery[k], d): return "gallery_conflict"
         return None
     for k in sorted(picked, key=lambda k:(k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
@@ -762,6 +779,9 @@ def command(db, device, body):
                      "main_pass": data.get("visual_passes", {}).get("1")}
         if k in adopted:
             data["legacy_unsent_transfer"]=True
+        if source_owner_retry(old, worker, now):
+            data["source_owner_retry"] = True
+            data.pop("reason", None)
         # Persist both sides of the handoff before record() flushes its JSON.
         if muse[k]:
             data["handoff"] = muse[k][0].id

@@ -797,3 +797,7 @@ Allow the picked fleet to adopt a confirmed unsent pack when a reconciled, unuse
 ### C1717 reservation persistence
 
 Save both handoff links on the first reservation. Restore an absent reverse link only at re-claim of a proven unsent expired first role.
+
+### C1717 source preparation
+
+Let the original handoff worker check an exact source after another device cannot prepare the first role.

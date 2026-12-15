@@ -3458,3 +3458,7 @@ Recheck identity, prior worker, epoch, empty receipts, closed release, cooldown 
 ### C1717 reservation persistence
 
 The first production reservation stopped before dispatch because a JSON field added after flush was missing on reload. The regression test reloads the row, checks the original reservation, rejects live, inconsistent or dispatched recovery, and starts only under a renewed ticket.
+
+### C1717 source preparation
+
+This exception is limited to an independent check after two minutes, before any Send, and once per confirmed transfer. All design, receipt, visual review and reservation checks remain in force.
