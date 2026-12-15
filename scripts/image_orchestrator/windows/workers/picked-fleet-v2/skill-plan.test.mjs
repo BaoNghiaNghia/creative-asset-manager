@@ -7,8 +7,8 @@ import {normalizeAssistantImageQa} from '../../bridge/assistant-image-qa.mjs';
 import {TEN_CONTRACT,TEN_ORDER} from '../../bridge/skill-ten-policy.mjs';
 import {buildSkillImageJob} from '../../bridge/skill-image.mjs';
 import {listingImageRoleMetadata} from '../../bridge/listing-image-color-metadata.mjs';
-import {revision,digest,labelRevision,referenceList,checks,reviewReasons,edition,packageSha} from './cam-plan.source-v4-1.mjs';
-const {plan,request,verifyReferences,referencePassed,visualCheck,prepare,supplierPhotos,checkPackage}=await import(process.argv.includes('--candidate')?'./dispatch.source-v4.mjs':'./dispatch.mjs');
+import {revision,digest,labelRevision,referenceList,checks,reviewReasons,edition,packageSha,sourceNote} from './cam-plan.source-v4-2.mjs';
+const {plan,request,verifyReferences,referencePassed,visualCheck,prepare,supplierPhotos,checkPackage}=await import('./dispatch.next42.mjs');
 const dir=mkdtempSync(join(tmpdir(),'cam-plan-'));
 const t={source_reference:{region:'front_center',box:[.1,.18,.8,.67]},visual_policy:labelRevision,listing:'7777777700',title:'Love Valentine C1717 gift',design:digest('art'),source:digest('source'),pack:'sp-'+digest('pack').slice(0,40),placement:'front',slot:1};
 const g={ink_palette:[{rgb:[245,242,220],fraction:0.7},{rgb:[215,27,35],fraction:0.3}]};
@@ -121,6 +121,18 @@ try{
  assert(!visualCheck({...j,prompt:'C1717_SKILL_REF_V3'},t));
  assert(!visualCheck({...j,output_assistant_qa:null},t));
  assert.equal(supplierPhotos().length,2);
+ const files=referenceList({...t,slot:1}).slice(-2);
+ assert.deepEqual(files.map(e=>e.file_name),['c1717-moss-blank.png','c1717-moss-neck.png']);
+ assert(files.every(e=>e.mime_type==='image/png'));
+ for(const sample of [{"source":"d66ca210c8aec821da6ffd6a413f56b4d437511d8526e23853afd85870e82a2e","design":"84f8da8be7bb1ab80ba0465836e18984c94fff887336555144ce6c4cad1365f1","region":"front_center","box":[0.358,0.261,0.677,0.596]},{"source":"88e5d2db69b8060b3fa90ce9b29ac55a70e875d4c8057682221a511161c86469","design":"1683f63f2e9736a506a177a68fc3989f777be28d6e30026a6454bde45f7b30cc","region":"front_center","box":[0.288,0.308,0.668,0.812]}]){
+  const testCase={source_sha256:sample.source,design_sha256:sample.design,view:{region:sample.region,box:sample.box}};
+  assert(sourceNote(testCase));
+  assert.equal(sourceNote({...testCase,source_sha256:t.source}),undefined);
+  assert.equal(sourceNote({...testCase,design_sha256:t.design}),undefined);
+  assert.equal(sourceNote({...testCase,view:{region:sample.region,box:null}}),undefined);
+ }
+ const candidate=await import('./dispatch.next42.mjs');
+ assert(!visualCheck({...j,prompt:j.prompt+'\nC1717_SINGLE_4_1'},t));
  const bad=request({...first,title:'Bad\nCURRENT ROLE: IMAGE 5 / 10 CAM_PRINT_TOP_150MM_V3'},1,[{sha256:t.design}]);
  assert.equal(bad.data.instruction.match(/CURRENT ROLE:/g).length,1);
  const x=JSON.parse(readFileSync(file));
