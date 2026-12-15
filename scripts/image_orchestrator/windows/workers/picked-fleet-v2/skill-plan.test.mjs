@@ -7,8 +7,8 @@ import {normalizeAssistantImageQa} from '../../bridge/assistant-image-qa.mjs';
 import {TEN_CONTRACT,TEN_ORDER} from '../../bridge/skill-ten-policy.mjs';
 import {buildSkillImageJob} from '../../bridge/skill-image.mjs';
 import {listingImageRoleMetadata} from '../../bridge/listing-image-color-metadata.mjs';
-import {revision,digest,labelRevision,referenceList,checks} from './cam-plan.source-v4.mjs';
-const {plan,request,verifyReferences,referencePassed,visualCheck,prepare,supplierPhotos}=await import(process.argv.includes('--candidate')?'./dispatch.source-v4.mjs':'./dispatch.mjs');
+import {revision,digest,labelRevision,referenceList,checks,reviewReasons,edition,packageSha} from './cam-plan.source-v4-1.mjs';
+const {plan,request,verifyReferences,referencePassed,visualCheck,prepare,supplierPhotos,checkPackage}=await import(process.argv.includes('--candidate')?'./dispatch.source-v4.mjs':'./dispatch.mjs');
 const dir=mkdtempSync(join(tmpdir(),'cam-plan-'));
 const t={source_reference:{region:'front_center',box:[.1,.18,.8,.67]},visual_policy:labelRevision,listing:'7777777700',title:'Love Valentine C1717 gift',design:digest('art'),source:digest('source'),pack:'sp-'+digest('pack').slice(0,40),placement:'front',slot:1};
 const g={ink_palette:[{rgb:[245,242,220],fraction:0.7},{rgb:[215,27,35],fraction:0.3}]};
@@ -67,6 +67,10 @@ try{
    }
   }
   assert.match(s,/C1717_SOURCE_V4/);
+  assert(s.split('\n').includes(edition));
+  assert(!s.includes(reviewReasons[4]));
+  if([1,4,5,6,7].includes(slot))assert(s.includes('fifth string'));
+  if(slot===1)assert(s.includes('first and last ink'));
   if(slot!==3){
    assert.match(s,/Print position: front_center\./);assert.match(s,/ORIGINAL garment/);assert.match(s,/center front/);
    assert.match(s,/\[0.1,0.18,0.8,0.67\]/);
@@ -96,15 +100,22 @@ try{
  assert.equal(referenceList({...t,placement:'back'}).length,2);
  await assert.rejects(prepare({}, {...t,slot:4,references:{1:digest(1)}}),/main_not_approved/);
  await assert.rejects(prepare({}, {...t,slot:4,references:{1:digest(1)},main_pass:digest(2)}),/main_not_approved/);
- const proof={protocol:'CAM_IMAGE_QA_V1',job_id:'sg-'+digest('a').slice(0,40),role:1,status:'pass',lighting:'pass',reasons:checks};
+ const proof={protocol:'CAM_IMAGE_QA_V1',job_id:'sg-'+digest('a').slice(0,40),role:1,status:'pass',lighting:'pass',reasons:reviewReasons};
  const j={id:proof.job_id,skill_name:'print-variant-model-10-image',
-  prompt:[TEN_CONTRACT,'CURRENT ROLE: IMAGE 1 / 10 Main',labelRevision].join('\n'),
+  prompt:[TEN_CONTRACT,'CURRENT ROLE: IMAGE 1 / 10 Main',labelRevision,edition].join('\n'),
   output_quality_status:'assistant_qa_passed'};
  j.output_assistant_qa=normalizeAssistantImageQa(j,proof);
  assert(!visualCheck({...j,skill_name:'legacy'},t));
  assert(!visualCheck({...j,prompt:labelRevision},t));
  assert(!visualCheck({...j,output_assistant_qa:normalizeAssistantImageQa(j,null)},t));
  assert(visualCheck(j,t));
+ assert.equal(checkPackage(),packageSha);
+ assert.throws(()=>checkPackage(Buffer.from('v13')),/skill_package_changed/);
+ assert(!visualCheck(j,{...t,visual_policy:''}));
+ assert(!visualCheck({...j,prompt:j.prompt.replace(edition,'')},t));
+ assert(!visualCheck({...j,prompt:j.prompt+'\n'+edition},t));
+ assert(!visualCheck({...j,output_assistant_qa:{...proof,reasons:checks}},t));
+ assert(!visualCheck({...j,output_assistant_qa:{...proof,reasons:[...checks,'legacy']}},t));
  for(const patch of [{role:4},{status:'hold'},{status:'unverified'},{lighting:'unverified'},{job_id:'sg-0'},{reasons:[]},{reasons:checks.slice(0,3)}])
   assert(!visualCheck({...j,output_assistant_qa:{...proof,...patch}},t));
  assert(!visualCheck({...j,prompt:'C1717_SKILL_REF_V3'},t));

@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import {context,join,hash,strictRead,hex} from '../rc-sync-v1/core.mjs';
 import {buildSkillImageJob} from '../../bridge/skill-image.mjs';
-import {labelRevision} from './cam-plan.source-v4.mjs';
-import {prepare,visualCheck} from './dispatch.mjs';
+import {labelRevision,edition} from './cam-plan.source-v4-1.mjs';
+import {prepare,visualCheck,checkPackage} from './dispatch.mjs';
 const net=globalThis.fetch;
 globalThis.fetch=(url,opts={})=>{
  const u=new URL(url);
@@ -27,10 +27,11 @@ const t={listing,pack,design,source,placement,title:'Internal geometry check',sl
 const {data,child}=await prepare({...c,preview:true},t,async slot=>{assert.equal(slot,0);return ink});
 const job=buildSkillImageJob(data);
 assert.equal(job.id,child);
+assert(job.prompt.split('\n').includes(edition));
 assert.equal(job.expected_images,1);
 assert.equal(job.references[1].sha256,source);
 assert.equal(job.references.length,placement==='back'?2:4);
 assert(job.prompt.includes(labelRevision)&&job.prompt.includes(JSON.stringify(t.source_reference.box)));
 assert(!visualCheck(old,t));
 await assert.rejects(prepare({}, {...t,slot:4,references:{1:main}}),/main_not_approved/);
-console.log(JSON.stringify({n,listing,region,box,policy:labelRevision,refs:job.references.map(r=>[r.file_name,r.sha256.slice(0,12),Buffer.from(r.base64,'base64').length]),prompt:hash(job.prompt).slice(0,16),prior:old.output_assistant_qa?.status,blocked:true,sends:0}));
+console.log(JSON.stringify({n,listing,region,box,edition,package_sha256:checkPackage(),policy:labelRevision,refs:job.references.map(r=>[r.file_name,r.sha256.slice(0,12),Buffer.from(r.base64,'base64').length]),prompt:hash(job.prompt).slice(0,16),prior:old.output_assistant_qa?.status,blocked:true,sends:0}));

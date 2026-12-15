@@ -8,14 +8,18 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {context,root,read,opt,save,join,check,tag,hash,strictRead,hex} from '../rc-sync-v1/core.mjs';
 import {exclusive} from '../../scripts/fleet-v6-lock.mjs';
 import {buildSkillImageJob} from '../../bridge/skill-image.mjs';
-import {createPlan,describeRole,digest,revision,labelRevision,checks,supplier,referenceList,placementEvidence} from './cam-plan.source-v4.mjs';
+import {createPlan,describeRole,digest,revision,labelRevision,edition,packageSha,checks,reviewReasons,supplier,referenceList,placementEvidence} from './cam-plan.source-v4-1.mjs';
 import {TEN_ORDER,TEN_VERSION,TEN_CONTRACT,tenRoleName} from '../../bridge/skill-ten-policy.mjs';
 import {SKILL_PACK_DRIVE_ROOT_ID} from '../../bridge/picked-skill-pack.mjs';
 import {inspectSkillCollage} from '../../bridge/skill-collage-qa.mjs';
 import {listingImageRoleMetadata} from '../../bridge/listing-image-color-metadata.mjs';
 const protocol='cam-picked-fleet-v2',slug='print-variant-model-10-image';
 const here=path.dirname(fileURLToPath(import.meta.url));
-check(hash(fs.readFileSync(join(here,'cam-plan.source-v4.mjs')))==='492598f29c1ce8c44b47abba6a593789200f620bd0e4967c5b934194afad8034','skill_artifact_changed');
+check(hash(fs.readFileSync(join(here,'cam-plan.source-v4-1.mjs')))==='fcaf90d43d925fad8913d695f8c83cee2ecdd71cad70a00e050312a619b767b1','skill_artifact_changed');
+export function checkPackage(bytes=fs.readFileSync(join(here,'print-variant-model-10-image-C1717-v4.1.zip'))){
+ check(hash(bytes)===packageSha,'skill_package_changed');
+ return packageSha;
+}
 const stopped=()=>[join(here,'STOP'),join(root,'workers','image-recovery-v1','STOP'),
  join(root,'workers','cam-local-upscale-v1','stop-listing-monitor-v1')].some(x=>fs.existsSync(x));
 const dir=c=>join(c.rt,'picked-fleet-v2');
@@ -201,10 +205,12 @@ export async function prepare(c,t,get=(slot,sha)=>cam(c,{op:'status',...key(t)},
 }
 export const requiresVisual=slot=>[1,4,5,6,7].includes(slot);
 export function visualCheck(j,t){
+ const lines=String(j.prompt||'').split('\n');
+ if(t.visual_policy!==labelRevision||![TEN_CONTRACT,labelRevision,edition].every(s=>lines.filter(l=>l===s).length===1))return false;
  const q=j.output_assistant_qa;
- return j.skill_name===slug&&j.prompt.split('\n').includes(TEN_CONTRACT)&&q?.protocol==='CAM_IMAGE_QA_V1'&&q.job_id===j.id&&q.role===t.slot&&q.lighting==='pass'&&
-  q.status==='pass'&&JSON.stringify(q.reasons)===JSON.stringify(checks)&&
-  j.output_quality_status==='assistant_qa_passed'&&j.prompt.split('\n').includes(labelRevision);
+ return j.skill_name===slug&&q?.protocol==='CAM_IMAGE_QA_V1'&&q.job_id===j.id&&q.role===t.slot&&q.lighting==='pass'&&
+  q.status==='pass'&&JSON.stringify(q.reasons)===JSON.stringify(reviewReasons)&&
+  j.output_quality_status==='assistant_qa_passed';
 }
 export function referencePassed(w,h,scene,j){
  return w>=512&&h>=512&&scene.status==='no_center_seam_detected'&&
@@ -303,7 +309,7 @@ async function finish(c,v){
  if(needsProof){
   const pass=good&&w===h&&v.prompt_sha256===hash(j.prompt)&&visualCheck(j,t);
   save(join(dir(c),child+'.visual.json'),{policy:labelRevision,child,slot:t.slot,
-   output:j.output_sha256,source:t.source,design:t.design,pass,status:j.output_assistant_qa?.status||'unverified'});
+   output:j.output_sha256,source:t.source,design:t.design,pass,edition,package_sha256:packageSha,status:j.output_assistant_qa?.status||'unverified'});
   if(!pass)return parkReview(c,v,j);
  }
  const m=listingImageRoleMetadata(p,t.slot);
@@ -333,7 +339,7 @@ async function work(c,mode){
   current:s.extension_agent?.script_current,auto:s.extension_agent?.auto_enabled,blocking:s.blocking_count,
   queued:s.job_counts?.queued,paused:s.skill_picked_packs?.generation_paused,
   autoPack:s.skill_picked_packs?.auto?.enabled,live:!!s.extension_agent?.active_job,manual:s.skill_picked_packs?.manual_image_qa,pending:!!v};
- if(mode==='--preview')return {...info,sync:s.skill_picked_packs?.picked_scope?.status};
+ if(mode==='--preview')return {...info,package_sha256:checkPackage(),sync:s.skill_picked_packs?.picked_scope?.status};
  if(mode==='--tick'&&!idle&&!stopped()){
   try{const restored=await recoverHome(c,s,bridge,stopped);if(restored)info.recoveryAction=restored;}
   catch(e){info.homeCheck=tag(e)}
@@ -356,6 +362,8 @@ async function work(c,mode){
  if(scan.admission!=='live')return {...stats,state:'visual_dispatch_disabled'};
  if(mode!=='--tick'||!idle||stopped())return stats;
  check(s.skill_picked_packs.auto?.enabled===false,'local_intake_active');
+ // Validate the provisioned package before taking a grant. Recovery and scans stay independent.
+ checkPackage();
  const result=await cam(c,{op:'claim',visual_policy:labelRevision}),t=result.task;
  if(!t)return {...stats,state:result.reason,counts:result.counts};
  let prepared;
@@ -378,7 +386,7 @@ async function work(c,mode){
  const auditPath=join(dir(c),child+'.prompt-evidence.json');
  const audit={schema:'cam-skill-prompt-evidence-v1',listing:t.listing,pack:t.pack,slot:t.slot,child,
   policy:labelRevision,view:p.view,role_contract:TEN_CONTRACT,plan_sha256:digest(p.ten_plan),
-  skill_requested:data.skill_name,skill_content_verified:false,
+  skill_requested:data.skill_name,skill_content_verified:false,edition,package_sha256:packageSha,
   cam_prompt:outgoing.prompt,cam_prompt_sha256:hash(outgoing.prompt),
   references:data.references.map(({role,sha256,file_name,mime_type})=>({role,sha256,file_name,mime_type})),
   native_tool_prompt_status:'unavailable_from_cam',stage:'prepared_not_sent',at:Date.now()};
@@ -387,6 +395,7 @@ async function work(c,mode){
  const started=await cam(c,{op:'start',visual_policy:labelRevision,child,...key(t)});
  check(started.task?.child===child&&started.task.state==='started'&&started.task.slot===t.slot,'not_started');
  check(!stopped(),'stopped');
+ checkPackage();
  await bridge(c,'skill-image-jobs',data);
  save(auditPath,{...audit,stage:'bridge_accepted',bridge_accepted_at:Date.now()});
  return {state:'submitted',listing:t.listing,slot:t.slot};
@@ -403,6 +412,7 @@ export async function tick(mode){
    }catch(e){summary={n,error:tag(e),at:Date.now()};process.exitCode=1}
    summary.skill=revision;
    summary.label=labelRevision;
+   summary.edition=edition;
    if(mode==='--tick')save(join(here,n+'-status.json'),summary);
    if(mode!=='--tick')console.log(JSON.stringify(summary));
   }));
