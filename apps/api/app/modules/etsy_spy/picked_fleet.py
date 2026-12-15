@@ -590,11 +590,23 @@ def command(db, device, body):
         if len(muse[k]) != 1:
             return False
         m = muse[k][0]
-        if m.status == "retry" and (body.visual_policy != VISUAL or
-                (old and (old.payload_json.get("handoff") != m.id or
-                          not old.payload_json.get("legacy_unsent_transfer") or
-                          old.payload_json.get("visual_policy") != VISUAL))):
-            return False
+        if m.status == "retry":
+            if body.visual_policy != VISUAL:
+                return False
+            if old:
+                prior = old.payload_json
+                if not prior.get("legacy_unsent_transfer") or prior.get("visual_policy") != VISUAL:
+                    return False
+                if prior.get("handoff") != m.id:
+                    # Earlier reservations could flush before adding the reverse link.
+                    # Recover only on a new grant, never start from an incomplete link.
+                    if not ("handoff" not in prior and prior.get("state") == "reserved"
+                            and old.lease_expires_at and when(old.lease_expires_at) <= now
+                            and prior.get("slot") == 1 and not prior.get("child")
+                            and not gallery[k] and not prior.get("saved")
+                            and adopted.get(k) == master["design"] and not db.scalar(
+                                rows(t, SEND).where(Job.payload_json["listing"].as_string() == k).limit(1))):
+                        return False
         return safe_release(db, m, master, prior=old.id if old else False,
                             adopted=not old and not gallery[k] and adopted.get(k) == master["design"])
 
@@ -750,10 +762,12 @@ def command(db, device, body):
                      "main_pass": data.get("visual_passes", {}).get("1")}
         if k in adopted:
             data["legacy_unsent_transfer"]=True
+        # Persist both sides of the handoff before record() flushes its JSON.
+        if muse[k]:
+            data["handoff"] = muse[k][0].id
         row = old or record(db, t, PLAN, k, data)
         if muse[k]:
             m = muse[k][0]
-            data["handoff"] = m.id
             if not m.payload_json.get(FENCE):
                 fence = dict(plan=row.id, at=now.isoformat(), owner=m.claimed_by, epoch=m.payload_json["epoch"])
                 if m.status == "retry":

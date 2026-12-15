@@ -793,3 +793,7 @@ Picked fleet V4 binds the original source, precise region and immutable artwork 
 ### 2026-12-15 / C1717 4.2 empty legacy packs
 
 Allow the picked fleet to adopt a confirmed unsent pack when a reconciled, unused automatic retry is its only reservation. Preserve review holds, gallery receipts, deletion records and existing pack roles.
+
+### C1717 reservation persistence
+
+Save both handoff links on the first reservation. Restore an absent reverse link only at re-claim of a proven unsent expired first role.

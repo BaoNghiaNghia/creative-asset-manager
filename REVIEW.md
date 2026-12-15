@@ -3454,3 +3454,7 @@ Picked fleet V4 binds the original source, precise region and immutable artwork 
 ### 2026-12-15 / C1717 4.2 empty legacy packs
 
 Recheck identity, prior worker, epoch, empty receipts, closed release, cooldown and queue state while holding the tenant lock. Tie the old retry to the exact picked plan and exclude it from recovery capacity. Staged SQLite tests for picked fleet and auto-missing recovery passed (28). Read-only preview matched three confirmed empty transfers. No receipt or approval was synthesized.
+
+### C1717 reservation persistence
+
+The first production reservation stopped before dispatch because a JSON field added after flush was missing on reload. The regression test reloads the row, checks the original reservation, rejects live, inconsistent or dispatched recovery, and starts only under a renewed ticket.

@@ -400,3 +400,51 @@ def test_v4_rejects_changed_placement_and_mixed_card_evidence(scenario,monkeypat
     for n in ["1","4","5","6","7"]:
         assert not pf.visual_ready({**data,"visual_passes":{**passes,n:"b"*64}}, photos,pf.VISUAL)
     assert not pf.visual_ready({**data,"visual_policy":""},photos,pf.VISUAL)
+
+def test_empty_handoff_survives_reload_and_recovers_only_unused_lease(scenario,monkeypatch,tmp_path):
+    from app.modules.image_orchestrator import worker_driven as wd
+    post,db,worker,job=setup(scenario,monkeypatch,tmp_path)
+    t,k=job.tenant_id,job.entity_id
+    job.payload_json={**job.payload_json,"source":{"type":"etsy_cdn",
+        "url":"https://i.etsystatic.com/321/r/il_fullxfull.jpg"}}
+    roster=db.scalar(pf.rows(t,pf.ROSTER))
+    roster.payload_json={**roster.payload_json,"confirmed":"ok","offers":{k:"b"*64}}
+    m=pf.Job(tenant_id=t,entity_id=k,job_type=wd.TYPE,entity_type=wd.ENTITY,
+        idempotency_key="recovery-"+k,provider_scope="external",provider_key="windows_image_agent",
+        status="retry",payload_json={"epoch":5})
+    db.add(m)
+    db.commit()
+    # The real recovery checks are exercised separately in test_auto_missing_recovery.
+    def eligible(db,row,master,*,adopted=False,prior=False):
+        f=row.payload_json.get(pf.FENCE,{})
+        return (adopted and not f) or bool(prior and prior==f.get("plan"))
+    monkeypatch.setattr(pf,"safe_release",eligible)
+    assert post("claim")["task"] is None
+    first=post("claim",visual_policy=pf.VISUAL)["task"]
+    db.expire_all()
+    row=pf.tracked(db,t,k)
+    assert row.payload_json["handoff"]==m.id and m.payload_json[pf.FENCE]["plan"]==row.id
+    assert pf.inspect_plan(db,t,row)==[]
+    data=dict(row.payload_json)
+    data.pop("handoff")
+    row.payload_json=data
+    db.commit()
+    with pytest.raises(HTTPException,match="muse_conflict"):
+        pf.inspect_plan(db,t,row)
+    assert post("claim",visual_policy=pf.VISUAL)["task"] is None
+    row.lease_expires_at=pf.utcnow()-timedelta(seconds=1)
+    row.payload_json={**data,"handoff":"wrong"}
+    db.commit()
+    assert post("claim",visual_policy=pf.VISUAL)["task"] is None
+    row.payload_json=data
+    dispatched=pf.record(db,t,pf.SEND,"sg-"+"2"*40,{"listing":k,"slot":1,"plan":row.id})
+    db.commit()
+    assert post("claim",visual_policy=pf.VISUAL)["task"] is None
+    db.delete(dispatched)
+    db.commit()
+    second=post("claim",visual_policy=pf.VISUAL)["task"]
+    assert first["ticket"]!=second["ticket"]
+    db.expire_all()
+    assert pf.tracked(db,t,k).payload_json["handoff"]==m.id
+    assert post("start",listing=k,ticket=second["ticket"],child="sg-"+"1"*40,
+                visual_policy=pf.VISUAL)["task"]["state"]=="started"
