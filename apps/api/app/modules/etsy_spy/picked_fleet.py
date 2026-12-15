@@ -184,18 +184,80 @@ def recover(db, t, picked, history):
     return issues, created
 
 
-def safe_release(db, m, master, *, prior=False):
+def empty_retry(db, m, *, prior, adopted):
+    """Transfer a confirmed, never-sent legacy pack only before its bonus claim."""
+    from app.modules.image_orchestrator import worker_driven as wd, full_refresh as fr
+    from app.modules.image_orchestrator.autonomous_pool import AUTO_EMPTY_GRACE
+    d = m.payload_json
+    mark = d.get(wd.AUTO_MISSING_KEY)
+    release = d.get("poolRelease")
+    if not (isinstance(mark, dict) and isinstance(release, dict)
+            and isinstance(release.get("evidence"), dict)):
+        return False
+    ev = release["evidence"]
+    owner = mark.get("previousWorker")
+    claimed, closed = wd.aware(m.claimed_at), wd.parse_stamp(mark.get("priorCompletedAt"))
+    stamp, queued = wd.parse_stamp(release.get("at")), wd.parse_stamp(mark.get("at"))
+    delays = [ev.get(k, 0) for k in ("retryAfterSeconds", "providerCooldownSeconds")]
+    if not (d.get("protocol") == wd.PROTOCOL and wd.auto_missing_limit(m)
+            and d.get("progress") == "auto_missing_recovery_queued"
+            and m.claimed_by is None and m.completed_at is None and m.last_error_code is None
+            and d.get("leaseHash") is None and m.attempt_count == d.get("epoch") == wd.MAX_CLAIMS
+            and d.get("receipts") == {} and d.get("intents") == {}
+            and not any(d.get(k) for k in (fr.KEY, fr.SUPERSEDED, "camReceiptCompletion",
+                                           "legacyPreviewSnapshot", "historicalDeletionSnapshot"))
+            and mark.get("completedRoles") == [] and mark.get("priorReceiptShas") == {}
+            and mark.get("additionalClaims") == 1 and mark.get("closureKind") == "release_reconciled"
+            and mark.get("priorError") in ("image_job_attempt_limit", "worker_retry")
+            and isinstance(owner, str) and wd.WORKER.fullmatch(owner)
+            and owner == release.get("workerId") == d.get("lastOwner")
+            and ev.get("epoch") == m.attempt_count and ev.get("completedRoles") == []
+            and not ev.get("holdReason") and all(type(x) is int and 0 <= x <= 86400 for x in delays)
+            and claimed and stamp and closed and queued and stamp == wd.parse_stamp(mark.get("closureAt"))
+            and claimed <= stamp <= closed <= queued - AUTO_EMPTY_GRACE
+            and stamp + timedelta(seconds=max(delays)) <= queued == wd.aware(m.next_attempt_at)
+            and queued <= wd.utc()):
+        return False
+    fence = d.get(FENCE)
+    if prior:
+        return bool(isinstance(fence, dict) and fence.get("kind") == "empty_retry_v42"
+                    and fence.get("epoch") == m.attempt_count and fence.get("owner") is None
+                    and fence.get("plan") == prior)
+    if fence or not adopted:
+        return False
+    from app.modules.image_orchestrator import slot_rerun as sr
+    if db.scalar(select(Job.id).where(Job.tenant_id == m.tenant_id,
+            Job.entity_id == m.entity_id, Job.job_type == wd.LITE_TYPE).limit(1)) is not None:
+        return False
+    if db.scalar(sr.query(m.tenant_id).with_only_columns(Job.id).where(
+            Job.entity_id == m.entity_id, Job.status.in_(sr.ACTIVE)).limit(1)) is not None:
+        return False
+    try:
+        # Checks current master, competing packs, exact receipt set and deletions.
+        wd.source(db, m)
+    except HTTPException as exc:
+        if exc.status_code not in (404, 409):
+            raise
+        return False
+    return True
+
+
+def safe_release(db, m, master, *, prior=False, adopted=False):
     from app.modules.image_orchestrator import worker_driven as wd
     from app.modules.image_orchestrator.autonomous_pool import verified_terminal_candidate
     d = m.payload_json
     # Quarantine alone and an old owner's closure are both insufficient.
-    if not (m.status == "failed" and m.last_error_code in ("image_job_attempt_limit","worker_retry")
-            and not m.cancellation_requested and not m.lease_expires_at
+    if not (not m.cancellation_requested and not m.lease_expires_at
             and not any(d.get(k) for k in ("intents","receipts","activeClaimRequest","providerHold",
               "providerCooldown","poolStaleReservation","leaseHash","reconciliationRequired","leaseUseObserved"))
-            and d.get("progress")=="quarantined" and d.get("sourceJobId")==master["job"]
+            and d.get("sourceJobId")==master["job"]
             and d.get("sourceAssetId")==master["asset"] and d.get("artworkSha256")==master["design"]
             and d.get("sourceSha256")==master["source"]):
+        return False
+    if m.status == "retry":
+        return empty_retry(db, m, prior=prior, adopted=adopted)
+    if not (m.status == "failed" and m.last_error_code in ("image_job_attempt_limit","worker_retry")
+            and d.get("progress") == "quarantined"):
         return False
     if prior:
         return bool(d.get(FENCE) and d[FENCE].get("epoch")==d.get("epoch") and
@@ -319,7 +381,7 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
         require(visual_ready(d, gallery[k], VISUAL), "visual_review_required")
     require(usable_images(gallery[k], d) and {str(i.slot):i.output_sha256 for i in gallery[k]} ==
           {slot:v[3] for slot,v in d.get("saved",{}).items()}, "gallery_changed")
-    require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=True) and
+    require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=row.id) and
                 (m.payload_json.get(FENCE) or {}).get("plan") == row.id for m in muse[k]), "muse_conflict")
     from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
     require(not reservation_blocks_legacy(db, t, k, fleet=True), "other_reservation")
@@ -519,6 +581,23 @@ def command(db, device, body):
                     "waiting_legacy_expiry")
             worker.payload_json={**d,"confirmed":now.isoformat()}
         return {"count":len(body.offers),"confirmed":body.op=="confirm"}
+    adopted = {k:v for w in workers.values() if w.payload_json.get("confirmed")
+               for k,v in w.payload_json.get("offers",{}).items()}
+
+    def transferable(k, master, old):
+        if not muse[k]:
+            return True
+        if len(muse[k]) != 1:
+            return False
+        m = muse[k][0]
+        if m.status == "retry" and (body.visual_policy != VISUAL or
+                (old and (old.payload_json.get("handoff") != m.id or
+                          not old.payload_json.get("legacy_unsent_transfer") or
+                          old.payload_json.get("visual_policy") != VISUAL))):
+            return False
+        return safe_release(db, m, master, prior=old.id if old else False,
+                            adopted=not old and not gallery[k] and adopted.get(k) == master["design"])
+
     if body.op == "scan":
         require(all(ID.fullmatch(k) for k in body.local+body.active))
         issues, created = recover(db, t, picked, h)
@@ -546,8 +625,7 @@ def command(db, device, body):
                 eligible = eligible and visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy)
                 if eligible and body.visual_policy == VISUAL:
                     eligible = placement_photo(h[k][0], source) is not None
-                candidate = bool(eligible and (not muse[k] or (len(muse[k]) == 1 and
-                    safe_release(db, muse[k][0], source, prior=bool(old)))))
+                candidate = bool(eligible and transferable(k, source, old))
             item = (h[k][0].payload_json if h[k] else {})
             index.append([k, str(titles.get(k) or item.get("listing_title") or "")[:500],
                 (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER}),
@@ -596,8 +674,6 @@ def command(db, device, body):
         eligible_turn = bool(db.scalar(ready.where(Job.entity_id.not_in(picked), extraction_access_condition(t)).limit(1))
                              or enqueue_next_eligible(db,t))
     local,active=legacy_inventory(workers)
-    adopted = {k:v for w in workers.values() if w.payload_json.get("confirmed")
-               for k,v in w.payload_json.get("offers",{}).items()}
     reasons = Counter()
     def reason(k):
         if k in deleted: return "deletion"
@@ -637,7 +713,7 @@ def command(db, device, body):
         if not visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy):
             reasons["visual_review_required"] += 1
             continue
-        if muse[k] and (len(muse[k])!=1 or not safe_release(db,muse[k][0],master,prior=bool(old))):
+        if not transferable(k, master, old):
             reasons["muse_held"]+=1
             continue
         if reservation_blocks_legacy(db,t,k,fleet=True):
@@ -679,7 +755,10 @@ def command(db, device, body):
             m = muse[k][0]
             data["handoff"] = m.id
             if not m.payload_json.get(FENCE):
-                m.payload_json = {**m.payload_json, FENCE:dict(plan=row.id, at=now.isoformat(), owner=m.claimed_by, epoch=m.payload_json["epoch"])}
+                fence = dict(plan=row.id, at=now.isoformat(), owner=m.claimed_by, epoch=m.payload_json["epoch"])
+                if m.status == "retry":
+                    fence["kind"] = "empty_retry_v42"
+                m.payload_json = {**m.payload_json, FENCE:fence}
         row.payload_json = dict(data)
         row.lease_expires_at = now+timedelta(minutes=3)
         row.claimed_by = device.id

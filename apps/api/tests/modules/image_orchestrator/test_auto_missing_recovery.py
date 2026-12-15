@@ -151,3 +151,43 @@ def test_nearly_complete_recovery_after_reconciled_empty_failure(env,monkeypatch
     assert upload(c,repair,lease,13,color=None,token=T2).status_code==200
     assert finish(c,repair,lease,token=T2).status_code==200
     assert grant(c,T2)[0]["listingId"]==L3
+
+def test_only_confirmed_empty_transfer_can_fence_unused_recovery(env,monkeypatch):
+    from app.modules.etsy_spy import picked_fleet as pf
+    from app.modules.image_orchestrator.identity import ImageIdentity
+    c,eng,remote,_,_=env
+    old=exhausted(c,eng,saved=0)
+    now=wd.utc()+timedelta(hours=2)
+    monkeypatch.setattr(wd,"utc",lambda:now)
+    with Session(eng) as db,db.begin():
+        db.info["muse_image_lite_test"]=True
+        assert len(pool.refill_missing(db,TENANT)["requeued"])==1
+        row=db.get(Job,old["jobId"])
+        d=row.payload_json
+        master=dict(job=d["sourceJobId"],asset=d["sourceAssetId"],
+                    design=d["artworkSha256"],source=d["sourceSha256"])
+        assert not pf.safe_release(db,row,master)
+        assert pf.safe_release(db,row,master,adopted=True)
+        assert not pf.safe_release(db,row,{**master,"design":"0"*64},adopted=True)
+        for field in ("intents","receipts","activeClaimRequest","providerHold","providerCooldown",
+                      "poolStaleReservation","leaseHash","reconciliationRequired","leaseUseObserved"):
+            row.payload_json={**d,field:True}
+            assert not pf.safe_release(db,row,master,adopted=True)
+        mark=d[wd.AUTO_MISSING_KEY]
+        for field,val in (("completedRoles",[1]),("closureAt",None),("priorReceiptShas",{"1":"x"}),
+                          ("previousWorker","other"),("priorEpoch",4),("additionalClaims",2)):
+            row.payload_json={**d,wd.AUTO_MISSING_KEY:{**mark,field:val}}
+            assert not pf.safe_release(db,row,master,adopted=True)
+        row.payload_json=d
+        who=ImageIdentity(TENANT,"muse-image-02","muse")
+        assert pool.refill_missing(db,TENANT,apply=False)["ready"]==1
+        assert wd.retry_candidates(db,who,now,[],only=row.id)==[row]
+        row.payload_json={**d,pf.FENCE:dict(plan="v42",kind="empty_retry_v42",
+                                            epoch=row.attempt_count,owner=None)}
+        db.flush()
+        assert not pf.safe_release(db,row,master,adopted=True)
+        assert not pf.safe_release(db,row,master,prior="other")
+        assert pf.safe_release(db,row,master,prior="v42")
+        assert wd.retry_candidates(db,who,now,[],only=row.id)==[]
+        assert pool.refill_missing(db,TENANT,apply=False)["ready"]==0
+        assert remote.await_count==0

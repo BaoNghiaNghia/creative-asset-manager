@@ -3450,3 +3450,7 @@ Expose fresh monitor health for the processing listing in its tenant, using one 
 ## 2026-12-15 · C1717 visual references
 
 Picked fleet V4 binds the original source, precise region and immutable artwork to each photo. Main and Benefit inputs require matching visual receipts. Production release defaults to internal rehearsal with new listing claims closed, preserving extraction and existing results. See scripts/image_orchestrator/windows/README.md for scope, checks and rollback.
+
+### 2026-12-15 / C1717 4.2 empty legacy packs
+
+Recheck identity, prior worker, epoch, empty receipts, closed release, cooldown and queue state while holding the tenant lock. Tie the old retry to the exact picked plan and exclude it from recovery capacity. Staged SQLite tests for picked fleet and auto-missing recovery passed (28). Read-only preview matched three confirmed empty transfers. No receipt or approval was synthesized.

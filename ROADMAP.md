@@ -789,3 +789,7 @@ Paired workers report bounded per-listing progress. Expose extension_progress on
 ## 2026-12-15 · C1717 visual references
 
 Picked fleet V4 binds the original source, precise region and immutable artwork to each photo. Main and Benefit inputs require matching visual receipts. Production release defaults to internal rehearsal with new listing claims closed, preserving extraction and existing results. See scripts/image_orchestrator/windows/README.md for scope, checks and rollback.
+
+### 2026-12-15 / C1717 4.2 empty legacy packs
+
+Allow the picked fleet to adopt a confirmed unsent pack when a reconciled, unused automatic retry is its only reservation. Preserve review holds, gallery receipts, deletion records and existing pack roles.

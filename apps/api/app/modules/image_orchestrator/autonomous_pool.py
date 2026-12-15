@@ -441,6 +441,7 @@ def refill_missing(db,tenant,now=None,*,apply=True):
     Job=wd.Job
     ready=wd.jobs(tenant).with_only_columns(func.count()).where(
         Job.status=="retry",Job.claimed_by.is_(None),Job.cancellation_requested.is_(False),
+        Job.payload_json["pickedFleetV2"]["plan"].as_string().is_(None),
         Job.lease_expires_at.is_(None),Job.next_attempt_at<=now,
         render_allowed(tenant,Job.entity_id),
         exists(wd.select(wd.Picked.listing_key).where(
