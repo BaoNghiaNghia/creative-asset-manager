@@ -3462,3 +3462,7 @@ The first production reservation stopped before dispatch because a JSON field ad
 ### C1717 source preparation
 
 This exception is limited to an independent check after two minutes, before any Send, and once per confirmed transfer. All design, receipt, visual review and reservation checks remain in force.
+
+### 2026-12-15 / C1717 source format
+
+Receiver 0.11.266 accepted garment source names but rejected non-PNG bytes at upload. Patch 267 checks exact SHA, extension, MIME and signature for PNG, JPEG and WebP. Only the garment source may be non-PNG. Keep the existing lease, role, filename order and one-shot checks. Stage passed on all four installed profiles. Activation still requires an idle owner and an empty composer.

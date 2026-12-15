@@ -376,7 +376,7 @@ async function work(c,mode){
  }
  if(scan.admission!=='live')return {...stats,state:'visual_dispatch_disabled'};
  if(mode!=='--tick'||!idle||stopped())return stats;
- if(s.extension_agent?.installed_version!=='0.11.266'||s.extension_agent?.content_script_version!=='0.11.266')return {...stats,state:'extension_upgrade_required'};
+ if(s.extension_agent?.installed_version!=='0.11.267'||s.extension_agent?.content_script_version!=='0.11.267')return {...stats,state:'extension_upgrade_required'};
  check(s.skill_picked_packs.auto?.enabled===false,'local_intake_active');
  // Validate the provisioned package before taking a grant. Recovery and scans stay independent.
  checkPackage();

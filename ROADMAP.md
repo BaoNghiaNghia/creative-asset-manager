@@ -801,3 +801,7 @@ Save both handoff links on the first reservation. Restore an absent reverse link
 ### C1717 source preparation
 
 Let the original handoff worker check an exact source after another device cannot prepare the first role.
+
+### 2026-12-15 / C1717 source format
+
+Stage the 0.11.267 receiver for C1717 source photos and require matching live versions on the listing workers.
