@@ -31,7 +31,7 @@ describe("Inline Design previews", () => {
     expect(thumbs).toHaveLength(1);
     expect(thumbs[0].querySelector("img")?.src).toContain("internal-review/id-0/thumbnail");
     expect(host.textContent).not.toMatch(/Chờ kiểm tra|chưa đồng bộ|Chờ duyệt|Đang chờ/);
-    expect(host.textContent).toContain("Ảnh ngoài bộ Muse (1)");
+    expect(host.textContent?.trim()).toBe("");
     expect(host.querySelector("dialog img")).toBeNull();
     const dialog = host.querySelector("dialog")!;
     dialog.showModal = vi.fn();
@@ -47,7 +47,7 @@ describe("Inline Design previews", () => {
   it.each([false, true])("prefers the mapped design and preserves the review gallery (picked=%s)", async picked => {
     const host = document.createElement("div");
     root = createRoot(host);
-    const item = {...listing(picked), designs: [{
+    const item = {...listing(picked), extraction: {status: "processing", extension_progress: {state: "waiting_result"}}, designs: [{
       id: "mapped", job_id: "job", listing_key: "1234567890", position: "front",
       variant: 1, thumbnail_url: "/mapped/thumbnail", original_url: "/mapped/original",
     }]} as Listing;
@@ -55,12 +55,39 @@ describe("Inline Design previews", () => {
     const thumbs = host.querySelectorAll(".etsy-design-thumb");
     expect(thumbs).toHaveLength(1);
     expect(thumbs[0].querySelector("img")?.src).toContain("/mapped/thumbnail");
-    const review = host.querySelector<HTMLButtonElement>(".etsy-internal-review-link")!;
-    const dialog = host.querySelector("dialog")!;
+    expect(host.textContent?.trim()).toBe("");
+    expect(host.querySelector(".etsy-internal-review-link")).toBeNull();
+    await act(async () => (thumbs[0] as HTMLButtonElement).click());
+    const gallery = document.body.querySelector(".etsy-design-gallery")!;
+    const review = gallery.querySelector<HTMLButtonElement>(".etsy-internal-review-link")!;
+    const dialog = gallery.querySelector("dialog")!;
     dialog.showModal = vi.fn();
     await act(async () => review.click());
     expect(dialog.showModal).toHaveBeenCalledOnce();
     expect(dialog.querySelector("img")?.src).toContain("internal-review/id-0/original");
+    await act(async () => dialog.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true})));
+    expect(dialog.querySelector("img")?.src).toContain("internal-review/id-2/original");
+    expect(document.body.querySelector(".etsy-design-gallery")).toBe(gallery);
+  });
+  it.each([false, true])("keeps progress and watermark text out of a cell with an internal image (picked=%s)", async picked => {
+    const host = document.createElement("div");
+    root = createRoot(host);
+    for (const extraction of [
+      {status: "processing", extension_progress: {state: "waiting_result"}},
+      {status: "watermark_hold", reason: "watermark_protected_source"},
+    ]) {
+      await act(async () => root?.render(<><DesignCell item={{...listing(picked), extraction}} /><ImageProgress item={{...listing(picked), extraction}} /></>));
+      expect(host.querySelectorAll(".etsy-design-thumb")).toHaveLength(1);
+      expect(host.textContent?.trim()).toBe("");
+    }
+  });
+  it.each([false, true])("renders only status text when no design exists (picked=%s)", async picked => {
+    const host = document.createElement("div");
+    root = createRoot(host);
+    const item = {...listing(picked, 0), internalReview: []};
+    await act(async () => root?.render(<><DesignCell item={item} /><ImageProgress item={item} /></>));
+    expect(host.querySelectorAll("img")).toHaveLength(0);
+    expect(host.textContent).toContain("Chưa có PNG");
   });
   it("distinguishes no PNG from a capture that CAM has not yet received", () => {
     expect(progressText({...listing(false, 0), internalReview: []})).toContain("Chưa có PNG");

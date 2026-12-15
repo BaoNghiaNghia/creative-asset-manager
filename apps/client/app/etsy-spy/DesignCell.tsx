@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { spyFetch, type Listing, type DesignAsset } from "./api";
 import { sharedGarmentColors } from "./productColorMatch";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
+import { ImageProgress } from "./ImageProgress";
 import { DesignZoomStage } from "./DesignZoomStage";
 import { C1717_SMS_COLORS } from "./c1717SmsColors";
 
@@ -158,6 +159,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
     const returnFocus = returnFocusRef.current;
     document.body.style.overflow = "hidden";
     const onKey = (event: KeyboardEvent) => {
+      // Let the nested native review dialog own focus and keyboard navigation.
+      if (galleryRef.current?.querySelector("dialog[open]")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setActive(null);
@@ -241,8 +244,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   </span> : null;
   // Picked still hides ordinary pending/QA text; a source HOLD is actionable.
   if (designs.length === 0) {
-    if (watermarkBadge) return watermarkBadge;
     if (item.internalReview?.some(x => x.kind === "opaque_design" || x.kind === "held_design")) return null;
+    if (watermarkBadge) return watermarkBadge;
     if (item.extraction?.extension_progress || item.extraction?.status === "processing" ||
         (item.extraction?.status === "needs_review" && item.extraction.job_id)) return null;
     if (!item.picked) {
@@ -387,7 +390,6 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   };
 
   return <>
-    {watermarkBadge}
     <div className="etsy-design-thumbnails"
       aria-label={`Ảnh thiết kế sản phẩm ${item.listingKey}`}>
       {designs.slice(0, 1).map((design, index) => (
@@ -521,6 +523,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
               </footer>
             </div>
             <aside className="etsy-design-gallery-side" aria-label="Vị trí và ảnh thiết kế">
+              {watermarkBadge}
+              <ImageProgress item={item} inGallery />
               <section className="etsy-design-gallery-side-section etsy-design-gallery-placement">
                 <div className="etsy-design-gallery-section-heading">
                   <strong>Vị trí in</strong>

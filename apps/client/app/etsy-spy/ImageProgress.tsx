@@ -46,21 +46,27 @@ export function progressText(item: Listing) {
   return label;
 }
 
-export function ImageProgress({ item }: { item: Listing }) {
+export function ImageProgress({ item, inGallery = false }: { item: Listing; inGallery?: boolean }) {
   const designs = (item.internalReview ?? []).filter(designPreview);
   const previews = (item.internalReview ?? []).filter(x => x.kind === "muse_preview");
   const rows = [...designs, ...previews];
   const hasMappedDesign = Boolean(item.designs?.length);
+  const hasDesign = hasMappedDesign || designs.length > 0;
+  const watermarkHold = item.extraction?.status === "watermark_hold" ||
+    item.extraction?.reason === "watermark_protected_source";
   const dialog = useRef<HTMLDialogElement>(null);
   const [current, select] = useState<number | null>(null);
   const [load, setLoad] = useState<"waiting" | "ready" | "error">("waiting");
   const index = Math.min(current ?? 0, rows.length - 1);
   const entry = rows[index];
-  const label = item.extraction?.status === "watermark_hold" ? "" : progressText(item);
+  const label = watermarkHold || (hasDesign && !inGallery) ? "" : progressText(item);
   const navigate = (i: number) => {
     setLoad("waiting");
     select((i + rows.length) % rows.length);
   };
+  // The table is image-only whenever a Design is available. Mapped review
+  // controls live inside the main gallery, not below the thumbnail.
+  if (hasMappedDesign && !inGallery) return null;
   if (!label && !entry) return null;
   const url = entry && previewUrl(entry, "original");
   const open = (i: number) => {
@@ -70,7 +76,7 @@ export function ImageProgress({ item }: { item: Listing }) {
   return <div className="etsy-image-progress">
     {label && <div>{label}</div>}
     {entry && <>
-      {designs.length > 0 && !hasMappedDesign && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
+      {designs.length > 0 && !hasMappedDesign && !inGallery && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
         {designs.slice(0, 1).map((design, i) => (
           <button type="button" key={design.id} className="etsy-design-thumb"
             aria-label={`Xem ${title(design)} · ${design.label}`}
@@ -80,14 +86,15 @@ export function ImageProgress({ item }: { item: Listing }) {
           </button>
         ))}
       </div>}
-      {hasMappedDesign && designs.length > 0 && <button type="button" className="etsy-internal-review-link" onClick={() => open(0)}>
+      {inGallery && designs.length > 0 && <button type="button" className="etsy-internal-review-link" onClick={() => open(0)}>
         Xem review ({designs.length})
       </button>}
-      {previews.length > 0 && <button type="button" onClick={() => open(designs.length)}>
+      {previews.length > 0 && (inGallery || !hasDesign) && <button type="button" onClick={() => open(designs.length)}>
         Ảnh ngoài bộ Muse ({previews.length})
       </button>}
       <dialog ref={dialog} className="etsy-internal-png" aria-label="Xem ảnh nội bộ"
         onClose={() => select(null)} onKeyDown={event => {
+          event.stopPropagation();
           if (rows.length > 1 && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
             event.preventDefault();
             navigate(index + (event.key === "ArrowRight" ? 1 : -1));
@@ -97,7 +104,7 @@ export function ImageProgress({ item }: { item: Listing }) {
           <header><strong>Xem ảnh · {item.listingKey}</strong>
             <button type="button" onClick={() => dialog.current?.close()}>Đóng</button></header>
           <div>{title(entry)} · {entry.label} · {entry.width} × {entry.height} px</div>
-          <div>Chưa sẵn sàng in · Chỉ xem nội bộ</div>
+          <div>Chưa sẵn sàng in · Chỉ xem nội bộ{watermarkHold ? " · Watermark · Cần thay nguồn" : ""}</div>
           <div className="etsy-internal-stage">
             {load === "waiting" && <span role="status">Đang tải ảnh…</span>}
             {load === "error" && <span role="alert">Không tải được ảnh. Hãy kiểm tra lại quyền truy cập.</span>}
