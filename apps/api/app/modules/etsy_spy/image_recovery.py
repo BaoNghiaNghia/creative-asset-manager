@@ -101,5 +101,15 @@ def recovery_page(db, device, after, gemini):
                             group="eligible" if rank else "picked", reason=result["reason"],
                             source_hold=bool(hold.get("reason") == "watermark_protected_source"
                                              and hold.get("source_sha256") == source)))
+        # This is a no-replay acknowledgement, never a new Send grant.
+        # Export only an exact empty timeout observed for this device's parent.
+        stamp = observation.get("event_ms")
+        if (not gemini and not hold and not slots and not data.get("design_assets")
+                and observation.get("state") == "timeout_review"
+                and observation.get("listing_key") == job.entity_id
+                and type(target) is int and 1 <= target <= 8
+                and type(observation.get("captured")) is int and observation["captured"] == 0
+                and type(stamp) is int and 0 < stamp <= 4102444800000):
+            entries[-1]["empty_timeout_ms"] = stamp
     return {"protocol": "cam-image-recovery-v1", "allow_send": False,
             "entries": entries, "next": next_key}

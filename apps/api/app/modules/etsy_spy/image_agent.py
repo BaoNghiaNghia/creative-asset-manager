@@ -216,6 +216,7 @@ def extraction_overview(db: Session, tenant: str) -> dict:
             result_counts[status] += 1
     today = claimed_today(db, tenant)
     limit = daily_cap()
+    delivered = delivery(completed_today)
     return {
         "enabled": transport_enabled(),
         "daily_cap": limit,
@@ -223,8 +224,9 @@ def extraction_overview(db: Session, tenant: str) -> dict:
         "remaining_today": max(0, limit - today),
         "queued": int(counts.get("pending", 0) + counts.get("retry", 0)),
         "processing": int(counts.get("processing", 0)),
-        "completed_today": len(completed_today),
-        "delivery_today": delivery(completed_today),
+        "completed_today": delivered["complete"],
+        "closed_today": len(completed_today),
+        "delivery_today": delivered,
         "needs_review_today": result_counts["needs_review"],
         "needs_ai_today": result_counts["needs_ai"],
         "failed_today": result_counts["failed"],

@@ -235,3 +235,24 @@ def test_held_png_inline_without_promotion(scenario, monkeypatch, tmp_path):
     job.cancellation_requested = True
     db.commit()
     assert client.get(small).status_code == client.get(full).status_code == 404
+
+
+def test_empty_timeout_requires_exact_owner_and_zero_capture(scenario, monkeypatch, tmp_path):
+    client, db, _ = scenario
+    job, agent, headers = review_setup(scenario, monkeypatch, tmp_path)
+    url = client.app.url_path_for("recoverable_image_jobs", agent_id=agent)
+    row = dict(job_id=job.id, listing_key=job.entity_id, source_sha256="a"*64,
+               state="timeout_review", event_ms=1700000000000, captured=0, expected=1)
+    def entry(**changes):
+        job.payload_json = {**job.payload_json, FIELD: {**row, **changes}}
+        db.commit()
+        page = client.get(url, headers=headers).json()
+        assert page["allow_send"] is False
+        return page["entries"][0]
+    assert entry()["empty_timeout_ms"] == row["event_ms"]
+    for patch in (dict(captured=1), dict(expected=0), dict(event_ms=True), dict(state="waiting_result"),
+                  dict(job_id=str(uuid4())), dict(listing_key="63340000"), dict(source_sha256="b"*64)):
+        assert "empty_timeout_ms" not in entry(**patch)
+    job.claimed_by = "etsy-image:" + str(uuid4())
+    db.commit()
+    assert client.get(url, headers=headers).json()["entries"] == []
