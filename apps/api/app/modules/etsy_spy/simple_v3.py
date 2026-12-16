@@ -23,14 +23,51 @@ def ensure_unsent(db, tenant, row, child):
         pf.Image.tenant_id == tenant, pf.Image.source_job_id == child).limit(1)), "already_received")
 
 
+def delivered_slots(job):
+    """Join the projected PNG to the same parent, source and storage receipt."""
+    from .design_artifacts import design_asset_id
+    payload = job.payload_json or {}
+    result = payload.get("result") or {}
+    source = result.get("source_sha256")
+    status = result.get("status")
+    receipt = sha256(f"{job.tenant_id}:{job.id}:{status}:{result.get('output_sha256') or ''}".encode()).hexdigest()[:40]
+    if (status not in ("needs_ai", "needs_review") or receipt != result.get("receipt_id")
+            or not pf.SHA.fullmatch(str(source or ""))):
+        return 0
+    mapped = {(a["id"], a["position"], a["variant"], a["output_sha256"])
+              for a in project_design_assets(job) if a.get("source") == "mapped"}
+    slots, hashes, files = set(), set(), set()
+    for raw in payload.get("design_assets") or []:
+        if not isinstance(raw, dict) or raw.get("source_sha256") != source:
+            continue
+        digest, pos, variant = raw.get("output_sha256"), raw.get("position"), raw.get("variant")
+        ref = raw.get("drive_file_id")
+        if (not isinstance(digest, str) or not pf.SHA.fullmatch(digest)
+                or not isinstance(pos, str) or type(variant) is not int or variant < 1
+                or not isinstance(raw.get("id"), str)
+                or (raw["id"], pos, variant, digest) not in mapped
+                or design_asset_id(job.id, pos, variant, digest) != raw["id"]
+                or raw.get("storage_provider") != "google_drive_managed"
+                or not isinstance(ref, str) or not ref.strip()
+                or not raw.get("drive_thumbnail_id") or raw["drive_thumbnail_id"] == ref
+                or type(raw.get("storage_size_bytes")) is not int or raw["storage_size_bytes"] < 1
+                or not pf.SHA.fullmatch(str(raw.get("thumbnail_sha256") or ""))):
+            continue
+        if (pos, variant) in slots or digest in hashes or ref in files:
+            return 0  # conflicting receipts need review
+        slots.add((pos, variant))
+        hashes.add(digest)
+        files.add(ref)
+    return len(slots)
+
+
 def delivery(jobs):
     now = utcnow()
     counts = dict(complete=0, partial=0, missing=0, unknown_expected=0)
     for job in jobs:
         progress = projection(job, now).get("extension_progress", {})
         expected = progress.get("expected")
-        hashes = {a.get("output_sha256") for a in project_design_assets(job) if a.get("output_sha256")}
-        accepted = min(len(hashes), progress.get("accepted", 0))
+        accepted = min(delivered_slots(job), progress.get("accepted", 0))
         if not accepted:
             counts["missing"] += 1
         elif not expected or accepted > expected:

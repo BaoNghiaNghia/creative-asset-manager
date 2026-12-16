@@ -58,7 +58,7 @@ def test_child_and_slot_fences(scenario, monkeypatch, tmp_path):
 
 def test_delivery_is_not_job_completion(monkeypatch):
     monkeypatch.setattr(v3, "projection", lambda j, now: {"extension_progress": dict(expected=j.n, accepted=len(j.images))})
-    monkeypatch.setattr(v3, "project_design_assets", lambda j: [{"output_sha256": x} for x in j.images])
+    monkeypatch.setattr(v3, "delivered_slots", lambda j: len(set(j.images)))
     jobs = [SimpleNamespace(n=n, images=imgs) for n, imgs in [(2, []), (2, ["a","a"]), (1, ["c"]), (None, ["f"])]]
     assert v3.delivery(jobs) == dict(complete=1, missing=1, partial=1, unknown_expected=1)
 
@@ -134,3 +134,30 @@ def test_v3_no_anonymous_dashboard(scenario):
     client.app.dependency_overrides[require_authenticated_principal] = lambda: (_ for _ in ()).throw(HTTPException(401))
     for endpoint in ("simple-v3", "simple-v3/status"):
         assert client.get("/api/v1/etsy-spy/image-agents/" + endpoint).status_code == 401
+
+
+def test_delivery_requires_matching_parent_projection_and_stored_png():
+    from hashlib import sha256
+    from app.modules.etsy_spy.design_artifacts import design_asset_id
+    j = SimpleNamespace(id="j1", tenant_id="tenant", entity_id="listing", status="completed")
+    result = dict(status="needs_ai", source_sha256="a"*64,
+                  receipt_id=sha256(b"tenant:j1:needs_ai:").hexdigest()[:40])
+    item = dict(position="front", variant=1, output_sha256="b"*64, source_sha256="a"*64,
+                method="imagegen", id=design_asset_id(j.id, "front", 1, "b"*64),
+                storage_provider="google_drive_managed", storage_size_bytes=1200,
+                drive_file_id="original", drive_thumbnail_id="thumbnail", thumbnail_sha256="c"*64)
+    j.payload_json = dict(result=result, design_assets=[item])
+    assert v3.delivered_slots(j) == 1
+    for k, v in (("id", "c"*24), ("source_sha256", "f"*64), ("position", "back"),
+                 ("variant", True), ("storage_size_bytes", 0), ("drive_file_id", None),
+                 ("drive_thumbnail_id", "original"), ("thumbnail_sha256", "bad")):
+        j.payload_json["design_assets"] = [{**item, k: v}]
+        assert v3.delivered_slots(j) == 0
+    j.payload_json["design_assets"] = [item, item]
+    assert v3.delivered_slots(j) == 0
+    j.payload_json["design_assets"] = [item]
+    j.tenant_id = "other"
+    assert v3.delivered_slots(j) == 0
+    j.tenant_id = "tenant"
+    result.pop("receipt_id")
+    assert v3.delivered_slots(j) == 0

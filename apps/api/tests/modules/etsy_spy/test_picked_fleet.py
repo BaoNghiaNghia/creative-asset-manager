@@ -598,3 +598,43 @@ def test_fleet_lock_timeout_rolls_back_and_never_grants(monkeypatch):
     assert refused.value.status_code == 409
     db.rollback.assert_called_once()
     db.commit.assert_not_called()
+
+
+def test_reviewed_legacy_resumes_only_missing_slots(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    t, k = job.tenant_id, job.entity_id
+    job.payload_json = {**job.payload_json, "source": {
+        "type": "etsy_cdn", "url": "https://i.etsystatic.com/321/r/il_fullxfull.jpg"}}
+    image = pf.Image(tenant_id=t, listing_key=k, slot=1, pack_id="sp-"+"d"*40,
+        source_sha256="a"*64, design_sha256="b"*64, placement="front", garment_code="C1717",
+        drive_folder_id="f", drive_thumbnail_folder_id="tf", drive_file_id="r", drive_thumbnail_id="t",
+        output_sha256="e"*64, thumbnail_sha256="f"*64, source_job_id="sg-"+"2"*40)
+    db.add(image)
+    db.commit()
+    assert post("claim", visual_policy=pf.VISUAL)["task"] is None
+    master, _ = pf.design([job])
+    picked = db.get(pf.Picked, (t, k))
+    view = pf.placement_identity(pf.placement_photo(job, master))
+    approval = pf.legacy_review_digest(t, k, picked, master, [image], view)
+    monkeypatch.setenv("CAM_C1717_REVIEWED_PACKS", approval)
+    assert not pf.reviewed_legacy(db, "foreign", k, picked, [job], [image], master)
+    assert not pf.reviewed_legacy(db, t, k, picked, [job], [image, image], master)
+    image.source_job_id = "sg-"+"4"*40
+    db.commit()
+    assert post("claim", visual_policy=pf.VISUAL)["task"] is None
+    image.source_job_id = "sg-"+"2"*40
+    db.commit()
+    assert post("claim")["task"] is None
+    a = post("claim", visual_policy=pf.VISUAL)["task"]
+    assert a["slot"] == 2 and a["pack"] == image.pack_id and a["main_pass"] == image.output_sha256
+    assert a["references"] == {"1": image.output_sha256}
+    assert post("claim", visual_policy=pf.VISUAL)["reason"] == "owned_outstanding"
+    row = pf.tracked(db, t, k)
+    assert "1" not in row.payload_json.get("saved", {})
+    monkeypatch.delenv("CAM_C1717_REVIEWED_PACKS")
+    with pytest.raises(HTTPException, match="gallery_changed"):
+        pf.inspect_plan(db, t, row)
+    monkeypatch.setenv("CAM_C1717_REVIEWED_PACKS", approval)
+    post("start", listing=k, ticket=a["ticket"], visual_policy=pf.VISUAL, child="sg-"+"9"*40)
+    assert not pf.reviewed_legacy(db, t, k, picked, [job], [image], master)
+    assert db.get(pf.Image, (t, k, image.pack_id, 1)).output_sha256 == "e"*64

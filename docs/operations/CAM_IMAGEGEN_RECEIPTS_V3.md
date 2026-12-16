@@ -1,0 +1,11 @@
+# ImageGen V3 receipt checks and reviewed C1717 continuation
+
+The delivery counter joins the parent receipt to the matching tenant, job, source, position, variant, PNG digest and original/thumbnail storage mapping. It does not download media. The closed counter includes terminal attempts that produced no PNG. Unknown target counts stay separate. These counters do not grant print approval.
+
+## Review an older pack
+
+1. Use a tenant-scoped read-only transaction and `picked_fleet.snapshot` to obtain the current Picked row, history and gallery. Exclude deleted listings, multiple packs, active or local legacy ownership, any Muse job, outstanding reservations and previous central sends. Reconcile the old worker journals for all ten slots and rule out pending or unconfirmed sends, including late completions.
+2. Check every original and thumbnail against storage. Confirm the original print, source view, color plan and the role of every existing slot under the current ten-role contract. Check artwork, size, placement and collar on visual references. Keep previous layouts that assigned different roles to the same numbers in review. Never mark an unknown result as passed.
+3. Only after these checks, compute `master, _ = picked_fleet.design(history[key])`, `view = picked_fleet.placement_identity(picked_fleet.placement_photo(history[key][0], master))` and `picked_fleet.legacy_review_digest(tenant, key, picked[key], master, gallery[key], view)`. Keep the review evidence with the release record. A digest is an identifier and cannot prove that a visual check occurred.
+4. The release operator can enable reviewed fingerprints with the comma-separated deployment setting `CAM_C1717_REVIEWED_PACKS`. It defaults to empty. Keep entries until completion. The normal visual claim chooses the missing role, with the original pack ID and original child IDs. No synthetic Send or upload tickets are created for pre-existing images. Unrelated or changed receipts remain blocked.
+5. Remove a fingerprint to block new grants for that pack. Reconcile any started dispatch on its original worker, without replay. Before rollback, drain newly admitted packs or keep them fenced for review. Roll back the backend through the reviewed release script and verify API health. PostgreSQL, image objects, worker journals and credentials need no migration, deletion or replacement.

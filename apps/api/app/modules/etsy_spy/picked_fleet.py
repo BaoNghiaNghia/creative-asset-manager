@@ -317,6 +317,69 @@ def usable_images(saved, plan):
                and i.placement == plan["placement"] and i.slot in ORDER for i in saved)
 
 
+def legacy_review_digest(tenant, listing, picked, master, images, view):
+    """Review identity, never a grant. Include the original roles and every stored PNG."""
+    import json
+    evidence = [(i.slot, i.source_job_id, i.output_sha256, i.thumbnail_sha256,
+                 i.drive_file_id, i.drive_thumbnail_id, i.sms_color_metadata) for i in images]
+    data = [VISUAL, tenant, listing, when(picked.picked_at).isoformat(), master, view,
+            images[0].pack_id, sorted(evidence, key=lambda e: e[0])]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def reviewed_legacy(db, tenant, listing, picked, history, images, master):
+    # Only release-reviewed evidence may bridge an older pack into this protocol.
+    # The worker cannot submit a digest, select a pack or declare its own QA.
+    if not os.environ.get("CAM_C1717_REVIEWED_PACKS"):
+        return None
+    if not master or not images or len(images) >= len(ORDER):
+        return None
+    pack = images[0].pack_id
+    if not re.fullmatch(r"sp-[0-9a-f]{40}", pack or "") or not usable_images(images, dict(master, pack=pack)):
+        return None
+    slots = {i.slot for i in images}
+    if (1 not in slots or len(slots) != len(images)
+            or len({i.output_sha256 for i in images}) != len(images)
+            or len({i.source_job_id for i in images}) != len(images)
+            or len({i.drive_file_id for i in images}) != len(images)
+            or not all(i.tenant_id == tenant and i.listing_key == listing and i.drive_file_id
+                       and i.drive_thumbnail_id and i.drive_thumbnail_id != i.drive_file_id
+                       and SHA.fullmatch(i.output_sha256 or "") and SHA.fullmatch(i.thumbnail_sha256 or "")
+                       and re.fullmatch(r"sg-[0-9a-f]{40}", i.source_job_id or "") for i in images)):
+        return None
+    view = placement_identity(placement_photo(history[0], master))
+    if not view:
+        return None
+    fingerprint = legacy_review_digest(tenant, listing, picked, master, images, view)
+    if fingerprint not in os.environ.get("CAM_C1717_REVIEWED_PACKS", "").split(","):
+        return None
+    # An orphan Send must never be adopted as a clean, unstarted slot.
+    if db.scalar(rows(tenant, SEND).where(
+            Job.payload_json["listing"].as_string() == listing).limit(1)):
+        return None
+    prior = {str(i.slot): [i.source_job_id, i.output_sha256, i.thumbnail_sha256, i.drive_file_id, i.drive_thumbnail_id] for i in images}
+    passed = {str(i.slot): i.output_sha256 for i in images if i.slot in VISUAL_SOURCES}
+    return dict(pack=pack, legacy_review=fingerprint, legacy_images=prior, visual_policy=VISUAL,
+                visual_passes=passed, qa=passed, view=view)
+
+
+def receipts_match(images, plan):
+    prior = plan.get("legacy_images", {})
+    saved = plan.get("saved", {})
+    if (set(prior) & set(saved) or len(images) != len(saved) + len(prior)
+            or (prior and plan.get("legacy_review") not in os.environ.get(
+                "CAM_C1717_REVIEWED_PACKS", "").split(","))):
+        return False
+    for i in images:
+        slot = str(i.slot)
+        if slot in prior:
+            if prior[slot] != [i.source_job_id, i.output_sha256, i.thumbnail_sha256, i.drive_file_id, i.drive_thumbnail_id]:
+                return False
+        elif slot not in saved or saved[slot][2:] != [i.source_job_id, i.output_sha256]:
+            return False
+    return True
+
+
 def choose_slot(saved):
     present = {i.slot for i in saved}
     for slot in ORDER:
@@ -422,8 +485,7 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
         require(placement_identity(placement_photo(h[k][0], master)) == d.get("view") and
                 d.get("view") is not None, "source_view_changed")
         require(visual_ready(d, gallery[k], VISUAL), "visual_review_required")
-    require(usable_images(gallery[k], d) and {str(i.slot):i.output_sha256 for i in gallery[k]} ==
-          {slot:v[3] for slot,v in d.get("saved",{}).items()}, "gallery_changed")
+    require(usable_images(gallery[k], d) and receipts_match(gallery[k], d), "gallery_changed")
     require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=row.id) and
                 (m.payload_json.get(FENCE) or {}).get("plan") == row.id for m in muse[k]), "muse_conflict")
     from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
@@ -698,6 +760,12 @@ def command(db, device, body):
         return safe_release(db, m, master, prior=old.id if old else False,
                             adopted=not old and not gallery[k] and adopted.get(k) == master["design"])
 
+    def legacy_seed(k, master):
+        if (body.visual_policy == VISUAL and gallery[k] and not muse[k]
+                and k not in adopted and k not in plans):
+            return reviewed_legacy(db, t, k, picked[k], h[k], gallery[k], master)
+        return None
+
     if body.op == "scan":
         require(all(ID.fullmatch(k) for k in body.local+body.active))
         issues, created = recover(db, t, picked, h)
@@ -717,13 +785,14 @@ def command(db, device, body):
             source, why = inspected[k]
             if preferred and admission == "live" and source and not candidate and k not in deleted and k not in local and k not in active:
                 old = plans.get(k)
-                eligible = (not gallery[k] if old is None else
+                seed = legacy_seed(k, source)
+                eligible = ((not gallery[k] or bool(seed)) if old is None else
                     (old.payload_json.get("state") in ("available", "deferred") or
                      (old.payload_json.get("state") == "reserved" and old.lease_expires_at and
                       when(old.lease_expires_at) <= now)) and
                     (old.payload_json.get("retry_at", 0) <= now.timestamp() or
                      source_owner_retry(old, worker, now)))
-                eligible = eligible and visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy)
+                eligible = eligible and visual_ready(old.payload_json if old else seed or {}, gallery[k], body.visual_policy)
                 if eligible and body.visual_policy == VISUAL:
                     eligible = placement_photo(h[k][0], source) is not None
                 candidate = bool(eligible and transferable(k, source, old))
@@ -786,11 +855,11 @@ def command(db, device, body):
         if k in local: return "legacy_pack"
         if set(ORDER) <= {i.slot for i in gallery[k]} and len({i.pack_id for i in gallery[k]})==1:
             return "covered"
-        if k not in plans and gallery[k]: return "legacy_gallery"
+        if k not in plans and gallery[k] and not os.environ.get("CAM_C1717_REVIEWED_PACKS"):
+            return "legacy_gallery"
         if k in plans:
             old = plans[k]
-            if {str(i.slot):i.output_sha256 for i in gallery[k]} != {
-                    slot:v[3] for slot,v in old.payload_json.get("saved",{}).items()}:
+            if not receipts_match(gallery[k], old.payload_json):
                 return "receipt_conflict"
             d = old.payload_json
             if d["state"] in ("review", "started"): return d["state"]
@@ -818,7 +887,11 @@ def command(db, device, body):
                     any(old.payload_json[a]!=v for a,v in master.items())):
             reasons["master_changed"]+=1
             continue
-        if not visual_ready(old.payload_json if old else {}, gallery[k], body.visual_policy):
+        seed = legacy_seed(k, master)
+        if old is None and gallery[k] and not seed:
+            reasons["legacy_gallery"] += 1
+            continue
+        if not visual_ready(old.payload_json if old else seed or {}, gallery[k], body.visual_policy):
             reasons["visual_review_required"] += 1
             continue
         if not transferable(k, master, old):
@@ -839,9 +912,11 @@ def command(db, device, body):
             reasons["title_missing"]+=1
             continue
         pack = "sp-"+proof("|".join((t,k,master["design"],master["placement"],PROTOCOL)))[:40]
+        if (old and old.payload_json.get("legacy_review")) or seed:
+            pack = (old.payload_json if old else seed)["pack"]
         ticket = secrets.token_hex(24)
         slot = choose_slot(gallery[k])
-        data = {**(old.payload_json if old else {}),**master, "pack":pack, "title":title,
+        data = {**(old.payload_json if old else seed or {}),**master, "pack":pack, "title":title,
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
                 "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
         extra = {}
@@ -939,6 +1014,7 @@ def upload_check(db, agent, payload, *, final=False):
         payload.get("expected_slots")==10, payload["garment_code"]=="C1717")), "wrong_pack")
     ticket = payload.get("fleet_ticket")
     require(isinstance(ticket,str) and re.fullmatch("[0-9a-f]{48}",ticket), "grant_required")
+    require(str(slot) not in d.get("legacy_images", {}), "immutable_slot")
     grant = d.get("saved",{}).get(str(slot))
     if grant:
         require(grant == [agent.id,proof(ticket),payload.get("source_job_id"),payload["sha256"]],
