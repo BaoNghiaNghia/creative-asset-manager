@@ -21,7 +21,34 @@ const states: Record<string, string> = {
   paused: "Đang tạm dừng",
 };
 
+// A worker can finish without a PNG. Only the final observation (or a known
+// terminal provider reason) establishes that this attempt has stopped.
+export function stoppedDesignReason(item: Listing): string {
+  const job = item.extraction;
+  if (job?.status !== "needs_ai" || job.reason === "watermark_protected_source" ||
+      item.designs?.length || item.internalReview?.some(designPreview)) return "";
+  const progress = job.extension_progress;
+  if (progress) {
+    if (progress.accepted || progress.captured) return "";
+    switch (progress.state) {
+      case "timeout_review": return job.reason === "gemini_inventory_result_timeout"
+        ? "Quá hạn nhận vị trí in" : "Quá hạn nhận kết quả";
+      case "send_unconfirmed": return "Thiếu xác nhận gửi";
+      case "qa_hold": return "Chưa có PNG để duyệt";
+      default: return "";
+    }
+  }
+  switch (job.reason) {
+    case "gemini_provider_refusal": return "Gemini từ chối yêu cầu";
+    case "gemini_pre_send_recovery_exhausted": return "Lỗi trước khi gửi";
+    case "gemini_inventory_requires_review": return "Cần kiểm tra vị trí in";
+    default: return "";
+  }
+}
+
 export function progressText(item: Listing) {
+  const reason = stoppedDesignReason(item);
+  if (reason) return "Đã dừng · " + reason;
   const hasDesign = Boolean(item.designs?.length || item.internalReview?.some(designPreview));
   const job = item.extraction;
   const progress = job?.extension_progress;
@@ -74,7 +101,7 @@ export function ImageProgress({ item, inGallery = false }: { item: Listing; inGa
     dialog.current?.showModal();
   };
   return <div className="etsy-image-progress">
-    {label && <div>{label}</div>}
+    {label && <div title={stoppedDesignReason(item) ? "Lượt này không tự chạy lại." : undefined}>{label}</div>}
     {entry && <>
       {designs.length > 0 && !hasMappedDesign && !inGallery && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
         {designs.slice(0, 1).map((design, i) => (

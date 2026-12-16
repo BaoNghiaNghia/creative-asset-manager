@@ -33,8 +33,10 @@ describe("Image progress is independent of the worker receipt", () => {
     expect(withDesigns(1, "partial_timeout", 2)).toBe("Còn vị trí quá hạn");
   });
   it("does not misrepresent a hold or an unconfirmed send", () => {
-    expect(status("send_unconfirmed")).toBe("Chưa xác nhận gửi");
-    expect(status("timeout_review")).toContain("ảnh trả muộn");
+    expect(status("send_unconfirmed")).toBe("Đã dừng · Thiếu xác nhận gửi");
+    expect(status("timeout_review")).toBe("Đã dừng · Quá hạn nhận kết quả");
+    expect(status("timeout_review", 1)).toContain("1/2 PNG");
+    expect(status("qa_hold", 0, 1)).toContain("Máy đã lưu 1 PNG");
     expect(status("observation_stale")).not.toContain("Đang tạo");
   });
 });

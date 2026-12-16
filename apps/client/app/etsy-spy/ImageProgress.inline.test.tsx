@@ -89,6 +89,37 @@ describe("Inline Design previews", () => {
     expect(host.querySelectorAll("img")).toHaveLength(0);
     expect(host.textContent).toContain("Chưa có PNG");
   });
+  it.each([false, true])("explains closed empty jobs once and updates on late evidence (picked=%s)", async picked => {
+    const host = document.createElement("div");
+    root = createRoot(host);
+    const show = async (item: Listing) => {
+      await act(async () => root?.render(<><DesignCell item={item} /><ImageProgress item={item} /></>));
+    };
+    const empty = {...listing(picked), internalReview: []};
+    for (const [state, reason, label] of [
+      ["timeout_review", "imagegen_extension_queued", "Quá hạn nhận kết quả"],
+      ["timeout_review", "gemini_inventory_result_timeout", "Quá hạn nhận vị trí in"],
+      ["send_unconfirmed", "gemini_send_receipt_unverified", "Thiếu xác nhận gửi"],
+      ["qa_hold", "imagegen_extension_queued", "Chưa có PNG để duyệt"],
+      ["", "gemini_provider_refusal", "Gemini từ chối yêu cầu"],
+      ["", "gemini_pre_send_recovery_exhausted", "Lỗi trước khi gửi"],
+      ["", "gemini_inventory_requires_review", "Cần kiểm tra vị trí in"],
+    ]) {
+      await show({...empty, extraction: {status: "needs_ai", reason,
+        extension_progress: state ? {state, accepted: 0} : undefined}});
+      expect(host.textContent).toBe("Đã dừng · " + label);
+      expect(host.querySelector("[title='Lượt này không tự chạy lại.']")).not.toBeNull();
+      expect(host.querySelector("button")).toBeNull();
+    }
+    await show({...empty, extraction: {status: "needs_ai", reason: "gemini_provider_refusal",
+      extension_progress: {state: "waiting_result"}}});
+    expect(host.textContent).toBe("Đang tạo ảnh");
+    await show({...empty, extraction: {status: "watermark_hold"}});
+    expect(host.textContent).toContain("Watermark · Cần thay nguồn");
+    await show({...listing(picked), extraction: {status: "needs_ai", reason: "gemini_provider_refusal"}});
+    expect(host.querySelectorAll(".etsy-design-thumb")).toHaveLength(1);
+    expect(host.textContent?.trim()).toBe("");
+  });
   it("distinguishes no PNG from a capture that CAM has not yet received", () => {
     expect(progressText({...listing(false, 0), internalReview: []})).toContain("Chưa có PNG");
     expect(progressText({...listing(true, 1), internalReview: [listing(true).internalReview![1]]}))

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { spyFetch, type Listing, type DesignAsset } from "./api";
 import { sharedGarmentColors } from "./productColorMatch";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
-import { ImageProgress } from "./ImageProgress";
+import { ImageProgress, stoppedDesignReason } from "./ImageProgress";
 import { DesignZoomStage } from "./DesignZoomStage";
 import { C1717_SMS_COLORS } from "./c1717SmsColors";
 
@@ -242,19 +242,19 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
       padding:"3px 6px", margin:"2px 0"}}>
     Watermark · Cần thay nguồn
   </span> : null;
-  // Picked still hides ordinary pending/QA text; a source HOLD is actionable.
+  // ImageProgress renders worker outcomes for both Eligible and Picked.
   if (designs.length === 0) {
     if (item.internalReview?.some(x => x.kind === "opaque_design" || x.kind === "held_design")) return null;
     if (watermarkBadge) return watermarkBadge;
     if (item.extraction?.extension_progress || item.extraction?.status === "processing" ||
+        stoppedDesignReason(item) ||
         (item.extraction?.status === "needs_review" && item.extraction.job_id)) return null;
     if (!item.picked) {
       const status = item.extraction?.status;
-      const label = status === "processing" ? "Đang tách design"
-        : status === "pending" || status === "retry" ? "Chờ tách"
+      const label = status === "pending" || status === "retry" ? "Chờ tách"
         : status === "failed" ? "Tách lỗi"
         : status === "disabled" ? "Tạm dừng"
-        : status === "needs_ai" ? "Đang chờ xử lý"
+        : status === "needs_ai" ? "Chưa có thông tin kết quả"
         : "Chưa tách";
       return <span className="etsy-muted" title={label}>{label}</span>;
     }
