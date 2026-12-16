@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-16 — Automatic listing intake
+
+- [x] Allow one verified source-bound Lanczos reference when there is no native master. Preserve ten roles, duplicate prevention and the existing quality checks.
+
 ## 2026-12-14 — Internal review during an SMS render hold
 
 - [x] Restrict historical review to 24 approved existing Picked PNGs. Preserve SMS discard, per-image deletion, Muse reservations, tenant ownership and all rendering gates.

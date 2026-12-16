@@ -465,3 +465,36 @@ def test_source_owner_independent_preparation_is_bounded():
     r.payload_json=d
     r.claimed_by=owner.entity_id
     assert not pf.source_owner_retry(r,owner,now)
+
+
+def test_verified_upscale_listing_fallback(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    original = job.payload_json["design_assets"][0]
+    kind = "local_upscale_v1"
+    evidence = dict(original_sha256="c"*64, source_width=600, source_height=800,
+                    method="alpha_aware_lanczos", source_review_required=False,
+                    output_width=1200, output_height=1600)
+    upscale = {**original, "artwork_kind":kind, kind:evidence, "position_verified":True}
+    def use(*assets):
+        job.payload_json = {**job.payload_json, "design_assets":list(assets)}
+        db.commit()
+        return pf.design([job])[0]
+
+    for change in ({"position_verified":False}, {"position":"unknown"},
+                   {"source_sha256":"d"*64}, {"method":"local_layered"},
+                   {kind:{**evidence, "source_review_required":True}},
+                   {kind:{**evidence, "method":"unknown"}},
+                   {kind:{**evidence, "original_sha256":"b"*64}},
+                   {kind:{**evidence, "output_width":1199}}):
+        assert not use({**upscale, **change})
+    second = {**upscale, "id":"2"*24, "output_sha256":"f"*64}
+    assert not use(upscale, second)
+    assert use(original, second)["asset"] == original["id"]
+    assert use(upscale)["design"] == "b"*64
+    t = post("claim", visual_policy=pf.VISUAL)["task"]
+    assert t["slot"] == 1 and t["design"] == "b"*64 and t["placement"] == "front"
+    assert post("claim", visual_policy=pf.VISUAL)["reason"] == "owned_outstanding"
+    assert not use({**upscale, kind:{**evidence, "source_review_required":True}})
+    with pytest.raises(HTTPException):
+        pf.command(db, worker, pf.Command(op="start", listing=job.entity_id, ticket=t["ticket"],
+                                        visual_policy=pf.VISUAL, child="sg-"+"9"*40))

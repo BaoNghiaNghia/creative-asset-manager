@@ -1,3 +1,9 @@
+## 2026-12-16 — Verified Lanczos references for Picked listing roles
+
+The fleet prefers a native master. When only one projected asset and one raw entry exist, the same source-bound imagegen PNG can serve as a listing reference if the validated local upscale record shows no outstanding source review and a verified position. Reuse the existing projection for validation. Leave delivery, ticket ownership, visual review, archive and print status unchanged.
+
+The isolated API run passed 57 tests for Picked, image priority, local upscale and listing images. A read-only comparison across 313 eligible Picked records added two previously empty listings without prior plans, reservations, gallery entries or deletion markers. No migrations, new dependencies, credential changes or direct writes to production data. Use the normal backend release with --no-migrate. To roll back, let active roles finish, restore the preceding backend and preserve all receipts and outstanding sends. Prior code cannot continue a derivative-only role.
+
 ## 2026-12-14 — Historical Picked review
 
 An explicit internal-review approval covers 24 existing previews across five SMS-discarded listings. The release includes only SHA-256 commitments computed over canonical compact JSON arrays in `internal_review_approvals.fingerprint`. No file contents, agent credentials or raw production keys are stored in the approval list. Review admission and original reads require the exact owner, tenant, listing, pack, slot, garment, placement and all three digests. The ordinary Picked, deletion and reservation rules still apply. No permission to render, publish or print follows from this approval.

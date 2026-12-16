@@ -118,7 +118,8 @@ def design(history):
     why = state.get("state") or "verify_original"
     if job.status != "completed" or job.payload_json.get("source_review"):
         return None, "source_review"
-    if not project_design_assets(job):
+    projected = project_design_assets(job)
+    if not projected:
         return None, why
     if why in ("qa_hold", "watermark_hold", "send_unconfirmed", "partial_timeout", "timeout_review"):
         return None, why
@@ -127,8 +128,18 @@ def design(history):
     src = (job.payload_json.get("result") or {}).get("source_sha256")
     if not SHA.fullmatch(str(src or "")):
         return None, "source_review"
-    valid = {v["id"] for v in project_design_assets(job) if v.get("artwork_kind") == "native_master_v2"}
-    masters = [a for a in job.payload_json.get("design_assets", []) if a.get("id") in valid and
+    # Prefer the native asset. A single verified Lanczos derivative may
+    # supply a listing reference without changing its review or print state.
+    valid = {v["id"] for v in projected if v.get("artwork_kind") == "native_master_v2"}
+    assets = job.payload_json.get("design_assets", [])
+    if not valid and len(assets) == len(projected) == 1:
+        from .local_upscale import KIND as upscale_kind
+        raw, mapped = assets[0], projected[0]
+        if (isinstance(raw, dict) and mapped.get("artwork_kind") == upscale_kind
+                and raw.get("position_verified") is True
+                and mapped[upscale_kind]["source_review_required"] is False):
+            valid.add(mapped["id"])
+    masters = [a for a in assets if a.get("id") in valid and
                a.get("method") == "imagegen" and a.get("source_sha256") == src and
                SHA.fullmatch(str(a.get("output_sha256") or ""))]
     if len(masters) != 1:
