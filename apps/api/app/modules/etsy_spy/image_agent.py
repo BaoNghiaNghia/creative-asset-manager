@@ -1561,7 +1561,8 @@ async def report_extraction_source_review(
 async def picked_fleet_command(agent_id: str, request: Request,
         authorization: str | None = Header(None), db: Session = Depends(get_db)):
     from . import picked_fleet as fleet
-    device = _authenticate(db, agent_id, authorization)
+    from starlette.concurrency import run_in_threadpool
+    device = await run_in_threadpool(_authenticate, db, agent_id, authorization)
     _enabled()
     if not orchestrator_enabled() or _gemini_web_agent(device):
         raise HTTPException(403, "Picked roles require an enabled ChatGPT Image Agent")
@@ -1569,9 +1570,27 @@ async def picked_fleet_command(agent_id: str, request: Request,
         body = fleet.Command.model_validate(await _bounded_json(request, 250000))
     except ValidationError:
         raise HTTPException(422, "Invalid Picked command") from None
-    reply = fleet.command(db, device, body)
-    db.commit()
-    return {"protocol":fleet.PROTOCOL, **reply}
+    # A concurrent image upload can own the tenant lock across async I/O.
+    # Waiting for it on the event loop would also stop that owner from returning.
+    # Commit and release locks in the same worker, including on failed grants.
+    return await run_in_threadpool(_picked_transaction, db, device, body)
+
+
+def _picked_transaction(db, device, body):
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+    from . import picked_fleet as fleet
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET LOCAL lock_timeout = '3s'"))
+        reply = fleet.command(db, device, body)
+        db.commit()
+        return {"protocol":fleet.PROTOCOL, **reply}
+    except Exception as exc:
+        db.rollback()
+        if isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) == "55P03":
+            raise HTTPException(503, "picked_fleet_busy", headers={"Retry-After":"3"}) from None
+        raise
 
 
 @image_router.post("/{agent_id}/picked-reference/{number}")

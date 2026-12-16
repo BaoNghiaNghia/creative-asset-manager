@@ -558,3 +558,43 @@ def test_matching_two_sided_reference(monkeypatch):
                    {"listing_type":"couple_set"}):
         bad = dict(back, inventory_v3={**back["inventory_v3"], **change})
         assert pf.primary_front([bad,front], "a"*64) is None
+
+
+def test_async_scan_keeps_loop_available(scenario, monkeypatch, tmp_path):
+    import asyncio
+    import threading
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    real = pf.command
+    proof = []
+    def check(db, device, body):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        proof.append(threading.get_ident())
+        return real(db, device, body)
+    monkeypatch.setattr(pf, "command", check)
+    assert post("scan")["picked"]
+    assert len(proof) == 1
+
+
+def test_fleet_lock_timeout_rolls_back_and_never_grants(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from app.modules.etsy_spy.image_agent import _picked_transaction
+    from unittest.mock import Mock
+    db = Mock()
+    db.get_bind.return_value.dialect.name = "postgresql"
+    orig = RuntimeError("lock unavailable")
+    orig.sqlstate = "55P03"
+    monkeypatch.setattr(pf, "command", Mock(side_effect=OperationalError("lock", {}, orig)))
+    with pytest.raises(HTTPException) as e:
+        _picked_transaction(db, Mock(), pf.Command(op="claim"))
+    assert e.value.status_code == 503 and e.value.headers["Retry-After"] == "3"
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
+    assert "SET LOCAL lock_timeout" in str(db.execute.call_args.args[0])
+    db.reset_mock()
+    monkeypatch.setattr(pf, "command", Mock(side_effect=HTTPException(409, "grant_closed")))
+    with pytest.raises(HTTPException) as refused:
+        _picked_transaction(db, Mock(), pf.Command(op="claim"))
+    assert refused.value.status_code == 409
+    db.rollback.assert_called_once()
+    db.commit.assert_not_called()
