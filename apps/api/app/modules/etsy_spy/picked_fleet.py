@@ -110,6 +110,30 @@ def snapshot(db, t, key=None):
     return picked, jobs, images, muse, gone
 
 
+def primary_front(masters, source):
+    if not all(a.get("position_verified") is True and a.get("source_sha256") == source
+               and type(a.get("variant")) is int for a in masters):
+        return None
+    if (all(a.get("position") == "front" and not a.get("inventory_v3") for a in masters)
+            and sorted(a["variant"] for a in masters) == list(range(1, len(masters)+1))):
+        return next(a for a in masters if a["variant"] == 1)
+    if len(masters) != 2 or {a.get("position") for a in masters} != {"front", "back"}:
+        return None
+    from .design_inventory_v3 import validate_design_inventory_v3
+    try:
+        views = [validate_design_inventory_v3(a.get("inventory_v3"), source, a["position"])
+                 for a in masters]
+    except (ValueError, TypeError, KeyError):
+        return None
+    if not all(v and v.get("listing_type") == "two_sided" and not v.get("set_id")
+               and v.get("garment_group_id") and v.get("view_side") == a["position"]
+               and a["variant"] == 1 for v, a in zip(views, masters)):
+        return None
+    if views[0]["garment_group_id"] == views[1]["garment_group_id"]:
+        return next(a for a in masters if a["position"] == "front")
+    return None
+
+
 def design(history):
     if not history:
         return None, "missing_job"
@@ -144,6 +168,12 @@ def design(history):
     masters = [a for a in assets if a.get("id") in valid and
                a.get("method") == "imagegen" and a.get("source_sha256") == src and
                SHA.fullmatch(str(a.get("output_sha256") or ""))]
+    # A single-face listing can use the first verified ink variant. Keep
+    # every other original intact. Never infer a side from an unknown region.
+    if len(masters) > 1 and len(masters) == len(assets) == len(projected):
+        first = primary_front(masters, src)
+        if first:
+            masters = [first]
     if len(masters) != 1:
         return None, "master_selection"
     a = masters[0]
@@ -436,10 +466,9 @@ def lane(device):
         return "shared"
     from .image_agent import IMAGE_AGENT_NAME_PREFIX
     name = (device.name or "").removeprefix(IMAGE_AGENT_NAME_PREFIX).strip()
-    if name in {"DESKTOP-3FR0LF0", "DESKTOP-KLNUCK8-ChatGPT-02", "DESKTOP-KLNUCK8-ChatGPT-03"}:
+    if name in {"DESKTOP-3FR0LF0", "DESKTOP-KLNUCK8-ChatGPT-02", "DESKTOP-KLNUCK8-ChatGPT-03",
+                "DESKTOP-KLNUCK8-ChatGPT-04"}:
         return "listing"
-    if name == "DESKTOP-KLNUCK8-ChatGPT-04":
-        return "extraction"
     return "shared"
 
 

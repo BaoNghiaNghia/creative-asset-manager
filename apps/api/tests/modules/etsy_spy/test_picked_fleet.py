@@ -218,9 +218,10 @@ def test_fleet_lanes_and_bounded_hint():
     def device(name, tenant="creative-assets-prod"):
         return SimpleNamespace(tenant_id=tenant, name="CAM Image Agent / " + name)
     assert pf.lane(device("DESKTOP-3FR0LF0")) == "listing"
-    for n in ("02", "03"):
+    for n in ("02", "03", "04"):
         assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-" + n)) == "listing"
-    assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-04")) == "extraction"
+    assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-04", "other")) == "shared"
+    assert pf.lane(device("DESKTOP-KLNUCK8-G06-Gemini-Web")) != "listing"
     assert pf.lane(device("DESKTOP-3FR0LF0", "other")) == "shared"
     assert pf.lane(device("Other-ChatGPT-02")) == "shared"
     now = pf.utcnow()
@@ -498,3 +499,62 @@ def test_verified_upscale_listing_fallback(scenario, monkeypatch, tmp_path):
     with pytest.raises(HTTPException):
         pf.command(db, worker, pf.Command(op="start", listing=job.entity_id, ticket=t["ticket"],
                                         visual_policy=pf.VISUAL, child="sg-"+"9"*40))
+
+
+def test_four_listing_workers_and_gemini_isolation(scenario, monkeypatch, tmp_path):
+    post, db, first, job = setup(scenario, monkeypatch, tmp_path)
+    client = scenario[0]
+    ids = [first.id]
+    for name in ("Peer2", "Peer3", "Peer4", "G06-Gemini-Web"):
+        ids.append(client.post(str(client.app.url_path_for("pair_image_agent")),
+                               json={"name": name}).json()["agent_id"])
+    for i in range(3):
+        k = str(3456789010 + i)
+        db.add(pf.Picked(tenant_id=job.tenant_id, listing_key=k))
+        db.add(pf.Job(tenant_id=job.tenant_id, job_type=job.job_type, entity_type=job.entity_type,
+                      entity_id=k, provider_key="windows_image_agent", max_attempts=3,
+                      idempotency_key="four-" + k, status="completed", payload_json=dict(job.payload_json)))
+    db.commit()
+    monkeypatch.setattr(pf, "lane", lambda device: "listing")
+    grants = set()
+    for uid in ids[:4]:
+        device = db.get(EtsySpyAgent, uid)
+        pf.command(db, device, pf.Command(op="scan"))
+        db.commit()
+        task = pf.command(db, device, pf.Command(op="claim"))["task"]
+        db.commit()
+        assert task["slot"] == 1
+        grants.add(task["listing"])
+        assert pf.command(db, device, pf.Command(op="claim"))["reason"] == "owned_outstanding"
+        db.commit()
+    assert len(grants) == 4
+    with pytest.raises(HTTPException, match="gemini_extraction_only"):
+        pf.command(db, db.get(EtsySpyAgent, ids[4]), pf.Command(op="claim"))
+
+
+def test_verified_primary_front_only(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    first = dict(job.payload_json["design_assets"][0], position_verified=True)
+    other = dict(first, id="2"*24, output_sha256="c"*64, variant=2)
+    for change in ({"position_verified":False}, {"position":"unknown"}, {"variant":3},
+                   {"position":"back", "variant":1}, {"variant":1}, {"inventory_v3":{"bad":1}}):
+        job.payload_json = {**job.payload_json, "design_assets":[{**other, **change}, first]}
+        assert pf.design([job])[0] is None
+    job.payload_json = {**job.payload_json, "design_assets":[other, first]}
+    db.commit()
+    assert post("claim")["task"]["design"] == first["output_sha256"]
+    assert len(job.payload_json["design_assets"]) == 2
+
+
+def test_matching_two_sided_reference(monkeypatch):
+    front = dict(position="front", variant=1, position_verified=True, source_sha256="a"*64,
+                 inventory_v3=dict(garment_group_id="G01", view_side="front", listing_type="two_sided"))
+    back = dict(front, position="back", inventory_v3=dict(front["inventory_v3"], view_side="back"))
+    assert pf.primary_front([back,front], "a"*64) is None  # Incomplete evidence
+    monkeypatch.setattr("app.modules.etsy_spy.design_inventory_v3.validate_design_inventory_v3",
+                        lambda value, src, side: value)
+    assert pf.primary_front([back,front], "a"*64) is front
+    for change in ({"garment_group_id":"G02"}, {"view_side":"front"}, {"set_id":"S01"},
+                   {"listing_type":"couple_set"}):
+        bad = dict(back, inventory_v3={**back["inventory_v3"], **change})
+        assert pf.primary_front([bad,front], "a"*64) is None
