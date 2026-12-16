@@ -638,3 +638,34 @@ def test_reviewed_legacy_resumes_only_missing_slots(scenario, monkeypatch, tmp_p
     post("start", listing=k, ticket=a["ticket"], visual_policy=pf.VISUAL, child="sg-"+"9"*40)
     assert not pf.reviewed_legacy(db, t, k, picked, [job], [image], master)
     assert db.get(pf.Image, (t, k, image.pack_id, 1)).output_sha256 == "e"*64
+
+
+def test_legacy_view_requires_exact_source_and_both_verified_inks(monkeypatch):
+    src = "1"*64
+    front = dict(position="front", variant=1, method="imagegen", position_verified=True,
+                 source_sha256=src, id="front-id", output_sha256="2"*64, artwork_kind="native_master_v2")
+    back = dict(front, position="back", id="back-id", output_sha256="3"*64)
+    assets = [front, back]
+    job = SimpleNamespace(tenant_id="tenant", entity_id="12345", id="extraction", status="completed",
+                          payload_json={"design_assets": assets, "result": {"source_sha256": src}})
+    monkeypatch.setattr(pf, "project_design_assets", lambda job: job.payload_json["design_assets"])
+    monkeypatch.setattr(pf, "projection", lambda *_: {"extension_progress":{"expected":2,"accepted":2}})
+    assert pf.design([job]) == (None, "master_selection")
+    key = pf._legacy_view_key(job, assets, src)
+    assert key and key == pf._legacy_view_key(job, assets[::-1], src)
+    monkeypatch.setattr(pf, "_REVIEWED_VIEWS", {key: ("back", (.3, .2, .7, .8))})
+    master, status = pf.design([job])
+    assert status == "ready" and master["asset"] == back["id"]
+    assert pf.placement_photo(job, master) == dict(url=None, region="back", box=[.3,.2,.7,.8])
+    for attr in ("tenant_id", "entity_id", "id"):
+        changed = SimpleNamespace(**{**vars(job), attr: "other"})
+        assert pf.reviewed_view(changed, assets, src) is None
+    assert pf.reviewed_view(job, assets, "9"*64) is None
+    for change in (dict(variant=True), dict(position_verified=False), dict(inventory_v3={}),
+                   dict(method="other"), dict(id="other"), dict(output_sha256="7"*64),
+                   dict(position="front"), dict(artwork_kind="other")):
+        assert pf.reviewed_view(job, [front, dict(back, **change)], src) is None
+    for subset in ([front], assets + [back]):
+        assert pf.reviewed_view(job, subset, src) is None
+    job.payload_json["source_review"] = True
+    assert pf.design([job]) == (None, "source_review")

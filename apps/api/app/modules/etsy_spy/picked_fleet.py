@@ -110,6 +110,36 @@ def snapshot(db, t, key=None):
     return picked, jobs, images, muse, gone
 
 
+# An older inventory may have verified individual sides without recording
+# their relationship. Each exception is a visual review of one immutable
+# source/asset pair, scoped to its tenant, listing and extraction. The box
+# selects the original garment view only. It does not set a print offset.
+_REVIEWED_VIEWS = {
+    "73a7f3ca25826415d3f435b2e03f6012fbaf058c20d33f6ac8834fa1b1998e7d":
+        ("back", (0.357, 0.261, 0.751, 0.723)),
+}
+
+
+def _legacy_view_key(job, masters, source):
+    if (len(masters) != 2 or {a.get("position") for a in masters} != {"front", "back"}
+            or not all(a.get("source_sha256") == source and a.get("position_verified") is True
+                       and a.get("inventory_v3") is None and type(a.get("variant")) is int
+                       and a["variant"] == 1 and a.get("method") == "imagegen"
+                       and a.get("artwork_kind") == "native_master_v2" for a in masters)):
+        return None
+    fields = [job.tenant_id, job.entity_id, job.id, source]
+    for asset in sorted(masters, key=lambda a: a["position"]):
+        fields.extend((asset.get("id"), asset.get("output_sha256")))
+    if not all(isinstance(f, str) and f and "|" not in f for f in fields):
+        return None
+    return hashlib.sha256("|".join(fields).encode()).hexdigest()
+
+
+def reviewed_view(job, masters, source):
+    key = _legacy_view_key(job, masters, source)
+    return _REVIEWED_VIEWS.get(key) if key else None
+
+
 def primary_front(masters, source):
     if not all(a.get("position_verified") is True and a.get("source_sha256") == source
                and type(a.get("variant")) is int for a in masters):
@@ -172,6 +202,8 @@ def design(history):
     # every other original intact. Never infer a side from an unknown region.
     if len(masters) > 1 and len(masters) == len(assets) == len(projected):
         first = primary_front(masters, src)
+        if first is None and (review := reviewed_view(job, masters, src)):
+            first = next((a for a in masters if a["position"] == review[0]), None)
         if first:
             masters = [first]
     if len(masters) != 1:
@@ -428,6 +460,10 @@ def placement_photo(job, master):
     if raw is None or job.id != master["job"] or raw.get("position") != master["placement"]:
         return None
     pos = master["placement"]
+    if review := reviewed_view(job, body["design_assets"], master["source"]):
+        if review[0] != pos:
+            return None
+        return {"url": url, "region": pos, "box": list(review[1])}
     try:
         view = validate_design_inventory_v3(raw.get("inventory_v3"), master["source"], pos)
     except (ValueError, TypeError, KeyError):
