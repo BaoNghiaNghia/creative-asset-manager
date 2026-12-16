@@ -116,6 +116,45 @@ def storage_capacity(incoming_bytes: int = 0) -> dict:
             "used_bytes": used, "quota_bytes": quota, "free_bytes": free}
 
 
+def storage_error(reason="storage_unavailable"):
+    return HTTPException(507, reason, headers={"Retry-After": "300", "Cache-Control": "no-store"})
+
+
+def reserve_review(db, size):
+    # One short transaction lock for ALL writes to this shared quota.
+    if db.get_bind().dialect.name == "postgresql":
+        db.scalar(select(func.pg_advisory_xact_lock(78090124471192)))
+    capacity = storage_capacity(size)
+    if not capacity["ready"]:
+        raise storage_error(capacity.get("reason", "storage_unavailable"))
+
+
+def persist_pending(db, target, pending, raw):
+    reserve_review(db, len(raw))
+    try:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".pending", delete=False) as file:
+            temp = Path(file.name)
+            try:
+                file.write(raw)
+                file.flush()
+                os.fsync(file.fileno())
+            except OSError:
+                file.close()
+                temp.unlink(missing_ok=True)
+                raise
+        # An interrupted write cannot poison the well-known retry path.
+        try:
+            os.link(temp, pending)
+        finally:
+            temp.unlink(missing_ok=True)
+        pending.replace(target)
+    except FileExistsError:
+        raise HTTPException(409, "Concurrent review write") from None
+    except OSError:
+        raise storage_error() from None
+
+
 def design_storage_capacity() -> dict:
     """Orchestrator capacity is Google Drive, not the VPS PNG cache."""
     from .imagegen_drive import provider_and_folder
@@ -155,6 +194,7 @@ def claimed_today(db: Session, tenant: str) -> int:
 
 
 def extraction_overview(db: Session, tenant: str) -> dict:
+    from .simple_v3 import delivery
     counts = dict(db.execute(select(ProcessingJobModel.status, func.count()).where(
         ProcessingJobModel.tenant_id == tenant,
         ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
@@ -164,6 +204,7 @@ def extraction_overview(db: Session, tenant: str) -> dict:
         ProcessingJobModel.tenant_id == tenant,
         ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
         ProcessingJobModel.status == "completed",
+        ProcessingJobModel.cancellation_requested.is_(False),
         ProcessingJobModel.completed_at >= daily_start_utc(),
     ).order_by(desc(ProcessingJobModel.completed_at)).limit(1000)).all()
     result_counts = {"needs_review": 0, "needs_ai": 0, "failed": 0}
@@ -183,6 +224,7 @@ def extraction_overview(db: Session, tenant: str) -> dict:
         "queued": int(counts.get("pending", 0) + counts.get("retry", 0)),
         "processing": int(counts.get("processing", 0)),
         "completed_today": len(completed_today),
+        "delivery_today": delivery(completed_today),
         "needs_review_today": result_counts["needs_review"],
         "needs_ai_today": result_counts["needs_ai"],
         "failed_today": result_counts["failed"],
@@ -543,6 +585,22 @@ def read_image_agent_overview(principal: CurrentPrincipal = Depends(READ),
             "orchestrator_contract": "v1"}
 
 
+@image_router.get("/simple-v3")
+def simple_v3_view(principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db)):
+    from .simple_v3 import dashboard, html
+    return Response(html(dashboard(db, principal.active_tenant_id)), media_type="text/html", headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+    })
+
+
+@image_router.get("/simple-v3/status")
+def simple_v3_status(response: Response, principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db)):
+    from .simple_v3 import dashboard
+    response.headers["Cache-Control"] = "no-store"
+    return dashboard(db, principal.active_tenant_id)
+
+
 @image_router.get("/{agent_id}/probe")
 def probe_image_agent(
     agent_id: str, authorization: str | None = Header(None),
@@ -660,6 +718,9 @@ def claim_image_job(
     )
     if require_session and session_id is None:
         raise HTTPException(422, "Canonical executor session UUIDv4 required")
+    # Disk walks and provider readiness must not occupy the tenant claim lock.
+    # Existing lease recovery below never depends on new-work capacity.
+    capacity = design_storage_capacity() if requested_orchestrator else storage_capacity()
     # Advisory transaction lock, NOT the agent row: /result and /check-job
     # update that row after locking a job, so reversing row-lock order could
     # otherwise deadlock active workers. No new DB table or instance.
@@ -715,6 +776,13 @@ def claim_image_job(
             ):
                 return {"task": None, "pause_reason": "executor_session_conflict"}
             return _task(previous, agent)
+    if previous is None and requested_orchestrator and not requested_gemini:
+        from .simple_v3 import unavailable
+        from .picked_fleet import rows, ROSTER
+        roster = db.scalar(rows(agent.tenant_id, ROSTER).where(ProcessingJobModel.entity_id == agent.id))
+        pause = unavailable(roster, now)
+        if pause:
+            return {"task": None, "pause_reason": pause}
     if requested_gemini and not gemini_web_enabled():
         return {"task": None, "pause_reason": "gemini_web_not_enabled"}
     if requested_orchestrator and not orchestrator_enabled():
@@ -727,7 +795,6 @@ def claim_image_job(
         agent.last_seen_at = now
         db.commit()
         return {"task": None, "pause_reason": "daily_cap_reached"}
-    capacity = design_storage_capacity() if requested_orchestrator else storage_capacity()
     if not capacity["ready"]:
         agent.last_seen_at = now
         db.commit()
@@ -1185,15 +1252,7 @@ async def submit_image_result(
                 else:
                     pending.unlink()
             if not target.is_file():
-                capacity = storage_capacity(len(raw))
-                if not capacity["ready"]:
-                    raise HTTPException(507, "Review storage unavailable or over capacity")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with pending.open("xb") as file:
-                    file.write(raw)
-                    file.flush()
-                    os.fsync(file.fileno())
-                pending.replace(target)
+                persist_pending(db, target, pending, raw)
     elif data.get("png_base64") or data.get("output_sha256"):
         raise HTTPException(422, "Non-PNG status must not include an output")
     receipt_id = hashlib.sha256(
@@ -1321,14 +1380,7 @@ async def submit_review_candidate(
                 raise HTTPException(409, "Candidate staging revision mismatch")
             pending.replace(target)
         else:
-            if not storage_capacity(len(raw))["ready"]:
-                raise HTTPException(507, "Candidate review storage exhausted")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with pending.open("xb") as file:
-                file.write(raw)
-                file.flush()
-                os.fsync(file.fileno())
-            pending.replace(target)
+            persist_pending(db, target, pending, raw)
     if not isinstance(old, dict):
         job.payload_json = {**payload, "review_candidate": {
             "status": "review_candidate",

@@ -125,8 +125,10 @@ def _persist(tenant, identity, png):
         if target.is_symlink() or target.read_bytes() != png:
             raise HTTPException(409, "Review data conflict")
         return
-    if not storage_capacity(len(png))["ready"]:
-        raise HTTPException(507, "Review capacity unavailable")
+    capacity = storage_capacity(len(png))
+    if not capacity["ready"]:
+        from .image_agent import storage_error
+        raise storage_error(capacity.get("reason", "storage_unavailable"))
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".pending") as tmp:
         tmp.write(png)
@@ -138,9 +140,12 @@ def _persist(tenant, identity, png):
 def receive(db, device, data):
     tenant, owner = device.tenant_id, "etsy-image:" + device.id
     listing, item, key = _parse(data)
-    if not _allowed(db, tenant, listing, item, owner, lock=True):
+    if not _allowed(db, tenant, listing, item, owner):
         raise HTTPException(409, "Review source unavailable")
     png = _decode(data.get("png_base64"), item)
+    # Revalidate under lock after CPU-heavy PNG validation.
+    if not _allowed(db, tenant, listing, item, owner, lock=True):
+        raise HTTPException(409, "Review source unavailable")
     old = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.idempotency_key == key))
     if old and (old.job_type != REVIEW or old.entity_id != listing or old.claimed_by != owner
                 or old.cancellation_requested or old.status != "completed" or old.payload_json != item):
@@ -158,7 +163,8 @@ def receive(db, device, data):
     try:
         _persist(tenant, identity, png)
     except OSError:
-        raise HTTPException(507, "Review storage unavailable") from None
+        from .image_agent import storage_error
+        raise storage_error() from None
     db.commit()
     return dict(ok=True, review_id=identity, listing_id=listing, output_sha256=item["output_sha256"],
                 status="internal_review", print_ready=False, already_saved=bool(old))

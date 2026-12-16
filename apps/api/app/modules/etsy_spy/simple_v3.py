@@ -1,0 +1,175 @@
+"""ImageGen Simple V3. Read models never enqueue, acknowledge or replay work."""
+from collections import Counter
+from hashlib import sha256
+
+from sqlalchemy import or_, select
+
+from . import picked_fleet as pf
+from .design_artifacts import project_design_assets
+from .extension_observations import projection
+from .model import EtsySpyAgent, utcnow
+
+
+def ensure_unsent(db, tenant, row, child):
+    job = pf.Job
+    # Called under the same tenant lock and in the same transaction as SEND.
+    prior = select(job.id).where(
+        job.tenant_id == tenant, job.job_type == pf.KIND, job.entity_type == pf.SEND,
+        or_(job.entity_id == child,
+            (job.payload_json["listing"].as_string() == row.entity_id) &
+            (job.payload_json["slot"].as_integer() == row.payload_json["slot"])))
+    pf.require(not db.scalar(prior.limit(1)), "prior_dispatch")
+    pf.require(not db.scalar(select(pf.Image.slot).where(
+        pf.Image.tenant_id == tenant, pf.Image.source_job_id == child).limit(1)), "already_received")
+
+
+def delivery(jobs):
+    now = utcnow()
+    counts = dict(complete=0, partial=0, missing=0, unknown_expected=0)
+    for job in jobs:
+        progress = projection(job, now).get("extension_progress", {})
+        expected = progress.get("expected")
+        hashes = {a.get("output_sha256") for a in project_design_assets(job) if a.get("output_sha256")}
+        accepted = min(len(hashes), progress.get("accepted", 0))
+        if not accepted:
+            counts["missing"] += 1
+        elif not expected or accepted > expected:
+            counts["unknown_expected"] += 1
+        elif accepted == expected:
+            counts["complete"] += 1
+        else:
+            counts["partial"] += 1
+    return counts
+
+
+def reconciliation(db, tenant):
+    """Re-evaluate original child, owner, gallery and saved receipt together."""
+    plans = [r for r in db.scalars(pf.rows(tenant))
+             if r.payload_json.get("state") == "review" and r.payload_json.get("reason") == "unconfirmed"]
+    if not plans:
+        return []
+    dispatches = {s.entity_id: s for s in db.scalars(pf.rows(tenant, pf.SEND).where(
+        pf.Job.entity_id.in_([r.payload_json.get("child") for r in plans])))}
+    gallery = {(i.listing_key, i.pack_id, i.slot): i for i in db.scalars(select(pf.Image).where(
+        pf.Image.tenant_id == tenant, pf.Image.listing_key.in_([r.entity_id for r in plans])))}
+    report = []
+    for row in plans:
+        d = row.payload_json
+        slot, child = d.get("slot"), d.get("child")
+        s = dispatches.get(child)
+        image = gallery.get((row.entity_id, d.get("pack"), slot))
+        state = "conflict"
+        if (child and row.claimed_by and s and s.claimed_by == row.claimed_by and
+                s.payload_json.get("plan") == row.id and s.payload_json.get("listing") == row.entity_id and
+                s.payload_json.get("slot") == slot):
+            saved = d.get("saved", {}).get(str(slot))
+            if not image and not saved:
+                state = "missing_receipt"
+            elif (image and image.source_job_id == child and image.source_sha256 == d.get("source") and
+                  image.design_sha256 == d.get("design") and image.placement == d.get("placement") and
+                  saved == [s.claimed_by, d.get("token_hash"), child, image.output_sha256]):
+                state = "verified_receipt"
+        report.append(dict(listing=row.entity_id, slot=slot, child_sha=sha256((child or "").encode()).hexdigest(),
+                           status=state, replay=False))
+    return sorted(report, key=lambda x: x["listing"])
+
+
+def dashboard(db, tenant):
+    from . import image_agent as ia
+    from .extraction import eligible_available_count
+    now = utcnow()
+    agents = db.scalars(select(EtsySpyAgent).where(
+        EtsySpyAgent.tenant_id == tenant, EtsySpyAgent.active.is_(True),
+        EtsySpyAgent.name.startswith(ia.IMAGE_AGENT_NAME_PREFIX)).order_by(EtsySpyAgent.name)).all()
+    overview = ia.extraction_overview(db, tenant)
+    reviews = reconciliation(db, tenant)
+    jobs = pf.Job
+    owned = Counter(db.scalars(select(jobs.claimed_by).where(
+        jobs.tenant_id == tenant, jobs.job_type == pf.EXTRACTION_JOB_TYPE, jobs.status == "processing",
+        jobs.cancellation_requested.is_(False))))
+    for plan in db.scalars(pf.rows(tenant)):
+        if plan.payload_json.get("state") == "started" or (plan.payload_json.get("state") == "reserved"
+                and plan.lease_expires_at and pf.when(plan.lease_expires_at) > now):
+            owned["etsy-image:" + str(plan.claimed_by)] += 1
+    roster = {r.entity_id:r for r in db.scalars(pf.rows(tenant, pf.ROSTER))}
+    workers = []
+    for a in agents:
+        age = max(0, int((now - pf.when(a.last_seen_at)).total_seconds())) if a.last_seen_at else None
+        gemini = ia._gemini_web_agent(a)
+        name = a.name.removeprefix(ia.IMAGE_AGENT_NAME_PREFIX).strip()
+        if tenant == "creative-assets-prod":
+            name = {"DESKTOP-3FR0LF0": "Codex 01", "DESKTOP-3FR0LF0-Gemini-Web": "Gemini 05",
+                    **{"DESKTOP-KLNUCK8-ChatGPT-0" + str(i): "Codex 0" + str(i) for i in (2, 3, 4)},
+                    **{"DESKTOP-KLNUCK8-G0" + str(i) + "-Gemini-Web": "Gemini 0" + str(i) for i in (6, 7)}}.get(name, name)
+        status = capacity(roster.get(a.id), now)
+        if status:
+            age = max(0, int(now.timestamp() - status["at"]))
+        workers.append(dict(name=name, availability=status.get("state"), retry=status.get("retry"), lane="extraction" if gemini else pf.lane(a),
+                            age=age, busy=owned["etsy-image:" + a.id],
+                            fresh=age is not None and age <= 240))
+    return dict(at=now.isoformat(), workers=sorted(workers, key=lambda x: x["name"]),
+                overview=overview, review_storage=ia.storage_capacity(), reviews=reviews,
+                eligible=eligible_available_count(db, tenant))
+
+
+def capacity(row, now):
+    info = (row.payload_json or {}).get("v3_capacity") if row else None
+    return info if info and 0 <= now.timestamp() - info.get("at", 0) <= 150 else {}
+
+
+def unavailable(row, now):
+    # A pulse can only veto a new grant. It never establishes eligibility.
+    state = capacity(row, now).get("state")
+    return "worker_" + state if state in {"quota", "busy", "paused"} else None
+
+
+def html(data):
+    from html import escape
+    from datetime import datetime
+    from .image_agent import VN_TIMEZONE
+    overview = data["overview"]
+    received = overview["delivery_today"]
+    total = len(data["workers"])
+    storage = data["review_storage"]
+    stamp = datetime.fromisoformat(data["at"]).astimezone(VN_TIMEZONE).strftime("%H:%M:%S · %d/%m/%Y")
+    lines = []
+    for w in data["workers"]:
+        age = w["age"]
+        delay = "Chưa có tín hiệu" if age is None else (f"{age} giây trước" if age < 60 else f"{divmod(age, 60)[0]} phút trước")
+        label = {"busy": "Đang bận", "paused": "Tạm dừng", "quota": "Chờ hạn mức",
+                 "ready": "Sẵn sàng"}.get(w["availability"], "Có tín hiệu" if w["fresh"] else "Mất nhịp")
+        if w["busy"]:
+            label = "Đang giữ job" if w["fresh"] else "Mất nhịp khi giữ job"
+        if w["retry"]:
+            label += " · " + datetime.fromtimestamp(w["retry"], VN_TIMEZONE).strftime("%H:%M")
+        lane = {"extraction": "Tách thiết kế", "listing": "Ưu tiên listing", "shared": "Dùng chung"}[w["lane"]]
+        color = "ok" if w["fresh"] and w["availability"] not in {"quota", "paused"} else "hold"
+        lines.append(f'<article><h2>{escape(w["name"])}</h2><b class="{color}">{label}</b>'
+                     f'<p>{lane} · {w["busy"]} job</p><small>{delay}</small></article>')
+    values = [("Lượt đã cấp hôm nay", str(overview["claimed_today"]) + " / " + str(overview["daily_cap"])),
+              ("Eligible chưa cấp", data["eligible"]), ("Job đã hoàn tất hôm nay", overview["completed_today"]),
+              ("Đủ ảnh theo số đã biết", received["complete"]), ("Nhận một phần", received["partial"]),
+              ("Chưa nhận ảnh", received["missing"]), ("Chưa rõ số ảnh cần nhận", received["unknown_expected"]),
+              ("Lượt cần đối soát", len(data["reviews"]))]
+    stats = "".join(f"<div><small>{label}</small><strong>{value}</strong></div>" for label, value in values)
+    rows = "".join(f'<li>{escape(x["listing"])} · Ảnh {int(x["slot"])} · ' +
+                   {"missing_receipt": "Thiếu biên nhận", "verified_receipt": "Khớp biên nhận",
+                    "conflict": "Cần kiểm tra"}[x["status"]] + "</li>" for x in data["reviews"])
+    disk = "Sẵn sàng" if storage["ready"] else escape(storage["reason"])
+    drive = "Sẵn sàng" if overview["storage"]["ready"] else escape(overview["storage"]["reason"])
+    return f"""<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport"
+ content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="90">
+<title>CAM · ImageGen Simple V3</title><style>
+*{{box-sizing:border-box}}body{{background:#f1f5f6;color:#173344;font:16px/1.5 system-ui;margin:auto;max-width:1180px;padding:clamp(14px,3vw,40px)}}
+h1{{font-size:clamp(24px,4vw,36px);letter-spacing:-.035em;margin:10px 0}}h2{{font-size:18px;margin:0 0 10px}}
+section{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;margin:18px 0 28px}}
+div,article,details{{padding:18px;background:white;border-radius:14px;border:1px solid #d5e1e5;overflow-wrap:anywhere}}
+small{{color:#476172;font-size:14px}}strong{{display:block;font-size:26px}}.ok{{color:#076953}}.hold{{color:#944409}}
+summary{{cursor:pointer;min-height:44px;padding:10px 0}}summary:focus-visible{{outline:3px solid #027897}}
+li{{margin:6px 0}}p{{margin:10px 0}}header{{border-bottom:1px solid #c2d3d8;padding-bottom:16px}}</style>
+<header><small>CAM &nbsp; / &nbsp; VẬN HÀNH</small><h1>ImageGen Simple V3</h1>
+Cập nhật lúc {stamp} (Việt Nam) · Làm mới sau 90 giây</header>
+<section>{stats}</section><h2>{total} worker đã ghép nối</h2><section>{"".join(lines) or "Chưa có worker"}</section>
+<p>Kho ảnh duyệt trên VPS · {disk} &nbsp; / &nbsp; Kho thiết kế · {drive}</p>
+<details><summary>Đối soát lượt chưa xác nhận ({len(data["reviews"])})</summary>
+Không tự gửi lại job. <ul>{rows}</ul></details></html>"""

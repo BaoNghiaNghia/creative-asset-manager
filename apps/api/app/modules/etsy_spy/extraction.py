@@ -97,8 +97,24 @@ def missing_eligible_query(tenant: str):
 def eligible_available_count(db: Session, tenant: str) -> int:
     if not eligible_extraction_enabled():
         return 0
-    q = missing_eligible_query(tenant).with_only_columns(EtsySpyListing.listing_key).distinct()
-    return int(db.scalar(select(func.count()).select_from(q.subquery())) or 0)
+    # Count a key once, even when multiple observations refer to it. Don't
+    # advertise rows the worker cannot fetch, or cap discovery at 500 rows.
+    return len({x.listing_key for x in verified_candidates(db, missing_eligible_query(tenant))})
+
+
+def verified_candidates(db, query):
+    from sqlalchemy.orm import load_only
+    listing = EtsySpyListing
+    rows = db.scalars(query.options(load_only(
+        listing.listing_key, listing.metadata_json, listing.title
+    )).execution_options(yield_per=128))
+    try:
+        for row in rows:
+            meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+            if verified_image_url(meta.get("fullImageUrl")) or verified_image_url(meta.get("thumbnailUrl")):
+                yield row
+    finally:
+        rows.close()
 
 
 def eligible_order():
@@ -141,14 +157,12 @@ def enqueue_next_eligible(db: Session, tenant: str, *, newer_than: datetime | No
     query = missing_eligible_query(tenant)
     if newer_than is not None:
         query = query.where(EtsySpyListing.observed_at > newer_than)
-    rows = db.scalars(query.order_by(*eligible_order()).limit(500)).all()
-    for listing in rows:
-        meta = listing.metadata_json if isinstance(listing.metadata_json, dict) else {}
-        source_url = verified_image_url(meta.get("fullImageUrl")) or verified_image_url(meta.get("thumbnailUrl"))
-        if not source_url:
-            continue
-        return create_extraction_on_pick(db, tenant, listing, datetime.now(timezone.utc), source_scope=ELIGIBLE_SOURCE)
-    return None
+    from contextlib import closing
+    with closing(verified_candidates(db, query.order_by(*eligible_order()))) as candidates:
+        listing = next(candidates, None)
+    if listing is None:
+        return None
+    return create_extraction_on_pick(db, tenant, listing, datetime.now(timezone.utc), source_scope=ELIGIBLE_SOURCE)
 
 
 def thumbnail_override_url(job: ProcessingJobModel) -> str | None:

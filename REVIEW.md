@@ -3472,3 +3472,12 @@ This exception is limited to an independent check after two minutes, before any 
 ### 2026-12-15 / C1717 source format
 
 Receiver 0.11.266 accepted garment source names but rejected non-PNG bytes at upload. Patch 267 checks exact SHA, extension, MIME and signature for PNG, JPEG and WebP. Only the garment source may be non-PNG. Keep the existing lease, role, filename order and one-shot checks. Stage passed on all four installed profiles. Activation still requires an idle owner and an empty composer.
+
+## 2026-12-16 · CAM ImageGen Simple V3
+
+- V301 staged four SQLite WAL snapshots on the Windows host. Keep JSON authoritative until the CLI-aware writer, readers and exactly one graceful owner pass the host checks. Preserve the archived 01 worker and do not start a second consumer.
+- V302–V304 separate receipt coverage from job status. Validate original tenant, child, slot, grant and saved gallery evidence. No automatic resubmission or silent promotion. Reconciliation found 23 missing remote receipts. One unverified local PNG remains under review.
+- V305–V307 use bounded storage errors, serialize the shared review quota, share the source validator for discovery and claims, and precompute scan metadata before taking the tenant lock. Mutating dispatch decisions remain serialized.
+- V308–V310 add short-lived negative capacity signals, idle backoff in Windows and a read-only responsive view at /api/v1/etsy-spy/image-agents/simple-v3. The status subroute uses the same tenant and etsy_spy.read permission. No schema, new dependency or secret changes.
+- Verified 76 focused cases in isolated SQLite. One unrelated season bucket expectation failed in the broad suite and on unmodified 2ccb3f051. Preserve that separate regression.
+- Roll back via the prior immutable backend release, disable Windows capacity reporting first and restore source files from the verified machine-local copies during idle. Do not rewind a ledger, reassign work or replay an uncertain receipt.

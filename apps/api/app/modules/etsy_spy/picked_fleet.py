@@ -42,7 +42,9 @@ VISUAL_SOURCES = frozenset({1, 4, 5, 6, 7})
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     visual_policy: Literal["", "C1717_SOURCE_V4"] = ""
-    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm"]
+    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity"]
+    availability: Literal["", "ready", "quota", "busy", "paused"] = ""
+    retry_seconds: int = Field(default=0, ge=0, le=604800)
     listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
     ticket: str = Field(default="", pattern=r"^([0-9a-f]{48})?$")
     child: str = Field(default="", pattern=r"^(sg-[a-f0-9]{40})?$")
@@ -541,10 +543,29 @@ def command(db, device, body):
     t, now = device.tenant_id, utcnow()
     require(not _gemini_web_agent(device), "gemini_extraction_only")
     auth = device.token_hash
+    # Separate read-only discovery from serialized ownership decisions.
+    # No grants are issued by scan. Recheck membership and missing rows below.
+    if body.op == "scan":
+        discovery = snapshot(db, t)
+        titles = catalog_titles(db, t, discovery[0])
+        inspected = {k: design(discovery[1][k]) for k in discovery[0]}
+        stamps = {k: when(p.picked_at) for k, p in discovery[0].items()}
+    if body.op == "claim":
+        from .image_agent import design_storage_capacity
+        can_store = design_storage_capacity()["ready"]
     lock(db, t)
     db.refresh(device)
     require(device.active and device.tenant_id == t and device.token_hash==auth and not _gemini_web_agent(device))
     now = utcnow()
+    if body.op == "capacity":
+        require(body.availability and not body.child and not body.ticket and not body.listing)
+        # Same authenticated device only. No new roster, lease, job or scan freshness.
+        worker = db.scalar(rows(t, ROSTER).where(Job.entity_id == device.id))
+        require(worker, "scan_required")
+        worker.payload_json = {**worker.payload_json, "v3_capacity": {
+            "at": now.timestamp(), "state": body.availability,
+            "retry": now.timestamp() + body.retry_seconds if body.retry_seconds else None}}
+        return {"recorded": True}
     if body.op == "status":
         # A lost defer reply may leave a durable journal on the original host.
         # Only return the matching terminal acknowledgement, never a new grant.
@@ -562,7 +583,10 @@ def command(db, device, body):
                 require(admission_mode(t, d.get("visual_policy")) == "live", "visual_dispatch_disabled")
                 require(body.visual_policy == d.get("visual_policy", ""), "visual_policy_changed")
                 require(claimed_today(db, t) < daily_cap(), "daily_cap")
-                require(not db.scalar(rows(t,SEND).where(Job.entity_id==body.child)), "child_already_dispatched")
+                # A new child or ticket cannot bypass a previously committed
+                # Send for this plan and slot, even after a lost reply.
+                from .simple_v3 import ensure_unsent
+                ensure_unsent(db, t, row, body.child)
                 dispatch = record(db,t,SEND,body.child,{"listing":body.listing,"slot":d["slot"],"plan":row.id})
                 dispatch.claimed_at,dispatch.claimed_by=now,device.id
                 d.update(child=body.child, state="started")
@@ -579,7 +603,18 @@ def command(db, device, body):
             after_role(db, device, now)
         row.payload_json = d
         return {"task": details(row, images, body.ticket)}
-    picked, h, gallery, muse, deleted = snapshot(db, t)
+    if body.op == "scan":
+        picked, h, gallery, muse, deleted = discovery
+        current = db.execute(select(Picked.listing_key, Picked.picked_at).where(
+            Picked.tenant_id == t, render_allowed(t, Picked.listing_key)))
+        picked = {k: picked[k] for k, at in current if stamps.get(k) == when(at)}
+        # Never manufacture a job from a stale pre-lock snapshot.
+        for k in [key for key in picked if not h[key]]:
+            if db.scalar(select(Job.id).where(Job.tenant_id == t, Job.entity_id == k,
+                    Job.job_type == EXTRACTION_JOB_TYPE, Job.cancellation_requested.is_(False)).limit(1)):
+                picked.pop(k)
+    elif body.op != "claim":
+        picked, h, gallery, muse, deleted = snapshot(db, t)
     plans = {r.entity_id:r for r in db.scalars(rows(t))}
     workers = {r.entity_id:r for r in db.scalars(rows(t, ROSTER))}
     worker = workers.get(device.id)
@@ -643,14 +678,14 @@ def command(db, device, body):
             "local": sorted(set(body.local)), "active":sorted(set(body.active))}
         # The GET-like scan returns a bounded metadata inventory, never a
         # bearer URL, file location or data from an unpicked listing.
-        titles = catalog_titles(db,t,picked)
+        # Titles were read before acquiring the advisory lock.
         index = []
         admission = admission_mode(t, body.visual_policy)
         preferred = lane(device) == "listing"
         local, active = legacy_inventory(workers)
         candidate = False
         for k in picked:
-            source, why = design(h[k])
+            source, why = inspected[k]
             if preferred and admission == "live" and source and not candidate and k not in deleted and k not in local and k not in active:
                 old = plans.get(k)
                 eligible = (not gallery[k] if old is None else
@@ -678,14 +713,17 @@ def command(db, device, body):
         if row.claimed_by == device.id and (d["state"] == "started" or (
                 d["state"] == "reserved" and when(row.lease_expires_at)>now)):
             return {"task":None, "reason":"owned_outstanding", "listing":row.entity_id}
+    from .simple_v3 import unavailable
+    reason = unavailable(worker, now)
+    if reason:
+        return {"task": None, "reason": reason}
     preference = lane(device)
     if preference == "extraction":
         return {"task": None, "reason": "extraction_only"}
     admission = admission_mode(t, body.visual_policy)
     if admission != "live":
         return {"task": None, "reason": admission}
-    from .image_agent import design_storage_capacity
-    if not design_storage_capacity()["ready"]:
+    if not can_store:
         return {"task":None,"reason":"storage"}
     if claimed_today(db, t) >= daily_cap():
         return {"task":None,"reason":"daily_cap"}
@@ -695,6 +733,7 @@ def command(db, device, body):
         Job.provider_key=="windows_image_agent", Job.cancellation_requested.is_(False))
     if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
         return {"task":None,"reason":"extraction_owned"}
+    picked, h, gallery, muse, deleted = snapshot(db, t)
     from .sms_listing_idea_lifecycle import render_allowed as can_render
     ready = live.where(Job.status.in_(("pending","retry")), Job.attempt_count<Job.max_attempts,
                        Job.next_attempt_at<=now, can_render(t,Job.entity_id),
@@ -876,7 +915,8 @@ def upload_check(db, agent, payload, *, final=False):
         require(grant == [agent.id,proof(ticket),payload.get("source_job_id"),payload["sha256"]],
                 "receipt_conflict")
         old = db.get(Image,(t,k,d["pack"],slot))
-        require(old and old.output_sha256==payload["sha256"], "receipt_gone")
+        require(old and old.output_sha256==payload["sha256"] and
+                old.source_job_id == payload.get("source_job_id"), "receipt_gone")
         return True
     require(d["state"]=="started" and slot==d["slot"] and d["child"]==payload.get("source_job_id"))
     images=inspect_plan(db,t,row,owned=agent.id,ticket=ticket)
