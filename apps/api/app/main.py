@@ -209,6 +209,7 @@ async def lifespan(_app: FastAPI):
     muse_watchdog_task = None
     muse_image_admission_task = None
     muse_image_readback_task = None
+    picked_approval_task = None
     try:
         from app.providers.google import drive_io
         drive_io.start_pool()
@@ -228,8 +229,17 @@ async def lifespan(_app: FastAPI):
         from app.modules.image_orchestrator import auto_admission
         if auto_admission.enabled():
             muse_image_admission_task = asyncio.create_task(auto_admission.run())
+        from app.modules.etsy_spy import picked_native_approval
+        if picked_native_approval.enabled() and (settings.DATABASE_URL or "").startswith("postgresql"):
+            picked_approval_task = asyncio.create_task(picked_native_approval.serve())
         yield
     finally:
+        if picked_approval_task is not None:
+            picked_approval_task.cancel()
+            try:
+                await picked_approval_task
+            except asyncio.CancelledError:
+                pass
         if muse_image_readback_task is not None:
             muse_image_readback_task.cancel()
             try:

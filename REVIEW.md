@@ -1,3 +1,11 @@
+## 2026-12-18 — Automatic approval for native Picked photos
+
+The operator approved three pilot sets and automatic acceptance of subsequent Picked listing photos, including open and unlinked products. Exclude all known SMS discards. This uses CAM's existing lifecycle projection. It does not remotely sync or publish SMS ideas. Native dimensions and content stay intact. No change to artwork rights, print approval, 2000px Drive manifest eligibility, generation prompts, slots or reference order.
+
+The existing fleet keeps authority over each send. Recheck tenant, membership, source, deletion, lease, hold and original dispatch before storage and again under the normal locks. Only verified image pairs can enter the gallery. The approval evidence is saved with the same plan as the exact gallery receipts. Keep the old internal receipts. Private storage uses existing authorized Drive folders only. No schema, dependency, credential, firewall or IAM changes. A failed save leaves the role on hold. Orphaned uploads after a scope change must be reconciled by digest and never blindly removed.
+
+Focused isolated tests cover the operator batch, missing images, incorrect source, discarded or removed listings, changed bytes, native size, storage and duplicate delivery. This needs only the normal backend release with --no-migrate. Set CAM_PICKED_NATIVE_AUTO=0 and restart the API to stop new automatic approvals. For release rollback, drain active work first and use the preceding backend. Keep all receipts. The old UI projection can show sub-2000 photos as pending again.
+
 ## 2026-12-17 — Empty Design recovery after new work
 
 The existing tenant lock now covers both passes, including discovery of fresh Eligible work. Retain the same extraction access checks, provider restrictions, storage and daily limits. Count historical reviewed and automatic retry dispatches together. Include delayed first passes in the admission check. A live lease replay is free. A replacement lease must pass the output and budget checks again. Reject late private artwork and previous output before dispatch. A continuously busy queue may defer recovery indefinitely. A result arriving after dispatch cannot retract an external request already sent.

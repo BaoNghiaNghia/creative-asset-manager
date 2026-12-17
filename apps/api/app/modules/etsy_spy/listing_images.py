@@ -855,6 +855,8 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
     counts = defaultdict(dict)
     legacy_muse = _legacy_muse_jobs(db, tenant_id,
         ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in saved))
+    from .picked_native_approval import approved_keys
+    approved = approved_keys(db, tenant_id, listing_keys)
     native_outputs = _native_worker_outputs(db, tenant_id, saved)
     from .garment_color_observation import row_observation
     from .sms_color_v3 import display
@@ -871,7 +873,7 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         native = _native_output_key(row) in native_outputs
         if native:
             badge["nativeMuseCount"] = badge.get("nativeMuseCount", 0) + 1
-        elif listing_preview_requires_review(row.native_width, row.native_height):
+        elif _native_output_key(row) not in approved and listing_preview_requires_review(row.native_width, row.native_height):
             badge["reviewCount"] += 1
         url = (f"/api/v1/etsy-spy/listing-images/{pack_id}/{slot}/thumbnail"
                f"?v={thumbnail_sha[:12]}")
@@ -982,6 +984,8 @@ def read_listing_gallery(
                           .order_by(ProcessingJobModel.created_at.desc()).limit(200)):
         payload = job.payload_json or {}
         reruns.setdefault((payload.get('packId'), payload.get('slot'), payload.get('previousSha256')), sr.request_view(job))
+    from .picked_native_approval import approved_keys
+    approved = approved_keys(db, tenant, [listing_key])
     native_outputs = _native_worker_outputs(db, tenant, rows)
     for row in rows:
         native = _native_output_key(row) in native_outputs
@@ -995,7 +999,7 @@ def read_listing_gallery(
             "designSha256": row.design_sha256, "placement": row.placement,
             "manifestReady": bool(row.drive_manifest_id) and not
                 listing_preview_requires_review(row.native_width, row.native_height),
-            "previewOnly": not native and listing_preview_requires_review(
+            "previewOnly": not native and _native_output_key(row) not in approved and listing_preview_requires_review(
                 row.native_width, row.native_height),
             "nativeMuseOutput": native,
             "width": row.native_width, "height": row.native_height,

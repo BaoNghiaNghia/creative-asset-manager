@@ -277,9 +277,14 @@ def _query(tenant):
 def summaries(db, tenant, listings, *, designs=None):
     groups = {}
     if listings:
+        from .picked_native_approval import approved_keys
+        approved = approved_keys(db, tenant, listings)
         rows = db.scalars(_query(tenant).where(Job.entity_id.in_(listings)).order_by(Job.idempotency_key))
         for row in rows:
             data = row.payload_json
+            if data.get("kind") == "picked_preview" and (
+                    row.entity_id, data["pack_id"], data["slot"], data["output_sha256"]) in approved:
+                continue
             # A later validated mapping supersedes the exact same preview in the UI.
             if data["kind"] not in ("muse_preview", "picked_preview") and designs and any(
                 x.get("output_sha256") == data["output_sha256"]

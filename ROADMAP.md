@@ -1,3 +1,7 @@
+## 2026-12-18 — C1717 Picked gallery
+
+Reconcile the approved pilot sets and subsequent native Picked photos with their immutable dispatches, then continue the existing ten-position sequence. Preserve all known SMS discard holds and late-result protections. Track current lifecycle freshness independently from this gallery change.
+
 # Implementation Roadmap
 
 ## 2026-12-17 — Prioritize new Design extractions
