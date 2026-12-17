@@ -200,7 +200,7 @@ export type Listing = {
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
   picked: boolean;
   designs?: DesignAsset[];
-  internalReview?: Array<{ id: string; kind: "opaque_design" | "held_design" | "muse_preview";
+  internalReview?: Array<{ id: string; kind: "opaque_design" | "held_design" | "muse_preview" | "picked_preview";
     label: string; width: number; height: number; print_ready: false }>;
   listingImages?: ListingImageBadge[]; galleryLater?: boolean;
   videoUgc?: VideoUgcView;

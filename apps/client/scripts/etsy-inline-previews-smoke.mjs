@@ -9,6 +9,8 @@ const bundle = await build({
     const design = (id,kind) => ({id,kind,label:'front '+id,width:1086,height:1448,print_ready:false});
     const item={listingKey:'1234567890',designs:[],extraction:{status:'needs_ai',extension_progress:{state:'qa_hold',captured:2}},
       internalReview:[design('a','held_design'),design('b','opaque_design')]};
+    createRoot(document.getElementById('picked')).render(<ImageProgress inGallery item={{...item,
+      designs:[{id:'asset'}], internalReview:[design('m','muse_preview'),design('p','picked_preview')]}}/>);
     createRoot(document.getElementById('cell')).render(<ImageProgress item={item}/>);
     createRoot(document.getElementById('missing')).render(<ImageProgress item={{...item,
       extraction:{status:'needs_ai',extension_progress:{state:'qa_hold',captured:0}},internalReview:[]}}/>);
@@ -26,7 +28,7 @@ try{
   const images=[];
   await page.route('https://fixture.invalid/**',route=>{
     const url=route.request().url();
-    if(url.endsWith('fixture.invalid/'))return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><main class="etsy-spy-page"><div id="cell" class="etsy-design-cell"></div><div id="missing"></div></main>'});
+    if(url.endsWith('fixture.invalid/'))return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><main class="etsy-spy-page"><div id="cell" class="etsy-design-cell"></div><div id="missing"></div><div id="picked"></div></main>'});
     if(!url.includes('internal-review/'))return route.abort();
     images.push(url);
     return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1086" height="1448"><rect x="0" y="0" width="1086" height="1448" fill="#346688"/></svg>'});
@@ -48,6 +50,16 @@ try{
   assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.width<=width&&bounds.height<=height);
   await page.keyboard.press('ArrowRight');
   await page.waitForFunction(()=>document.querySelector('dialog img').src.endsWith('b/original'),null,{timeout:2000});
+  await page.keyboard.press('Escape');
+  await dlg.waitFor({state:'hidden',timeout:2000});
+  const button=page.getByRole('button',{name:'Ảnh listing chờ duyệt (1)'});
+  const pos=await button.boundingBox();assert.ok(pos.height>=44&&pos.x+pos.width<=width);
+  if(hasTouch)await button.tap();else{await button.focus();await page.keyboard.press('Enter')}
+  await dlg.waitFor({timeout:3000});
+  assert.ok((await dlg.locator('img').getAttribute('src')).endsWith('p/original'));
+  assert.match(await dlg.innerText(),new RegExp('Chỉ xem nội bộ'));
+  const rect=await dlg.boundingBox();
+  assert.ok(rect.x>=0&&rect.y>=0&&rect.width<=width&&rect.height<=height);
   await page.keyboard.press('Escape');
   await dlg.waitFor({state:'hidden',timeout:2000});
   assert.deepEqual(errors,[]);

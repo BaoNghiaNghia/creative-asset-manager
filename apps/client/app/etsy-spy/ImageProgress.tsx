@@ -8,7 +8,7 @@ const designPreview = (x: Preview) => x.kind === "opaque_design" || x.kind === "
 const previewUrl = (x: Preview, size: "thumbnail" | "original") =>
   `/api/v1/etsy-spy/image-agents/internal-review/${encodeURIComponent(x.id)}/${size}`;
 const title = (x: Preview) => x.kind === "opaque_design" ? "Design nền đục"
-  : x.kind === "held_design" ? "Design cần đối chiếu với ảnh gốc" : "Ảnh Picked ngoài bộ Muse";
+  : x.kind === "held_design" ? "Design cần đối chiếu với ảnh gốc" : x.kind === "picked_preview" ? "Ảnh listing chờ duyệt" : "Ảnh Picked ngoài bộ Muse";
 
 const states: Record<string, string> = {
   processing: "Đã nhận job", awaiting_observation: "Đã nhận job", queued: "Đã nhận job",
@@ -76,7 +76,8 @@ export function progressText(item: Listing) {
 export function ImageProgress({ item, inGallery = false }: { item: Listing; inGallery?: boolean }) {
   const designs = (item.internalReview ?? []).filter(designPreview);
   const previews = (item.internalReview ?? []).filter(x => x.kind === "muse_preview");
-  const rows = [...designs, ...previews];
+  const picked = (item.internalReview ?? []).filter(x => x.kind === "picked_preview");
+  const rows = [...designs, ...previews, ...picked];
   const hasMappedDesign = Boolean(item.designs?.length);
   const hasDesign = hasMappedDesign || designs.length > 0;
   const watermarkHold = item.extraction?.status === "watermark_hold" ||
@@ -118,6 +119,10 @@ export function ImageProgress({ item, inGallery = false }: { item: Listing; inGa
       </button>}
       {previews.length > 0 && (inGallery || !hasDesign) && <button type="button" onClick={() => open(designs.length)}>
         Ảnh ngoài bộ Muse ({previews.length})
+      </button>}
+      {picked.length > 0 && (inGallery || !hasDesign) && <button type="button" className="etsy-internal-review-link"
+        onClick={() => open(designs.length + previews.length)}>
+        Ảnh listing chờ duyệt ({picked.length})
       </button>}
       <dialog ref={dialog} className="etsy-internal-png" aria-label="Xem ảnh nội bộ"
         onClose={() => select(null)} onKeyDown={event => {

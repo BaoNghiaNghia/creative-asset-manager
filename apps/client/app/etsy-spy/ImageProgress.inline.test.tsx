@@ -22,6 +22,24 @@ describe("Inline Design previews", () => {
   afterEach(async () => {
     if (root) await act(async () => root?.unmount());
   });
+  it("opens the correct private Picked preview beside Muse and Design receipts", async () => {
+    const host = document.createElement("div");
+    root = createRoot(host);
+    const item = listing(true);
+    item.internalReview!.push({id:"private-1", kind:"picked_preview", label:"C1717 · Ảnh 1",
+      width:1254, height:1254, print_ready:false});
+    await act(async () => root?.render(<ImageProgress item={item} inGallery />));
+    const btn = Array.from(host.querySelectorAll("button")).find(x => x.textContent?.includes("Ảnh listing chờ duyệt"));
+    expect(btn).toBeDefined();
+    const dlg = host.querySelector("dialog")!;
+    dlg.showModal = vi.fn();
+    await act(async () => btn!.click());
+    expect(dlg.querySelector("img")?.src).toContain("internal-review/private-1/original");
+    expect(dlg.textContent).toContain("Chỉ xem nội bộ");
+    expect(dlg.textContent).toContain("1254 × 1254");
+    await act(async () => { dlg.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowLeft",bubbles:true})); });
+    expect(dlg.querySelector("img")?.src).toContain("internal-review/id-1/original");
+  });
   it.each([false, true])("shows one representative and preserves all saved artwork (picked=%s)", async picked => {
     const host = document.createElement("div");
     root = createRoot(host);
