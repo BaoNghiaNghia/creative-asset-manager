@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useRef, useState, type ImgHTMLAttributes 
 const observed = new Map<Element, () => void>();
 let sharedObserver: IntersectionObserver | null = null;
 
-function observeNearViewport(node: Element, reveal: () => void): () => void {
+export function observeNearViewport(node: Element, reveal: () => void): () => void {
   if (typeof IntersectionObserver === "undefined") {
     reveal();
     return () => {};
