@@ -22,6 +22,52 @@ LIMIT = 20 * 1024 * 1024
 SHA = re.compile("[a-f0-9]{64}")
 
 
+# Pinned SHA-256 of (set id | existing held dispatch). Review-only pilot.
+# No bearer, reservation, or right to generate is represented by these bindings.
+SET_PILOTS = frozenset({
+    "2fecf7302b1f64f4dc5b1e25b79eaee57ba163f0987b11128b758c70290b3807",
+    "96868e8a3f454bbbb90563a829f5f86afb5eb38b26b945ee1f8e3c7cbb8ca307",
+    "cf2cd9217eeb524bf4bab8a9fbbcbef2aed047615868aef3017a04a2b5c7cffc",
+})
+
+
+def _set_evidence(data, evidence, slot):
+    batch, anchor = data.get("set_id"), data.get("parent_job_id")
+    if (not isinstance(batch, str) or not re.fullmatch("set10-[a-f0-9]{40}", batch)
+            or not isinstance(anchor, str) or not re.fullmatch("sg-[a-f0-9]{40}", anchor)
+            or slot == 1 or evidence["source_job_id"] != f"{batch}-{slot:02d}"):
+        raise HTTPException(422, "Invalid Picked set identity")
+    evidence.update(set_id=batch, parent_job_id=anchor, label=f"Bộ 10 · C1717 · Ảnh {slot}")
+    if slot == 3:
+        refs = data.get("source_hashes")
+        if (not isinstance(refs, list) or len(refs) != 4
+                or not all(isinstance(v, str) and SHA.fullmatch(v) for v in refs) or len(set(refs)) != 4):
+            raise HTTPException(422, "Invalid benefit references")
+        evidence["source_hashes"] = refs
+
+
+def _set_allowed(db, tenant, listing, item, d, pf):
+    batch, child = item["set_id"], item["parent_job_id"]
+    if hashlib.sha256(f"{batch}|{child}".encode()).hexdigest() not in SET_PILOTS:
+        return False
+    main = db.get(pf.Image, (tenant, listing, d["pack"], 1))
+    if (not main or main.output_sha256 != d.get("qa", {}).get("1")
+            or main.output_sha256 != d.get("visual_passes", {}).get("1")
+            or main.source_sha256 != d["source"] or main.design_sha256 != d["design"]
+            or main.output_sha256 == item["output_sha256"]):
+        return False
+    refs = {}
+    for row in db.scalars(_query(tenant).where(Job.entity_id == listing)):
+        old = row.payload_json
+        if old.get("kind") != "picked_preview" or old.get("pack_id") != d["pack"]:
+            continue
+        if old["slot"] != item["slot"] and old["output_sha256"] == item["output_sha256"]:
+            return False
+        if old.get("set_id") == batch and old.get("parent_job_id") == child:
+            refs[old["slot"]] = old["output_sha256"]
+    return item["slot"] != 3 or [refs.get(i) for i in (4, 5, 6, 7)] == item["source_hashes"]
+
+
 def _parse(data):
     kind = data.get("kind")
     listing = data.get("listing_id")
@@ -56,13 +102,17 @@ def _parse(data):
         if picked:
             child = data.get("source_job_id")
             if (garment != "C1717" or not isinstance(child, str)
-                    or not re.fullmatch("sg-[0-9a-f]{40}", child) or digest in (design, source)):
+                    or ("set_id" not in data and not re.fullmatch("sg-[0-9a-f]{40}", child))
+                    or digest in (design, source)):
                 raise HTTPException(422, "Invalid Picked review evidence")
             evidence["source_job_id"] = child
         evidence.update(pack_id=pack, slot=slot, garment_code=garment, placement=placement,
                         design_sha256=design, label=f"{garment} · Ảnh {slot}")
         if picked:
             evidence["label"] = f"Picked · {garment} · Ảnh {slot}"
+            if "set_id" in data:
+                _set_evidence(data, evidence, slot)
+        # One immutable receipt per pack slot across all delivery paths.
         key = f"{pack}:{slot}"
     return listing, evidence, f"{REVIEW}:{listing}:{kind}:{key}"
 
@@ -74,10 +124,13 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
     plan = db.scalar(q.with_for_update() if lock else q)
     if not plan or not plan.claimed_by or owner != "etsy-image:" + plan.claimed_by:
         return False
-    d, slot, child = plan.payload_json, item["slot"], item["source_job_id"]
+    d, slot = plan.payload_json, item["slot"]
+    is_set = "set_id" in item
+    child = item["parent_job_id"] if is_set else item["source_job_id"]
+    parent_slot = 2 if is_set else slot
     if (d.get("state") != "review" or d.get("reason") != "unconfirmed"
             or d.get("visual_policy") != pf.VISUAL or d.get("child") != child
-            or d.get("slot") != slot or str(slot) in d.get("saved", {})
+            or d.get("slot") != parent_slot or str(slot) in d.get("saved", {})
             or d.get("pack") != item["pack_id"] or d.get("design") != item["design_sha256"]
             or d.get("placement") != item["placement"] or d.get("source") != item["source_sha256"]):
         return False
@@ -88,7 +141,9 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
             return False
     dispatch = db.scalar(pf.rows(tenant, pf.SEND).where(Job.entity_id == child,
                          Job.claimed_by == plan.claimed_by).execution_options(populate_existing=True))
-    if not dispatch or dispatch.payload_json != dict(plan=plan.id, listing=listing, slot=slot):
+    if not dispatch or dispatch.payload_json != dict(plan=plan.id, listing=listing, slot=parent_slot):
+        return False
+    if is_set and not _set_allowed(db, tenant, listing, item, d, pf):
         return False
     picked = db.scalar(select(Picked).where(Picked.tenant_id == tenant, Picked.listing_key == listing))
     return (picked is not None and pf.when(picked.picked_at).isoformat() == d.get("picked_at")

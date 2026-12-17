@@ -61,3 +61,62 @@ def test_picked_hold_private_original_and_replay(scenario, monkeypatch, tmp_path
     deny(body,409)
     assert client.get(url).status_code == 404
     assert post("claim",listing=t["listing"],visual_policy=pf.VISUAL)["task"] is None
+
+
+def test_bound_set_reviews_do_not_mutate_dispatch_or_approve(scenario, monkeypatch, tmp_path):
+    post, db, agent, job = setup(scenario, monkeypatch, tmp_path)
+    t = post("claim", visual_policy=pf.VISUAL)["task"]
+    tenant, listing = job.tenant_id, t["listing"]
+    child, batch = "sg-"+"2"*40, "set10-"+"3"*40
+    grant = dict(listing=listing, ticket=t["ticket"])
+    post("start", child=child, visual_policy=pf.VISUAL, **grant)
+    post("defer", reason="unconfirmed", **grant)
+    plan = pf.tracked(db, tenant, listing)
+    dispatch = db.scalar(pf.rows(tenant, pf.SEND).where(pf.Job.entity_id == child))
+    main_sha = "5"*64
+    plan.payload_json = {**plan.payload_json, "slot":2, "qa":{"1":main_sha},
+                         "visual_passes":{"1":main_sha}}
+    dispatch.payload_json = {**dispatch.payload_json, "slot":2}
+    db.add(pf.Image(tenant_id=tenant, listing_key=listing, pack_id=t["pack"], slot=1,
+        garment_code="C1717", placement=t["placement"], source_sha256=t["source"],
+        design_sha256=t["design"], output_sha256=main_sha, thumbnail_sha256="f"*64,
+        drive_folder_id="a", drive_thumbnail_folder_id="b", drive_file_id="c", drive_thumbnail_id="d"))
+    db.commit()
+    before = dict(plan.payload_json)
+
+    def make(n, color=None):
+        buf = BytesIO()
+        Image.new("RGB", (1024,1024), color or (n,70,80)).save(buf, format="PNG")
+        return dict(kind="picked_preview", listing_id=listing, pack_id=t["pack"],
+            source_sha256=t["source"], design_sha256=t["design"], garment_code="C1717", slot=n,
+            placement=t["placement"], source_job_id=f"{batch}-{n:02d}", parent_job_id=child, set_id=batch,
+            fleet_ticket=t["ticket"], output_sha256=hashlib.sha256(buf.getvalue()).hexdigest(),
+            png_base64=base64.b64encode(buf.getvalue()).decode(), review_only=True, print_ready=False)
+
+    def deny(body, code=409):
+        with pytest.raises(HTTPException) as exc:
+            ir.receive(db, agent, body)
+        assert exc.value.status_code == code
+
+    deny(make(4))
+    monkeypatch.setattr(ir, "SET_PILOTS", {hashlib.sha256(f"{batch}|{child}".encode()).hexdigest()})
+    deny(make(1),422)
+    deny(dict(make(4), slot=6),422)
+    deny(dict(make(4), fleet_ticket="x"*48))
+    deny(dict(make(4), parent_job_id="sg-"+"9"*40))
+    deny(dict(make(4), design_sha256="e"*64))
+    deny(make(3),422)
+    refs = [make(n)["output_sha256"] for n in range(4,8)]
+    card = dict(make(3),source_hashes=refs)
+    deny(card)
+    for n in (4,5,6,7):
+        assert not ir.receive(db,agent,make(n))["already_saved"]
+    assert ir.receive(db,agent,make(4))["already_saved"]
+    deny(make(4,"red"))
+    deny(make(8,(4,70,80)))
+    deny(dict(card,source_hashes=refs[::-1]))
+    ack = ir.receive(db,agent,card)
+    assert not ack["print_ready"]
+    assert ir.original(db, tenant, ack["review_id"]).body == base64.b64decode(card["png_base64"])
+    assert plan.payload_json == before and db.query(pf.Image).count() == 1
+    assert len(list(db.scalars(pf.rows(tenant, pf.SEND)))) == 1
