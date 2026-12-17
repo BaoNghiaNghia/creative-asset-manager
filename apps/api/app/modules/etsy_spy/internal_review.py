@@ -27,7 +27,7 @@ def _parse(data):
     listing = data.get("listing_id")
     source = data.get("source_sha256")
     digest = data.get("output_sha256")
-    if (kind not in ("opaque_design", "held_design", "muse_preview")
+    if (kind not in ("opaque_design", "held_design", "muse_preview", "picked_preview")
             or not isinstance(listing, str) or not re.fullmatch("[0-9]{5,20}", listing)
             or not all(isinstance(x, str) and SHA.fullmatch(x) for x in (digest, source))
             or data.get("print_ready") is not False or data.get("review_only") is not True):
@@ -51,14 +51,56 @@ def _parse(data):
         if (not all(isinstance(x, str) for x in (pack, garment, placement, design))
                 or not _PLACEMENT.fullmatch(placement) or not SHA.fullmatch(design)):
             raise HTTPException(422, "Invalid preview evidence")
-        verified_identity(listing, pack, slot, garment, expected_slots=13)
+        picked = kind == "picked_preview"
+        verified_identity(listing, pack, slot, garment, expected_slots=10 if picked else 13)
+        if picked:
+            child = data.get("source_job_id")
+            if (garment != "C1717" or not isinstance(child, str)
+                    or not re.fullmatch("sg-[0-9a-f]{40}", child) or digest in (design, source)):
+                raise HTTPException(422, "Invalid Picked review evidence")
+            evidence["source_job_id"] = child
         evidence.update(pack_id=pack, slot=slot, garment_code=garment, placement=placement,
                         design_sha256=design, label=f"{garment} · Ảnh {slot}")
+        if picked:
+            evidence["label"] = f"Picked · {garment} · Ảnh {slot}"
         key = f"{pack}:{slot}"
     return listing, evidence, f"{REVIEW}:{listing}:{kind}:{key}"
 
 
-def _allowed(db, tenant, listing, item, owner, *, lock=False):
+def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
+    """Private view of a held dispatch only. Never acquire, resume or acknowledge a role."""
+    from . import picked_fleet as pf
+    q = pf.rows(tenant).where(Job.entity_id == listing).execution_options(populate_existing=True)
+    plan = db.scalar(q.with_for_update() if lock else q)
+    if not plan or not plan.claimed_by or owner != "etsy-image:" + plan.claimed_by:
+        return False
+    d, slot, child = plan.payload_json, item["slot"], item["source_job_id"]
+    if (d.get("state") != "review" or d.get("reason") != "unconfirmed"
+            or d.get("visual_policy") != pf.VISUAL or d.get("child") != child
+            or d.get("slot") != slot or str(slot) in d.get("saved", {})
+            or d.get("pack") != item["pack_id"] or d.get("design") != item["design_sha256"]
+            or d.get("placement") != item["placement"] or d.get("source") != item["source_sha256"]):
+        return False
+    if ticket is not None:
+        import secrets
+        if not (isinstance(ticket, str) and re.fullmatch("[a-f0-9]{48}", ticket)
+                and secrets.compare_digest(pf.proof(ticket), d.get("token_hash", ""))):
+            return False
+    dispatch = db.scalar(pf.rows(tenant, pf.SEND).where(Job.entity_id == child,
+                         Job.claimed_by == plan.claimed_by).execution_options(populate_existing=True))
+    if not dispatch or dispatch.payload_json != dict(plan=plan.id, listing=listing, slot=slot):
+        return False
+    picked = db.scalar(select(Picked).where(Picked.tenant_id == tenant, Picked.listing_key == listing))
+    return (picked is not None and pf.when(picked.picked_at).isoformat() == d.get("picked_at")
+            and db.get(pf.Image, (tenant, listing, d["pack"], slot)) is None
+            and not db.scalar(select(Deleted.listing_key).where(
+                Deleted.tenant_id == tenant, Deleted.listing_key == listing).limit(1)))
+
+
+def _allowed(db, tenant, listing, item, owner, *, lock=False, ticket=None):
+    if item["kind"] == "picked_preview":
+        return (not render_blocked(db, tenant, listing)
+                and _picked_allowed(db, tenant, listing, item, owner, lock, ticket))
     if render_blocked(db, tenant, listing):
         from .internal_review_approvals import approved
         # Existing, explicitly approved previews can be inspected during a render hold.
@@ -110,7 +152,7 @@ def _decode(encoded, item):
                 lo, hi = image.convert("RGBA").getchannel("A").getextrema()
                 if lo == 255 or hi == 0:
                     raise ValueError
-            elif w != h or w >= 2000:
+            elif w != h or (w >= 2000 and item["kind"] != "picked_preview"):
                 raise ValueError
         item.update(width=w, height=h)
         return png
@@ -140,11 +182,12 @@ def _persist(tenant, identity, png):
 def receive(db, device, data):
     tenant, owner = device.tenant_id, "etsy-image:" + device.id
     listing, item, key = _parse(data)
-    if not _allowed(db, tenant, listing, item, owner):
+    ticket = (data.get("fleet_ticket") or "") if item["kind"] == "picked_preview" else None
+    if not _allowed(db, tenant, listing, item, owner, ticket=ticket):
         raise HTTPException(409, "Review source unavailable")
     png = _decode(data.get("png_base64"), item)
     # Revalidate under lock after CPU-heavy PNG validation.
-    if not _allowed(db, tenant, listing, item, owner, lock=True):
+    if not _allowed(db, tenant, listing, item, owner, lock=True, ticket=ticket):
         raise HTTPException(409, "Review source unavailable")
     old = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.idempotency_key == key))
     if old and (old.job_type != REVIEW or old.entity_id != listing or old.claimed_by != owner
@@ -183,7 +226,7 @@ def summaries(db, tenant, listings, *, designs=None):
         for row in rows:
             data = row.payload_json
             # A later validated mapping supersedes the exact same preview in the UI.
-            if data["kind"] != "muse_preview" and designs and any(
+            if data["kind"] not in ("muse_preview", "picked_preview") and designs and any(
                 x.get("output_sha256") == data["output_sha256"]
                 for x in designs.get(row.entity_id, ())
             ):
