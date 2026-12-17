@@ -246,7 +246,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   if (designs.length === 0) {
     if (item.internalReview?.some(x => x.kind === "opaque_design" || x.kind === "held_design")) return null;
     if (watermarkBadge) return watermarkBadge;
-    if (item.extraction?.extension_progress || item.extraction?.status === "processing" ||
+    if (item.extraction?.design_retry || item.extraction?.extension_progress ||
+        item.extraction?.status === "processing" ||
         stoppedDesignReason(item) ||
         (item.extraction?.status === "needs_review" && item.extraction.job_id)) return null;
     if (!item.picked) {

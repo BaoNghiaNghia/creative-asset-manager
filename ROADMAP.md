@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-17 — Etsy Spy retry status
+
+- [x] Show waiting, running and exhausted extraction attempts in empty Picked and Eligible cells.
+
 ## 2026-12-14 — Etsy Spy Design
 
 - [x] Remove PNG receipt captions below visible design thumbnails and preserve pending work and review controls.

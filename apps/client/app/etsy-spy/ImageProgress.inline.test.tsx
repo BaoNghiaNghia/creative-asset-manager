@@ -107,6 +107,25 @@ describe("Inline Design previews", () => {
     expect(host.querySelectorAll("img")).toHaveLength(0);
     expect(host.textContent).toContain("Chưa có PNG");
   });
+  it.each([false, true])("shows the retry once and hides it after delivery (picked=%s)", async picked => {
+    const host = document.createElement("div");
+    root = createRoot(host);
+    for (const [state, round, label] of [
+      ["waiting", 1, "Chờ retry 1/2"], ["running", 1, "Đang retry 1/2"],
+      ["waiting", 2, "Chờ retry 2/2"], ["running", 2, "Đang retry 2/2"],
+      ["exhausted", 2, "Đã hết 2 lượt retry · Cần kiểm tra"],
+    ] as const) {
+      const extraction = {status: state === "running" ? "processing" : "pending",
+        design_retry: {state, round}};
+      const item = {...listing(picked, 0), internalReview: [], extraction};
+      await act(async () => root?.render(<><DesignCell item={item} /><ImageProgress item={item} /></>));
+      expect(host.textContent).toBe(label);
+      await act(async () => root?.render(<ImageProgress item={{...listing(picked), extraction}} />));
+      expect(host.textContent?.trim()).toBe("");
+      expect(progressText({...item, extraction: {...extraction,
+        extension_progress: {state: "waiting_sync", captured: 1}}})).not.toContain("retry");
+    }
+  });
   it.each([false, true])("explains closed empty jobs once and updates on late evidence (picked=%s)", async picked => {
     const host = document.createElement("div");
     root = createRoot(host);

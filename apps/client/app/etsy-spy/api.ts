@@ -207,7 +207,9 @@ export type Listing = {
   tiktokListing?: TikTokListingView;
   smsPush?: { status: string; code?: string | null; sentAt?: string | null;
     updatedAt?: string | null } | null;
-  extraction?: { job_id?: string | null; status: string; engine?: string;
+  extraction?: {
+    job_id?: string | null; status: string; engine?: string;
+    design_retry?: { state: "waiting" | "running" | "exhausted"; round: number };
     extension_progress?: { state: string; accepted?: number; expected?: number | null;
       captured?: number | null; worker_state?: string };
     manual_qa_required?: boolean; reason?: string | null;

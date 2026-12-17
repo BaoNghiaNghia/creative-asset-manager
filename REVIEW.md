@@ -1,3 +1,7 @@
+## 2026-12-17 — Etsy Spy retry status
+
+Use the server's listing-level round for empty Design cells. Keep thumbnails, touch and keyboard controls intact, including old responses without retry metadata. The 40 focused React tests and TypeScript passed. Firefox fixture checks passed for five states at 390×844, 768×1024 and 1440×900. No schema or credential changes. The previous UI remains compatible with the new API.
+
 ## 2026-12-14 — Etsy Spy Design thumbnails
 
 Hide redundant PNG receipts only when the Design cell has thumbnails. Keep job progress, timeouts, the thumbnail count in accessible button names and the internal review dialog. Check one and multiple thumbnails, no-preview states, keyboard and touch on phone, tablet and desktop. Frontend only. Revert to the previous verified frontend release if necessary.

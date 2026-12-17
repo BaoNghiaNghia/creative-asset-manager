@@ -46,7 +46,18 @@ export function stoppedDesignReason(item: Listing): string {
   }
 }
 
+function retryText(item: Listing) {
+  const retry = item.extraction?.design_retry;
+  const progress = item.extraction?.extension_progress;
+  if (!retry || progress?.accepted || progress?.captured ||
+      item.designs?.length || item.internalReview?.some(designPreview)) return "";
+  if (retry.state === "exhausted") return "Đã hết 2 lượt retry · Cần kiểm tra";
+  return (retry.state === "running" ? "Đang retry " : "Chờ retry ") + retry.round + "/2";
+}
+
 export function progressText(item: Listing) {
+  const retry = retryText(item);
+  if (retry) return retry;
   const reason = stoppedDesignReason(item);
   if (reason) return "Đã dừng · " + reason;
   const hasDesign = Boolean(item.designs?.length || item.internalReview?.some(designPreview));
@@ -88,6 +99,12 @@ export function ImageProgress({ item, inGallery = false }: { item: Listing; inGa
   const index = Math.min(current ?? 0, rows.length - 1);
   const entry = rows[index];
   const label = watermarkHold || (hasDesign && !inGallery) ? "" : progressText(item);
+  const retry = retryText(item);
+  const stopped = stoppedDesignReason(item);
+  const hint = retry
+    ? [stopped, item.extraction?.design_retry?.state === "waiting"
+        ? "Chờ hết thời gian nghỉ và xử lý xong các lượt tách mới." : ""].filter(Boolean).join(" · ")
+    : stopped ? "Lượt này không tự chạy lại." : undefined;
   const navigate = (i: number) => {
     setLoad("waiting");
     select((i + rows.length) % rows.length);
@@ -102,7 +119,7 @@ export function ImageProgress({ item, inGallery = false }: { item: Listing; inGa
     dialog.current?.showModal();
   };
   return <div className="etsy-image-progress">
-    {label && <div title={stoppedDesignReason(item) ? "Lượt này không tự chạy lại." : undefined}>{label}</div>}
+    {label && <div title={hint || undefined}>{label}</div>}
     {entry && <>
       {designs.length > 0 && !hasMappedDesign && !inGallery && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
         {designs.slice(0, 1).map((design, i) => (
