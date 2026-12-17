@@ -286,7 +286,7 @@ async def save_listing_output(
         from app.modules.image_orchestrator.lite_api import lock_tenant
         lock_tenant(db, agent.tenant_id)
     from .picked_fleet import upload_check
-    fleet = upload_check(db, agent, payload, final=True)
+    fleet = upload_check(db, agent, payload, final=True, native_size=(width, height))
     if not fleet and reservation_blocks_legacy(db, agent.tenant_id, listing):
         raise HTTPException(409, "Listing reserved for Muse Image pilot")
     # Recheck after remote upload in case the operator deleted this exact

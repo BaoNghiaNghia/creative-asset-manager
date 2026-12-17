@@ -906,10 +906,20 @@ def command(db, device, body):
                     return "backoff"
             if not usable_images(gallery[k], d): return "gallery_conflict"
         return None
-    for k in sorted(picked, key=lambda k:(k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
+    # An explicit target narrows the live Picked set. Never fall back to an
+    # unrelated listing if a pilot changes, is held or was already sent.
+    candidates = {body.listing} & set(picked) if body.listing else picked
+    dispatched = set(db.execute(select(
+        Job.payload_json["listing"].as_string(), Job.payload_json["slot"].as_integer()
+    ).where(Job.tenant_id == t, Job.job_type == KIND, Job.entity_type == SEND,
+            Job.payload_json["listing"].as_string().in_(candidates))))
+    for k in sorted(candidates, key=lambda k:(k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
         skip = reason(k)
         if skip:
             reasons[skip]+=1
+            continue
+        if (k, choose_slot(gallery[k])) in dispatched:
+            reasons["prior_dispatch"] += 1
             continue
         master, why = design(h[k])
         if not master:
@@ -1030,7 +1040,26 @@ async def binary(db, device, body, number):
         "X-Content-Type-Options":"nosniff","X-CAM-SHA256":sha})
 
 
-def upload_check(db, agent, payload, *, final=False):
+def receipt_state(plan, images, slot, sha, qa):
+    """Require independent approval of each output, including the final card."""
+    received = {i.slot: i.output_sha256 for i in images}
+    received[slot] = sha
+    if (len(received) != len(images) + 1 or len(set(received.values())) != len(received)
+            or not set(received).issubset(ORDER)):
+        return "review"
+    for n, digest in received.items():
+        # Legacy receipts were independently committed to an approved fingerprint.
+        if str(n) in plan.get("legacy_images", {}):
+            continue
+        if qa.get(str(n)) != digest:
+            return "review"
+        if (plan.get("visual_policy") == VISUAL and n in VISUAL_SOURCES
+                and plan.get("visual_passes", {}).get(str(n)) != digest):
+            return "review"
+    return "complete" if set(received) == set(ORDER) else "available"
+
+
+def upload_check(db, agent, payload, *, final=False, native_size=None):
     t, k = agent.tenant_id, payload["listing_id"]
     if final and payload.get("fleet_ticket"):
         credential=agent.token_hash
@@ -1068,14 +1097,16 @@ def upload_check(db, agent, payload, *, final=False):
     if final:
         saved = {**d.get("saved",{}),str(slot):[agent.id,proof(ticket),d["child"],payload["sha256"]]}
         qa = dict(d.get("qa",{}))
-        good = payload.get("fleet_reference_verified") is True
+        good = (payload.get("fleet_reference_verified") is True
+                and not payload.get("preview_only")
+                and (native_size is None or native_size == (2000, 2000)))
         if good:
             qa[str(slot)] = payload["sha256"]
-        state = "complete" if len(images)+1==10 else "available"
-        if not good and slot!=3:
-            state="review"
-        if visual:
+        else:
+            qa.pop(str(slot), None)
+        if visual and good:
             d = {**d, "visual_passes": {**d.get("visual_passes", {}), str(slot): payload["sha256"]}}
+        state = receipt_state(d, images, slot, payload["sha256"], qa)
         row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
         after_role(db, agent, utcnow())
     return True

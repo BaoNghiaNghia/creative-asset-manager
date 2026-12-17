@@ -3485,3 +3485,7 @@ Receiver 0.11.266 accepted garment source names but rejected non-PNG bytes at up
 - V308–V310 add short-lived negative capacity signals, idle backoff in Windows and a read-only responsive view at /api/v1/etsy-spy/image-agents/simple-v3. The status subroute uses the same tenant and etsy_spy.read permission. No schema, new dependency or secret changes.
 - Verified 76 focused cases in isolated SQLite. One unrelated season bucket expectation failed in the broad suite and on unmodified 2ccb3f051. Preserve that separate regression.
 - Roll back via the prior immutable backend release, disable Windows capacity reporting first and restore source files from the verified machine-local copies during idle. Do not rewind a ledger, reassign work or replay an uncertain receipt.
+
+## 2026-12-17 — Picked pilot receipt gates
+
+An optional listing target intersects live Picked membership at claim. The server filters existing dispatches under the tenant lock and checks again at start. A preview, failed final card or missing earlier approval sends the individual pack to review. The upload route uses actual PNG dimensions. Existing Send and storage receipts remain immutable. There are no schema or secret changes. Release through the normal backend path without migrations. Roll back the dispatcher first while idle, then the backend if necessary. Never retry a committed role to make a pilot pass.

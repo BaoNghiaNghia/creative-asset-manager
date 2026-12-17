@@ -669,3 +669,44 @@ def test_legacy_view_requires_exact_source_and_both_verified_inks(monkeypatch):
         assert pf.reviewed_view(job, subset, src) is None
     job.payload_json["source_review"] = True
     assert pf.design([job]) == (None, "source_review")
+
+def test_targeted_claim_and_orphan_send(scenario, monkeypatch, tmp_path):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    assert post("claim", listing="99999999999999999")["task"] is None
+    t = post("claim", listing=job.entity_id)["task"]
+    assert t["listing"] == job.entity_id
+    row = pf.tracked(db, job.tenant_id, job.entity_id)
+    row.lease_expires_at = pf.utcnow() - timedelta(seconds=1)
+    pf.record(db, job.tenant_id, pf.SEND, "sg-" + "8"*40,
+              {"listing": job.entity_id, "slot": 1, "plan": row.id})
+    db.commit()
+    for kwargs in (dict(listing=job.entity_id), {}):
+        denied = post("claim", **kwargs)
+        assert denied["task"] is None and denied["counts"]["prior_dispatch"] == 1
+
+
+@pytest.mark.parametrize("size,preview", [((1254, 1254), False), ((2000, 2200), False),
+                                          ((2000, 2000), True)])
+def test_native_review_cannot_advance(scenario, monkeypatch, tmp_path, size, preview):
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    t = post("claim")["task"]
+    child = "sg-" + "5"*40
+    post("start", child=child, listing=job.entity_id, ticket=t["ticket"])
+    payload = dict(pack_id=t["pack"], listing_id=job.entity_id, slot=1, source_sha256=t["source"],
+                   design_sha256=t["design"], placement=t["placement"], expected_slots=10,
+                   garment_code="C1717", fleet_ticket=t["ticket"], source_job_id=child,
+                   sha256="f"*64, fleet_reference_verified=True, preview_only=preview)
+    assert pf.upload_check(db, worker, payload, final=True, native_size=size)
+    d = pf.tracked(db, job.tenant_id, job.entity_id).payload_json
+    assert d["state"] == "review" and "1" not in d["qa"] and "1" in d["saved"]
+
+
+def test_card_requires_whole_approved_set():
+    qa = {str(n): f"{n:064x}" for n in pf.ORDER}
+    items = [SimpleNamespace(slot=n, output_sha256=qa[str(n)]) for n in pf.ORDER[:-1]]
+    plan = dict(visual_policy=pf.VISUAL, visual_passes=qa)
+    assert pf.receipt_state(plan, items, 3, qa["3"], qa) == "complete"
+    for n in pf.ORDER:
+        assert pf.receipt_state(plan, items, 3, qa["3"], {**qa, str(n): ""}) == "review"
+    assert pf.receipt_state(plan, items, 3, qa["1"], qa) == "review"
+    assert pf.receipt_state(dict(plan, visual_passes={}), items, 3, qa["3"], qa) == "review"

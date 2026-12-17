@@ -822,3 +822,9 @@ Stage the 0.11.267 receiver for C1717 source photos and require matching live ve
 - V308–V310 add short-lived negative capacity signals, idle backoff in Windows and a read-only responsive view at /api/v1/etsy-spy/image-agents/simple-v3. The status subroute uses the same tenant and etsy_spy.read permission. No schema, new dependency or secret changes.
 - Verified 76 focused cases in isolated SQLite. One unrelated season bucket expectation failed in the broad suite and on unmodified 2ccb3f051. Preserve that separate regression.
 - Roll back via the prior immutable backend release, disable Windows capacity reporting first and restore source files from the verified machine-local copies during idle. Do not rewind a ledger, reassign work or replay an uncertain receipt.
+
+## 2026-12-17 — Picked listing validation
+
+- [x] Keep a targeted claim within its selected listing and reject prior sends.
+- [x] Require ten distinct, approved receipts including the final card.
+- [ ] Verify three complete Picked packs on the live fleet before opening admission.
