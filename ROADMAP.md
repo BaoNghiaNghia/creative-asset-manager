@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-17 — Picked listing images
+
+- [x] Show the ten listing positions in the Picked table, including internal previews awaiting approval. Keep the full gallery for additional garments and packs.
+
 ## 2026-12-17 — Etsy Spy retry status
 
 - [x] Show waiting, running and exhausted extraction attempts in empty Picked and Eligible cells.

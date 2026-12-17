@@ -1,3 +1,11 @@
+## 2026-12-17 — Picked listing images
+
+The Listing Image cell shows two rows of five numbered thumbnails for a complete set. The private review API supplies the position in the label. An available saved position takes precedence during a refresh. Private previews retain their read-only viewer and never enter saved-image actions. The grid uses deferred thumbnails, fetching gallery metadata near the viewport for multi-image packs. A gallery failure leaves private previews available with a retry button.
+
+The column follows Design. Its width accounts for the pinned controls on both sides of the table. All 246 Etsy Spy tests passed. The Chromium fixture in apps/client/scripts/etsy-inline-previews-smoke.mjs passed at 320, 390, 440, 768, 1024 and 1440 CSS pixels, including the two grid edges, touch or keyboard input, image 10 opening, arrow navigation, Escape and row separation. The full Picked table was also checked with three synthetic listings. Real devices were not used.
+
+The wider UI comparison reported differences in UGC and Explorer. The previous build 6d755784f also fails the mobile comparisons for those pages and has the same two small tap targets in UGC. No baselines changed. No API, worker, database, permission, credential, dependency or feature flag changes. Roll back with the previous guarded frontend release.
+
 ## 2026-12-17 — Etsy Spy retry status
 
 Use the server's listing-level round for empty Design cells. Keep thumbnails, touch and keyboard controls intact, including old responses without retry metadata. The 40 focused React tests and TypeScript passed. Firefox fixture checks passed for five states at 390×844, 768×1024 and 1440×900. No schema or credential changes. The previous UI remains compatible with the new API.
