@@ -13,7 +13,7 @@ The existing dedicated Image Agent transport supports an opt-in, pinned `orchest
 
 CAM alternates new orchestrator claims between Picked and Eligible within each tenant, starting with Picked. Four new assignments take two from each when both have work. All ChatGPT and Gemini Web workers share the rotation under the tenant claim lock. A replay returns its original lease. The ratio applies to listing assignments. Placement counts, completion times and the number of published PNGs may differ.
 
-Current Picked membership determines the queue. CAM records the assigned queue in `dispatch_scope` and preserves `source_scope`. On an Eligible turn CAM considers ready jobs first, then creates one from an eligible listing if enabled. When a queue has no claimable work CAM tries the other immediately. Daily caps, provider holds, manual review, legacy Picked-first mode and retry rules still apply. A completed receipt with no published design is not automatically resubmitted.
+Current Picked membership determines the queue. CAM records the assigned queue in `dispatch_scope` and preserves `source_scope`. On an Eligible turn CAM considers ready jobs first, then creates one from an eligible listing if enabled. When a queue has no claimable work CAM tries the other immediately. Daily caps, provider holds, manual review, legacy Picked-first mode and retry rules still apply. The Design recovery policy below applies to newly enrolled extractions.
 
 To roll back just the scheduling policy, redeploy the previous API release. No schema or client change is required. Existing leases remain valid.
 
@@ -34,3 +34,19 @@ Disable `CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED` for **new** claims, then restart t
 - Run exactly one new Etsy Picked pilot through Fast or ChatGPT, check source hash, lease renewal, immutable PNG receipt, private preview, manual QA and unpick cancellation before increasing daily cap.
 
 The opt-in flag must remain disabled until the pilot checks pass.
+
+## Design extraction recovery
+
+New orchestrated first claims for the configured tenant enroll in bounded recovery. CAM checks up to eight listing histories per scan and schedules at most one retry while handling a new claim. The scan runs at most once per 45 seconds per API process. No separate service or worker install is needed. Database state controls the retry count across restarts. The previous pool rotation, daily capacity, lease, storage, SMS render and emergency gates still apply.
+
+| Closed outcome with zero images | First wait | Second wait |
+| --- | --- | --- |
+| ChatGPT or Gemini timeout | 2 hours | 6 hours |
+| Gemini pre-send exhaustion | 15 minutes | 1 hour |
+| Gemini overload exhaustion | 1 hour | 4 hours |
+
+Waits start after the latest completion, update or matching observation. Claims can occur later when workers are busy. Missing acknowledgements, refusals, unresolved reviews, captured images, protected sources, partial sets and older unmarked history do not trigger automatic generation. The worker may still return a late image on the original receipt. CAM checks history under lock again before a new lease. A result arriving after that lease cannot retract an external request already made.
+
+For an explicitly reviewed batch, use the operator-only design_retry.reviewed_batch in the CAM backend transaction. Check the latest device records for missing outputs, stopped work and source restrictions. Compare sorted lines of listing ID, last job UUID and source SHA-256 separated by spaces, joined with LF without trailing LF, against the SHA-256 computed from the operator's list. Preview with apply=False. Under the existing extraction lock, apply=True rejects a changed scope and creates ordinary pending generations. The caller commits once. Read back the parent IDs before considering a retry of an interrupted command. Review outcomes keep the original provider and stay outside automatic generation. All outputs require rights review and manual QA.
+
+The deployment uses the existing authorized backend release with --no-migrate. No change to schema, dependencies or credentials. CAM_ETSY_DESIGN_RETRY_TENANT defaults to creative-assets-prod. Set CAM_ETSY_DESIGN_AUTO_RETRY=0 and restart the API to stop new automatic admissions. Existing work remains queued. Drain reviewed retries before reverting to a release without provider checks. Roll back using scripts/cam-rebuild-backend.sh --rollback and verify /version, /live and /ready.

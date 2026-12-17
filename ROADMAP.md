@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-17 — Design retries
+
+- [x] Bind reviewed batches to immutable source receipts and automatically retry verified empty technical failures with two delays and a final check for late images.
+
 ## 2026-12-16 — Automatic listing intake
 
 - [x] Allow one verified source-bound Lanczos reference when there is no native master. Preserve ten roles, duplicate prevention and the existing quality checks.

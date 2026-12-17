@@ -829,6 +829,8 @@ def claim_image_job(
             EtsySpyPicked.listing_key == ProcessingJobModel.entity_id,
         ).correlate(ProcessingJobModel).exists()
         if requested_orchestrator:
+            from . import design_retry
+            design_retry.replenish(db, agent.tenant_id, now)
             scopes = _orchestrator_scope_order(db, agent.tenant_id)
         else:
             # Legacy devices still require the entire Picked queue to drain.
@@ -868,6 +870,10 @@ def claim_image_job(
                 ),
                 ProcessingJobModel.cancellation_requested.is_(False),
                 ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
+                # Reviewed retries never bypass a refusal by switching providers.
+                or_(ProcessingJobModel.payload_json["retry"]["provider"].as_string().is_(None),
+                    ProcessingJobModel.payload_json["retry"]["provider"].as_string()
+                    == ("gemini_web" if requested_gemini else "chatgpt")),
                 # Retrying a Gemini row also requires explicit reconciliation;
                 # never silently reroute an ambiguous provider result.
                 ProcessingJobModel.payload_json["execution_provider"].as_string()
@@ -899,6 +905,16 @@ def claim_image_job(
     if render_blocked(db, agent.tenant_id, job.entity_id):
         db.rollback()
         return {"task": None, "pause_reason": RENDER_HOLD_REASON}
+    if previous is None and requested_orchestrator and not job.attempt_count:
+        if not design_retry.dispatchable(db, agent.tenant_id, job):
+            job.cancellation_requested = True
+            job.status = "failed"
+            job.last_error_code = "design_retry_superseded"
+            job.completed_at = now
+            db.commit()
+            return {"task": None, "pause_reason": "design_retry_superseded"}
+        if design_retry.enabled(agent.tenant_id) and not (job.payload_json.get("retry") or {}).get("provider"):
+            job.payload_json = {**job.payload_json, design_retry.TRACK: True}
     job.status = "processing"
     job.claimed_by = worker
     job.claimed_at = now

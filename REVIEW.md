@@ -1,3 +1,7 @@
+## 2026-12-17 — Retry closed Design jobs with no image
+
+The isolated SQLite suite passed 131 tests including 37 new checks. Production read-only planning matched 255 distinct listing, parent and source triples with no stored output. This change uses the normal backend release and the existing extraction queue. See docs/operations/CAM_ETSY_IMAGE_ORCHESTRATOR_V1.md for limits, tenant scope, late result risk and rollback.
+
 ## 2026-12-16 — Verified Lanczos references for Picked listing roles
 
 The fleet prefers a native master. When only one projected asset and one raw entry exist, the same source-bound imagegen PNG can serve as a listing reference if the validated local upscale record shows no outstanding source review and a verified position. Reuse the existing projection for validation. Leave delivery, ticket ownership, visual review, archive and print status unchanged.
