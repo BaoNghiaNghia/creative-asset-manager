@@ -802,6 +802,7 @@ def claim_image_job(
         db.commit()
         return {"task": None, "pause_reason": capacity["reason"]}
     from .sms_listing_idea_lifecycle import render_allowed, render_blocked, RENDER_HOLD_REASON
+    from . import design_retry
     if previous is not None:
         # Prioritize the device's expired job before any new queue work.
         if render_blocked(db, agent.tenant_id, previous.entity_id):
@@ -821,6 +822,9 @@ def claim_image_job(
         ).with_for_update(skip_locked=True).limit(1))
         if job is None:
             return {"task": None, "pause_reason": "existing_lease_not_reclaimable"}
+        if (requested_orchestrator and (job.payload_json.get("retry") or {}).get("kind") == design_retry.KIND
+                and (design_retry.busy(db, agent.tenant_id, now) or eligible_available_count(db, agent.tenant_id))):
+            return {"task": None, "pause_reason": "design_retry_waiting_for_new_work"}
     else:
         # Current Picked membership, not historical source_scope or numeric
         # retry priority, is the authority for extraction scheduling.
@@ -829,8 +833,6 @@ def claim_image_job(
             EtsySpyPicked.listing_key == ProcessingJobModel.entity_id,
         ).correlate(ProcessingJobModel).exists()
         if requested_orchestrator:
-            from . import design_retry
-            design_retry.replenish(db, agent.tenant_id, now)
             scopes = _orchestrator_scope_order(db, agent.tenant_id)
         else:
             # Legacy devices still require the entire Picked queue to drain.
@@ -884,12 +886,16 @@ def claim_image_job(
                       ProcessingJobModel.id)
             .with_for_update(skip_locked=True).limit(1)
         )
+        # New design work wins across BOTH queues. Eligible may have listings
+        # without any job row yet. Existing queued recoveries must yield too.
+        kind = ProcessingJobModel.payload_json["retry"]["kind"].as_string()
+        primary = candidates.where(kind.is_distinct_from(design_retry.KIND))
         for dispatch_scope in scopes:
             if dispatch_scope == "eligible":
                 from .extraction import newest_eligible_job
-                job = newest_eligible_job(db, agent.tenant_id, candidates.where(~picked))
+                job = newest_eligible_job(db, agent.tenant_id, primary.where(~picked))
             else:
-                job = db.scalar(candidates.where(picked))
+                job = db.scalar(primary.where(picked))
                 if job is None and requested_orchestrator:
                     from .picked_fleet import maybe_yield
                     if maybe_yield(db, agent.tenant_id, agent.id, now):
@@ -898,6 +904,19 @@ def claim_image_job(
                         return {"task":None}
             if job is not None:
                 break
+        if job is None and requested_orchestrator and not design_retry.busy(db, agent.tenant_id, now):
+            # Do not discover more Eligible listings in this pass. Drain queued
+            # recoveries before creating another one, under the same tenant lock.
+            recoveries = candidates.where(kind == design_retry.KIND)
+            for refill in (False, True):
+                if refill and not design_retry.replenish(db, agent.tenant_id, now):
+                    break
+                for dispatch_scope in scopes:
+                    job = db.scalar(recoveries.where(picked if dispatch_scope == "picked" else ~picked))
+                    if job is not None:
+                        break
+                if job is not None:
+                    break
     if job is None:
         agent.last_seen_at = utcnow()
         db.commit()
@@ -905,7 +924,17 @@ def claim_image_job(
     if render_blocked(db, agent.tenant_id, job.entity_id):
         db.rollback()
         return {"task": None, "pause_reason": RENDER_HOLD_REASON}
-    if previous is None and requested_orchestrator and not job.attempt_count:
+    if requested_orchestrator:
+        # Live lease replays returned above. Reclaiming an expired lease is
+        # a new dispatch and must recheck signals received since the last one.
+        if design_retry.reclaim_exhausted(db, agent.tenant_id, job):
+            # Retire the expired lease so it cannot starve the rest of the
+            # queue. Preserve history and expose the failure for manual review.
+            job.status = "failed"
+            job.last_error_code = "design_retry_exhausted"
+            job.completed_at, job.lease_expires_at = now, None
+            db.commit()
+            return {"task": None, "pause_reason": "design_retry_exhausted"}
         if not design_retry.dispatchable(db, agent.tenant_id, job):
             job.cancellation_requested = True
             job.status = "failed"
@@ -913,7 +942,8 @@ def claim_image_job(
             job.completed_at = now
             db.commit()
             return {"task": None, "pause_reason": "design_retry_superseded"}
-        if design_retry.enabled(agent.tenant_id) and not (job.payload_json.get("retry") or {}).get("provider"):
+        if (previous is None and not job.attempt_count and design_retry.enabled(agent.tenant_id)
+                and not (job.payload_json.get("retry") or {}).get("provider")):
             job.payload_json = {**job.payload_json, design_retry.TRACK: True}
     job.status = "processing"
     job.claimed_by = worker

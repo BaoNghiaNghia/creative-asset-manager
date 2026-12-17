@@ -1235,6 +1235,8 @@ def listings(
             ProcessingJobModel.entity_id.in_(ids),
         ).order_by(desc(ProcessingJobModel.created_at),
                    desc(ProcessingJobModel.id))).all()
+        from . import design_retry
+        retries = design_retry.views(db, tenant, jobs, utcnow())
         monitors = processing_monitors(db, tenant, jobs)
         replaced_designs: set[str] = set()
         for job in jobs:
@@ -1266,6 +1268,7 @@ def listings(
                               and source_review.get("source_sha256") == result.get("source_sha256"))
             extraction_by_key[job.entity_id] = {
                 **extension_progress(job, utcnow(), monitors),
+                **({"design_retry": retries[job.entity_id]} if job.entity_id in retries else {}),
                 "job_id": job.id, "source_scope": detail.get("source_scope", "picked"),
                 "status": "watermark_hold" if watermark_hold else result.get("status") or
                     ("cancelled" if job.cancellation_requested else job.status),
@@ -1796,7 +1799,13 @@ def listing_extraction_status(
     watermark_hold = (isinstance(source_review, dict)
                       and source_review.get("reason") == "watermark_protected_source"
                       and source_review.get("source_sha256") == result.get("source_sha256"))
+    from . import design_retry
+    history = db.scalars(select(ProcessingJobModel).where(
+        *design_retry.scope(tenant), ProcessingJobModel.entity_id == listing_key
+    ).order_by(desc(ProcessingJobModel.created_at), desc(ProcessingJobModel.id))).all()
+    retries = design_retry.views(db, tenant, history, utcnow()) if history and history[0].id == job.id else {}
     return {
+        **({"design_retry": retries[listing_key]} if listing_key in retries else {}),
         **extension_progress(job, utcnow(), processing_monitors(db, tenant, [job])),
         "listingKey": listing_key, "job_id": job.id,
         "status": "watermark_hold" if watermark_hold else result.get("status") or job.status,

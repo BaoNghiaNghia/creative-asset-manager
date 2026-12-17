@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-17 — Prioritize new Design extractions
+
+- [x] Drain new work across both scopes before retries, recover proven older timeouts and share two attempts per listing across reviewed and automatic recovery.
+
 ## 2026-12-17 — Design retries
 
 - [x] Bind reviewed batches to immutable source receipts and automatically retry verified empty technical failures with two delays and a final check for late images.

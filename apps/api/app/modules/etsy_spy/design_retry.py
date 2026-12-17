@@ -12,7 +12,7 @@ import os
 import re
 from time import monotonic
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased
 
 from app.modules.processing.model import ProcessingJobModel as Job
@@ -25,6 +25,8 @@ from .sms_listing_idea_lifecycle import render_allowed
 
 KIND = "design_empty_retry_v1"
 TRACK = "_design_recovery_v1"
+MAX_RETRIES = 2
+TIMEOUTS = {"timeout_review", "gemini_inventory_result_timeout", "gemini_target_result_timeout"}
 AUTO = {
     "timeout_review": (120, 360),
     "gemini_inventory_result_timeout": (120, 360),
@@ -76,15 +78,21 @@ def outcome(job):
     return None
 
 
+def evidence(row):
+    data = row.payload_json or {}
+    obs = data.get(FIELD) or {}
+    if data.get("source_review") or obs.get("state") == "watermark_hold":
+        return "source_hold"
+    if (data.get("design_assets") or data.get("review_candidate")
+            or result(row).get("output_sha256") or obs.get("captured")):
+        return "output_present"
+    return None
+
+
 def obstacle(rows):
     for row in rows:
-        data = row.payload_json or {}
-        obs = data.get(FIELD) or {}
-        if data.get("source_review") or obs.get("state") == "watermark_hold":
-            return "source_hold"
-        if (data.get("design_assets") or data.get("review_candidate")
-                or result(row).get("output_sha256") or obs.get("captured")):
-            return "output_present"
+        if reason := evidence(row):
+            return reason
         if row.status in ("pending", "retry", "processing"):
             return "active"
     return None
@@ -96,15 +104,57 @@ def history(db, tenant, key):
         .execution_options(populate_existing=True)))
 
 
+def internal_designs(tenant, keys):
+    # Private, unmapped artwork is still an image. Listing previews are not.
+    from .internal_review import REVIEW as PNG_REVIEW
+    receipt = aliased(Job)
+    return select(receipt.entity_id).where(
+        receipt.tenant_id == tenant, receipt.entity_id.in_(keys),
+        receipt.job_type == PNG_REVIEW, receipt.entity_type == "etsy_internal_review",
+        receipt.status == "completed", receipt.cancellation_requested.is_(False),
+        receipt.payload_json["kind"].as_string().in_(("opaque_design", "held_design")))
+
+
 def _eligibility(db, tenant, keys):
     picked = set(db.scalars(select(EtsySpyPicked.listing_key).where(
         EtsySpyPicked.tenant_id == tenant, EtsySpyPicked.listing_key.in_(keys))))
     allowed = set(db.scalars(select(Job.id).where(*scope(tenant), Job.entity_id.in_(keys),
+        Job.entity_id.not_in(internal_designs(tenant, keys)),
         extraction_access_condition(tenant), render_allowed(tenant, Job.entity_id))))
     return picked, allowed
 
 
-def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None):
+def used_rounds(rows):
+    """A new lease consumes a turn. Replays and renewals do not change attempt_count."""
+    count = highest = 0
+    for row in rows:
+        meta = (row.payload_json or {}).get("retry") or {}
+        # Older reviewed replacement batches were numbered and source-bound.
+        # A normal operator thumbnail change has only kind and starts fresh.
+        legacy = (meta.get("kind") == "thumbnail_override" and meta.get("reviewed") is True
+                  and meta.get("parent_id") and meta.get("parent_source") and "round" in meta)
+        if (meta.get("kind") != KIND and not legacy) or not (row.attempt_count or row.status == "completed"):
+            continue
+        number = meta.get("round")
+        if type(number) is not int or number < 0:
+            return MAX_RETRIES
+        # Pre-policy reviewed batches stored round 0. They still consumed a turn.
+        attempts = max(1, row.attempt_count or 0)
+        count += attempts
+        highest = max(highest, number + attempts - 1)
+    return max(count, highest)
+
+
+def enrolled(data, why):
+    # Recover old, verified orchestrator timeouts on demand. No bulk rewriting.
+    if (data.get("retry") or {}).get("provider"):
+        return False
+    return data.get(TRACK) is True or (
+        TRACK not in data and data.get("execution_mode") == "orchestrator_v1"
+        and why in TIMEOUTS)
+
+
+def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None, preview=False):
     """A reviewed request binds the last job and actual image, not just a listing."""
     if not rows or not extraction_enabled():
         return "disabled_or_missing", None
@@ -124,13 +174,13 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None):
         return blocked, None
     if why not in AUTO and not (reviewed and why in REVIEW):
         return "not_retryable", None
-    if not reviewed and (p.get(TRACK) is not True or (p.get("retry") or {}).get("provider")):
+    if not reviewed and not enrolled(p, why):
         return "not_enrolled", None
     previous = p.get("retry") or {}
-    index = 0 if reviewed or previous.get("kind") != KIND else previous.get("round")
-    if not reviewed and previous.get("kind") == KIND and previous.get("parent_source") != source:
+    index = used_rounds(rows)
+    if previous.get("kind") == KIND and previous.get("parent_source") != source:
         return "source_changed", None
-    if not reviewed and (type(index) is not int or index < 0 or index >= len(AUTO[why])):
+    if index >= MAX_RETRIES:
         return "limit", None
     last = max(utc(old.completed_at), utc(old.updated_at))
     obs = p.get(FIELD) or {}
@@ -142,9 +192,9 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None):
         except (TypeError, ValueError):
             return "invalid_observation_time", None
     manual_wait = 360 if why in {"send_unconfirmed", "gemini_send_receipt_unverified"} else 60
-    wait = manual_wait if reviewed else AUTO[why][index]
-    if last + timedelta(minutes=wait) > now:
-        return "cooldown", None
+    wait = AUTO[why][index] if why in AUTO else manual_wait
+    if reviewed:
+        wait = max(wait, manual_wait)
     url = verified_image_url((p.get("source") or {}).get("url"))
     if (not url or sha256(url.encode()).hexdigest() != p.get("source_url_sha256")
             or p.get("source_scope") not in ("picked", "eligible")
@@ -154,6 +204,10 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None):
     picked = key in membership
     if (not picked and not eligible_extraction_enabled()) or old.id not in allowed:
         return "access_or_render_hold", None
+    if last + timedelta(minutes=wait) > now:
+        return "cooldown", None
+    if preview:
+        return "ready", None
     identity = f"etsy-extract:{KIND}:{old.id}:{source}"
     child = {k: p[k] for k in ("schema", "listing_key", "listing_title", "source",
              "source_url_sha256", "source_scope", "thumbnail_override_url") if k in p}
@@ -162,7 +216,7 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None):
                  pick_generation=sha256(identity.encode()).hexdigest()[:24],
                  retry={"kind": KIND, "parent_id": old.id, "parent_source": source,
                         "reason": why, "reviewed": bool(reviewed),
-                        "round": 0 if reviewed else index + 1})
+                        "round": index + 1})
     # A one-time user rerun of a review outcome stays on the original
     # provider. It cannot become an automatic retry or a provider fallback.
     if why in REVIEW:
@@ -173,18 +227,56 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None):
         status="pending", idempotency_key=identity, payload_json=child, next_attempt_at=now)
 
 
+def reclaim_exhausted(db, tenant, job):
+    if not job.attempt_count or (job.payload_json.get("retry") or {}).get("kind") != KIND:
+        return False
+    return used_rounds(history(db, tenant, job.entity_id)) >= MAX_RETRIES
+
+
 def dispatchable(db, tenant, job):
     """Recheck just before lease, including late assets on older attempts."""
     retry = job.payload_json.get("retry") or {}
     if retry.get("kind") != KIND:
         return True
     rows = history(db, tenant, job.entity_id)
-    if len(rows) < 2 or rows[0].id != job.id or obstacle(rows[1:]):
+    if len(rows) < 2 or rows[0].id != job.id or evidence(rows[0]) or obstacle(rows[1:]):
+        return False
+    if (used_rounds(rows[1:]) >= MAX_RETRIES or
+            db.scalar(internal_designs(tenant, [job.entity_id]).limit(1)) is not None):
         return False
     parent = rows[1]
     return (parent.id == retry.get("parent_id") and outcome(parent) == retry.get("reason")
             and result(parent).get("source_sha256") == retry.get("parent_source")
             and parent.payload_json.get("source") == job.payload_json.get("source"))
+
+
+def busy(db, tenant, now):
+    """Check the whole tenant, including delayed, locked and other-device work."""
+    data = Job.payload_json
+    # A worker can miss a first pass because of SKIP LOCKED, provider
+    # binding, or next_attempt_at. None of these means the queue drained.
+    pending = and_(
+        Job.status.in_(("pending", "retry")),
+        Job.attempt_count < Job.max_attempts,
+        extraction_access_condition(tenant),
+        render_allowed(tenant, Job.entity_id),
+    )
+    cutoff = now - timedelta(minutes=10)
+    state = data[FIELD]["state"].as_string()
+    waiting = and_(
+        Job.status == "completed",
+        data["result"]["reason"].as_string() == "imagegen_extension_queued",
+        data["design_assets"][0]["id"].as_string().is_(None),
+        or_(and_(Job.completed_at > cutoff, state.is_(None)),
+            and_(state.in_(("queued", "preparing", "waiting_result", "waiting_sync")),
+                 data[FIELD]["observed_ms"].as_numeric(16, 0) >= int(cutoff.timestamp() * 1000))),
+    )
+    return db.scalar(select(Job.id).where(
+        *scope(tenant), Job.provider_key == EXTRACTION_ENGINE,
+        Job.cancellation_requested.is_(False),
+        data["retry"]["kind"].as_string().is_distinct_from(KIND),
+        pending | ((Job.status == "processing") & (Job.lease_expires_at > now)) | waiting,
+    ).limit(1)) is not None
 
 
 def replenish(db, tenant, now):
@@ -202,7 +294,12 @@ def replenish(db, tenant, now):
     data = Job.payload_json
     q = select(Job.entity_id).where(*scope(tenant), Job.status == "completed",
         Job.provider_key == EXTRACTION_ENGINE, Job.cancellation_requested.is_(False),
-        Job.completed_at <= now - timedelta(minutes=15), data[TRACK].as_boolean().is_(True),
+        Job.completed_at <= now - timedelta(minutes=15),
+        (data[TRACK].as_boolean().is_(True) |
+         ((data["execution_mode"].as_string() == "orchestrator_v1") &
+          data[TRACK].as_boolean().is_(None))),
+        data["retry"]["provider"].as_string().is_(None),
+        data["retry"]["round"].as_string().is_distinct_from(str(MAX_RETRIES)),
         (data["result"]["reason"].as_string().in_(list(AUTO)) |
          (data[FIELD]["state"].as_string() == "timeout_review")),
         data["design_assets"][0]["id"].as_string().is_(None),
@@ -215,7 +312,60 @@ def replenish(db, tenant, now):
         if child:
             db.add(child)
             db.flush()
-            return
+            return child
+
+
+def views(db, tenant, jobs, now):
+    """Project status from the same ordered histories used by claim, without writes."""
+    groups = defaultdict(list)
+    for job in jobs:
+        if job.tenant_id == tenant and job.entity_type == "etsy_listing" and job.job_type == EXTRACTION_JOB_TYPE:
+            groups[job.entity_id].append(job)
+    active = enabled(tenant)
+    out, waiting = {}, {}
+    for key, rows in groups.items():
+        job = rows[0]
+        if job.cancellation_requested:
+            continue
+        data = job.payload_json or {}
+        meta = data.get("retry") or {}
+        if meta.get("kind") == KIND and job.status in ("pending", "retry", "processing"):
+            if obstacle(rows[1:]) or evidence(job):
+                continue
+            live = job.status == "processing" and job.lease_expires_at and utc(job.lease_expires_at) > now
+            spent = used_rounds(rows)
+            if spent >= MAX_RETRIES and not live:
+                out[key] = dict(state="exhausted", round=MAX_RETRIES)
+            else:
+                out[key] = dict(state="running" if live else "waiting",
+                                round=min(MAX_RETRIES, max(1, spent) if live else spent + 1))
+            continue
+        why = outcome(job)
+        if obstacle(rows):
+            continue
+        used = used_rounds(rows)
+        failed = meta.get("kind") == KIND and (job.status == "failed" or result(job).get("status") == "failed")
+        if used >= MAX_RETRIES and (why in AUTO or why in REVIEW or why == "stopped" or failed):
+            out[key] = dict(state="exhausted", round=MAX_RETRIES)
+        elif active and why in AUTO and enrolled(data, why):
+            waiting[key] = rows
+        elif meta.get("kind") == KIND and why in {
+                "queued", "preparing", "waiting_result", "waiting_sync"}:
+            from .extension_observations import projection
+            if projection(job, now).get("extension_progress", {}).get("state") == why:
+                out[key] = dict(state="running", round=used)
+    if waiting:
+        eligibility = _eligibility(db, tenant, list(waiting))
+        for key, rows in waiting.items():
+            reason, _ = prepare(db, tenant, rows, now, eligibility=eligibility, preview=True)
+            if reason in {"ready", "cooldown"}:
+                out[key] = dict(state="waiting", round=used_rounds(rows) + 1)
+    # A late private PNG can arrive after admission, even after the last
+    # timeout. Suppress stale badges without mutating jobs on a read route.
+    if out:
+        for key in db.scalars(internal_designs(tenant, list(out))):
+            out.pop(key, None)
+    return out
 
 
 def reviewed_batch(db, tenant, keys, expected_digest, now, *, apply=False):

@@ -1,3 +1,9 @@
+## 2026-12-17 — Empty Design recovery after new work
+
+The existing tenant lock now covers both passes, including discovery of fresh Eligible work. Retain the same extraction access checks, provider restrictions, storage and daily limits. Count historical reviewed and automatic retry dispatches together. Include delayed first passes in the admission check. A live lease replay is free. A replacement lease must pass the output and budget checks again. Reject late private artwork and previous output before dispatch. A continuously busy queue may defer recovery indefinitely. A result arriving after dispatch cannot retract an external request already sent.
+
+All 78 retry tests passed on isolated SQLite. They cover both providers and scopes, delayed and running jobs, lease expiry, historical receipts, late images, two-turn exhaustion, private previews and read-only UI state. A broader test for topic badges expects "other" for a botanical shirt and receives "nature". The same failure reproduced with the deployed 4e91ccfaf modules. No topic classification or baseline changed. No dependencies, schema, secret or permission changes. Deploy with --no-migrate. For rollback, stop new admissions, drain pending recovery, restore the previous API release and verify health. Previous versions do not enforce the joint reviewed and automatic cap.
+
 ## 2026-12-17 — Retry closed Design jobs with no image
 
 The isolated SQLite suite passed 131 tests including 37 new checks. Production read-only planning matched 255 distinct listing, parent and source triples with no stored output. This change uses the normal backend release and the existing extraction queue. See docs/operations/CAM_ETSY_IMAGE_ORCHESTRATOR_V1.md for limits, tenant scope, late result risk and rollback.
