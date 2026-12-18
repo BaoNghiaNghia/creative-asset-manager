@@ -83,7 +83,7 @@ def observe(png, *, sku, slot, image_sha, input_sha, source="original"):
     out=_base(sku,slot,image_sha,input_sha,source)
     if not isinstance(png,bytes) or not 0<len(png)<=MAX_BYTES or hashlib.sha256(png).hexdigest()!=input_sha:
         raise ValueError("color_observation_input_sha_mismatch")
-    if slot==13:
+    if slot in (3,13):
         return {**out,"status":"not_applicable","reason":"infographic"}
     import numpy as np
     from PIL import Image,ImageOps
@@ -200,6 +200,9 @@ def row_observation(row):
     if src not in SOURCES or v.get("input_sha256")!=(row.output_sha256 if src=="original" else row.thumbnail_sha256):
         return None
     if v.get("status") not in ("candidate","review","not_applicable"):return None
+    if row.slot == 3:
+        return {**_base(row.garment_code, row.slot, row.output_sha256, v["input_sha256"], src),
+                "status": "not_applicable", "reason": "infographic"}
     if v["status"]=="candidate":
         try:
             if resolve_color(row.garment_code,v.get("candidate_name"))["hex"]!=v.get("candidate_hex"):return None

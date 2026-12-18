@@ -3503,3 +3503,11 @@ Receiver 0.11.266 accepted garment source names but rejected non-PNG bytes at up
 ## 2026-12-17 — Picked pilot receipt gates
 
 An optional listing target intersects live Picked membership at claim. The server filters existing dispatches under the tenant lock and checks again at start. A preview, failed final card or missing earlier approval sends the individual pack to review. The upload route uses actual PNG dimensions. Existing Send and storage receipts remain immutable. There are no schema or secret changes. Release through the normal backend path without migrations. Roll back the dispatcher first while idle, then the backend if necessary. Never retry a committed role to make a pilot pass.
+
+### 2026-12-18 Picked color binding
+
+The paired worker now reports the cached seven-shade plan with its existing start request. New production Picked claims require it. Existing in-flight grants may finish. Completion still requires all ten distinct QA receipts. The gallery displays planned, mismatch, candidate and operator-confirmed states separately. The card has no single-color assignment. The independent historical media reader and SMS publishing authorization are preserved.
+
+Recovery uses bounded batches under the fleet lock. It verifies the same tenant, active device, dispatch, Picked epoch, pack, design, source, placement and complete set of saved content hashes. Preview is the default. Apply fills missing gallery evidence only. No worker queue, images, Drive files, SMS product or confirmed labels are replaced. Run a second preview to check idempotence. The receipt records the worker, original child, plan hash and per-output identity. A plan is not pixel-level confirmation.
+
+No DDL, additional credential, dependency or permission changes. Tests cover stale receipts, wrong worker and tenant, overlapping updates, replay, palette changes, old upload size rejection, operator edits, completion and native gallery promotion. Rollback through the previous backend release, then restore the verified worker dispatch backup. Nested plan evidence remains inert on older versions.

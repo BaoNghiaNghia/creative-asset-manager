@@ -160,8 +160,8 @@ async def save_listing_output(
     garment = str(payload.get("garment_code") or "").upper()
     slot = payload.get("slot")
     expected_slots = payload.get("expected_slots", 10)
-    if type(expected_slots) is not int or expected_slots not in _SUPPORTED_SLOT_COUNTS:
-        raise HTTPException(422, "Expected 10 legacy or 13 V13 listing slots")
+    if type(expected_slots) is not int or expected_slots != 10:
+        raise HTTPException(422, "Listing Images requires exactly 10 slots")
     verified_identity(listing, pack, slot, garment, expected_slots=expected_slots)
     sha = str(payload.get("sha256") or "")
     design_sha = str(payload.get("design_sha256") or "")
@@ -335,6 +335,10 @@ async def save_listing_output(
             native_width=width, native_height=height,
             source_job_id=source_job or None, sms_color_metadata=color_meta,
             garment_color_observation=observation)
+        if fleet:
+            from .picked_fleet import tracked, colors10
+            db.flush()  # tracked() refreshes the plan, including this transaction's QA receipt.
+            colors10.attach(row, tracked(db, agent.tenant_id, listing).payload_json)
         db.add(row)
     db.commit()
     manifest = await _ensure_pack_manifest(
@@ -426,6 +430,11 @@ async def recover_extension_colors(agent_id: str, request: Request,
             results.append({**result, "status": "missing_or_stale"})
             continue
         try:
+            # A legacy flat repair must never replace a bound ten-role contract.
+            from .picked_fleet import tracked
+            owner = tracked(db, tenant, listing)
+            if owner and owner.payload_json.get("pack") == pack:
+                raise ValueError("use_picked_color_receipt")
             updated = merge(row, incoming)
         except (ValueError, TypeError):
             results.append({**result, "status": "conflict"})
@@ -918,8 +927,8 @@ async def assign_listing_color(listing_key:str,pack_id:str,slot:int,request:Requ
     from .sms_color_v3 import display,revision,set_assignment
     from app.modules.auth_persistence.model import AuthAuditEventModel
     import json
-    verified_identity(listing_key,pack_id,slot,expected_slots=13)
-    if slot==13:
+    verified_identity(listing_key,pack_id,slot,expected_slots=10)
+    if slot==3:
         raise HTTPException(422,"Infographic has no single color")
     if request.headers.get("content-type","").split(";")[0].strip().lower()!="application/json" or request.headers.get("sec-fetch-site","").lower()=="cross-site":
         raise HTTPException(415,"Same-site JSON required")

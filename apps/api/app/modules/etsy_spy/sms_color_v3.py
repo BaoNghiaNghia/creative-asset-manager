@@ -46,7 +46,7 @@ def print_palette():
 
 def base_metadata(raw):
     if not isinstance(raw,dict):return None
-    data={k:v for k,v in raw.items() if k not in ("operator_assignment","extension_plan")}
+    data={k:v for k,v in raw.items() if k not in ("operator_assignment","extension_plan","picked_ten_plan")}
     return data or None
 
 def revision(row):
@@ -64,7 +64,7 @@ def assignment(row):
     return canonical
 
 def make_assignment(row,name):
-    if row.slot==13 or not SHA.fullmatch(row.output_sha256) or not SHA.fullmatch(row.design_sha256):
+    if row.slot not in (1,2,4,5,6,7,8,9,10) or not SHA.fullmatch(row.output_sha256) or not SHA.fullmatch(row.design_sha256):
         raise ValueError("color_assignment_identity_invalid")
     c=resolve_color(row.garment_code,name)
     return {"schema":ASSIGN,"garment_code":row.garment_code,"slot":row.slot,
@@ -80,10 +80,11 @@ def display(row):
     from .sms_mockup_sync import row_metadata
     from .garment_color_observation import row_observation
     from .extension_color_evidence import row_plan
-    m=assignment(row) or row_metadata(row) or row_plan(row)
+    from .picked_colors import observed_plan
+    m=assignment(row) or row_metadata(row) or observed_plan(row) or row_plan(row)
     o=row_observation(row)
     out={"name":None,"hex":None,"status":"review","revision":revision(row),"suggestions":[]}
-    if row.slot==13:
+    if row.slot in (3,13):
         return {**out,"status":"not_applicable"}
     refs={c["name"]:c for c in palette(row.garment_code)}
     if o:

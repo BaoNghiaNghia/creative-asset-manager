@@ -92,6 +92,11 @@ def test_gallery_only_counts_saved_outputs_and_enforces_tenant(monkeypatch):
             assert client.post(upload_url, json=body).status_code == 401
             assert client.post(upload_url, json={**body,"sha256":"c"*64},
                 headers={"Authorization":"Bearer "+secret}).status_code == 422
+            for size in (9, 11, 12, 13):
+                rejected = client.post(upload_url, json={**body, "expected_slots": size},
+                    headers={"Authorization":"Bearer "+secret})
+                assert rejected.status_code == 422
+            assert not sends
             success = client.post(upload_url,json=body,
                 headers={"Authorization":"Bearer "+secret})
             assert success.status_code == 200, success.text

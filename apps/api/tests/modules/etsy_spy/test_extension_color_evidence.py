@@ -72,9 +72,10 @@ def test_strict_color_and_role_binding():
         with pytest.raises(ValueError): make_claim(value)
 
 def test_batch_preview_apply_acl_and_no_overwrite():
+    from app.modules.processing.model import ProcessingJobModel
     eng=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
     Base.metadata.create_all(eng,tables=[EtsySpyAgent.__table__,EtsySpyPicked.__table__,
-        EtsySpyListingImage.__table__,EtsySpyListingImageDeletion.__table__])
+        EtsySpyListingImage.__table__,EtsySpyListingImageDeletion.__table__,ProcessingJobModel.__table__])
     with Session(eng) as db:
         db.add(EtsySpyPicked(tenant_id=TENANT,listing_key=LISTING))
         db.add(image_row())

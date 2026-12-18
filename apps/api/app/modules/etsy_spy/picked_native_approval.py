@@ -148,6 +148,7 @@ def publish(db, tenant, key, stamp, staged):
             placement=d["placement"], output_sha256=sha, source_job_id=item["source_job_id"],
             **staged[identity])
         saved[str(slot)] = [plan.claimed_by, d["token_hash"], row.source_job_id, sha]
+        pf.colors10.attach(row, d)
         confirmed.append((identity, row))
         db.add(row)
     if not batch:

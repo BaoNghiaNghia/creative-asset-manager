@@ -1,3 +1,4 @@
+import {startColors} from './ten-color-report.mjs';
 import {validateJob} from '../../bridge/contract.mjs';
 import {recoverHome} from './home-guard-v2.mjs';
 // Companion for CAM Picked. The server owns membership, tickets and slot history.
@@ -403,7 +404,7 @@ async function work(c,mode){
   // Keep a distinct renderer identity. No provider call, fabricated assistant response, or bypass of CAM grant ownership.
   save(join(dir(c),child+'.composite.json'),{...evidence,child,at:Date.now()});
   save(journal(c),{...item,renderer:evidence.renderer});
-  const start=await cam(c,{op:'start',visual_policy:labelRevision,child,...key(t)});
+  const start=await cam(c,{op:'start',visual_policy:labelRevision,child,...key(t),...startColors(t,child,p)});
   check(start.task?.child===child&&start.task.state==='started'&&start.task.slot===t.slot&&!stopped(),'not_started');
   return recordVerified(c,item,pngBytes,evidence.sha256,true,true,evidence.width,evidence.height);
  }
@@ -420,7 +421,7 @@ async function work(c,mode){
   native_tool_prompt_status:'unavailable_from_cam',stage:'prepared_not_sent',at:Date.now()};
  save(auditPath,audit);
  save(journal(c),item);
- const started=await cam(c,{op:'start',visual_policy:labelRevision,child,...key(t)});
+ const started=await cam(c,{op:'start',visual_policy:labelRevision,child,...key(t),...startColors(t,child,p)});
  check(started.task?.child===child&&started.task.state==='started'&&started.task.slot===t.slot,'not_started');
  check(!stopped(),'stopped');
  checkPackage();

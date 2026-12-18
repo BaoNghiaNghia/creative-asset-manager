@@ -19,7 +19,7 @@ def claim(payload, *, sku, slot, image_sha, design_sha, source_sha, source_job, 
             not isinstance(source_job, str) or not JOB.fullmatch(source_job) or
             expected_slots not in (10, 13) or type(slot) is not int or
             not 1 <= slot <= expected_slots or
-            payload.get("image_role") not in ROLE_NAMES[slot] or
+            payload.get("image_role") not in ({"multi_color_infographic"} if expected_slots == 10 and slot == 3 else ROLE_NAMES[slot]) or
             not all(isinstance(s, str) and SHA.fullmatch(s) for s in (image_sha, design_sha, source_sha))):
         raise ValueError("extension_color_identity_invalid")
     if sku not in catalog()["garments"] or payload.get("sms_product_id") != catalog()["garments"][sku]["product_id"]:
@@ -30,7 +30,7 @@ def claim(payload, *, sku, slot, image_sha, design_sha, source_sha, source_job, 
             raise ValueError("extension_color_contract_invalid")
         if (slot == 1 and payload["image_role"] != "on_body_hero") or (slot == 4 and payload["image_role"] != "folded_editorial"):
             raise ValueError("extension_color_role_mismatch")
-    if slot == 13:
+    if slot == 13 or (expected_slots == 10 and slot == 3):
         if (payload.get("color_name") is not None or payload.get("color_hex") is not None
                 or payload.get("color_match_status") != "not_applicable_multi_color"):
             raise ValueError("extension_infographic_color_invalid")
@@ -72,7 +72,7 @@ def row_plan(row):
         return None
     if not JOB.fullmatch(str(evidence.get("source_job_id") or "")):
         return None
-    if row.slot == 13:
+    if row.slot == 13 or (row.slot == 3 and evidence.get("expected_slots") == 10):
         return None
     try:
         c = resolve_color(row.garment_code, evidence.get("color_name"))

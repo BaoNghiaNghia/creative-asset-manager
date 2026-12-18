@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, func
 
 from app.modules.processing.model import ProcessingJobModel as Job
+from . import picked_colors as colors10
 from .design_artifacts import project_design_assets
 from .extension_observations import projection
 from .extraction import EXTRACTION_JOB_TYPE, create_extraction_on_pick, lock_extraction_queue
@@ -42,7 +43,9 @@ VISUAL_SOURCES = frozenset({1, 4, 5, 6, 7})
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     visual_policy: Literal["", "C1717_SOURCE_V4"] = ""
-    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity"]
+    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors"]
+    colors: list[colors10.Report] = Field(default_factory=list, max_length=12)
+    apply_colors: bool = False
     availability: Literal["", "ready", "quota", "busy", "paused"] = ""
     retry_seconds: int = Field(default=0, ge=0, le=604800)
     listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
@@ -684,6 +687,12 @@ def command(db, device, body):
     db.refresh(device)
     require(device.active and device.tenant_id == t and device.token_hash==auth and not _gemini_web_agent(device))
     now = utcnow()
+    if body.op == "colors":
+        require(body.colors and not body.child and not body.ticket and not body.listing, "invalid_color_batch")
+        results = [colors10.reconcile(db, device, report, body.apply_colors) for report in body.colors]
+        return {"results": results, "sms_written": False}
+    require(not body.apply_colors and (not body.colors or
+            (body.op == "start" and len(body.colors) == 1)), "invalid_color_command")
     if body.op == "capacity":
         require(body.availability and not body.child and not body.ticket and not body.listing)
         # Same authenticated device only. No new roster, lease, job or scan freshness.
@@ -706,6 +715,12 @@ def command(db, device, body):
         if body.op == "start":
             require(body.child and (d["state"] == "reserved" or d["child"] == body.child))
             require(choose_slot(images) == d["slot"], "slot_already_received")
+            if d.get("require_ten_colors"):
+                require(body.colors, "color_plan_required")
+            if body.colors:
+                colors10.bind_start(t, body.listing, d, body.child, body.colors[0])
+                for image in images:
+                    colors10.attach(image, d)
             if d["state"] == "reserved":
                 require(admission_mode(t, d.get("visual_policy")) == "live", "visual_dispatch_disabled")
                 require(body.visual_policy == d.get("visual_policy", ""), "visual_policy_changed")
@@ -979,7 +994,10 @@ def command(db, device, body):
                 reasons["position_review"] += 1
                 continue
             data.update(visual_policy=VISUAL, view=placement_identity(view))
+            if t == "creative-assets-prod":
+                data["require_ten_colors"] = True
             extra = {"visual_policy": VISUAL, "source_reference": view,
+                     "color_schema": colors10.SCHEMA,
                      "main_pass": data.get("visual_passes", {}).get("1")}
         if k in adopted:
             data["legacy_unsent_transfer"]=True
@@ -1060,7 +1078,11 @@ def receipt_state(plan, images, slot, sha, qa):
         if (plan.get("visual_policy") == VISUAL and n in VISUAL_SOURCES
                 and plan.get("visual_passes", {}).get(str(n)) != digest):
             return "review"
-    return "complete" if set(received) == set(ORDER) else "available"
+    if set(received) != set(ORDER):
+        return "available"
+    if plan.get("require_ten_colors") and not plan.get(colors10.KEY):
+        return "review"
+    return "complete"
 
 
 def upload_check(db, agent, payload, *, final=False, native_size=None):
