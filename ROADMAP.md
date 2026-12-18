@@ -1,3 +1,7 @@
+## 2026-12-18 — API capacity during concurrent Etsy sync
+
+- [x] Bound API concurrency before database checkout. Keep capacity available for health probes and agent receipts during thumbnail bursts.
+
 ## 2026-12-18 — Picked missing roles
 
 Continue each partial Picked pack in role order. Preserve delivered photos and finish only with ten approved receipts.

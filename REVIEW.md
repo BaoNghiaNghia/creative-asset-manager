@@ -1,3 +1,11 @@
+## 2026-12-18 — API capacity during concurrent Etsy sync
+
+An async agent request may authenticate with a synchronous SQLAlchemy session and then await its body. A concurrent blocking checkout can prevent earlier requests from finishing and returning connections. PostgreSQL deployments now queue API calls before dispatch using an ASGI semaphore. With the current pool of 12, up to nine API requests run at once, including at most six simultaneous Etsy media reads. Readiness stays outside that queue and still checks its dependencies. No request bodies are read by the limiter.
+
+Waiting beyond four seconds returns a retryable 503 with Retry-After before dispatch. No timeout, cancellation or replay is introduced for an admitted operation. The gate releases permits on cancellation and exceptions. Trusted hosts, CORS, authentication and tenant checks are preserved. Slow downloads can delay other traffic. Monitor 503s, pool timeouts and agent acknowledgements.
+
+68 focused tests passed. With a local synchronous pool of 12 and 48 concurrent requests, the unguarded model timed out on 36 checkouts. All 48 succeeded under admission control with a peak of nine checkouts. No migration, permissions, secrets, dependency or worker code changes. Use the standard guarded backend release with schema compatibility verification. Roll back to the previous backend release if needed.
+
 ## 2026-12-18 — Picked missing roles
 
 The original authenticated worker can report settled empty invocations. Verify the prior dispatch, plan, ticket, gallery, SMS eligibility and receipt conflicts under lock. Allow at most two fresh attempts per missing role including operator retries. Never retry on elapsed time alone. Roll back with the preceding release and keep dispatch history. No migrations, secrets or dependencies change.

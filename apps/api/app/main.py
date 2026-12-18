@@ -405,6 +405,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     if settings.VISUAL_SEARCH_ENABLED:
         api.state.visual_encoder_client = HttpVisualEncoderClient(settings.VISUAL_ENCODER_URL, settings.VISUAL_ENCODER_TIMEOUT_SECONDS, settings.VISUAL_ENCODER_INTERNAL_KEY)
+    if (settings.DATABASE_URL or "").startswith("postgresql"):
+        from app.core.request_capacity import RequestCapacity
+
+        api.add_middleware(
+            RequestCapacity,
+            capacity=settings.DATABASE_POOL_SIZE + settings.DATABASE_MAX_OVERFLOW,
+        )
     api.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list(settings.trusted_hosts),
