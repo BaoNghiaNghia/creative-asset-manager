@@ -847,7 +847,7 @@ def command(db, device, body):
         if row.claimed_by == device.id and (d["state"] == "started" or (
                 d["state"] == "reserved" and when(row.lease_expires_at)>now)):
             return {"task":None, "reason":"owned_outstanding", "listing":row.entity_id}
-    from .simple_v3 import unavailable
+    from .simple_v3 import unavailable, retry_approval, RETRY_CHILDREN
     reason = unavailable(worker, now)
     if reason:
         return {"task": None, "reason": reason}
@@ -913,12 +913,16 @@ def command(db, device, body):
         Job.payload_json["listing"].as_string(), Job.payload_json["slot"].as_integer()
     ).where(Job.tenant_id == t, Job.job_type == KIND, Job.entity_type == SEND,
             Job.payload_json["listing"].as_string().in_(candidates))))
-    for k in sorted(candidates, key=lambda k:(k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
+    def approved_priority(k):
+        target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
+        return bool(target and k in plans and plans[k].payload_json.get("operator_retry") == target[2])
+    for k in sorted(candidates, key=lambda k:(not approved_priority(k), k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
         skip = reason(k)
         if skip:
             reasons[skip]+=1
             continue
-        if (k, choose_slot(gallery[k])) in dispatched:
+        missing = choose_slot(gallery[k])
+        if ((k, missing) in dispatched or approved_priority(k)) and not retry_approval(db, t, plans.get(k), missing):
             reasons["prior_dispatch"] += 1
             continue
         master, why = design(h[k])

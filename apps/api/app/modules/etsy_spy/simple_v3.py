@@ -10,6 +10,43 @@ from .extension_observations import projection
 from .model import EtsySpyAgent, utcnow
 
 
+RETRY_ENTITY = "etsy_picked_operator_retry"
+RETRY_CHILDREN = {
+    ("4312930796", 2): ("sp-02ebbc85dd657c6b478e9f2b2ef9d79bc0ede03e", "sg-2f0ce5e34d78f0053b41a00dfce42c9142f84a93", "sg-039aa1def784f31fdf127d9c59d95b932ef275ad"),
+    ("4514720716", 4): ("sp-53debe22afb8a83514d889e3367794b638e03e2c", "sg-f0611889f9a5c5789376e4b96ba40ff81bf14b3b", "sg-8a94c9849904aeb189b3790af6239d6cf8190326"),
+}
+
+
+def retry_approval(db, tenant, row, slot, child=None):
+    target = RETRY_CHILDREN.get((row.entity_id, slot)) if row else None
+    if tenant != "creative-assets-prod" or not target:
+        return None
+    pack, old, expected = target
+    d = row.payload_json
+    if (d.get("operator_retry") != expected or d.get("pack") != pack or d.get("slot") != slot
+            or child is not None and child != expected):
+        return None
+    event = db.scalar(pf.rows(tenant, RETRY_ENTITY).where(pf.Job.entity_id == expected))
+    fields = dict(state="approved", listing=row.entity_id, slot=slot, pack=pack, prior=old,
+                  child=expected, prior_plan=row.id, design=d.get("design"), source=d.get("source"),
+                  main=d.get("qa", {}).get("1"))
+    if (not event or not fields["main"] or fields["main"] != d.get("visual_passes", {}).get("1")
+            or any(event.payload_json.get(k) != v for k, v in fields.items())):
+        return None
+    j = pf.Job
+    sends = db.scalars(select(j).where(j.tenant_id == tenant, j.job_type == pf.KIND, j.entity_type == pf.SEND,
+        or_(j.entity_id == expected, (j.payload_json["listing"].as_string() == row.entity_id)
+            & (j.payload_json["slot"].as_integer() == slot)))).all()
+    if (len(sends) != 1 or sends[0].entity_id != old or sends[0].payload_json.get("plan") != row.id
+            or sends[0].cancellation_requested or sends[0].claimed_by != event.payload_json.get("prior_worker")):
+        return None
+    from . import internal_review as ir
+    if db.scalar(ir._query(tenant).with_only_columns(j.id).where(j.entity_id == row.entity_id,
+            j.payload_json["pack_id"].as_string() == pack, j.payload_json["slot"].as_integer() == slot).limit(1)):
+        return None
+    return event
+
+
 def ensure_unsent(db, tenant, row, child):
     job = pf.Job
     # Called under the same tenant lock and in the same transaction as SEND.
@@ -18,7 +55,13 @@ def ensure_unsent(db, tenant, row, child):
         or_(job.entity_id == child,
             (job.payload_json["listing"].as_string() == row.entity_id) &
             (job.payload_json["slot"].as_integer() == row.payload_json["slot"])))
-    pf.require(not db.scalar(prior.limit(1)), "prior_dispatch")
+    target = RETRY_CHILDREN.get((row.entity_id, row.payload_json.get("slot")))
+    if target and row.payload_json.get("operator_retry") == target[2]:
+        approval = retry_approval(db, tenant, row, row.payload_json["slot"], child)
+        pf.require(approval is not None, "prior_dispatch")
+        approval.payload_json = {**approval.payload_json, "state": "dispatched", "at": pf.utcnow().isoformat()}
+    else:
+        pf.require(not db.scalar(prior.limit(1)), "prior_dispatch")
     pf.require(not db.scalar(select(pf.Image.slot).where(
         pf.Image.tenant_id == tenant, pf.Image.source_job_id == child).limit(1)), "already_received")
 
