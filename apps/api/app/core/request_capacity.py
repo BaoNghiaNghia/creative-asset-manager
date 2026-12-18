@@ -18,6 +18,7 @@ class RequestCapacity:
         slots = max(1, capacity - max(1, capacity // 4))
         self.requests = asyncio.BoundedSemaphore(slots)
         self.media = asyncio.BoundedSemaphore(max(1, slots * 2 // 3))
+        self.video = asyncio.BoundedSemaphore(max(1, slots // 3))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not scope["path"].startswith("/api/"):
@@ -25,10 +26,10 @@ class RequestCapacity:
             return
 
         path = scope["path"]
-        media = (
-            scope["method"] in ("GET", "HEAD")
-            and path.startswith("/api/v1/etsy-spy/")
-            and path.endswith(("/thumbnail", "/preview", "/original"))
+        read = scope["method"] in ("GET", "HEAD")
+        video = read and path.startswith("/api/v1/etsy-spy/video-ugc/")
+        media = read and path.startswith("/api/v1/etsy-spy/") and (
+            video or path.endswith(("/thumbnail", "/preview", "/original"))
         )
         # Use pure ASGI so the lease covers dependency cleanup and streaming.
         # Waiting must not read the body or take a connection/thread. Release
@@ -36,6 +37,10 @@ class RequestCapacity:
         async with AsyncExitStack() as slots:
             try:
                 async with asyncio.timeout(self.wait_seconds):
+                    # Video/poster bursts must not monopolize the shared API
+                    # or image capacity; acquire in a fixed order.
+                    if video:
+                        await slots.enter_async_context(self.video)
                     if media:
                         await slots.enter_async_context(self.media)
                     await slots.enter_async_context(self.requests)

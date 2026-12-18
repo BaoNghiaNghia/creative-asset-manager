@@ -103,3 +103,31 @@ class RequestCapacityTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TimeoutError, "upstream"):
             await request(app, method="POST")
         self.assertEqual((await request(app))[0]["status"], 200)
+
+
+    async def test_video_burst_leaves_slots_for_sync_and_design(self):
+        held, release = asyncio.Event(), asyncio.Event()
+        active = 0
+        async def endpoint(scope, receive, send):
+            nonlocal active
+            if "/video-ugc/" in scope["path"]:
+                active += 1
+                if active >= 3:
+                    held.set()
+                await release.wait()
+            await ok(scope, receive, send)
+        app = RequestCapacity(endpoint, capacity=12, wait_seconds=0.4)
+        tasks = [asyncio.create_task(request(app,
+                 "/api/v1/etsy-spy/video-ugc/12345/vertical/poster/320"))
+                 for _ in range(20)]
+        try:
+            await asyncio.wait_for(held.wait(), 1)
+            self.assertEqual(active, 3)
+            self.assertEqual((await request(app, "/api/v1/etsy-spy/agents/test/sync", "POST"))[0]["status"], 200)
+            self.assertEqual((await request(app, "/api/v1/etsy-spy/listing-images/p/1/thumbnail"))[0]["status"], 200)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            release.set()
+        self.assertEqual((await request(app, "/api/v1/etsy-spy/video-ugc/12345/horizontal/poster/640"))[0]["status"], 200)

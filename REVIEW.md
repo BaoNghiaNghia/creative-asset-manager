@@ -1,3 +1,11 @@
+## 2026-12-18 — Strict Listing Image source isolation and media admission
+
+Production Picked Listing Image claims and new starts require C1717_SKILL_ONLY_V1 plus the existing worker skill-only assertion. Strict grants omit source photos, source view geometry and listing titles; the original source digest and named artwork placement remain storage identity. A legacy gallery cannot be promoted to the new policy. Existing started work and historical receipts remain eligible for reconciliation under their original policy; new starts require the strict marker. Unverified legacy galleries are held, not deleted. The upgraded worker must verify exact reference hashes and use only same-policy approved generated role photos. The version marker alone is not proof of actual native provider inputs.
+
+RequestCapacity now includes Etsy UGC video/poster GET/HEAD in the media gate, with a separate limit of three video requests when the pool has twelve connections. Auth, tenant ACL, cache expiration, rollback and idempotency are unchanged. Admission failures remain 503 before dispatch. This reserves API capacity for receipt writes and artwork reads but does not eliminate poster traffic; edge delivery, client lazy loading and polling remain separate work.
+
+65 focused tests passed including source/title traps, mixed-gallery isolation, denial of an unversioned start and concurrent poster burst isolation. No database migration, dependency, secret, public media access or storage changes. Deploy with the standard no-migration immutable backend release; coordinate strict worker upgrade and verify live health and new grants. Roll back via the retained previous release if needed, but do not permit new legacy Listing Image sends without an explicit operator decision.
+
 ## 2026-12-18 — API capacity during concurrent Etsy sync
 
 An async agent request may authenticate with a synchronous SQLAlchemy session and then await its body. A concurrent blocking checkout can prevent earlier requests from finishing and returning connections. PostgreSQL deployments now queue API calls before dispatch using an ASGI semaphore. With the current pool of 12, up to nine API requests run at once, including at most six simultaneous Etsy media reads. Readiness stays outside that queue and still checks its dependencies. No request bodies are read by the limiter.

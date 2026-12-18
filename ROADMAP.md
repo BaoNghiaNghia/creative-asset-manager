@@ -1,3 +1,8 @@
+## 2026-12-18 — Strict Listing Image source isolation and media admission
+
+- [x] Require versioned skill-only grants for production Listing Image claims and starts; preserve existing receipts and prevent reuse of unversioned reference packs.
+- [x] Bound video/poster requests independently from general Etsy media traffic.
+
 ## 2026-12-18 — API capacity during concurrent Etsy sync
 
 - [x] Bound API concurrency before database checkout. Keep capacity available for health probes and agent receipts during thumbnail bursts.

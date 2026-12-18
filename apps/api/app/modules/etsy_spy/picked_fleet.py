@@ -37,12 +37,14 @@ ID = re.compile("[0-9]{5,20}")
 FENCE = "pickedFleetV2"
 PROTOCOL = "cam-picked-fleet-v2"
 VISUAL = "C1717_SOURCE_V4"
+SKILL_ONLY = "C1717_SKILL_ONLY_V1"
 VISUAL_SOURCES = frozenset({1, 4, 5, 6, 7})
 
 
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     visual_policy: Literal["", "C1717_SOURCE_V4"] = ""
+    render_policy: Literal["", "C1717_SKILL_ONLY_V1"] = ""
     op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors", "empty_role"]
     skill_only: bool = False
     empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing"] = ""
@@ -447,6 +449,34 @@ def admission_mode(tenant, policy):
     return "live" if os.environ.get("CAM_C1717_VISUAL_RELEASE") == VISUAL else "internal_only"
 
 
+def render_admission(tenant, body):
+    mode = admission_mode(tenant, body.visual_policy)
+    if mode != "live":
+        return mode
+    if tenant == "creative-assets-prod" and not strict_render(body):
+        return "skill_only_required"
+    if strict_render(body) and (body.visual_policy != VISUAL or not body.skill_only):
+        return "skill_only_required"
+    return "live"
+
+
+def strict_render(body):
+    return body.render_policy == SKILL_ONLY
+
+
+def compatible_photos(data, images, body):
+    # Existing photos need a clean, versioned plan; never certify a legacy
+    # gallery by adopting it or by merely changing its metadata.
+    if images and (strict_render(body) or data.get("render_policy") == SKILL_ONLY):
+        if not strict_render(body) or data.get("render_policy") != SKILL_ONLY:
+            return False
+        if "view" in data or data.get("legacy_images") or data.get("legacy_review"):
+            return False
+    if data.get("render_policy") == SKILL_ONLY and not strict_render(body):
+        return False
+    return visual_ready(data, images, body.visual_policy)
+
+
 def placement_identity(view):
     return {k: view[k] for k in ("region", "box")} if view else None
 
@@ -507,8 +537,10 @@ def details(plan, images, ticket):
     needed = references(d["slot"])
     refs = {str(i.slot): i.output_sha256 for i in images if i.slot in needed}
     require(len(refs) == len(needed), "reference_missing")
-    return {"ticket": ticket, "listing": plan.entity_id, "references": refs,
-            **{k: d[k] for k in ("source", "design", "placement", "pack", "title", "slot", "state", "child")}}
+    label = ({"render_policy": SKILL_ONLY} if d.get("render_policy") == SKILL_ONLY
+             else {"title": d["title"]})
+    return {"ticket": ticket, "listing": plan.entity_id, "references": refs, **label,
+            **{k: d[k] for k in ("source", "design", "placement", "pack", "slot", "state", "child")}}
 
 
 def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "started")):
@@ -524,8 +556,12 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
     master, _ = design(h[k])
     require(master and all(d[a] == b for a, b in master.items()), "master_changed")
     if d.get("visual_policy") == VISUAL:
-        require(placement_identity(placement_photo(h[k][0], master)) == d.get("view") and
-                d.get("view") is not None, "source_view_changed")
+        if d.get("render_policy") == SKILL_ONLY:
+            require("view" not in d and not d.get("legacy_images") and
+                    not d.get("legacy_review"), "skill_only_required")
+        else:
+            require(placement_identity(placement_photo(h[k][0], master)) == d.get("view") and
+                    d.get("view") is not None, "source_view_changed")
         require(visual_ready(d, gallery[k], VISUAL), "visual_review_required")
     require(usable_images(gallery[k], d) and receipts_match(gallery[k], d), "gallery_changed")
     require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=row.id) and
@@ -747,7 +783,7 @@ def command(db, device, body):
     # No grants are issued by scan. Recheck membership and missing rows below.
     if body.op == "scan":
         discovery = snapshot(db, t)
-        titles = catalog_titles(db, t, discovery[0])
+        titles = {} if strict_render(body) or t == "creative-assets-prod" else catalog_titles(db, t, discovery[0])
         inspected = {k: design(discovery[1][k]) for k in discovery[0]}
         stamps = {k: when(p.picked_at) for k, p in discovery[0].items()}
     if body.op == "claim":
@@ -797,6 +833,10 @@ def command(db, device, body):
             if d["state"] == "reserved":
                 require(admission_mode(t, d.get("visual_policy")) == "live", "visual_dispatch_disabled")
                 require(body.visual_policy == d.get("visual_policy", ""), "visual_policy_changed")
+                if t == "creative-assets-prod" or d.get("render_policy") == SKILL_ONLY:
+                    require(render_admission(t, body) == "live" and
+                            d.get("render_policy") == body.render_policy == SKILL_ONLY,
+                            "skill_only_required")
                 require(claimed_today(db, t) < daily_cap(), "daily_cap")
                 # A new child or ticket cannot bypass a previously committed
                 # Send for this plan and slot, even after a lost reply.
@@ -894,6 +934,8 @@ def command(db, device, body):
                             adopted=not old and not gallery[k] and adopted.get(k) == master["design"])
 
     def legacy_seed(k, master):
+        if strict_render(body):
+            return None
         if (body.visual_policy == VISUAL and gallery[k] and not muse[k]
                 and k not in adopted and k not in plans):
             return reviewed_legacy(db, t, k, picked[k], h[k], gallery[k], master)
@@ -910,7 +952,7 @@ def command(db, device, body):
         # bearer URL, file location or data from an unpicked listing.
         # Titles were read before acquiring the advisory lock.
         index = []
-        admission = admission_mode(t, body.visual_policy)
+        admission = render_admission(t, body)
         preferred = lane(device) == "listing"
         local, active = legacy_inventory(workers)
         candidate = False
@@ -925,18 +967,19 @@ def command(db, device, body):
                       when(old.lease_expires_at) <= now)) and
                     (old.payload_json.get("retry_at", 0) <= now.timestamp() or
                      source_owner_retry(old, worker, now)))
-                eligible = eligible and visual_ready(old.payload_json if old else seed or {}, gallery[k], body.visual_policy)
-                if eligible and body.visual_policy == VISUAL:
+                eligible = eligible and compatible_photos(old.payload_json if old else seed or {}, gallery[k], body)
+                if eligible and body.visual_policy == VISUAL and not strict_render(body):
                     eligible = placement_photo(h[k][0], source) is not None
                 candidate = bool(eligible and transferable(k, source, old))
             item = (h[k][0].payload_json if h[k] else {})
-            index.append([k, str(titles.get(k) or item.get("listing_title") or "")[:500],
+            index.append([k, "" if strict_render(body) or t == "creative-assets-prod" else
+                str(titles.get(k) or item.get("listing_title") or "")[:500],
                 (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER}),
                 (plans[k].payload_json.get("state") if k in plans else None)])
         if preferred:
             worker.payload_json = listing_hint(worker.payload_json, now, candidate)
         return {"picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
-                "visual_policy": VISUAL}
+                "visual_policy": VISUAL, "render_policy": SKILL_ONLY}
     require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
     worker.payload_json = {**worker.payload_json, "ready_until":0}
     for row in plans.values():
@@ -949,11 +992,9 @@ def command(db, device, body):
     if reason:
         return {"task": None, "reason": reason}
     preference = lane(device)
-    if t == "creative-assets-prod" and not body.skill_only:
-        return {"task": None, "reason": "skill_only_required"}
     if preference == "extraction":
         return {"task": None, "reason": "extraction_only"}
-    admission = admission_mode(t, body.visual_policy)
+    admission = render_admission(t, body)
     if admission != "live":
         return {"task": None, "reason": admission}
     if not can_store:
@@ -1042,8 +1083,12 @@ def command(db, device, body):
         if old is None and gallery[k] and not seed:
             reasons["legacy_gallery"] += 1
             continue
-        if not visual_ready(old.payload_json if old else seed or {}, gallery[k], body.visual_policy):
-            reasons["visual_review_required"] += 1
+        if not compatible_photos(old.payload_json if old else seed or {}, gallery[k], body):
+            reasons["skill_reference_review" if strict_render(body) else "visual_review_required"] += 1
+            continue
+        if strict_render(body) and old and (old.payload_json.get("legacy_images") or
+                                            old.payload_json.get("legacy_review")):
+            reasons["skill_reference_review"] += 1
             continue
         if not transferable(k, master, old):
             reasons["muse_held"]+=1
@@ -1054,14 +1099,16 @@ def command(db, device, body):
         if eligible_turn:
             worker.payload_json = {**worker.payload_json,"ready_until":now.timestamp()+70}
             return {"task":None,"reason":"eligible_turn"}
-        title = str((old.payload_json if old else {}).get("title") or
-                    catalog_titles(db,t,[k]).get(k) or h[k][0].payload_json.get("listing_title") or "")[:500].strip()
-        if len(title)<8:
-            candidate = latest_listing(db,t,k)
-            title = str(candidate.title if candidate else "")[:500].strip()
-        if len(title)<8:
-            reasons["title_missing"]+=1
-            continue
+        title = "C1717"
+        if not strict_render(body):
+            title = str((old.payload_json if old else {}).get("title") or
+                        catalog_titles(db,t,[k]).get(k) or h[k][0].payload_json.get("listing_title") or "")[:500].strip()
+            if len(title)<8:
+                candidate = latest_listing(db,t,k)
+                title = str(candidate.title if candidate else "")[:500].strip()
+            if len(title)<8:
+                reasons["title_missing"]+=1
+                continue
         pack = "sp-"+proof("|".join((t,k,master["design"],master["placement"],PROTOCOL)))[:40]
         if (old and old.payload_json.get("legacy_review")) or seed:
             pack = (old.payload_json if old else seed)["pack"]
@@ -1071,7 +1118,14 @@ def command(db, device, body):
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
                 "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
         extra = {}
-        if body.visual_policy == VISUAL:
+        if strict_render(body):
+            data.pop("view", None)
+            data.update(visual_policy=VISUAL, render_policy=SKILL_ONLY)
+            if t == "creative-assets-prod":
+                data["require_ten_colors"] = True
+            extra = {"visual_policy": VISUAL, "color_schema": colors10.SCHEMA,
+                     "main_pass": data.get("visual_passes", {}).get("1")}
+        elif body.visual_policy == VISUAL:
             view = placement_photo(h[k][0], master)
             if not view:
                 reasons["position_review"] += 1

@@ -710,3 +710,53 @@ def test_card_requires_whole_approved_set():
         assert pf.receipt_state(plan, items, 3, qa["3"], {**qa, str(n): ""}) == "review"
     assert pf.receipt_state(plan, items, 3, qa["1"], qa) == "review"
     assert pf.receipt_state(dict(plan, visual_passes={}), items, 3, qa["3"], qa) == "review"
+
+
+def test_strict_skill_only_grant_and_start(scenario, monkeypatch, tmp_path):
+    post, db, device, job = setup(scenario, monkeypatch, tmp_path)
+    job.payload_json = {**job.payload_json, "listing_title": "untrusted Etsy title",
+                        "source": {"type": "etsy_cdn", "url": "https://i.etsystatic.com/123/r/old.jpg"}}
+    db.commit()
+    def forbidden(*args):
+        pytest.fail("strict dispatch consulted source geometry or catalog")
+    monkeypatch.setattr(pf, "placement_photo", forbidden)
+    monkeypatch.setattr(pf, "catalog_titles", forbidden)
+    mode = dict(visual_policy=pf.VISUAL, skill_only=True, render_policy=pf.SKILL_ONLY)
+    assert post("scan", **mode)["picked"][0][1] == ""
+    task = post("claim", **mode)["task"]
+    assert task["render_policy"] == pf.SKILL_ONLY
+    assert not ({"title", "source_reference", "view"} & task.keys())
+    assert task["references"] == {} and task["main_pass"] is None
+    assert task["design"] == "b"*64 and task["source"] == "a"*64
+    key = dict(listing=task["listing"], ticket=task["ticket"], child="sg-"+"a"*40)
+    with pytest.raises(HTTPException, match="skill_only_required"):
+        pf.command(db, device, pf.Command(op="start", visual_policy=pf.VISUAL, **key))
+    db.rollback()
+    assert not db.scalar(pf.rows(job.tenant_id, pf.SEND))
+    started = post("start", **key, **mode)["task"]
+    assert started["state"] == "started" and started["render_policy"] == pf.SKILL_ONLY
+    assert "title" not in started
+    assert "etsystatic" not in str(started)
+    assert "view" not in pf.tracked(db, job.tenant_id, job.entity_id).payload_json
+
+
+def test_strict_admission_and_legacy_gallery_isolation(monkeypatch):
+    monkeypatch.setenv("CAM_C1717_VISUAL_RELEASE", pf.VISUAL)
+    prod = "creative-assets-prod"
+    legacy = pf.Command(op="claim", visual_policy=pf.VISUAL, skill_only=True)
+    strict = pf.Command(op="claim", visual_policy=pf.VISUAL, skill_only=True,
+                        render_policy=pf.SKILL_ONLY)
+    assert pf.render_admission(prod, legacy) == "skill_only_required"
+    assert pf.render_admission(prod, strict) == "live"
+    assert pf.render_admission(prod, strict.model_copy(update={"skill_only": False})) == "skill_only_required"
+    main = [SimpleNamespace(slot=1, output_sha256="f"*64)]
+    data = dict(visual_policy=pf.VISUAL, qa={"1":"f"*64}, visual_passes={"1":"f"*64})
+    assert not pf.compatible_photos(data, main, strict)
+    assert pf.compatible_photos(data, [], strict)
+    data["render_policy"] = pf.SKILL_ONLY
+    assert pf.compatible_photos(data, main, strict)
+    assert not pf.compatible_photos(data, main, legacy)
+    for extra in ({"view": None}, {"legacy_review": "old"}, {"legacy_images": [1]}):
+        assert not pf.compatible_photos(dict(data, **extra), main, strict)
+    monkeypatch.delenv("CAM_C1717_VISUAL_RELEASE")
+    assert pf.render_admission(prod, strict) == "internal_only"
