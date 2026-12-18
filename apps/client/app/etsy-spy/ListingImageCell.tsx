@@ -757,18 +757,11 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
   ].sort((a,b) => (a.slot ?? 11) - (b.slot ?? 11));
   const grid = reviews.length > 0 || saved.length > 1 ||
     (thumbnails.length === 1 && thumbnails[0].pending);
-  const pendingCount = thumbnails.filter(t => t.pending).length;
+  // A saved tile opens the gallery. Keep access if only private previews are shown.
+  const needsGalleryLink = leadingBadge && !thumbnails.some(tile => tile.reviewIndex < 0);
   return <>
     <td ref={cell} className={"etsy-listing-image-cell" + (grid ? " has-image-grid" : "")}>
       {grid ? <div className="etsy-inline-images">
-        <div className="etsy-inline-summary">
-          <strong>{thumbnails.length} ảnh</strong>
-          {pendingCount > 0 && <span>{pendingCount} chờ duyệt</span>}
-          {leadingBadge && <button type="button" onClick={openGallery}
-            title={allGarmentsTooltip} aria-label={"Mở thư viện ảnh đã lưu · " + allGarmentsTooltip}>
-            Thư viện
-          </button>}
-        </div>
         <ReviewViewer rows={picked} listingKey={item.listingKey} watermarkHold={
           item.extraction?.status === "watermark_hold" || item.extraction?.reason === "watermark_protected_source"}>
           {showReview => <div className="etsy-inline-tiles" role="group" aria-label={"Ảnh listing " + item.listingKey}>
@@ -789,11 +782,8 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
             })}
           </div>}
         </ReviewViewer>
-        {leadingBadge && generationCounts && <div className="etsy-inline-sources" title={allGarmentsTooltip}>
-          {leadingBadge?.garmentCode} · {generationCounts.extension} EXT · {generationCounts.muse} MUSE
-          {generationCounts.unknown > 0 && " · " + generationCounts.unknown + " ?"}
-          {otherGarmentCount > 0 && " · +" + otherGarmentCount + " mẫu"}
-        </div>}
+        {needsGalleryLink && <button type="button" className="etsy-inline-gallery" onClick={openGallery}
+          title={allGarmentsTooltip}>Xem ảnh đã lưu</button>}
       </div> : (
       <div className={"etsy-listing-image-layout" + (!leadingBadge ? " is-empty" : "")}>
         <div className="etsy-listing-image-primary">

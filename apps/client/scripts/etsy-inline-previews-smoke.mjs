@@ -104,6 +104,8 @@ try{
   const tiles=cell.locator('.etsy-inline-tile');
   assert.equal(await page.locator('.etsy-inline-tile').count(),30);
   assert.equal(await cell.locator('.is-pending').count(),9);
+  assert.equal((await cell.innerText()).replace(/\s/g,''),'01020304050607080910');
+  assert.equal(await cell.getByRole('button').count(),10);
   await page.waitForFunction(()=>[...document.querySelectorAll('.has-image-grid')][0]
     .querySelectorAll('img[data-image-state="ready"]').length===10,null,{timeout:6000});
   const sizes=await tiles.evaluateAll(nodes=>nodes.map(el=>{
@@ -118,6 +120,7 @@ try{
     const r=el.getBoundingClientRect(),next=el.closest('tr').nextElementSibling.getBoundingClientRect();
     return r.bottom<=next.top+1 && document.documentElement.scrollWidth<=innerWidth+1;
   }));
+  if(process.env.CAM_MEDIA_SCREENSHOTS)await cell.screenshot({path:'.ui-qa/media-'+width+'.png'});
   if(!hasTouch)await tiles.last().hover();
   if(hasTouch)await tiles.last().tap({timeout:4000});else{await tiles.last().focus();await page.keyboard.press('Enter')}
   await dlg.waitFor({timeout:3000});
