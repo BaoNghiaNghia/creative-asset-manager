@@ -1,3 +1,7 @@
+## 2026-12-18 — Picked missing roles
+
+Continue each partial Picked pack in role order. Preserve delivered photos and finish only with ten approved receipts.
+
 ## 2026-12-18 — C1717 Picked gallery
 
 Reconcile the approved pilot sets and subsequent native Picked photos with their immutable dispatches, then continue the existing ten-position sequence. Preserve all known SMS discard holds and late-result protections. Track current lifecycle freshness independently from this gallery change.

@@ -1,3 +1,7 @@
+## 2026-12-18 — Picked missing roles
+
+The original authenticated worker can report settled empty invocations. Verify the prior dispatch, plan, ticket, gallery, SMS eligibility and receipt conflicts under lock. Allow at most two fresh attempts per missing role including operator retries. Never retry on elapsed time alone. Roll back with the preceding release and keep dispatch history. No migrations, secrets or dependencies change.
+
 ## 2026-12-18 — Automatic approval for native Picked photos
 
 The operator approved three pilot sets and automatic acceptance of subsequent Picked listing photos, including open and unlinked products. Exclude all known SMS discards. This uses CAM's existing lifecycle projection. It does not remotely sync or publish SMS ideas. Native dimensions and content stay intact. No change to artwork rights, print approval, 2000px Drive manifest eligibility, generation prompts, slots or reference order.

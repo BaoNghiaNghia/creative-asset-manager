@@ -43,7 +43,10 @@ VISUAL_SOURCES = frozenset({1, 4, 5, 6, 7})
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     visual_policy: Literal["", "C1717_SOURCE_V4"] = ""
-    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors"]
+    op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors", "empty_role"]
+    skill_only: bool = False
+    empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing"] = ""
+    evidence: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     colors: list[colors10.Report] = Field(default_factory=list, max_length=12)
     apply_colors: bool = False
     availability: Literal["", "ready", "quota", "busy", "paused"] = ""
@@ -666,6 +669,73 @@ def listing_turn_available(db, tenant, plans, now):
     ).limit(1)) is not None
 
 
+def slot_dispatches(db, tenant, listing, slot):
+    # Include cancellations and older plans in the fence, never in the allowance.
+    return list(db.scalars(select(Job).where(
+        Job.tenant_id == tenant, Job.job_type == KIND, Job.entity_type == SEND,
+        Job.payload_json["listing"].as_string() == listing,
+        Job.payload_json["slot"].as_integer() == slot)))
+
+
+def empty_repair(db, row, slot):
+    """Revalidate the exact closed attempt at claim and again under the start lock."""
+    if not row:
+        return None
+    d = row.payload_json
+    repair = d.get("empty_repair")
+    if not repair or repair["slot"] != slot or repair["pack"] != d["pack"]:
+        return None
+    tenant, listing = row.tenant_id, row.entity_id
+    prior = slot_dispatches(db, tenant, listing, slot)
+    if (not 1 <= len(prior) <= 2 or sorted(x.entity_id for x in prior) != repair["sends"]
+            or any(x.cancellation_requested or x.payload_json.get("plan") != row.id for x in prior)
+            or not any(x.entity_id == repair["child"] and x.claimed_by == repair["worker"] for x in prior)):
+        return None
+    from . import internal_review as ir
+    if (db.scalar(ir._query(tenant).with_only_columns(Job.id).where(Job.entity_id == listing,
+            Job.payload_json["pack_id"].as_string() == d["pack"],
+            Job.payload_json["slot"].as_integer() == slot).limit(1))
+            or db.scalar(select(Image.slot).where(Image.tenant_id == tenant,
+                Image.source_job_id.in_(repair["sends"])).limit(1))):
+        return None
+    return repair
+
+
+def report_empty(db, device, body, now):
+    """Original authenticated executor certifies a finished invocation with no file.
+    Never use a timeout, transport failure or lack of a gallery row as evidence.
+    """
+    tenant, key = device.tenant_id, body.listing
+    require(body.skill_only and body.child and body.empty_reason and body.evidence
+            and admission_mode(tenant, body.visual_policy) == "live", "invalid_empty_report")
+    row = tracked(db, tenant, key)
+    require(row is not None, "unknown_grant")
+    images = inspect_plan(db, tenant, row, owned=device.id, ticket=body.ticket, allowed=("review",))
+    d = row.payload_json
+    slot = d["slot"]
+    require(d.get("reason") == "unconfirmed" and d.get("child") == body.child
+            and d.get("visual_policy") == VISUAL and slot == choose_slot(images)
+            and not d.get("legacy_images") and not row.lease_expires_at, "not_empty_role")
+    prior = slot_dispatches(db, tenant, key, slot)
+    current = next((s for s in prior if s.entity_id == body.child), None)
+    require(current and current.claimed_by == device.id and current.claimed_at
+            and when(current.claimed_at) <= now - timedelta(minutes=10)
+            and all(s.claimed_at and when(s.claimed_at) <= when(current.claimed_at) for s in prior),
+            "empty_role_not_settled")
+    require(len(prior) <= 2, "empty_retry_exhausted")
+    require(d.get("pack") and all(s.payload_json["slot"] == slot for s in prior),
+            "invalid_empty_report")
+    repair = dict(slot=slot, pack=d["pack"], sends=sorted(s.entity_id for s in prior),
+                  worker=device.id, child=body.child, reason=body.empty_reason,
+                  evidence=body.evidence, at=now.isoformat())
+    row.payload_json = {**d, "empty_repair": repair}
+    require(empty_repair(db, row, slot), "late_result_or_changed_dispatch")
+    row.payload_json = {**d, "empty_repair": repair, "state": "available", "retry_at": 0,
+                        "child": None, "reason": "confirmed_empty"}
+    record(db, tenant, "etsy_picked_empty_receipt", body.child, {**repair, "plan": row.id, "listing": key})
+    return {"recorded": True, "slot": slot, "attempt": len(prior)}
+
+
 def command(db, device, body):
     from .image_agent import (_gemini_web_agent, _orchestrator_scope_order, daily_cap, claimed_today)
     from .extraction import enqueue_next_eligible, extraction_access_condition
@@ -693,6 +763,9 @@ def command(db, device, body):
         return {"results": results, "sms_written": False}
     require(not body.apply_colors and (not body.colors or
             (body.op == "start" and len(body.colors) == 1)), "invalid_color_command")
+    if body.op == "empty_role":
+        return report_empty(db, device, body, now)
+    require(not body.empty_reason and not body.evidence, "invalid_empty_report")
     if body.op == "capacity":
         require(body.availability and not body.child and not body.ticket and not body.listing)
         # Same authenticated device only. No new roster, lease, job or scan freshness.
@@ -728,7 +801,16 @@ def command(db, device, body):
                 # A new child or ticket cannot bypass a previously committed
                 # Send for this plan and slot, even after a lost reply.
                 from .simple_v3 import ensure_unsent
-                ensure_unsent(db, t, row, body.child)
+                if d.get("empty_repair"):
+                    require(body.skill_only and empty_repair(db, row, d["slot"]), "stale_empty_repair")
+                    require(not db.scalar(select(Job.id).where(Job.tenant_id == t, Job.job_type == KIND,
+                        Job.entity_type == SEND, Job.entity_id == body.child).limit(1)), "prior_dispatch")
+                    require(not db.scalar(select(Image.slot).where(Image.tenant_id == t,
+                        Image.source_job_id == body.child).limit(1)), "already_received")
+                    d.pop("empty_repair")
+                    d.pop("reason", None)
+                else:
+                    ensure_unsent(db, t, row, body.child)
                 dispatch = record(db,t,SEND,body.child,{"listing":body.listing,"slot":d["slot"],"plan":row.id})
                 dispatch.claimed_at,dispatch.claimed_by=now,device.id
                 d.update(child=body.child, state="started")
@@ -853,7 +935,7 @@ def command(db, device, body):
                 (plans[k].payload_json.get("state") if k in plans else None)])
         if preferred:
             worker.payload_json = listing_hint(worker.payload_json, now, candidate)
-        return {"picked": index, "recovery":issues, "enqueued":created, "admission":admission,
+        return {"picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
                 "visual_policy": VISUAL}
     require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
     worker.payload_json = {**worker.payload_json, "ready_until":0}
@@ -867,6 +949,8 @@ def command(db, device, body):
     if reason:
         return {"task": None, "reason": reason}
     preference = lane(device)
+    if t == "creative-assets-prod" and not body.skill_only:
+        return {"task": None, "reason": "skill_only_required"}
     if preference == "extraction":
         return {"task": None, "reason": "extraction_only"}
     admission = admission_mode(t, body.visual_policy)
@@ -937,7 +1021,9 @@ def command(db, device, body):
             reasons[skip]+=1
             continue
         missing = choose_slot(gallery[k])
-        if ((k, missing) in dispatched or approved_priority(k)) and not retry_approval(db, t, plans.get(k), missing):
+        repair = empty_repair(db, plans.get(k), missing) if body.skill_only and body.visual_policy == VISUAL else None
+        if (((k, missing) in dispatched or approved_priority(k)) and not repair
+                and not retry_approval(db, t, plans.get(k), missing)):
             reasons["prior_dispatch"] += 1
             continue
         master, why = design(h[k])
@@ -996,9 +1082,11 @@ def command(db, device, body):
             data.update(visual_policy=VISUAL, view=placement_identity(view))
             if t == "creative-assets-prod":
                 data["require_ten_colors"] = True
-            extra = {"visual_policy": VISUAL, "source_reference": view,
+            extra = {"visual_policy": VISUAL, **({} if body.skill_only else {"source_reference": view}),
                      "color_schema": colors10.SCHEMA,
                      "main_pass": data.get("visual_passes", {}).get("1")}
+        if repair:
+            extra["recovery_attempt"] = len(repair["sends"])
         if k in adopted:
             data["legacy_unsent_transfer"]=True
         if source_owner_retry(old, worker, now):
