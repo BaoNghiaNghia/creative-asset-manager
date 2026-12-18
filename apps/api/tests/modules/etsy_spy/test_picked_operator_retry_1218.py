@@ -4,7 +4,7 @@ from test_etsy_spy import scenario
 from app.modules.etsy_spy import simple_v3 as v3, picked_fleet as pf, internal_review as ir
 
 
-@pytest.mark.parametrize("key,slot", [("4312930796", 2), ("4514720716", 4)])
+@pytest.mark.parametrize("key,slot", [("4312930796", 2), ("4514720716", 4), ("4439621448", 2)])
 def test_exact_single_use_authorization(scenario, key, slot):
     db = scenario[1]
     tenant = "creative-assets-prod"

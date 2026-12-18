@@ -12,6 +12,7 @@ from .model import EtsySpyAgent, utcnow
 
 RETRY_ENTITY = "etsy_picked_operator_retry"
 RETRY_CHILDREN = {
+    ("4439621448", 2): ("sp-8b75b3f3a2814bc099f202d610cda736e5184e91", "sg-630742d04d8e907624f0da5aa9b1cb7022297cd9", "sg-8a1b31d79c23bbf71a54d6086115ce2ee2687b63"),
     ("4312930796", 2): ("sp-02ebbc85dd657c6b478e9f2b2ef9d79bc0ede03e", "sg-2f0ce5e34d78f0053b41a00dfce42c9142f84a93", "sg-039aa1def784f31fdf127d9c59d95b932ef275ad"),
     ("4514720716", 4): ("sp-53debe22afb8a83514d889e3367794b638e03e2c", "sg-f0611889f9a5c5789376e4b96ba40ff81bf14b3b", "sg-8a94c9849904aeb189b3790af6239d6cf8190326"),
 }
