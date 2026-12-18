@@ -105,3 +105,39 @@ def test_repair_preserves_main_and_rejects_same_child(scenario, monkeypatch, tmp
     db.rollback()
     post("start",child="sg-"+"c"*40,**args)
     assert db.query(pf.Image).one().output_sha256 == sha
+
+
+def test_approved_gallery_finishes_after_empty_macro(scenario, monkeypatch, tmp_path):
+    post, db, device, job = setup(scenario, monkeypatch, tmp_path)
+    tenant, key = job.tenant_id, job.entity_id
+    photos = {}
+    claim = dict(visual_policy=pf.VISUAL, skill_only=True)
+    for slot in pf.ORDER:
+        task = post("claim", **claim)["task"]
+        assert task["slot"] == slot
+        if slot == 2:
+            failed = dispatched(post, db, tenant, task, "sg-"+"e"*40)
+            post("empty_role", **failed)
+            task = post("claim", **claim)["task"]
+            assert task["slot"] == slot and task["recovery_attempt"] == 1
+        assert task["references"] == {str(n):photos[n] for n in pf.references(slot)}
+        child = "sg-"+pf.proof(f"child-{slot}")[:40]
+        post("start", listing=key, ticket=task["ticket"], child=child, **claim)
+        digest = photos[slot] = pf.proof(f"approved-{slot}")
+        body = dict(listing_id=key, pack_id=task["pack"], slot=slot, garment_code="C1717",
+            design_sha256=task["design"], source_sha256=task["source"], placement=task["placement"],
+            source_job_id=child, expected_slots=10, sha256=digest, fleet_ticket=task["ticket"],
+            fleet_reference_verified=True, visual_check=dict(policy=pf.VISUAL, child=child, slot=slot,
+                output=digest, source=task["source"], design=task["design"], status="pass",
+                checks=["artwork","scale","position","neckline"]))
+        assert pf.upload_check(db,device,body,final=True,native_size=(2000,2000))
+        db.add(pf.Image(tenant_id=tenant,listing_key=key,pack_id=task["pack"],slot=slot,
+            garment_code="C1717",placement=task["placement"],source_sha256=task["source"],
+            design_sha256=task["design"],output_sha256=digest,thumbnail_sha256=pf.proof(digest),
+            drive_folder_id="originals",drive_thumbnail_folder_id="thumbs",drive_file_id=f"i-{slot}",
+            drive_thumbnail_id=f"t-{slot}",source_job_id=child,native_width=2000,native_height=2000))
+        db.commit()
+        assert pf.tracked(db,tenant,key).payload_json["state"] == ("complete" if len(photos)==10 else "available")
+    assert not post("claim", **claim)["task"]
+    assert len(list(db.scalars(pf.rows(tenant,pf.SEND)))) == 11
+    assert {i.slot:i.output_sha256 for i in db.query(pf.Image)} == photos
