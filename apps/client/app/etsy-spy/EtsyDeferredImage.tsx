@@ -111,8 +111,6 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
   const finishRef = useRef<(() => void) | null>(null);
   const failureRef = useRef(onFailure);
   failureRef.current = onFailure;
-  const failureRef = useRef(onFailure);
-  failureRef.current = onFailure;
   const reveal = useCallback(() => setNearUrl(src), [src]);
   const requested = eager || requestedUrl === src;
   const loaded = loadedUrl === src;

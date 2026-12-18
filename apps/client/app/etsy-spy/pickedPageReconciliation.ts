@@ -40,3 +40,30 @@ export function reconcilePickedPage(
   }
   return { ...incoming, items };
 }
+
+/** Keep the existing tick and suppress idle network reads. A new projection
+ * or a manual foreground event resets the wait without spawning extra timers. */
+export function pickedBackoff(baseMs: number) {
+  let unchanged = 0;
+  let errors = 0;
+  let remaining = 0;
+  return {
+    due(foreground: boolean) {
+      if (foreground) {
+        unchanged = errors = remaining = 0;
+        return true;
+      }
+      if (!remaining) return true;
+      remaining--;
+      return false;
+    },
+    record(outcome: "same" | "changed" | "failed", active: boolean) {
+      unchanged = outcome === "same" ? unchanged + 1 : 0;
+      errors = outcome === "failed" ? Math.min(errors + 1, 3) : 0;
+      const delay = errors ? Math.min(120_000, baseMs * 2 ** errors)
+        : active || unchanged < 2 ? baseMs
+        : Math.min(60_000, baseMs * (unchanged < 4 ? 2 : 4));
+      remaining = Math.max(0, Math.ceil(delay / baseMs) - 1);
+    },
+  };
+}

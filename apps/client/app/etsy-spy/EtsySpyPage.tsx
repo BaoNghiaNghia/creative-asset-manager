@@ -35,7 +35,7 @@ import "./EtsySpyDemandMetrics.css";
 import { ObservedAge, ObservedClock } from "./ObservedAge";
 import "./EtsySpyDesignPlacementCard.css";
 import "./EtsySpyViewportFit.css";
-import { pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
+import { pickedBackoff, pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
 import { TikTokListingCell, canQueueTikTokDraft } from "./TikTokListingCell";
 import { SmsSyncReceipts } from "./SmsSyncReceipts";
 import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
@@ -1197,18 +1197,25 @@ export function EtsySpyPage() {
     let disposed = false;
     const controller = new AbortController();
     let polling = false;
-    const poll = async () => {
-      if (disposed || polling || document.visibilityState === "hidden") return;
+    const cadence = pickedBackoff(pickedPollDelay);
+    const poll = async (event?: Event) => {
+      if (disposed || polling || document.visibilityState === "hidden" || !cadence.due(Boolean(event))) return;
       polling = true;
       try {
         const latest = await spyFetch<Page<Listing>>("/listings?" + apiQuery(options).toString(), { signal: controller.signal });
-        if (!disposed) setTableResult(current => {
-          if (current?.requestKey !== requestKey) return current;
-          const previous = current.data as Page<Listing> | null;
-          const next = previous ? reconcilePickedPage(previous, latest) : latest;
-          return next === previous ? current : { ...current, data: next };
+        if (disposed) return;
+        const previous = rows as Page<Listing> | null;
+        const next = previous ? reconcilePickedPage(previous, latest) : latest;
+        const active = pickedPollInterval(latest.items) === 15_000 ||
+          latest.items.some(item => Boolean(item.videoUgc?.regeneratingAspectRatios?.length) ||
+            ["pending", "processing", "retry", "running"].includes(item.videoUgc?.status || ""));
+        cadence.record(next === previous ? "same" : "changed", active);
+        if (next !== previous) setTableResult(current => {
+          if (current?.requestKey !== requestKey || current.data !== previous) return current;
+          return { ...current, data: next };
         });
       } catch {
+        cadence.record("failed", false);
         // Preserve the last confirmed receipt on transient sync/API failures.
       } finally { polling = false; }
     };
@@ -1234,7 +1241,7 @@ export function EtsySpyPage() {
         document.removeEventListener("visibilitychange", poll);
       }
     };
-  }, [requestKey, selectionScope, options, pickedPollDelay, facetPollReady]);
+  }, [requestKey, selectionScope, options, pickedPollDelay, facetPollReady, rows]);
   const addBlacklist = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canManage || blacklistBusy) return;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
+import { pickedBackoff, pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
 import type { Listing, Page } from "./api";
 
 const row = (listingKey: string, status = "pending") =>
@@ -59,4 +59,27 @@ describe("Picked background poll reconciliation", () => {
     expect(reconcilePickedPage(old, { ...page([row("a"), row("b")]),
       source_status: "offline" }).source_status).toBe("offline");
   });
+});
+
+it("slows unchanged media, caps errors and resumes immediately on focus or progress", () => {
+  const cadence = pickedBackoff(15_000);
+  const ticks = (count: number) => Array.from({length:count}, () => cadence.due(false));
+  for (let i=0; i<6; i++) {
+    cadence.record("same", true);
+    expect(cadence.due(false)).toBe(true);
+  }
+  cadence.record("changed", false);
+  expect(cadence.due(false)).toBe(true);
+  for (const skip of [0, 1, 1, 3, 3]) {
+    cadence.record("same", false);
+    expect(ticks(skip+1)).toEqual([...Array(skip).fill(false), true]);
+  }
+  for (const skip of [1, 3, 7, 7]) {
+    cadence.record("failed", false);
+    expect(ticks(skip+1)).toEqual([...Array(skip).fill(false), true]);
+  }
+  cadence.record("failed", false);
+  expect(cadence.due(true)).toBe(true);
+  cadence.record("same", false);
+  expect(cadence.due(false)).toBe(true);
 });

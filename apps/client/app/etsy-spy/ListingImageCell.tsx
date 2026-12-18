@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { readInlineGallery } from "./inlineGalleries";
 import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage, observeNearViewport } from "./EtsyDeferredImage";
@@ -670,9 +671,9 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
       if (pending || controller.signal.aborted || (open && document.visibilityState === "hidden")) return;
       pending = true;
       try {
-        const result = await spyFetch<ListingImageGallery>(
+        const result = open ? await spyFetch<ListingImageGallery>(
           "/listings/" + encodeURIComponent(item.listingKey) + "/listing-images",
-          {signal: controller.signal});
+          {signal: controller.signal}) : await readInlineGallery(item.listingKey, controller.signal);
         if (!result || result.listingKey !== item.listingKey || !Array.isArray(result.groups))
           throw new Error("CAM chưa trả về Gallery hợp lệ");
         apply(result);

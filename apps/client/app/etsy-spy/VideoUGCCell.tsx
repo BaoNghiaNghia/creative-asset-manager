@@ -76,18 +76,19 @@ function VideoUgcActivePlayer({
   }, [retryToken, video.url]);
 
   const captureRealFrame = (event: SyntheticEvent<HTMLVideoElement>) => {
-    if (poster) return;
+    if (poster?.startsWith("data:image/")) return;
     const element = event.currentTarget;
     if (!element.videoWidth || !element.videoHeight) return;
     try {
       const canvas = document.createElement("canvas");
-      const scale = Math.min(1, 180 / Math.max(element.videoWidth, element.videoHeight));
+      const scale = Math.min(1, 640 / Math.max(element.videoWidth, element.videoHeight));
       canvas.width = Math.max(1, Math.round(element.videoWidth * scale));
       canvas.height = Math.max(1, Math.round(element.videoHeight * scale));
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(element, 0, 0, canvas.width, canvas.height);
-      onPoster(canvas.toDataURL("image/jpeg", 0.68));
+      const frame = canvas.toDataURL("image/jpeg", 0.78);
+      if (frame.startsWith("data:image/jpeg;base64,")) onPoster(frame);
     } catch {
       // Same-origin cache may be offline or canvas may be disabled; icon fallback.
     }
@@ -411,7 +412,7 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated }: {
                 aria-label={files.length === 1 ? aspectName(video.aspectRatio) : undefined}>
                 <VideoUgcActivePlayer key={video.url}
                   video={video} retryToken={retryToken}
-                  poster={posters[video.aspectRatio] || video.posterUrl}
+                  poster={posters[video.aspectRatio] || video.posterUrl || video.thumbnailUrl}
                   onPoster={frame => savePoster(video.aspectRatio, frame)}
                   onRetry={() => setRetryToken(value => value + 1)}/>
                 <div className="etsy-video-ugc-primary-foot">
