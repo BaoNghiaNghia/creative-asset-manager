@@ -109,6 +109,10 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const finishRef = useRef<(() => void) | null>(null);
+  const failureRef = useRef(onFailure);
+  failureRef.current = onFailure;
+  const failureRef = useRef(onFailure);
+  failureRef.current = onFailure;
   const reveal = useCallback(() => setNearUrl(src), [src]);
   const requested = eager || requestedUrl === src;
   const loaded = loadedUrl === src;
@@ -124,7 +128,10 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
     return queueThumbnail(finish => {
       finishRef.current = finish;
       setRequestedUrl(src);
-    }, () => setFailedUrl(src));
+    }, () => {
+      setFailedUrl(src);
+      failureRef.current?.();
+    });
   }, [src, eager, nearUrl]);
 
   useEffect(() => {

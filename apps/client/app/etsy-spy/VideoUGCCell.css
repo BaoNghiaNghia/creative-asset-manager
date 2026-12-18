@@ -63,7 +63,7 @@
   object-fit:cover;filter:blur(8px) brightness(.72);transform:scale(1.14);
 }
 .etsy-video-ugc-cover .etsy-video-ugc-cover-image{
-  object-fit:contain;
+  object-fit:contain;background:#e0e7ef;
 }
 .etsy-video-ugc-cover[data-cover-source="product"] .etsy-video-ugc-cover-image{
   object-fit:cover;filter:brightness(.87);

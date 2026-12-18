@@ -48,7 +48,8 @@ describe("Etsy Spy Video UGC compact thumbnails", () => {
     ]}});
     const card = container.querySelector<HTMLButtonElement>(".etsy-video-ugc-badge");
     expect(card).toBeTruthy();
-    expect(card?.querySelector("img")?.getAttribute("loading")).toBe("lazy");
+    expect(card?.querySelectorAll("img")).toHaveLength(1);
+    expect(card?.querySelector("img")?.getAttribute("data-image-state")).toBe("loading");
     expect(card?.querySelector(".etsy-video-ugc-thumb-play")).toBeTruthy();
     expect(card?.querySelector(".etsy-video-ugc-thumb-count")?.textContent).toBe("2");
     expect(card?.textContent).not.toContain("video");
@@ -66,7 +67,8 @@ describe("Etsy Spy Video UGC poster fallback", () => {
     const image = () => cover()?.querySelector<HTMLImageElement>(".etsy-video-ugc-cover-image");
     const fail = () => act(() => image()?.dispatchEvent(new Event("error")));
     expect(image()?.getAttribute("src")).toBe("/poster/0/320");
-    expect(cover()?.querySelector(".etsy-video-ugc-cover-blur")).toBeTruthy();
+    expect(cover()?.querySelectorAll("img")).toHaveLength(1);
+    expect(cover()?.querySelector(".etsy-video-ugc-cover-blur")).toBeNull();
     fail();
     expect(image()?.getAttribute("src")).toBe("/poster/1/320");
     fail();

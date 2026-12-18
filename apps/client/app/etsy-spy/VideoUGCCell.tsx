@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { spyFetch, type Listing, type VideoUgcItem, type VideoUgcView } from "./api";
+import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import "./VideoUGCCell.css";
 
 type VideoState = {
@@ -165,11 +166,9 @@ function VideoUgcCover({ item, files, posters }: {
   };
   return <span className="etsy-video-ugc-cover" data-cover-source={candidate?.source || "none"}>
     {candidate && <>
-      {candidate.source !== "product" && <img key={"blur:" + candidate.src}
-        className="etsy-video-ugc-cover-blur" src={candidate.src} alt=""
-        loading="lazy" decoding="async" onError={reject}/>}
-      <img key={candidate.src} className="etsy-video-ugc-cover-image"
-        src={candidate.src} alt="" loading="lazy" decoding="async" onError={reject}/>
+      {/* One poster shares the viewport and thumbnail concurrency gate. */}
+      <EtsyDeferredImage key={candidate.src} className="etsy-video-ugc-cover-image"
+        src={candidate.src} alt="" onFailure={reject}/>
       {candidate.source === "product" && <span className="etsy-video-ugc-cover-fallback"
         title="Ảnh sản phẩm thay thế; chưa tải được khung hình video">Ảnh SP</span>}
     </>}
