@@ -375,6 +375,27 @@ afterEach(async () => {
 });
 
 describe("Etsy Spy native CAM dashboard", () => {
+  it.each([
+    { manage: true, optIn: true, visible: true },
+    { manage: false, optIn: true, visible: false },
+    { manage: true, optIn: false, visible: false },
+  ])("gates Windows agent enrollment (manage=$manage, optIn=$optIn)", async ({ manage, optIn, visible }) => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: manage ? ["etsy_spy.read", "etsy_spy.manage"] : ["etsy_spy.read"],
+    } as never);
+    await start({initialUrl: optIn ? "/etsy-spy?pair_windows_agent=1" : "/etsy-spy"});
+    const panel = container!.querySelector('details[aria-label="Windows synchronization agents"]');
+    expect(Boolean(panel)).toBe(visible);
+    if (panel) {
+      await act(async () => { panel.querySelector("button")!.click(); });
+      const input = panel.querySelector<HTMLInputElement>('input[aria-label="Agent name"]')!;
+      expect(input.value).toBe("");
+      expect(panel.querySelector<HTMLButtonElement>(".etsy-primary")!.disabled).toBe(true);
+    }
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/agents") && init?.method === "POST")).toBe(false);
+  });
+
   it("opens all-days saved image gallery with recent ordering and restores ordinary Picked",async()=>{
     await start({initialUrl:"/etsy-spy?pick_state=picked&observed_day=2026-12-01&sort=observedAt"});
     const button=Array.from(container!.querySelectorAll<HTMLButtonElement>("button"))

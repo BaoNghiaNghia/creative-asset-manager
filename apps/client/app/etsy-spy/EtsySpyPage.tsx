@@ -959,7 +959,8 @@ export function EtsySpyPage() {
     return () => window.removeEventListener("cam:etsy-spy:refresh", refreshOnSignal);
   }, []);
   const [pairing, setPairing] = useState<{ agent_id: string; token: string } | null>(null);
-  const [pairName, setPairName] = useState("DESKTOP-3FR0LF0");
+  const [windowsPairRequested] = useState(() => new URLSearchParams(window.location.search).get("pair_windows_agent") === "1");
+  const [pairName, setPairName] = useState("");
   const [pairError, setPairError] = useState("");
   const [pairOpen, setPairOpen] = useState(false);
   const [pairBusy, setPairBusy] = useState(false);
@@ -2135,7 +2136,7 @@ export function EtsySpyPage() {
         </div>}
     </div>}
         </>}
-    {SHOW_ETSY_OPERATIONS_PANELS && <details className="etsy-agents" aria-label="Windows synchronization agents">
+    {canManage && windowsPairRequested && <details open className="etsy-agents" aria-label="Windows synchronization agents">
       <summary><span>Windows Sync Agent</span><small>{agents.length} registered · Data remains available while the PC is offline</small></summary>
       <div className="etsy-agent-content">
       <div className="etsy-agent-rows">
@@ -2149,12 +2150,12 @@ export function EtsySpyPage() {
       {canManage && <div className="etsy-pair">
         <button onClick={() => setPairOpen(o => !o)} className="etsy-btn">Pair Windows agent</button>
         {pairOpen && <>
-          <div className="etsy-pair-line"><input aria-label="Agent name" value={pairName} onChange={e => setPairName(e.target.value)} />
-            <button disabled={pairBusy} className="etsy-btn etsy-primary" onClick={async () => {
+          <div className="etsy-pair-line"><input aria-label="Agent name" maxLength={100} value={pairName} onChange={e => setPairName(e.target.value)} />
+            <button disabled={pairBusy || !pairName.trim()} className="etsy-btn etsy-primary" onClick={async () => {
               setPairBusy(true); setPairError(""); setPairing(null);
               try {
                 const response = await spyFetch<{ agent_id: string; token: string }>("/agents", {
-                  method: "POST", body: JSON.stringify({ name: pairName }),
+                  method: "POST", body: JSON.stringify({ name: pairName.trim() }),
                 });
                 setPairing(response); setRefresh(n => n + 1);
               } catch (e) { setPairError(e instanceof Error ? e.message : "Pairing failed"); }
@@ -2169,7 +2170,7 @@ export function EtsySpyPage() {
             <button className="etsy-btn" onClick={() => void navigator.clipboard?.writeText(
               "CAM_ETSY_SYNC_AGENT_ID=" + pairing.agent_id + "\nCAM_ETSY_SYNC_TOKEN=" + pairing.token,
             )}>Copy credentials</button>
-            <small>Store them only on DESKTOP-3FR0LF0, never in Git or browser localStorage.</small>
+            <small>Store these credentials only on the Windows PC you are pairing.</small>
           </div>}
         </>}
       </div>}
