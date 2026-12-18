@@ -1,3 +1,11 @@
+## 2026-12-18 — Compact Media grid in Picked
+
+A full set shows just 01–10 in two rows of five. Selecting a saved thumbnail opens that image in the gallery. Private previews retain their read-only viewer and pending labels. If a separate saved set has no visible saved tile, “Xem ảnh đã lưu” still opens it. The column header, sort control, single-image layout and data flow are unchanged.
+
+All 251 Etsy Spy tests and 93 analyzer tests passed. TypeScript, the build and strict browser checks passed on desktop, tablet and phone fixtures. Chromium checked the grid, touch or keyboard navigation and preview dismissal at 320, 390, 440, 768, 1024 and 1440 CSS pixels. Before release, the authenticated production smoke received HTTP 401 on the identity endpoint. Live private rows could not be verified with that session.
+
+The change requires only the frontend release. No API, permissions, dependencies, migrations or flags changed. Rollback uses the previous guarded frontend release.
+
 ## 2026-12-17 — Picked listing images
 
 The Listing Image cell shows two rows of five numbered thumbnails for a complete set. The private review API supplies the position in the label. An available saved position takes precedence during a refresh. Private previews retain their read-only viewer and never enter saved-image actions. The grid uses deferred thumbnails, fetching gallery metadata near the viewport for multi-image packs. A gallery failure leaves private previews available with a retry button.

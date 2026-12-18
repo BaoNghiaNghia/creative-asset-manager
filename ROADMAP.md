@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-18 — Compact Media grid in Picked
+
+- [x] Keep the Media sort control and numbered thumbnails. Remove the repeated count, gallery shortcut and source totals from full grids.
+
 ## 2026-12-17 — Picked listing images
 
 - [x] Show the ten listing positions in the Picked table, including internal previews awaiting approval. Keep the full gallery for additional garments and packs.
