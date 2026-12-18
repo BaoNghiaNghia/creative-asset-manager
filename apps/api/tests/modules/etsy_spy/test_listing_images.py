@@ -122,6 +122,25 @@ def test_gallery_only_counts_saved_outputs_and_enforces_tenant(monkeypatch):
                     "previewThumbnailUrl":f"/api/v1/etsy-spy/listing-images/{pack}/1/thumbnail?v={digest[:12]}"}]}
             gallery = client.get(gallery_url).json()
             assert gallery["total"] == 1
+            batch_url = "/api/v1/etsy-spy/listing-galleries"
+            db.add_all([EtsySpyPicked(tenant_id="boostgame", listing_key="55443322"),
+                        EtsySpyPicked(tenant_id="other-tenant", listing_key="77889900")])
+            db.commit()
+            keys = "55443322,1234567890,77889900,10000"
+            batched = client.get(batch_url, params={"keys": keys})
+            assert batched.status_code == 200
+            assert "no-store" in batched.headers["cache-control"]
+            assert batched.json()["items"] == [
+                {"listingKey": "55443322", "total": 0, "groups": []}, gallery]
+            for bad in ("", "abc", "12345,", "12345,12345", ",".join(str(20000+i) for i in range(13))):
+                assert client.get(batch_url, params={"keys": bad}).status_code == 422
+            prior = principal.effective_permissions
+            principal.effective_permissions = frozenset()
+            assert client.get(batch_url, params={"keys": keys}).status_code == 403
+            principal.effective_permissions = prior
+            principal.active_tenant_id = "other-tenant"
+            assert client.get(batch_url, params={"keys": "1234567890"}).json() == {"items": []}
+            principal.active_tenant_id = "boostgame"
             assert gallery["groups"][0]["garmentCode"] == "C1717"
             assert gallery["groups"][0]["images"][0]["designSha256"] == design_sha
             assert gallery["groups"][0]["images"][0]["generationSource"] == "extension"

@@ -976,25 +976,54 @@ def read_listing_gallery(
     if not _LISTING.fullmatch(listing_key):
         raise HTTPException(422, "Invalid Etsy Listing ID")
     tenant = principal.active_tenant_id
-    if db.get(Picked, (tenant, listing_key)) is None:
+    galleries = _read_galleries(db, tenant, [listing_key])
+    if not galleries:
         raise HTTPException(404, "Picked listing not found")
+    return galleries[0]
+
+
+@listing_image_router.get("/listing-galleries")
+def read_listing_galleries(
+    keys: str, response: Response, principal: CurrentPrincipal = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    """Batch nearby rows. Unknown and out-of-tenant Picked IDs are both omitted."""
+    requested = keys.split(",")
+    if (len(requested) > 12 or len(set(requested)) != len(requested)
+            or not all(_LISTING.fullmatch(key) for key in requested)):
+        raise HTTPException(422, "Invalid listing gallery batch")
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"items": _read_galleries(db, principal.active_tenant_id, requested)}
+
+
+def _read_galleries(db: Session, tenant: str, requested: list[str]) -> list[dict]:
+    allowed = set(db.scalars(select(Picked.listing_key).where(
+        Picked.tenant_id == tenant, Picked.listing_key.in_(requested))))
+    if not allowed:
+        return []
     rows = db.scalars(select(ListingImage).where(
-        ListingImage.tenant_id == tenant, ListingImage.listing_key == listing_key
-    ).order_by(ListingImage.garment_code, ListingImage.created_at,
+        ListingImage.tenant_id == tenant, ListingImage.listing_key.in_(allowed)
+    ).order_by(ListingImage.listing_key, ListingImage.garment_code, ListingImage.created_at,
                ListingImage.pack_id, ListingImage.slot)).all()
     legacy_muse = _legacy_muse_jobs(db, tenant,
         ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in rows))
     from .garment_color_observation import row_observation
     from .sms_color_v3 import display
-    groups: dict[str, list] = defaultdict(list)
+    groups = {key: defaultdict(list) for key in allowed}
     from app.modules.image_orchestrator import slot_rerun as sr
+    # Preserve the existing 200 most recent reruns per listing in a single read.
+    job = ProcessingJobModel
+    ranked = sr.query(tenant).where(job.entity_id.in_(allowed)).with_only_columns(
+        job.id, func.row_number().over(partition_by=job.entity_id,
+            order_by=(job.created_at.desc(), job.id.desc())).label("n")).subquery()
     reruns = {}
-    for job in db.scalars(sr.query(tenant).where(ProcessingJobModel.entity_id == listing_key)
-                          .order_by(ProcessingJobModel.created_at.desc()).limit(200)):
-        payload = job.payload_json or {}
-        reruns.setdefault((payload.get('packId'), payload.get('slot'), payload.get('previousSha256')), sr.request_view(job))
+    for item in db.scalars(select(job).join(ranked, ranked.c.id == job.id).where(
+            job.tenant_id == tenant, ranked.c.n <= 200).order_by(ranked.c.n)):
+        payload = item.payload_json or {}
+        reruns.setdefault((item.entity_id, payload.get("packId"), payload.get("slot"),
+                           payload.get("previousSha256")), sr.request_view(item))
     from .picked_native_approval import approved_keys
-    approved = approved_keys(db, tenant, [listing_key])
+    approved = approved_keys(db, tenant, allowed)
     native_outputs = _native_worker_outputs(db, tenant, rows)
     for row in rows:
         native = _native_output_key(row) in native_outputs
@@ -1003,7 +1032,7 @@ def read_listing_gallery(
                 row.source_job_id, row.sms_color_metadata,
                 legacy_muse=(row.listing_key, row.source_job_id) in legacy_muse),
             "packId": row.pack_id, "slot": row.slot,
-            "rerun": reruns.get((row.pack_id, row.slot, row.output_sha256)),
+            "rerun": reruns.get((row.listing_key, row.pack_id, row.slot, row.output_sha256)),
             "sha256": row.output_sha256,
             "designSha256": row.design_sha256, "placement": row.placement,
             "manifestReady": bool(row.drive_manifest_id) and not
@@ -1020,11 +1049,12 @@ def read_listing_gallery(
             "previewUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/preview?v={row.output_sha256[:12]}-w720v1",
             "originalUrl": f"/api/v1/etsy-spy/listing-images/{row.pack_id}/{row.slot}/original?v={row.output_sha256[:12]}",
         }
-        groups[row.garment_code].append(image)
-    return {"listingKey": listing_key, "total": len(rows),
-            "groups": [{"garmentCode": name, "count": len(images), "images": images}
-                       for name, images in sorted(groups.items(),
-                           key=lambda item: (item[0] != "C1717", item[0]))]}
+        groups[row.listing_key][row.garment_code].append(image)
+    return [{"listingKey": key, "total": sum(map(len, groups[key].values())),
+             "groups": [{"garmentCode": name, "count": len(images), "images": images}
+                        for name, images in sorted(groups[key].items(),
+                            key=lambda item: (item[0] != "C1717", item[0]))]}
+            for key in requested if key in allowed]
 
 
 def _listing_image_matches_etag(if_none_match: str | None, etag: str) -> bool:
