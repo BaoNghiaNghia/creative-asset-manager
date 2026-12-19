@@ -107,9 +107,7 @@ describe("Listing Image saved output badges",()=>{
     expect(main?.parentElement).toBe(layout?.firstElementChild);
     expect(main?.querySelector("img")?.getAttribute("src")).toBe("/main-c1717.png");
     expect(main?.querySelectorAll("img")).toHaveLength(1);
-    // Only a temporary image skeleton may be present, never a caption.
-    expect(main?.querySelector(".etsy-listing-image-source")?.getAttribute("data-generation-source")).toBe("unknown");
-    expect(main?.textContent?.trim()).toBe("?");
+    expect(main?.querySelector(".etsy-listing-image-source")).toBeNull();
     expect(main?.getAttribute("aria-label")).toContain("Main C1717");
     const badges = Array.from(layout?.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-badge") || []);
     expect(badges.map(button => button.querySelector(".etsy-listing-image-count")?.textContent)).toEqual(["10 ảnh"]);
@@ -151,7 +149,7 @@ describe("Listing Image saved output badges",()=>{
     expect(layout?.querySelector(".etsy-listing-image-badge")).toBeNull();
     expect(spy).not.toHaveBeenCalled();
   });
-  it("shows the available C1717 slots even before Main exists",async()=>{
+  it("shows a single available C1717 preview without a Muse tag before Main exists",async()=>{
     const images = [2,4,7].map(slot=>({...gallery.groups[0].images[0],slot,
       previewOnly:true,thumbnailUrl:"/slot-"+slot+".png"}));
     spy.mockResolvedValue({...gallery,total:3,groups:[{garmentCode:"C1717",count:3,images}]});
@@ -163,10 +161,11 @@ describe("Listing Image saved output badges",()=>{
     mount(partial);
     expect(container.querySelector("img")?.getAttribute("src")).toBe("/saved-c1717-slot02.png");
     expect(container.textContent).not.toContain("Chưa có preview");
-    await act(async()=>{});
-    expect(Array.from(container.querySelectorAll(".etsy-inline-tile"),tile=>tile.textContent))
-      .toEqual(["02","04","07"]);
-    expect(container.querySelectorAll(".is-pending")).toHaveLength(3);
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelector(".etsy-listing-image-source")).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+    await act(async()=>container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click());
+    expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(3);
     expect(spy).toHaveBeenCalledTimes(1);
   });
   it("shows saved G500 Main if C1717 still has no published preview",async()=>{
@@ -180,8 +179,9 @@ describe("Listing Image saved output badges",()=>{
     expect(trigger?.querySelector("img")?.getAttribute("src"))
       .toBe("/saved-g500-main.png");
     expect(trigger?.getAttribute("aria-label")).toContain("Main G500");
-    await act(async()=>{});
-    expect(container.querySelectorAll(".etsy-inline-tile")).toHaveLength(2);
+    expect(spy).not.toHaveBeenCalled();
+    await act(async()=>trigger!.click());
+    expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
     expect(spy).toHaveBeenCalledTimes(1);
   });
   it("shows each actual image producer in Media, filmstrip and zoom preview",async()=>{
@@ -205,15 +205,16 @@ describe("Listing Image saved output badges",()=>{
     await act(async()=>{tiles[1].click();});
     expect(dialog.querySelector(".etsy-listing-image-review-frame .etsy-listing-image-source")?.textContent).toBe("Muse");
   });
-  it("shows the count used for source sorting across garments, without changing thumbnail provenance",()=>{
+  it("keeps the garment count without source totals when sorting by Muse",()=>{
     mount({...item,listingImages:[
       {garmentCode:"C1717",count:10,mainThumbnailUrl:"/main.png",mainGenerationSource:"extension",
        generationCounts:{extension:7,muse:2,unknown:1}},
       {garmentCode:"G500",count:4,generationCounts:{extension:1,muse:3,unknown:0}},
     ]},{sourceSort:"muse"});
-    expect(container.querySelector(".etsy-media-source-count")?.textContent).toBe("5 MUSE");
+    expect(container.querySelector(".etsy-media-source-count")).toBeNull();
+    expect(container.textContent).not.toContain("MUSE");
     expect(container.querySelector(".etsy-listing-image-main .etsy-listing-image-source")?.textContent).toBe("EXT");
-    expect(container.querySelector<HTMLButtonElement>(".etsy-listing-image-badge")?.title).toContain("EXT: 8");
+    expect(container.querySelector(".etsy-listing-image-count")?.textContent).toBe("10 ảnh");
     expect(spy).not.toHaveBeenCalled();
   });
   it("displays counts by garment without polling all listings",()=>{
@@ -410,8 +411,7 @@ describe("Listing Image saved output badges",()=>{
       mount({...item,listingImages:[{garmentCode:"C1717",count:3,
         mainThumbnailUrl:"/extension.png",mainGenerationSource:"extension",
         generationCounts:{muse:2,extension:1,unknown:0}}]},{sourceSort:"muse"});
-      expect(container.querySelector(".etsy-media-source-count.is-muse")?.textContent).toBe("2 MUSE");
-      expect(container.querySelector(".etsy-media-source-count.is-extension")?.textContent).toBe("1 EXT");
+      expect(container.querySelector(".etsy-media-source-count")).toBeNull();
       await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-badge")!.click();});
       expect(document.querySelector(".etsy-listing-image-fullsize")?.getAttribute("href")).toBe(newest.originalUrl);
       expect(document.querySelector(".etsy-native-muse-note")?.textContent).toContain("1600");
@@ -686,116 +686,105 @@ it("requests only the selected image with its exact SHA and does not delete old 
   expect(dialog.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
 });
 
-describe("Picked inline Listing Image grid", () => {
+describe("Compact Picked Media", () => {
   const reviews = [10,9,8,7,6,5,4,3,2].map(slot => ({
     id: "private-" + slot, kind: "picked_preview" as const,
     label: (slot === 2 ? "Picked" : "Bộ 10") + " · C1717 · Ảnh " + slot,
     width: 1254, height: 1254, print_ready: false as const,
   }));
   const single = {garmentCode:"C1717",count:1,mainThumbnailUrl:"main.png",mainPackId:pack};
-  it("displays 01–10 once in numeric order with one Main and nine private photos", async () => {
+  const cover = () => container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!;
+  const pending = () => container.querySelector<HTMLButtonElement>("button.etsy-listing-image-reviews")!;
+  it("uses one Main and a separate link to nine private photos in slot order", async () => {
     mount({...item, listingImages:[single], internalReview:[
       ...reviews, {...reviews[0], id:"art", kind:"held_design"}, {...reviews[0], id:"m", kind:"muse_preview"},
     ]}, {canDelete:true});
-    const tiles=Array.from(container.querySelectorAll<HTMLButtonElement>(".etsy-inline-tile"));
-    expect(tiles.map(x=>x.textContent)).toEqual(["01","02","03","04","05","06","07","08","09","10"]);
-    expect(container.querySelectorAll(".is-pending")).toHaveLength(9);
-    expect(tiles[1].getAttribute("aria-label")).toContain("Chờ duyệt");
-    expect(container.querySelector(".etsy-inline-images")?.textContent).not.toMatch(/chờ duyệt|Thư viện/i);
-    expect(tiles[0].querySelector("img")?.getAttribute("src")).toBe("main.png");
-    expect(tiles[1].querySelector("img")?.getAttribute("src")).toContain("private-2/thumbnail");
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(cover().querySelector("img")?.getAttribute("src")).toBe("main.png");
+    expect(pending().textContent).toBe("9 chờ duyệt");
     expect(container.querySelector('img[src$="original"]')).toBeNull();
     const dlg = container.querySelector("dialog")!;
     dlg.showModal = vi.fn();
-    await act(async()=>tiles[9].click());
+    await act(async()=>pending().click());
     expect(dlg.showModal).toHaveBeenCalledOnce();
-    expect(dlg.querySelector("img")?.src).toContain("private-10/original");
+    expect(dlg.querySelector("img")?.src).toContain("private-2/original");
     expect(dlg.textContent).toContain("Chỉ xem nội bộ");
     expect(dlg.textContent).not.toContain("Xóa");
     expect(spy).not.toHaveBeenCalled();
     await act(async()=>{dlg.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}));});
-    expect(dlg.querySelector("img")?.src).toContain("private-9/original");
+    expect(dlg.querySelector("img")?.src).toContain("private-10/original");
   });
   it("shows a pending-only row without synthesizing a Main or exposing saved actions",()=>{
     mount({...item, listingImages:[], internalReview:reviews.slice(0,1)});
-    expect(container.querySelector(".etsy-inline-tile")?.textContent).toBe("10");
+    expect(cover().querySelector("img")?.getAttribute("src")).toContain("private-10/thumbnail");
     expect(container.textContent).not.toContain("Chưa có ảnh");
-    expect(container.querySelectorAll(".etsy-inline-images button")).toHaveLength(1);
+    expect(container.querySelectorAll("button")).toHaveLength(1);
     expect(spy).not.toHaveBeenCalled();
   });
-  it("keeps gallery access when the only tiles belong to private previews", async()=>{
+  it("retains separate access to saved G500 images and private C1717 previews", async()=>{
     spy.mockResolvedValue({...gallery,groups:[{...gallery.groups[0],garmentCode:"G500"}]});
     mount({...item,listingImages:[{...single,garmentCode:"G500"}],internalReview:reviews});
-    const link=container.querySelector<HTMLButtonElement>(".etsy-inline-gallery")!;
-    expect(link.textContent).toBe("Xem ảnh đã lưu");
-    await act(async()=>link.click());
+    expect(pending().textContent).toBe("9 chờ duyệt");
+    await act(async()=>cover().click());
     expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
   });
-  it("fills a mixed pack from one gallery read without adding pending files to that gallery",async()=>{
+  it("opens a mixed pack without adding private files to the saved gallery",async()=>{
     spy.mockResolvedValue(gallery);
     mount({...item,listingImages:[{...single,count:2}],internalReview:reviews.slice(0,-1)});
-    await act(async()=>{});
-    expect(container.querySelectorAll(".etsy-inline-tile")).toHaveLength(10);
-    expect(container.querySelectorAll(".is-pending")).toHaveLength(8);
+    expect(spy).not.toHaveBeenCalled();
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(pending().textContent).toBe("8 chờ duyệt");
+    await act(async()=>cover().click());
     expect(spy).toHaveBeenCalledTimes(1);
-    await act(async()=>container.querySelectorAll<HTMLButtonElement>(".etsy-inline-tile")[1].click());
     expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
-    expect(document.querySelector(".etsy-listing-image-review-frame img")?.getAttribute("src")).toContain([pack,"2",""].join("/"));
     expect(document.querySelector('.etsy-listing-image-overlay [src*="internal-review"]')).toBeNull();
   });
-  it("shows only numbers on the ten saved thumbnails and opens the clicked image",async()=>{
+  it("opens all ten saved images on demand from one thumbnail",async()=>{
     const images=Array.from({length:10},(_,i)=>({...gallery.groups[0].images[0],
       slot:i+1,thumbnailUrl:"/slot-"+(i+1)+".png",previewUrl:"/preview-"+(i+1)+".png"}));
     spy.mockResolvedValue({...gallery,total:10,groups:[{garmentCode:"C1717",count:10,images}]});
     mount({...item,listingImages:[{...single,count:10,generationCounts:{extension:10,muse:0,unknown:0}}]});
-    await act(async()=>{});
-    const cell=container.querySelector(".etsy-listing-image-cell")!;
-    expect(cell.textContent?.replace(/\s/g,"")).toBe("01020304050607080910");
-    const tiles=cell.querySelectorAll<HTMLButtonElement>("button");
+    expect(spy).not.toHaveBeenCalled();
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.textContent).toContain("10 ảnh");
+    expect(container.textContent).not.toContain("MUSE");
+    await act(async()=>cover().click());
+    const tiles=document.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-tile");
     expect(tiles).toHaveLength(10);
     await act(async()=>tiles[9].click());
     expect(document.querySelector(".etsy-listing-image-review-frame img")?.getAttribute("src")).toBe("/preview-10.png");
     expect(spy).toHaveBeenCalledTimes(1);
   });
-  it("renders all ten saved slots, excluding other packs and the extra Muse slots",async()=>{
-    const images=Array.from({length:13},(_,i)=>({...gallery.groups[0].images[0],
-      slot:13-i,previewOnly:i===3,thumbnailUrl:"/slot-"+(13-i)+".png"}));
-    images.push({...images[0],packId:"other",slot:4,thumbnailUrl:"/wrong-pack.png"});
-    spy.mockResolvedValue({...gallery,total:14,groups:[{garmentCode:"C1717",count:14,images}]});
-    mount({...item,listingImages:[{...single,count:14,reviewCount:1}]});
-    await act(async()=>{});
-    const tiles=container.querySelectorAll(".etsy-inline-tile");
-    expect(Array.from(tiles,x=>x.textContent)).toEqual(["01","02","03","04","05","06","07","08","09","10"]);
-    expect(tiles[9].getAttribute("aria-label")).toContain("Chờ duyệt");
-    expect(container.querySelector('[src="/wrong-pack.png"]')).toBeNull();
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
-  it("deduplicates review receipts and a saved slot during approval",async()=>{
-    spy.mockResolvedValue(gallery);
-    mount({...item,listingImages:[{...single,count:2}],internalReview:[
+  it("deduplicates private receipts and the saved Main without loading the gallery",()=>{
+    mount({...item,listingImages:[{...single,mainGenerationSource:"muse"}],internalReview:[
+      {...reviews[0],id:"private-1",label:"Picked · C1717 · Ảnh 01"},
       ...reviews,{...reviews[0],id:"another-10"},
     ]});
-    await act(async()=>{});
-    expect(container.querySelectorAll(".etsy-inline-tile")).toHaveLength(10);
-    expect(container.querySelectorAll(".is-pending")).toHaveLength(8);
-    expect(container.querySelector('[src*="private-2/"]')).toBeNull();
-    expect(container.querySelectorAll(".etsy-inline-tile")[1].getAttribute("aria-label")).toContain("Đã lưu");
+    expect(pending().textContent).toBe("9 chờ duyệt");
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(container.querySelector(".etsy-listing-image-source")).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
   });
-  it("shows all ten private previews without any saved gallery or management actions",()=>{
+  it("previews ten private photos from one cover without saved management actions",async()=>{
     mount({...item,listingImages:[],internalReview:[...reviews,
       {...reviews[0],id:"private-1",label:"Picked · C1717 · Ảnh 01"}]}, {canDelete:true});
-    expect(container.querySelectorAll(".etsy-inline-tile.is-pending")).toHaveLength(10);
-    expect(container.querySelectorAll(".etsy-inline-images button")).toHaveLength(10);
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(cover().querySelector("img")?.src).toContain("private-1/thumbnail");
+    expect(container.querySelectorAll("button")).toHaveLength(1);
+    const dlg=container.querySelector("dialog")!;
+    dlg.showModal=vi.fn();
+    await act(async()=>cover().click());
+    expect(dlg.textContent).toContain("1/10");
+    expect(dlg.textContent).not.toContain("Xóa");
     expect(spy).not.toHaveBeenCalled();
   });
   it("keeps private thumbnails available and retries a failed saved gallery",async()=>{
     spy.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce(gallery);
     mount({...item,listingImages:[{...single,count:2}],internalReview:reviews.slice(0,-1)});
-    await act(async()=>{});
-    expect(container.querySelectorAll(".etsy-inline-tile.is-pending")).toHaveLength(8);
-    await act(async()=>container.querySelector<HTMLButtonElement>(".etsy-inline-retry")!.click());
-    expect(container.querySelectorAll(".etsy-inline-tile")).toHaveLength(10);
-    expect(container.querySelector(".etsy-inline-retry")).toBeNull();
+    await act(async()=>cover().click());
+    expect(pending().textContent).toBe("8 chờ duyệt");
+    await act(async()=>document.querySelector<HTMLButtonElement>(".etsy-listing-image-notice.is-error button")!.click());
+    expect(document.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
     expect(spy).toHaveBeenCalledTimes(2);
   });
   it("keeps an open review on the same file across polls and closes it after approval",async()=>{
@@ -803,7 +792,8 @@ describe("Picked inline Listing Image grid", () => {
     const dlg=container.querySelector("dialog")!;
     dlg.showModal=vi.fn();
     dlg.close=vi.fn();
-    await act(async()=>container.querySelectorAll<HTMLButtonElement>(".etsy-inline-tile")[2].click());
+    await act(async()=>pending().click());
+    await act(async()=>{dlg.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));});
     expect(dlg.querySelector("img")?.src).toContain("private-3/original");
     const refresh=(internalReview:Listing["internalReview"])=>act(()=>root.render(
       <table><tbody><tr><ListingImageCell item={{...item,listingImages:[single],internalReview}}/></tr></tbody></table>

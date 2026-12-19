@@ -1201,9 +1201,9 @@ describe("Etsy Spy native CAM dashboard", () => {
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
     expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(14);
-    expect(pickedTable?.querySelector("col.etsy-col-design + col.etsy-col-listingImage")).toBeTruthy();
-    expect(pickedTable?.querySelector("th[data-etsy-col=design] + th[data-etsy-col=listingImage]")).toBeTruthy();
-    expect(pickedTable?.querySelector("tbody tr:first-child td.etsy-design-cell + td.etsy-listing-image-cell")).toBeTruthy();
+    expect(pickedTable?.querySelector("col.etsy-col-tiktokListing + col.etsy-col-listingImage")).toBeTruthy();
+    expect(pickedTable?.querySelector("th[data-etsy-col=tiktokListing] + th[data-etsy-col=listingImage]")).toBeTruthy();
+    expect(pickedTable?.querySelector("tbody tr:first-child td.etsy-tiktok-listing-cell + td.etsy-listing-image-cell")).toBeTruthy();
     expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ I-1742");

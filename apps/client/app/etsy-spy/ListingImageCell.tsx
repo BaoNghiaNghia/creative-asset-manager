@@ -1,10 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { readInlineGallery } from "./inlineGalleries";
 import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
-import { EtsyDeferredImage, observeNearViewport } from "./EtsyDeferredImage";
+import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import { previewUrl, ReviewViewer } from "./ImageProgress";
 import "./ListingImageCell.css";
 
@@ -443,8 +442,6 @@ function reviewSlot(label: string) {
   return match ? Number(match[1]) : null;
 }
 
-const isListingSlot = (slot: number) => Number.isInteger(slot) && slot >= 1 && slot <= 10;
-
 export const ListingImageCell = memo(function ListingImageCell({item, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
   const [open, setOpen] = useState(false);
   const [gallery, setGallery] = useState<ListingImageGallery | null>(null);
@@ -482,16 +479,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
   const primaryColorDisplay = isMain ? primaryBadge?.mainColorDisplay : primaryBadge?.previewColorDisplay;
   const leadingBadge = primaryBadge || badges[0];
   const otherGarmentCount = Math.max(0, badges.length - (leadingBadge ? 1 : 0));
-  const generationCounts = badges.every(b => b.generationCounts !== undefined)
-    ? badges.reduce((sum, b) => ({
-        extension: sum.extension + (b.generationCounts?.extension || 0),
-        muse: sum.muse + (b.generationCounts?.muse || 0),
-        unknown: sum.unknown + (b.generationCounts?.unknown || 0),
-      }), { extension: 0, muse: 0, unknown: 0 }) : undefined;
-  const sourceTooltip = generationCounts
-    ? " · EXT: " + generationCounts.extension + " · MUSE: " + generationCounts.muse +
-      (generationCounts.unknown ? " · Chưa rõ: " + generationCounts.unknown : "") : "";
-  const allGarmentsTooltip = badges.map(b => b.count + " ảnh " + b.garmentCode).join(" · ") + sourceTooltip;
+  const allGarmentsTooltip = badges.map(b => b.count + " ảnh " + b.garmentCode).join(" · ");
   const galleryIdentity = item.listingKey + "|" + (sourceSort || "") + "|" + badges.map(b =>
     b.garmentCode + ":" + (b.mainPackId || "") + ":" + (b.previewPackId || "") +
     ":" + b.count + ":" + (b.reviewCount || 0) +
@@ -500,19 +488,16 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
     (b.mainGenerationSource || "") + ":" + (b.previewGenerationSource || "") + ":" +
     JSON.stringify(b.generationCounts || {}) + ":" + (b.nativeMuseCount || 0)).join("|");
   const reviews = (item.internalReview ?? []).filter(entry => entry.kind === "picked_preview");
-  // Picked previews belong to C1717. Never fill their empty slots from another garment.
-  const inlineBadge = reviews.length && primaryBadge?.garmentCode !== "C1717" ? undefined : primaryBadge;
-  const packId = inlineBadge?.mainPackId || inlineBadge?.previewPackId;
-  const cell = useRef<HTMLTableCellElement>(null);
-  // Main + nine review previews needs no gallery call. Load multi-image packs
-  // once near the viewport and reuse the result when the gallery opens.
-  const expandSaved = Boolean(packId && inlineBadge && inlineBadge.count > 1);
-  const [visibleKey, setVisibleKey] = useState("");
-  useEffect(() => {
-    if (!expandSaved || !cell.current) return;
-    return observeNearViewport(cell.current, () => setVisibleKey(item.listingKey));
-  }, [expandSaved, item.listingKey]);
-  const loadInline = expandSaved && visibleKey === item.listingKey;
+  const used = new Set<number>();
+  const primarySlot = isMain ? 1 : primaryBadge?.previewSlot;
+  if (primaryBadge?.garmentCode === "C1717" && primarySlot) used.add(primarySlot);
+  const picked = reviews.filter(review => {
+    const slot = reviewSlot(review.label);
+    if (slot === null) return true;
+    if (used.has(slot)) return false;
+    used.add(slot);
+    return true;
+  }).sort((a,b) => (reviewSlot(a.label) ?? 11) - (reviewSlot(b.label) ?? 11));
   const selectedGarment = gallery?.groups.find(group => group.images.some(image =>
     image.packId === selected?.packId && image.sha256 === selected?.sha256))?.garmentCode;
   const orderedImages = gallery?.groups.flatMap(group => orderedPacks(group.images, sourceSort)
@@ -643,7 +628,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
   };
 
   useEffect(() => {
-    if ((!open && !loadInline) || deleteMode || confirmDelete || deleting) return;
+    if (!open || deleteMode || confirmDelete || deleting) return;
     const controller = new AbortController();
     let pending = false;
     const apply = (result: ListingImageGallery) => {
@@ -652,7 +637,6 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
         until: Date.now() + GALLERY_CACHE_MS, value: result};
       setError("");
       setGallery(result);
-      if (!open) return;
       const images = result.groups.flatMap(group => group.images);
       setRerunRequests(previous => {
         const next = {...previous};
@@ -668,12 +652,12 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
       });
     };
     const refresh = async () => {
-      if (pending || controller.signal.aborted || (open && document.visibilityState === "hidden")) return;
+      if (pending || controller.signal.aborted || document.visibilityState === "hidden") return;
       pending = true;
       try {
-        const result = open ? await spyFetch<ListingImageGallery>(
+        const result = await spyFetch<ListingImageGallery>(
           "/listings/" + encodeURIComponent(item.listingKey) + "/listing-images",
-          {signal: controller.signal}) : await readInlineGallery(item.listingKey, controller.signal);
+          {signal: controller.signal});
         if (!result || result.listingKey !== item.listingKey || !Array.isArray(result.groups))
           throw new Error("CAM chưa trả về Gallery hợp lệ");
         apply(result);
@@ -683,10 +667,6 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
       } finally {pending = false;}
     };
     const cached = galleryCache.current;
-    if (!open) {
-      if (cached?.identity !== galleryIdentity) void refresh();
-      return () => controller.abort();
-    }
     if (cached?.identity === galleryIdentity && cached.until > Date.now()) {
       // Reuse a quick reopen without extending cache expiry.
       setError("");
@@ -706,7 +686,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [open, loadInline, galleryIdentity, item.listingKey, retryKey, sourceSort, deleteMode, confirmDelete, deleting]);
+  }, [open, galleryIdentity, item.listingKey, retryKey, sourceSort, deleteMode, confirmDelete, deleting]);
 
   useEffect(() => {
     if (!open) return;
@@ -728,65 +708,21 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
   }, [open, confirmDelete, deleteMode, deleting]);
 
   const openGallery = () => { onPreviewStart?.(); setSelected(null); setOpen(true); };
-  const inlineGallery = loadInline && galleryCache.current?.identity === galleryIdentity ? gallery : null;
-  const saved = inlineGallery?.groups.find(group => group.garmentCode === inlineBadge?.garmentCode)
-    ?.images.filter(image => image.packId === packId && isListingSlot(image.slot)) ?? [];
-  const primarySlot = isMain ? 1 : inlineBadge?.previewSlot;
-  const fallback = !inlineGallery && inlineBadge && primaryUrl && primarySlot && isListingSlot(primarySlot)
-    ? [{slot: primarySlot, key: primaryUrl, url: primaryUrl, image: null, reviewIndex: -1,
-        pending: inlineBadge.count === inlineBadge.reviewCount}] : [];
-  // While a row refreshes, CAM can report both the private receipt and the
-  // saved output. Display one tile per slot, preferring the saved output.
-  const used = new Set([...saved, ...fallback].map(image => image.slot));
-  const picked = reviews.filter(review => {
-    const slot = reviewSlot(review.label);
-    if (slot === null) return true;
-    if (used.has(slot)) return false;
-    used.add(slot);
-    return true;
-  }).sort((a,b) => (reviewSlot(a.label) ?? 11) - (reviewSlot(b.label) ?? 11));
-  const thumbnails = [
-    ...saved.map(image => ({
-      slot: image.slot, key: imageSelectionKey(image), url: image.thumbnailUrl,
-      pending: Boolean(image.previewOnly), image, reviewIndex: -1,
-    })),
-    ...fallback,
-    ...picked.map((review, reviewIndex) => ({
-      slot: reviewSlot(review.label), key: review.id, url: previewUrl(review,"thumbnail"),
-      pending: true, image: null, reviewIndex,
-    })),
-  ].sort((a,b) => (a.slot ?? 11) - (b.slot ?? 11));
-  const grid = reviews.length > 0 || saved.length > 1 ||
-    (thumbnails.length === 1 && thumbnails[0].pending);
-  // A saved tile opens the gallery. Keep access if only private previews are shown.
-  const needsGalleryLink = leadingBadge && !thumbnails.some(tile => tile.reviewIndex < 0);
+  const reviewTrigger = picked.length > 0 && (
+    <ReviewViewer rows={picked} listingKey={item.listingKey} watermarkHold={
+      item.extraction?.status === "watermark_hold" || item.extraction?.reason === "watermark_protected_source"}>
+      {showReview => <button type="button"
+        className={primaryUrl ? "etsy-listing-image-reviews" : "etsy-listing-image-main is-pending"}
+        aria-label={"Xem " + picked.length + " ảnh chờ duyệt cho " + item.pageTitle}
+        onClick={() => { onPreviewStart?.(); showReview(0); }}>
+        {primaryUrl ? picked.length + " chờ duyệt" :
+          <EtsyDeferredImage src={previewUrl(picked[0], "thumbnail")} alt={picked[0].label} />}
+      </button>}
+    </ReviewViewer>
+  );
   return <>
-    <td ref={cell} className={"etsy-listing-image-cell" + (grid ? " has-image-grid" : "")}>
-      {grid ? <div className="etsy-inline-images">
-        <ReviewViewer rows={picked} listingKey={item.listingKey} watermarkHold={
-          item.extraction?.status === "watermark_hold" || item.extraction?.reason === "watermark_protected_source"}>
-          {showReview => <div className="etsy-inline-tiles" role="group" aria-label={"Ảnh listing " + item.listingKey}>
-            {thumbnails.map(tile => {
-              const number = tile.slot === null ? "–" : String(tile.slot).padStart(2,"0");
-              const label = (tile.reviewIndex >= 0 ? picked[tile.reviewIndex].label :
-                primaryBadge?.garmentCode + " · Ảnh " + number) + (tile.pending ? " · Chờ duyệt" : " · Đã lưu");
-              return <button type="button" key={tile.key} title={label} aria-label={label}
-                className={"etsy-inline-tile" + (tile.pending ? " is-pending" : "")}
-                onClick={() => {
-                  onPreviewStart?.();
-                  if (tile.reviewIndex >= 0) showReview(tile.reviewIndex);
-                  else { setSelected(tile.image); setOpen(true); }
-                }}>
-                <EtsyDeferredImage src={tile.url} alt="" />
-                <span>{number}</span>
-              </button>;
-            })}
-          </div>}
-        </ReviewViewer>
-        {needsGalleryLink && <button type="button" className="etsy-inline-gallery" onClick={openGallery}
-          title={allGarmentsTooltip}>Xem ảnh đã lưu</button>}
-      </div> : (
-      <div className={"etsy-listing-image-layout" + (!leadingBadge ? " is-empty" : "")}>
+    <td className="etsy-listing-image-cell" data-etsy-col="listingImage">
+      <div className={"etsy-listing-image-layout" + (!leadingBadge && !reviewTrigger ? " is-empty" : "")}>
         <div className="etsy-listing-image-primary">
           {primaryUrl ? <button type="button"
             className="etsy-listing-image-main"
@@ -798,9 +734,9 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
             <EtsyDeferredImage src={primaryUrl}
               alt={isMain ? "Ảnh Main " + primaryBadge?.garmentCode
                 : "Ảnh ImageGen " + primaryBadge?.garmentCode} />
-            <ImageSourceBadge source={primarySource} />
+            {primarySource === "extension" && <ImageSourceBadge source={primarySource} />}
             <GarmentColorBadge observation={primaryColor} display={primaryColorDisplay} />
-          </button> : <span className="etsy-listing-image-pending"
+          </button> : reviewTrigger || <span className="etsy-listing-image-pending"
             title={badges.length
               ? "Đã có ảnh được lưu nhưng chưa có thumbnail để xem trong bảng. " + allGarmentsTooltip
               : "Chưa nhận được ảnh đã lưu từ ImageGen Extension"}>
@@ -815,35 +751,27 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
             </span>
           </span>}
         </div>
-        {leadingBadge && <div className="etsy-listing-image-badges"
-          aria-label="Số ảnh theo mã áo">
-          <button type="button" className="etsy-listing-image-badge"
-            title={allGarmentsTooltip + " · Mở thư viện ảnh"}
-            aria-label={"Xem " + leadingBadge.count + " ảnh Listing Image mẫu " +
-              leadingBadge.garmentCode + (otherGarmentCount
-                ? ", và " + otherGarmentCount + " mẫu áo khác" : "")}
-            onClick={openGallery}>
-            <span className="etsy-listing-image-count">{leadingBadge.count} ảnh</span>
-            <span className="etsy-listing-image-garment">{leadingBadge.garmentCode}</span>
-            {generationCounts && (sourceSort === "extension"
-              ? ["extension", "muse"] as const : ["muse", "extension"] as const).map(source =>
-              <span key={source} className={"etsy-media-source-count is-" + source}
-                title="Số ảnh đã lưu từ nguồn này, trên tất cả mẫu áo">
-                {generationCounts[source]} {generationSourceInfo(source).short}
-              </span>)}
-            {!!generationCounts?.unknown && <span className="etsy-media-source-count">{generationCounts.unknown} ?</span>}
-          </button>
-          {otherGarmentCount > 0 && <button type="button"
-            className="etsy-listing-image-more"
-            title={allGarmentsTooltip}
-            aria-label={"Xem " + otherGarmentCount + " mẫu áo khác. " + allGarmentsTooltip}
-            onClick={openGallery}>+{otherGarmentCount} mẫu</button>}
+        {(leadingBadge || reviewTrigger) && <div className="etsy-listing-image-badges">
+          {leadingBadge && <>
+            <button type="button" className="etsy-listing-image-badge"
+              title={allGarmentsTooltip + " · Mở thư viện ảnh"}
+              aria-label={"Xem " + leadingBadge.count + " ảnh Listing Image mẫu " +
+                leadingBadge.garmentCode + (otherGarmentCount
+                  ? ", và " + otherGarmentCount + " mẫu áo khác" : "")}
+              onClick={openGallery}>
+              <span className="etsy-listing-image-count">{leadingBadge.count} ảnh</span>
+              <span className="etsy-listing-image-garment">{leadingBadge.garmentCode}</span>
+            </button>
+            {otherGarmentCount > 0 && <button type="button"
+              className="etsy-listing-image-more"
+              title={allGarmentsTooltip}
+              aria-label={"Xem " + otherGarmentCount + " mẫu áo khác. " + allGarmentsTooltip}
+              onClick={openGallery}>+{otherGarmentCount} mẫu</button>}
+          </>}
+          {primaryUrl ? reviewTrigger : reviewTrigger &&
+            <span className="etsy-listing-image-reviews">{picked.length} chờ duyệt</span>}
         </div>}
-      </div>)}
-      {loadInline && !open && error && !inlineGallery &&
-        <button type="button" className="etsy-inline-retry" onClick={() => setRetryKey(key => key + 1)}>
-          Tải lại ảnh đã lưu
-        </button>}
+      </div>
     </td>
     {open && createPortal(
       <div className="etsy-listing-image-overlay"

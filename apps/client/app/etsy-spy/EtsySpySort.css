@@ -61,9 +61,6 @@
   background:transparent;color:inherit;font:inherit;font-size:10px;font-weight:650;cursor:pointer;
 }
 .etsy-spy-page .etsy-media-sort-source:focus-visible{outline:2px solid #327ec4;outline-offset:1px}
-.etsy-media-source-count{font-size:10px;line-height:1.25;font-weight:700;white-space:nowrap}
-.etsy-media-source-count.is-extension{color:#1d4ed8}
-.etsy-media-source-count.is-muse{color:#047857}
 
 /* Picked Listing Ideas uses a native selector so the popup is not clipped
    by the sticky header or narrow, horizontally scrolling table. */

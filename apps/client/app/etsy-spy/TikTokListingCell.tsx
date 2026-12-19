@@ -12,11 +12,35 @@ const LABELS: Record<string, string> = {
 const ACTIVE_STATUSES = ["pending", "retry", "processing"];
 const MAX_PREVIEW_KEYWORDS = 3;
 
+type ResearchRow = NonNullable<TikTokListingView["ytrends_keywords_preview"]>[number];
+const COMPETITION = new Map([
+  ["very_low", "Rất thấp"], ["low", "Thấp"], ["medium", "Trung bình"],
+  ["high", "Cao"], ["very_high", "Rất cao"],
+]);
+const COMPETITION_ORDER = Array.from(COMPETITION.keys());
+
+function competitionKey(value: string | null | undefined) {
+  return value?.trim().toLowerCase().replace(/[ -]+/g, "_") ?? "";
+}
+
 function formatCompetition(value: string | null | undefined) {
-  return ({
-    very_high: "Rất cao", high: "Cao", medium: "Trung bình",
-    low: "Thấp", very_low: "Rất thấp",
-  }[value?.toLowerCase().replace(/[ -]/g, "_") ?? ""] || "—");
+  return COMPETITION.get(competitionKey(value)) ?? "—";
+}
+
+function verifiedKeyword(row: ResearchRow) {
+  return row.status === "connected" && typeof row.listings === "number" &&
+    Number.isFinite(row.listings) && row.listings >= 0 && Boolean(row.as_of_date);
+}
+
+function byCompetition(rows: ResearchRow[] | null = []) {
+  return (rows ?? []).map(row => {
+    const verified = verifiedKeyword(row);
+    const key = verified ? competitionKey(row.competition) : "";
+    const level = COMPETITION.has(key) ? key : null;
+    const rank = level ? COMPETITION_ORDER.indexOf(level) : COMPETITION_ORDER.length;
+    return {...row, listings: verified ? row.listings : null, competition: level, rank};
+  }).sort((a, b) => a.rank - b.rank ||
+    (a.competition && b.competition ? a.listings! - b.listings! : 0));
 }
 
 export function canQueueTikTokDraft(status: string | null | undefined): boolean {
@@ -107,7 +131,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const seoTerms = [...new Set((listing?.search_terms_preview ?? [])
     .filter((term): term is string => typeof term === "string")
     .map(term => term.trim()).filter(Boolean))].slice(0, MAX_PREVIEW_KEYWORDS);
-  const researchRows = (listing?.ytrends_keywords_preview ?? []).slice(0, MAX_PREVIEW_KEYWORDS);
+  const researchRows = byCompetition(listing?.ytrends_keywords_preview).slice(0, MAX_PREVIEW_KEYWORDS);
   const previewRows = researchRows.length ? researchRows : seoTerms.map(keyword => ({
     keyword, status: "unavailable", listings: null, competition: null, as_of_date: null,
   }));
@@ -207,10 +231,8 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const result = detail?.result ?? detail?.previous_draft;
   const metrics = result?.metrics;
   const evidence = result?.ytrends_evidence;
-  const keywordRows = evidence?.keywords ?? [];
-  const verifiedKeywords = keywordRows.filter(row => row.status === "connected" &&
-    typeof row.listings === "number" && Number.isFinite(row.listings) &&
-    Boolean(row.as_of_date)).length;
+  const keywordRows = byCompetition(evidence?.keywords);
+  const verifiedKeywords = keywordRows.filter(row => row.listings !== null).length;
 
   const detailStatus = detail?.status || status;
   const regenerate = async () => {
@@ -264,9 +286,8 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
         {hasDraft || previewRows.length > 0 ? <>
           {previewRows.length > 0 ? <span className="etsy-tiktok-term-list">
             {previewRows.map(row => {
-              const verified = row.status === "connected" && typeof row.listings === "number"
-                && Number.isFinite(row.listings) && Boolean(row.as_of_date);
-              const level = verified ? row.competition : null;
+              const verified = row.listings !== null;
+              const level = row.competition;
               return <span className="etsy-tiktok-term-row" key={row.keyword}>
                 <span className="etsy-tiktok-term" title={row.keyword}>{row.keyword}</span>
                 <span className="etsy-tiktok-term-count" title={verified ? "Sản phẩm Etsy · " + row.as_of_date : "Chưa có số liệu xác minh"}>
@@ -345,7 +366,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
                             ? <span className="etsy-tiktok-muted">Chưa có số liệu</span>
                             : row.listings.toLocaleString("vi-VN")}</td>
                           <td><span className={row.competition
-                            ? "etsy-tiktok-competition is-" + row.competition.toLowerCase().replace(/[ -]/g, "_")
+                            ? "etsy-tiktok-competition is-" + row.competition
                             : "etsy-tiktok-muted"}>
                             {formatCompetition(row.competition)}</span></td>
                         </tr>)}</tbody>

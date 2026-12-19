@@ -1,4 +1,3 @@
-/* Compact fallback for single saved images and rows without previews. */
 .etsy-listing-image-cell{min-width:174px;vertical-align:middle}
 .etsy-listing-image-layout{
   display:grid;grid-template-columns:56px minmax(0,1fr);
@@ -559,55 +558,11 @@
 .etsy-listing-image-rerun-notice{font-size:12px;color:#3730a3;padding:7px 16px;margin:0;background:#eef2ff;}
 .etsy-listing-image-rerun-notice.is-error{color:#991b1b;background:#fef2f2;}
 
-/* Budget from the scrollport: side navigation and the fixed action column
-   can otherwise obscure the first or last thumbnail on compact screens. */
-@media (min-width:681px) {
-  .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap:has(.has-image-grid) {
-    container-type:inline-size;
-  }
-  .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="picked"]:has(.has-image-grid) {
-    --etsy-media-width:clamp(250px,35cqw,264px);
-    --etsy-design-width:clamp(84px,14cqw,104px);
-    --etsy-product-min:clamp(180px,calc(100cqw - var(--etsy-select-width) - var(--etsy-design-width) - var(--etsy-media-width) - var(--inline-action-space,0px) - 4px),300px);
-  }
+.etsy-listing-image-main.is-pending {box-shadow:inset 0 0 0 1px #d99035}
+.etsy-listing-image-reviews {
+  border:0;background:transparent;padding:2px 0;max-width:100%;
+  color:#90480d;font-size:10px;line-height:1.3;text-align:left;white-space:normal;
 }
-@media (min-width:1101px) {
-  .etsy-spy-page .etsy-data-table[data-etsy-layout="picked"]:has(.has-image-grid) {
-    --inline-action-space:var(--etsy-action-width);
-  }
-}
-@media (max-width:680px) {
-  .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products.is-picked-listings
-    .etsy-product-row td.etsy-listing-image-cell.has-image-grid {
-    grid-column:1/-1!important;border-right:0!important;padding-inline:0!important;
-    position:static!important;
-  }
-}
-.etsy-inline-images {max-width:260px;min-width:0;white-space:normal;line-height:1.3;text-align:left}
-.etsy-inline-retry, .etsy-inline-gallery {
-  padding:0 var(--cam-space-1,4px);margin-left:auto;background:none;color:#135d89;cursor:pointer;
-  min-height:var(--cam-control-sm,32px);border:0;font:inherit;font-weight:600;
-}
-.etsy-inline-tiles {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--cam-space-1,4px)}
-.etsy-inline-tiles .etsy-inline-tile {
-  position:relative;isolation:isolate;display:block;box-sizing:border-box;width:100%;min-width:0;
-  aspect-ratio:1;padding:0;overflow:hidden;border:1px solid #a7c2cb;border-radius:var(--cam-radius-xs,6px);
-  background:#f3f6f8;cursor:pointer;
-}
-.etsy-inline-tiles .etsy-inline-tile img {display:block;object-fit:contain;width:100%;height:100%}
-.etsy-inline-tile > span:last-child {
-  position:absolute;bottom:0;left:0;z-index:3;padding:0 3px;background:#153c56;color:white;
-  font-size:var(--cam-font-2xs,10px);font-weight:650;font-variant-numeric:tabular-nums;
-  line-height:1.35;border-top-right-radius:4px;pointer-events:none;
-}
-.etsy-inline-tiles .etsy-inline-tile.is-pending {border-color:#d99035}
-.etsy-inline-tile.is-pending > span:last-child {background:#90480d}
-.etsy-inline-images button:is(:focus-visible,:hover) {outline:2px solid #246eac;outline-offset:0}
-.etsy-inline-images .etsy-internal-png {font-weight:400;white-space:normal;line-height:1.4}
-.etsy-inline-images .etsy-internal-png button {
-  min-height:var(--cam-control-touch,44px);padding:6px 10px;border-radius:var(--cam-radius-sm,8px);
-  border:1px solid #9fb8c1;color:#104659;background:#edf7fa;font:inherit;cursor:pointer;
-}
-@media (pointer:coarse) {
-  .etsy-inline-retry, .etsy-inline-gallery {min-height:var(--cam-control-touch,44px)}
-}
+button.etsy-listing-image-reviews {cursor:pointer}
+button.etsy-listing-image-reviews:is(:hover,:focus-visible) {text-decoration:underline}
+button.etsy-listing-image-reviews:focus-visible {outline:2px solid #327ec4;outline-offset:2px}

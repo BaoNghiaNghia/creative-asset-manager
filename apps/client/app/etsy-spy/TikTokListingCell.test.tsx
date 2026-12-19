@@ -270,9 +270,9 @@ describe("Picked TikTok Shop listing column", () => {
     const rows = document.querySelectorAll(".etsy-tiktok-term-row");
     expect(rows).toHaveLength(3);
     expect(Array.from(rows, row => Array.from(row.children, cell => cell.textContent))).toEqual([
-      ["oh holy night", "—", "—"],
-      ["christmas sweatshirt", "11.245", "Rất cao"],
       ["christmas crewneck", "3.373", "Cao"],
+      ["christmas sweatshirt", "11.245", "Rất cao"],
+      ["oh holy night", "—", "—"],
     ]);
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog?.textContent).toContain("2/3 từ khóa có số liệu");
@@ -280,7 +280,8 @@ describe("Picked TikTok Shop listing column", () => {
     expect(dialog?.textContent).toContain("Rất cao");
     expect(dialog?.textContent).toContain("Cao");
     expect(dialog?.textContent).toContain("2. Nội dung TikTok Shop");
-    expect(dialog?.querySelectorAll(".etsy-tiktok-keyword-table tbody tr")).toHaveLength(3);
+    expect(Array.from(document.querySelectorAll(".etsy-tiktok-keyword-name"), node => node.textContent))
+      .toEqual(["christmas crewneck", "christmas sweatshirt", "oh holy night"]);
     const toggle = dialog?.querySelector<HTMLButtonElement>(".etsy-tiktok-text-button");
     await act(async () => {toggle?.click();});
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
@@ -290,10 +291,10 @@ describe("Picked TikTok Shop listing column", () => {
     expect(dialog?.querySelector(".etsy-tiktok-qa-details")).toBeNull();
   });
 
-  it("limits the Picked SEO preview to three rows without truncating modal research", async () => {
+  it("sorts the entire research set before selecting the three least competitive keywords", async () => {
     const keywords = Array.from({length: 5}, (_, i) => ({
       keyword: "keyword " + (i + 1), status: "connected", listings: 100 + i,
-      competition: "high", as_of_date: "2026-11-12",
+      competition: ["high", "very_high", "medium", "low", "Very Low"][i], as_of_date: "2026-11-12",
     }));
     await render("needs_fact_check", true, true, {
       status: "connected", source: "trends.ytuong.ai", marketplace: "etsy",
@@ -301,9 +302,30 @@ describe("Picked TikTok Shop listing column", () => {
     });
     const trigger = document.querySelector<HTMLButtonElement>(".etsy-tiktok-listing-open");
     expect(Array.from(trigger?.querySelectorAll(".etsy-tiktok-term") || [], row => row.textContent))
-      .toEqual(["keyword 1", "keyword 2", "keyword 3"]);
+      .toEqual(["keyword 5", "keyword 4", "keyword 3"]);
     await act(async () => {trigger?.click();});
-    expect(document.querySelectorAll('.etsy-tiktok-keyword-table tbody tr')).toHaveLength(5);
+    expect(Array.from(document.querySelectorAll(".etsy-tiktok-keyword-name"), node => node.textContent))
+      .toEqual(["keyword 5", "keyword 4", "keyword 3", "keyword 1", "keyword 2"]);
+    expect(keywords[0].keyword).toBe("keyword 1");
+  });
+
+  it("breaks ties by listing count and keeps unknown or unverified levels last", async () => {
+    const row = {status: "connected", listings: 40, competition: "low", as_of_date: "2026-11-12"};
+    await render("needs_fact_check", true, true, {
+      status: "connected", source: "trends.ytuong.ai", marketplace: "etsy",
+      query: "keyword", dataset_note: "Indexed Etsy subset", keywords: [
+        {...row, keyword:"missing date", as_of_date:null, competition:"very_low"},
+        {...row, keyword:"unknown level", competition:"other"},
+        {...row, keyword:"forty"},
+        {...row, keyword:"zero", listings:0},
+        {...row, keyword:"high", competition:"high", listings:1},
+      ],
+    });
+    expect(Array.from(document.querySelectorAll(".etsy-tiktok-term"), node => node.textContent))
+      .toEqual(["zero", "forty", "high"]);
+    await act(async () => {document.querySelector<HTMLButtonElement>(".etsy-tiktok-listing-open")?.click();});
+    expect(Array.from(document.querySelectorAll(".etsy-tiktok-keyword-name"), node => node.textContent))
+      .toEqual(["zero", "forty", "high", "missing date", "unknown level"]);
   });
 
   it("refreshes YTrends for an existing draft without Gemini or listing queue", async () => {

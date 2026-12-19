@@ -615,13 +615,13 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
       canRetry={canPick && item.picked} onRetryQueued={onListingQueued}
       onPreviewStart={() => setImagePreview(null)} />
       <ImageProgress key={item.listingKey} item={item} /></td>}
-    {item.picked && <ListingImageCell item={item} canDelete={canPick} sourceSort={mediaSort}
-      onImageDeleted={onListingQueued} onPreviewStart={() => setImagePreview(null)} />}
     {showDesign && <td className="etsy-redesign-cell" data-etsy-col="redesign">
       <span className="etsy-redesign-placeholder" title="Chưa có dữ liệu Redesign riêng">—</span>
     </td>}
     {item.picked && <TikTokListingCell item={item} canManage={canPick}
       optimizerEnabled={optimizerEnabled} onQueued={onListingQueued} />}
+    {item.picked && <ListingImageCell item={item} canDelete={canPick} sourceSort={mediaSort}
+      onImageDeleted={onListingQueued} onPreviewStart={() => setImagePreview(null)} />}
     {item.picked && <VideoUGCCell item={item} canDelete={canPick} onRegenerated={onListingQueued} />}
     <td className="etsy-sms-cell" data-etsy-col="keywordSms">
       {smsText ? <div className="etsy-sms-preview"
@@ -1436,8 +1436,8 @@ export function EtsySpyPage() {
   const columns = useMemo(() => {
     if (options.tab === "products") return options.pickState === "picked"
       ? [SORTS.products[0], { id: "design", text: "Design" },
-         { id: "listingImage", text: "Media" },
          { id: "redesign", text: "Redesign" }, { id: "tiktokListing", text: "TikTok SEO" },
+         { id: "listingImage", text: "Media" },
          { id: "videoUgc", text: "Video UGC" }, ...SORTS.products.slice(1)]
       : options.pickState === "eligible"
         ? [SORTS.products[0], { id: "design", text: "Design" }, { id: "redesign", text: "Redesign" }, ...SORTS.products.slice(1)]
