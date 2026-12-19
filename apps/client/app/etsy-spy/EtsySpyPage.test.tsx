@@ -1523,9 +1523,9 @@ describe("Etsy Spy native CAM dashboard", () => {
     }
   });
 
-  it("computes Vietnamese calendar days independently from browser timezone", () => {
-    expect(vietnamCalendarDay(new Date("2026-11-06T16:59:59Z"))).toBe("2026-11-06");
-    expect(vietnamCalendarDay(new Date("2026-11-06T17:00:00Z"))).toBe("2026-11-07");
+  it("computes 06:00 Vietnamese reporting days independently from browser timezone", () => {
+    expect(vietnamCalendarDay(new Date("2026-11-06T22:59:59Z"))).toBe("2026-11-06");
+    expect(vietnamCalendarDay(new Date("2026-11-06T23:00:00Z"))).toBe("2026-11-07");
     expect(recentObservedDays("2026-11-07").slice(0, 4)).toEqual([
       "2026-11-07", "2026-11-06", "2026-11-05", "2026-11-04",
     ]);

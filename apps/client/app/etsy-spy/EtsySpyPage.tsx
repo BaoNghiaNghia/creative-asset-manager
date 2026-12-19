@@ -18,6 +18,7 @@ import { ImageProgress } from "./ImageProgress";
 import { ListingImageCell } from "./ListingImageCell";
 import { VideoUGCCell } from "./VideoUGCCell";
 import { MuseMonitor } from "./MuseMonitor";
+import { ScoutMonitor } from "./ScoutMonitor";
 import { EtsySpyQuickInspect } from "./EtsySpyWorkspaceV2";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import { EtsyNoResultsArtwork } from "./EtsyNoResultsArtwork";
@@ -147,7 +148,7 @@ export function titleKeywordFallback(title: string | null | undefined): string {
 export function vietnamCalendarDay(moment: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(moment);
+  }).formatToParts(new Date(moment.getTime() - 6 * 60 * 60 * 1000));
   const value = (part: string) => parts.find(item => item.type === part)?.value || "00";
   return value("year") + "-" + value("month") + "-" + value("day");
 }
@@ -1607,6 +1608,7 @@ export function EtsySpyPage() {
           }
           actions={<>
             <div className="etsy-stage-heading-actions">
+            <ScoutMonitor />
             <MuseMonitor />
             {activeTab === "products" && <button type="button" className="etsy-btn"
               aria-pressed={Boolean(options.galleryMode)} title="Tất cả ảnh đã lưu, gồm sản phẩm Later còn quyền Picked"
