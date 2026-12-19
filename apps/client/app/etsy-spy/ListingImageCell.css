@@ -566,3 +566,13 @@
 button.etsy-listing-image-reviews {cursor:pointer}
 button.etsy-listing-image-reviews:is(:hover,:focus-visible) {text-decoration:underline}
 button.etsy-listing-image-reviews:focus-visible {outline:2px solid #327ec4;outline-offset:2px}
+
+@media (min-width:681px) {
+  .etsy-spy-page .etsy-data-table[data-etsy-layout="picked"] .etsy-listing-image-cell {
+    --etsy-listing-thumb-size:clamp(56px,5cqw,68px);
+  }
+  .etsy-data-table[data-etsy-layout="picked"] :is(.etsy-listing-image-cell,.etsy-tiktok-listing-cell),
+  .etsy-data-table[data-etsy-layout="picked"] :is(.etsy-listing-image-cell,.etsy-tiktok-listing-cell) button {
+    scroll-margin-inline:calc(var(--etsy-select-width) + var(--etsy-product-min)) var(--etsy-action-width);
+  }
+}

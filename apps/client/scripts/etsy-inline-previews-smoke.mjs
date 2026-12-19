@@ -15,21 +15,22 @@ const bundle = await build({
       <table className="etsy-data-table is-products is-picked-listings is-selectable" data-etsy-layout="picked">
         <colgroup>
           <col className="etsy-col-select"/><col className="etsy-col-pageTitle"/><col className="etsy-col-design"/>
-          <col className="etsy-col-listingImage"/><col className="etsy-col-redesign"/>
-          <col className="etsy-col-tiktokListing"/><col className="etsy-col-videoUgc"/>
+          <col className="etsy-col-redesign"/><col className="etsy-col-tiktokListing"/>
+          <col className="etsy-col-listingImage"/><col className="etsy-col-videoUgc"/>
           {['keywordSms','occasion','badge','metrics','observedAt','listingIdeas','action']
             .map(id=><col key={id} className={'etsy-col-'+id}/>)}
         </colgroup>
         <tbody>{ids.map(listingKey => <tr className="etsy-product-row" key={listingKey}>
           <td className="etsy-select-cell"><input type="checkbox"/></td>
           <td className="etsy-title" data-etsy-col="pageTitle">C1717 · {listingKey}</td>
-          <td className="etsy-design-cell">Design</td><ListingImageCell item={{listingKey,picked:true,pageTitle:'C1717',designs:[{id:'mapped'}],
-            listingImages:[{garmentCode:'C1717',count:1,mainPackId:'sp-test',mainThumbnailUrl:'main/thumbnail',
-              generationCounts:{muse:0,extension:1,unknown:0}}],
-            internalReview:[10,2,3,4,5,6,7,8,9].map(n=>({...design(listingKey+'-'+n,'picked_preview'),
-              label:(n===2?'Picked':'Bộ 10')+' · C1717 · Ảnh '+n}))}}/>
+          <td className="etsy-design-cell">Design</td>
           <td className="etsy-redesign-cell">—</td>
           <td className="etsy-tiktok-listing-cell">TikTok</td>
+          <ListingImageCell item={{listingKey,picked:true,pageTitle:'C1717',designs:[{id:'mapped'}],
+            listingImages:[{garmentCode:'C1717',count:1,mainPackId:'sp-test',mainThumbnailUrl:'main/thumbnail',
+              mainGenerationSource:"muse",generationCounts:{muse:1,extension:0,unknown:0}}],
+            internalReview:[10,2,3,4,5,6,7,8,9].map(n=>({...design(listingKey+'-'+n,'picked_preview'),
+              label:(n===2?'Picked':'Bộ 10')+' · C1717 · Ảnh '+n}))}}/>
           <td className="etsy-video-ugc-cell">Video</td>
           {['keywordSms','occasion','badge','metrics','observedAt','listingIdeas']
             .map(id=><td key={id} data-etsy-col={id}/>)}
@@ -92,43 +93,34 @@ try{
   assert.ok(rect.x>=0&&rect.y>=0&&rect.width<=width&&rect.height<=height);
   await page.keyboard.press('Escape');
   await dlg.waitFor({state:'hidden',timeout:2000});
-  const cell=page.locator('.has-image-grid').first();
-  assert.ok(await cell.evaluate(el=>{
-    const row=el.closest('tr'), box=el.querySelector('.etsy-inline-tiles').getBoundingClientRect();
-    const table=el.closest('.etsy-table-wrap').getBoundingClientRect();
-    const left=row.querySelector('.etsy-title').getBoundingClientRect().right;
-    const right=row.lastElementChild.getBoundingClientRect().left;
-    return innerWidth<=680 || (box.left>=left && box.right<=Math.min(right,table.right)+1);
-  }), 'sticky columns must leave all ten thumbnails visible at '+width);
-  await cell.scrollIntoViewIfNeeded();
-  const tiles=cell.locator('.etsy-inline-tile');
-  assert.equal(await page.locator('.etsy-inline-tile').count(),30);
-  assert.equal(await cell.locator('.is-pending').count(),9);
-  assert.equal((await cell.innerText()).replace(/\s/g,''),'01020304050607080910');
-  assert.equal(await cell.getByRole('button').count(),10);
-  await page.waitForFunction(()=>[...document.querySelectorAll('.has-image-grid')][0]
-    .querySelectorAll('img[data-image-state="ready"]').length===10,null,{timeout:6000});
-  const sizes=await tiles.evaluateAll(nodes=>nodes.map(el=>{
+  const cells=page.locator('.etsy-tiktok-listing-cell + .etsy-listing-image-cell');
+  assert.equal(await cells.count(),3);
+  assert.equal(await cells.locator('img').count(),3);
+  assert.equal(await cells.locator('.etsy-media-source-count,.etsy-listing-image-source.is-muse').count(),0);
+  const cell=cells.first();
+  await cell.evaluate(el=>el.scrollIntoView({block:'nearest',inline:'center'}));
+  const cover=cell.locator('.etsy-listing-image-main');
+  const pending=cell.locator('button.etsy-listing-image-reviews');
+  assert.equal(await pending.innerText(),'9 chờ duyệt');
+  await cover.locator('img[data-image-state="ready"]').waitFor({timeout:6000});
+  assert.ok(!images.some(url=>url.includes('4421186722-')));
+  assert.ok(await cover.evaluate(el=>{
     const r=el.getBoundingClientRect(),p=el.closest('td').getBoundingClientRect();
-    return [r.width,r.height,r.x>=p.x-1&&r.right<=p.right+1,r.top];
-  }));
-  console.log('grid',width,sizes[0],new Set(sizes.map(x=>x[3])).size);
-  assert.ok(sizes.every(x=>x[0]>=43.9&&x[1]>=43.9&&x[2]));
-  assert.equal(new Set(sizes.map(x=>x[3])).size,2);
-  assert.deepEqual(await tiles.allTextContents(),['01','02','03','04','05','06','07','08','09','10']);
+    return r.width>=43.9 && r.height>=43.9 && r.x>=p.x-1 && r.right<=p.right+1 &&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }), 'cover must remain reachable between sticky columns at '+width);
   assert.ok(await cell.evaluate(el=>{
     const r=el.getBoundingClientRect(),next=el.closest('tr').nextElementSibling.getBoundingClientRect();
     return r.bottom<=next.top+1 && document.documentElement.scrollWidth<=innerWidth+1;
   }));
   if(process.env.CAM_MEDIA_SCREENSHOTS)await cell.screenshot({path:'.ui-qa/media-'+width+'.png'});
-  if(!hasTouch)await tiles.last().hover();
-  if(hasTouch)await tiles.last().tap({timeout:4000});else{await tiles.last().focus();await page.keyboard.press('Enter')}
+  if(hasTouch)await pending.tap({timeout:4000});else{await pending.focus();await page.keyboard.press('Enter')}
   await dlg.waitFor({timeout:3000});
-  assert.match(await dlg.locator('img').getAttribute('src'),/4421186722-10[/]original$/);
+  assert.ok((await dlg.locator('img').getAttribute('src')).endsWith('4421186722-2/original'));
   const modal=await dlg.boundingBox();
   assert.ok(modal.x>=0&&modal.y>=0&&modal.width<=width&&modal.height<=height);
   await page.keyboard.press('ArrowLeft');
-  await page.waitForFunction(()=>document.querySelector('dialog[open] img').src.endsWith('-9/original'),null,{timeout:2000});
+  await page.waitForFunction(()=>document.querySelector('dialog[open] img').src.endsWith('-10/original'),null,{timeout:2000});
   await page.keyboard.press('Escape');
   await dlg.waitFor({state:'hidden',timeout:2000});
   assert.deepEqual(errors,[]);
