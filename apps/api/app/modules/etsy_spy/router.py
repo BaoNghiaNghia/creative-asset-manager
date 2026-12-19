@@ -76,6 +76,8 @@ from .service import (
     verified_image_url, IMAGE_AGENT_NAME_PREFIX, title_keyword_fallback,
 )
 
+from .scout_dispatch import assignment, dashboard
+
 router = APIRouter(prefix="/api/v1/etsy-spy", tags=["etsy-spy"])
 READ = require_permission("etsy_spy.read")
 MANAGE = require_permission("etsy_spy.manage")
@@ -525,6 +527,10 @@ async def update_parent_priority(
     return await _upsert_parent_keyword(request, principal.active_tenant_id, db)
 
 
+def scout_day(moment: datetime) -> date:
+    return (moment.astimezone(VIETNAM_TZ) - timedelta(hours=OBSERVED_DAY_START.hour)).date()
+
+
 def _observed_day_bounds(day: date) -> tuple[datetime, datetime]:
     """The Vietnamese calendar day begins at 06:00, with an exclusive end."""
     start = datetime.combine(day, OBSERVED_DAY_START, tzinfo=VIETNAM_TZ)
@@ -646,7 +652,7 @@ def _listings_query(
         else:
             ranks = _day_group_listing_ranks(tenant, observed_day, pick_state=pick_state)
             group_keys = select(ranks.c.listing_key).where(ranks.c.rank == rank)
-            if pick_state not in {"later", "picked"}:
+            if pick_state not in {"eligible", "later", "picked"}:
                 condition.append(Listing.listing_key.in_(group_keys))
     if q:
         condition.append(or_(Listing.title.ilike("%" + q[:160] + "%"),
@@ -675,13 +681,11 @@ def _listings_query(
     if tm_condition is not None and pick_state not in {"later", "picked"}:
         condition.append(tm_condition)
 
-    # Picked and Later have one row per Listing ID, independent of how many
-    # Scout agents/sessions observed it. Prefer a current Picked observation
-    # when one exists; otherwise keep its newest historical snapshot so both
-    # the user decision and existing design artifacts remain visible.
+    # Rank current Eligible observations after search/source/tenant filters,
+    # before totals, sorting and pagination. Keep historical rows intact.
     root = Listing
     rank_filter = None
-    if pick_state in {"later", "picked"}:
+    if pick_state in {"eligible", "later", "picked"}:
         order = (
             (Listing.is_current.desc(),) if pick_state == "picked" else ()
         ) + (
@@ -697,7 +701,10 @@ def _listings_query(
                 partition_by=(Listing.tenant_id, Listing.listing_key),
                 order_by=order,
             ).label(rank_label),
-        ).where(*condition).subquery(f"etsy_{pick_state}_ranked")
+        )
+        if pick_state == "eligible" and tm_condition is not None:
+            ranked = ranked.outerjoin(Trademark, joined)
+        ranked = ranked.where(*condition).subquery(f"etsy_{pick_state}_ranked")
         root = aliased(Listing, ranked)
         rank_filter = ranked.c[rank_label] == 1
         joined = and_(
@@ -794,7 +801,7 @@ def _listings_query(
         idea_keys = sms_idea_sort_keys(tenant)
         query = query.outerjoin(idea_keys, idea_keys.c.listing_key == root.listing_key)
         column = idea_keys.c.idea_number
-    if pick_state in {"later", "picked"}:
+    if rank_filter is not None:
         query = query.where(rank_filter)
         total = total.where(rank_filter)
         # Keep the expensive topic CASE outside the source-row ranking
@@ -1010,6 +1017,11 @@ def summary(
     })
 
 
+@router.get("/scout-progress")
+def scout_progress(principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db)):
+    return jsonable_encoder(dashboard(db, principal.active_tenant_id))
+
+
 @router.get("/sessions")
 def sessions(principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db)):
     tenant = principal.active_tenant_id
@@ -1037,7 +1049,7 @@ def listing_observed_days(
     Eligible retains the independent Picked activity metric for its overview.
     """
     tenant = principal.active_tenant_id
-    today = datetime.now(VIETNAM_TZ).date()
+    today = scout_day(datetime.now(VIETNAM_TZ))
     days = [today - timedelta(days=index) for index in range(day_count)]
     windows = [_observed_day_bounds(day) for day in days]
     expressions = [
@@ -3088,7 +3100,11 @@ def agent_parent_keywords(
     db: Session = Depends(get_db),
 ):
     agent = authenticate_agent(db, agent_id, authorization)
-    return {"ok": True, **_parent_keyword_items(db, agent.tenant_id)}
+    payload = {"ok": True, **_parent_keyword_items(db, agent.tenant_id)}
+    plan = assignment(db, agent)
+    if plan:
+        payload["fleetPlan"] = plan
+    return payload
 
 
 @router.get("/agents/{agent_id}/blacklist")

@@ -1087,7 +1087,7 @@ def test_observed_day_buckets_start_at_6am_vietnam_and_follow_visible_eligibilit
     client, db, _ = scenario
     agent, headers = pair(client, db)
     vn = ZoneInfo("Asia/Ho_Chi_Minh")
-    today = datetime.now(vn).date()
+    today = (datetime.now(vn) - timedelta(hours=6)).date()
     today_start = datetime.combine(today, time(6), tzinfo=vn).astimezone(timezone.utc)
     def utc_iso(moment):
         return moment.isoformat().replace("+00:00", "Z")
@@ -1180,7 +1180,7 @@ def test_daily_topic_badges_count_unique_listings_and_filter_by_day(scenario):
     client, db, principal = scenario
     agent, headers = pair(client, db)
     vn = ZoneInfo("Asia/Ho_Chi_Minh")
-    today = datetime.now(vn).date()
+    today = (datetime.now(vn) - timedelta(hours=6)).date()
     start = datetime.combine(today, time(6), tzinfo=vn).astimezone(timezone.utc)
     observed_at = (start + timedelta(hours=1)).isoformat()
     rows = [
@@ -1295,7 +1295,7 @@ def test_valentine_occasion_badge_filters_real_daily_listings(scenario):
     client, db, _principal = scenario
     agent, headers = pair(client, db)
     vn = ZoneInfo("Asia/Ho_Chi_Minh")
-    today = datetime.now(vn).date()
+    today = (datetime.now(vn) - timedelta(hours=6)).date()
     observed = (datetime.combine(today, time(6), tzinfo=vn)
                 + timedelta(hours=1)).astimezone(timezone.utc).isoformat()
     payload = batch("valentine-occasion")
@@ -1334,7 +1334,7 @@ def test_picked_and_later_date_groups_follow_parent_state_and_action_time(scenar
     client, db, principal = scenario
     agent, headers = pair(client, db)
     vn = ZoneInfo("Asia/Ho_Chi_Minh")
-    today = datetime.now(vn).date()
+    today = (datetime.now(vn) - timedelta(hours=6)).date()
     start = datetime.combine(today, time(6), tzinfo=vn).astimezone(timezone.utc)
     yesterday = (today - timedelta(days=1)).isoformat()
     today_key = today.isoformat()
@@ -1653,7 +1653,7 @@ def test_auto_later_badge_groups_leave_eligible_and_follow_day_after_sync(scenar
     client, db, _ = scenario
     agent, headers = pair(client, db)
     vn = ZoneInfo("Asia/Ho_Chi_Minh")
-    day = datetime.now(vn).date()
+    day = (datetime.now(vn) - timedelta(hours=6)).date()
     at = (datetime.combine(day, time(6), tzinfo=vn)
           .astimezone(timezone.utc) + timedelta(hours=1)).isoformat()
     payload = batch("auto-season-day-badges")
@@ -1675,7 +1675,7 @@ def test_auto_later_badge_groups_leave_eligible_and_follow_day_after_sync(scenar
     eligible = client.get(base + "/observed-day-groups", params=day_params).json()
     assert eligible["total"] == 3
     assert {item["key"]: item["count"] for item in eligible["items"]} == {
-        "halloween": 2, "other": 1,
+        "halloween": 2, "nature": 1,
     }
     later = client.get(base + "/observed-day-groups", params={
         **day_params, "pick_state": "later",
@@ -1723,7 +1723,9 @@ def test_automatic_season_keyword_later_routes_existing_and_future_without_unpic
     assert {row["listingKey"] for row in later["items"]} == {"1234500203"}
     assert all(row["later"] and not row["picked"] for row in later["items"])
     assert {row["laterAutoKeyword"] for row in later["items"]} == {"Thanksgiving"}
-    assert client.get(url, params={"pick_state": "eligible"}).json()["total"] == 5
+    eligible = client.get(url, params={"pick_state": "eligible"}).json()
+    assert eligible["total"] == summary["listings"] == 4
+    assert len({row["listingKey"] for row in eligible["items"]}) == 4
 
     # Existing manual Pick is recoverable but has effective Later visibility;
     # no direct deletion of Picked or extraction/related production records.
@@ -1755,7 +1757,9 @@ def test_automatic_season_keyword_later_routes_existing_and_future_without_unpic
         row["url"] = "https://www.etsy.com/listing/" + row["listingKey"]
     assert sync(client, agent, headers, future).status_code == 200
     assert client.get(url, params={"pick_state": "later"}).json()["total"] == 1
-    assert client.get(url, params={"pick_state": "eligible"}).json()["total"] == 7
+    eligible = client.get(url, params={"pick_state": "eligible"}).json()
+    assert eligible["total"] == 5
+    assert len({row["listingKey"] for row in eligible["items"]}) == 5
     assert client.get(url, params={"pick_state": "picked"}).json()["total"] == 1
 
     # No cross-tenant leakage: even the same words stay Eligible elsewhere.
@@ -1831,7 +1835,12 @@ def test_listing_inventory_matches_windows_unique_products_search_shop_and_tm(sc
     assert before["listings"] == 1
     assert (before["search"], before["shop"]) == (1, 1)
     assert before["tm_pending"] == 0 and before["tm_checked"] == 1
-    assert client.get("/api/v1/etsy-spy/listings").json()["total"] == 2
+    listed = client.get("/api/v1/etsy-spy/listings").json()
+    assert listed["total"] == before["listings"] == 1
+    assert listed["items"][0]["keyword"] == fresh["keyword"]
+    older_only = client.get("/api/v1/etsy-spy/listings", params={"q": "vintage"}).json()
+    assert older_only["total"] == 1
+    assert older_only["items"][0]["keyword"] == older["keyword"]
 
     current = [{
         "sessionId": fresh["sessionId"], "keyword": fresh["keyword"],
@@ -4458,3 +4467,37 @@ def test_sms_discard_blocks_eligible_extraction_claim(scenario, monkeypatch, tmp
     assert response.status_code==200,response.text
     assert response.json()["task"] is None
     assert db.query(ProcessingJobModel).filter_by(job_type="etsy_design_extract").count()==0
+
+
+def test_scout_progress_bound_to_paired_tenant_and_owner(scenario):
+    from app.modules.etsy_spy.scout_dispatch import owner
+    client, db, principal = scenario
+    now = datetime.now(timezone.utc)
+    pairs = [pair(client, db), pair(client, db), pair(client, db, tenant="other")]
+    for index, (agent, headers) in enumerate(pairs, 1):
+        value = batch("scout-station-" + str(index))
+        value["records"]["sessions"][0].update(mode="tree", status="running", startedAt=now.isoformat())
+        value["records"]["keywords"][0].update(keyword="Blue Tee", depth=0, status="done")
+        value["records"]["logs"] = [{
+            "eventId": "sample", "at": now.isoformat(), "sessionId": "session-1",
+            "category": "scout_progress", "action": "snapshot", "level": "info",
+            "message": json.dumps({"observedAt": now.isoformat(), "station": index}),
+        }]
+        assert sync(client, agent, headers, value).status_code == 200
+    for tenant, name in [("boostgame", "Blue Tee"), ("other", "Private Tee")]:
+        db.add(EtsySpyParentKeyword(tenant_id=tenant, keyword_key=name.lower(), keyword=name,
+                                    source="manual", created_at=datetime(2026,12,18,8,tzinfo=timezone.utc)))
+    db.commit()
+    base = "/api/v1/etsy-spy"
+    for index, (agent, headers) in enumerate(pairs[:2], 1):
+        path = f"{base}/agents/{agent.id}/parent-keywords"
+        assert client.get(path, headers=pairs[2][1]).status_code == 401
+        plan = client.get(path, headers=headers).json()["fleetPlan"]
+        assert plan["station"] == index
+        assert plan["roots"] == [{"keyword": "Blue Tee", "owner": owner("Blue Tee"), "batch": True}]
+    machines = client.get(base + "/scout-progress").json()["machines"]
+    assert len(machines) == 2 and all(m["applied"] for m in machines)
+    assert all(m["status"] == "running" for m in machines)
+    assert [r["status"] for m in machines for r in m["roots"]] == ["done"]
+    principal.effective_permissions = frozenset()
+    assert client.get(base + "/scout-progress").status_code == 403
