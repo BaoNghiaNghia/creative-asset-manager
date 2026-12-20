@@ -34,7 +34,8 @@ class RecoveryTests(TestCase):
         self.addCleanup(mode.stop)
         engine = create_engine("sqlite+pysqlite:///:memory:")
         from app.modules.processing.model import ProcessingJobModel
-        for model in (ProcessingJobModel,J,C): model.__table__.create(engine)
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        for model in (ProcessingJobModel,J,C,EtsySpyListingIdeaLifecycle): model.__table__.create(engine)
         self.db = Session(engine)
         self.addCleanup(engine.dispose)
         self.addCleanup(self.db.close)

@@ -21,7 +21,8 @@ URL="https://i.etsystatic.com/source.jpg"
 @pytest.fixture
 def db(monkeypatch):
     eng=create_engine("sqlite://")
-    for model in (P,Picked,Listing,J,C):
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    for model in (P,Picked,Listing,J,C,EtsySpyListingIdeaLifecycle):
         model.__table__.create(eng)
     monkeypatch.setattr(m,"_utc",lambda:NOW)
     monkeypatch.setattr(m,"_story_v33_enabled",lambda:False)
@@ -213,3 +214,114 @@ def test_video_source_backlog_first_extraction_only(db,monkeypatch):
     again=b.refill(db,TENANT,NOW+timedelta(minutes=1),m._verified_video_ratios)
     assert again["videoSourceFirstExtractionQueued"]==0
     assert again["videoSourceExtractionPending"]==1
+
+
+@pytest.fixture
+def auto_db(db, monkeypatch):
+    from app.modules.muse_bridge import source_auto_approval as auto
+    monkeypatch.setattr(auto, "TENANT", TENANT)
+    monkeypatch.setenv("CAM_MUSE_VIDEO_AUTO_SOURCE_ENABLED", "true")
+    return db
+
+
+def test_auto_source_first_sweep_and_claim_binding(auto_db):
+    from app.modules.muse_bridge import workflow_contract as wf, ui
+    db = auto_db
+    key = pick(db, 21)
+    original(db, key)
+    result = q.reconcile_queue(db, TENANT, NOW, sync_picked=True)
+    assert result["sourceAutoApproved"] == result["newVideoCommands"] == 1
+    assert result["newReviewCommands"] == 0
+    job = db.get(J, (TENANT, key))
+    cmd = db.scalars(select(C)).one()
+    assert ui.video_ugc_view(job)["status"] == "queued"
+    assert "visual_qa" not in job.output_receipts
+    approval = wf.artwork_qa(job)
+    assert approval["sourceAutoApproved"] and approval["dispatchAuthorized"]
+    assert approval["sourceVerdict"] is None and not approval["reviewRecordMatchesCurrentSha"]
+    assert m._eligible_phase(db, TENANT, job, cmd) == "create_video"
+    assert not wf.execution(job, "create_video", {})["freshArtworkReviewRequired"]
+    for attr in ("product_image_url", "artwork_sha256", "artwork_asset_path", "listing_key", "tenant_id"):
+        before = getattr(job, attr)
+        setattr(job, attr, before + "x")
+        assert not wf.source_dispatch_allowed(job)
+        setattr(job, attr, before)
+    again = q.reconcile_queue(db, TENANT, NOW, sync_picked=True)
+    assert again["sourceAutoApproved"] == again["newVideoCommands"] == 0
+    assert db.scalars(select(C)).one().command_id == cmd.command_id
+    p = db.scalars(select(P)).one()
+    p.cancellation_requested = True
+    db.flush()
+    assert m._eligible_phase(db, TENANT, job, cmd) is None
+
+
+@pytest.mark.parametrize("case", ["waiting", "lease", "refused", "media", "failed", "discard", "operator"])
+def test_auto_source_backlog_respects_claims_and_holds(auto_db, monkeypatch, case):
+    from app.modules.muse_bridge import ui
+    db = auto_db
+    monkeypatch.setenv("CAM_MUSE_VIDEO_AUTO_SOURCE_ENABLED", "false")
+    key = pick(db, 22)
+    original(db, key)
+    q.reconcile_queue(db, TENANT, NOW, sync_picked=True)
+    cmd = db.scalars(select(C)).one()
+    job = db.get(J, (TENANT, key))
+    assert cmd.phase == "review_artwork"
+    if case == "lease":
+        cmd.status, cmd.attempts, cmd.lease_hash = "claimed", 1, "a"*64
+        cmd.lease_expires_at = NOW + timedelta(minutes=20)
+    if case == "refused":
+        cmd.status, cmd.attempts = "failed", 1
+        cmd.details = {"notes": "provider_refused"}
+    if case == "media":
+        job.output_receipts = {**job.output_receipts, "hero_sources": {"9:16": {}}}
+    if case == "failed":
+        job.output_receipts = {**job.output_receipts,
+                              "visual_qa": {"verdict": "fail", "artwork_sha256": SHA}}
+        cmd.status = "failed"
+    if case == "discard":
+        from app.modules.etsy_spy import sms_listing_idea_lifecycle as sms
+        monkeypatch.setattr(sms, "render_blocked", lambda db, tenant, listing: True)
+    if case == "operator":
+        cmd.details = {"origin": "operator"}
+    db.commit()
+    before = deepcopy(job.output_receipts)
+    monkeypatch.setenv("CAM_MUSE_VIDEO_AUTO_SOURCE_ENABLED", "true")
+    report = q.reconcile_queue(db, TENANT, NOW, sync_picked=True)
+    if case == "waiting":
+        assert report["sourceAutoApproved"] == report["newVideoCommands"] == 1
+        assert cmd.status == "completed" and cmd.attempts == 0
+        assert cmd.details["queueRecovery"]["reason"] == "superseded_by_auto_source_approval"
+        q.reconcile_queue(db, TENANT, NOW, sync_picked=True)
+        new = db.scalars(select(C).where(C.status == "pending")).one()
+        assert new.action == new.phase == "create_video" and new.command_id != cmd.command_id
+    else:
+        assert report["sourceAutoApproved"] == report["newVideoCommands"] == 0
+        assert job.output_receipts == before and job.status == "qa_hold"
+        if case == "lease":
+            assert cmd.status == "claimed" and cmd.lease_hash == "a"*64
+        if case == "failed":
+            assert ui.video_ugc_view(job)["status"] == "missing_source"
+
+
+def test_auto_source_never_admits_unknown_back_or_absent(auto_db):
+    db = auto_db
+    original(db, pick(db, 23), position="unknown")
+    original(db, pick(db, 24), position="back")
+    pick(db, 25)
+    result = q.reconcile_queue(db, TENANT, NOW, sync_picked=True)
+    assert result["sourceAutoApproved"] == result["newVideoCommands"] == 0
+    assert result["newReviewCommands"] == 1 and result["newPickedMissingSourceJobs"] == 2
+
+
+def test_auto_source_stale_projection(auto_db):
+    from app.modules.muse_bridge import ui
+    db = auto_db
+    key = pick(db, 26)
+    original(db, key, position="back")
+    job = J(tenant_id=TENANT, listing_key=key, title="Stale", picked_at=NOW,
+            artwork_sha256=SHA, product_image_url=URL, status="qa_hold", source_state="qa_hold")
+    db.add(job)
+    db.flush()
+    assert ui.video_ugc_views(db, TENANT, [job])[key]["status"] == "missing_source"
+    assert job.status == "qa_hold" and not job.output_receipts
+    assert ui.video_ugc_view(None)["status"] == "not_queued"

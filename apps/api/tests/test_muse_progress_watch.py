@@ -144,7 +144,8 @@ class DatabaseTests(TestCase):
     def setUp(self):
         self.engine=create_engine("sqlite+pysqlite:///:memory:")
         from app.modules.processing.model import ProcessingJobModel
-        for model in (LogApplicationModel,ApplicationLogModel,ProcessingJobModel,J,C):
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        for model in (LogApplicationModel,ApplicationLogModel,ProcessingJobModel,J,C,EtsySpyListingIdeaLifecycle):
             model.__table__.create(self.engine)
         self.db=Session(self.engine)
         self.addCleanup(self.engine.dispose)

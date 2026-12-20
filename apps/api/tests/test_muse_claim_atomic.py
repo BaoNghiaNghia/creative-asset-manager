@@ -132,6 +132,45 @@ class AtomicClaimTests(TestCase):
             self.assertEqual(job.output_receipts["museWorkerOwner"],"muse-01")
             self.assertEqual(job.output_receipts["story_contract_v33"]["creativePolicy"],m.LITE_POLICY)
 
+    def _auto_command_body(self):
+        from app.modules.muse_bridge import queue_recovery as queue
+        from sqlalchemy import select
+        with Session(self.engine) as db:
+            job = db.get(J, (TENANT, LID))
+            job.status = job.source_state = "qa_hold"
+            job.artwork_asset_path = None
+            job.product_image_url = "https://i.etsystatic.com/test.jpg"
+            job.output_receipts = {}
+            cmd = db.get(C, (TENANT, CID))
+            cmd.phase = cmd.action = "review_artwork"
+            cmd.details = {"origin": queue.POLICY}
+            db.commit()
+            result = queue.reconcile_queue(db, TENANT, NOW)
+            self.assertEqual(result["sourceAutoApproved"], 1)
+            cmd_id = db.scalar(select(C.command_id).where(C.status == "pending"))
+        response = self.client.post(PREFIX+"/commands/"+cmd_id+"/claim", headers=self.headers())
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["nextAction"], "create_video")
+        return response.json()["videoJobClaim"]["body"]
+
+    @patch("app.modules.muse_bridge.source_auto_approval.TENANT", TENANT)
+    def test_auto_source_http_claim_once(self):
+        body = self._auto_command_body()
+        self.assert_video_response(self.video_claim(body))
+        self.assertEqual(self.video_claim(body).status_code, 409)
+
+    @patch("app.modules.muse_bridge.source_auto_approval.TENANT", TENANT)
+    def test_auto_source_http_changed_url_rolls_back(self):
+        body = self._auto_command_body()
+        with Session(self.engine) as db:
+            job = db.get(J, (TENANT, LID))
+            job.product_image_url = "https://i.etsystatic.com/different.jpg"
+            db.commit()
+        self.assertEqual(self.video_claim(body).status_code, 409)
+        with Session(self.engine) as db:
+            job = db.get(J, (TENANT, LID))
+            self.assertEqual((job.status, job.attempts, job.lease_hash), ("pending", 0, None))
+
     def add_new_original(self):
         with Session(self.engine) as db:
             db.add(P(id=str(uuid4()),tenant_id=TENANT,job_type="etsy_design_extract",

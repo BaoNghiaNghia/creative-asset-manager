@@ -26,7 +26,7 @@ from app.core.config import get_settings
 from app.modules.processing.model import ProcessingJobModel
 from app.modules.muse_bridge.model import CamMuseJob
 from app.modules.muse_bridge.worker_failover import ManualWorkerChange
-from app.modules.muse_bridge.ui import video_ugc_view
+from app.modules.muse_bridge.ui import video_ugc_view, video_ugc_views
 from app.modules.authorization.principal import CurrentPrincipal, require_permission
 from .model import (
     EtsySpyAgent as Agent, EtsySpyBlacklist as Blacklist, EtsySpyPicked as Picked,
@@ -1305,13 +1305,9 @@ def listings(
     video_ugc_by_key = {}
     if pick_state == "picked" and rows:
         ids = {listing.listing_key for listing, _ in rows}
-        video_ugc_by_key = {
-            job.listing_key: video_ugc_view(job)
-            for job in db.scalars(select(CamMuseJob).where(
-                CamMuseJob.tenant_id == tenant,
-                CamMuseJob.listing_key.in_(ids),
-            )).all()
-        }
+        video_ugc_by_key = video_ugc_views(db, tenant, db.scalars(
+            select(CamMuseJob).where(CamMuseJob.tenant_id == tenant,
+                                     CamMuseJob.listing_key.in_(ids))).all())
     # Single tenant-scoped query across the current Picked page; never N+1.
     tiktok_by_key: dict[str, dict] = {}
     if pick_state == "picked" and rows:
@@ -1911,7 +1907,7 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
     designs = (project_design_assets(extraction)
                if extraction is not None and not extraction.cancellation_requested else [])
     muse_job = db.get(CamMuseJob, (tenant, key))
-    video = video_ugc_view(muse_job)
+    video = video_ugc_views(db, tenant, [muse_job])[key] if muse_job else video_ugc_view(None)
     table_links = table_video_links(muse_job, video, key)
     image_rows = db.scalars(select(ListingImage).where(
         ListingImage.tenant_id == tenant, ListingImage.listing_key == key)).all()

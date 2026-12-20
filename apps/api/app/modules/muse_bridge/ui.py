@@ -2,6 +2,21 @@
 from __future__ import annotations
 
 
+def video_ugc_views(db, tenant, jobs):
+    """Check unresolved sources in one batch for both table and detail."""
+    from . import latest_artwork, source_auto_approval
+    result = {j.listing_key: video_ugc_view(j) for j in jobs}
+    if source_auto_approval.enabled(tenant):
+        waiting = [k for k, view in result.items() if view["status"] == "qa_hold"]
+        selected = latest_artwork.load(db, tenant, waiting) if waiting else {}
+        for key in waiting:
+            source = selected.get(key)
+            if (not source or source.state != "saved" or not source.source_url
+                    or source.digest != result[key]["artworkSha256"]):
+                result[key]["status"] = "missing_source"
+    return result
+
+
 def video_ugc_view(job) -> dict:
     """Never expose Muse tokens, Drive internal IDs or unverified receipt URLs."""
     if job is None:
@@ -42,7 +57,14 @@ def video_ugc_view(job) -> dict:
     if videos:
         state = "saved" if len(videos) == 2 else "partial"
     elif job.status == "qa_hold":
-        state = "qa_hold"
+        # A missing master or rejected source is not awaiting a new review.
+        from . import source_auto_approval
+        verdict = r.get("visual_qa")
+        unavailable = (not job.artwork_sha256 or not getattr(job, "product_image_url", None)
+                       or (isinstance(verdict, dict) and verdict.get("verdict") == "fail"
+                           and not r.get("sourceQaScopeRecheck")))
+        state = ("missing_source" if unavailable and source_auto_approval.enabled(
+            getattr(job, "tenant_id", None)) else "qa_hold")
     elif job.status == "missing_source":
         state = "missing_source"
     elif job.status == "claimed":

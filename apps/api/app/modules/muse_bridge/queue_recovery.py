@@ -315,7 +315,10 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
     # recovery. Revision changes never touch an active claim or old media.
     stats.update(latest_artwork.reconcile(db, tenant, jobs, now, sys.modules[__name__], muse))
     db.flush()
-    from . import source_qa_advisory
+    from . import source_auto_approval, source_qa_advisory
+    stats["sourceAutoApproved"] = source_auto_approval.sweep(
+        db, tenant, jobs, now, sys.modules[__name__], muse)
+    db.flush()
     admitted=source_qa_advisory.sweep(db,tenant,jobs,now,sys.modules[__name__],muse,cap=cap)
     stats["sourceQaAdvisoryAdmitted"]=len(admitted)
     db.flush()

@@ -501,6 +501,16 @@ def _stored_native_asset(db: Session, tenant: str, listing_id: str, digest: str)
             return selected.job_id, selected.asset_id
         pinned, is_pinned = latest_artwork.pinned_match(db, tenant, job)
         if is_pinned:
+            from . import source_auto_approval
+            if source_auto_approval.KEY in (job.output_receipts or {}):
+                if not source_auto_approval.approved(job) or not pinned or pinned.position != "front":
+                    return None
+                current = latest_artwork.load(db, tenant, [listing_id]).get(listing_id)
+                if (not current or current.state != "saved" or current.digest != digest
+                        or current.position != "front" or current.source_url != job.product_image_url
+                        or (current.job_id, current.asset_id) != pinned.locator):
+                    return None
+                return pinned.locator
             if pinned and (pinned.position == "front" or placement_review.approved_unknown(
                     pinned, digest, job.product_image_url, _qa_record(job), source_advisory=workflow.advisory_admitted(job))):
                 return pinned.locator
@@ -3312,6 +3322,12 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
     except HTTPException:
         db.rollback()
         raise
+    from . import source_auto_approval
+    if source_auto_approval.KEY in (row.output_receipts or {}):
+        if not source_auto_approval.approved(row) or not _stored_native_asset(
+                db, tenant, listing_id, row.artwork_sha256):
+            db.rollback()
+            raise HTTPException(409, "Automatic source approval or exact source changed")
     if (row.output_receipts or {}).get(multi_placement.CUSTOM_KEY):
         if not workflow.source_dispatch_allowed(row) or not _stored_native_asset(
                 db, tenant, listing_id, row.artwork_sha256):
@@ -5465,7 +5481,7 @@ def _eligible_phase(db: Session, tenant: str,
             and job.artwork_asset_path
             and workflow.source_dispatch_allowed(job)):
         qa = _qa_record(job)
-        if qa.get("placement_review") is not None or workflow.advisory_admitted(job):
+        if qa is None or qa.get("placement_review") is not None or workflow.advisory_admitted(job):
             match = _stored_native_asset(db, tenant, job.listing_key, job.artwork_sha256)
             if not match or job.artwork_asset_path != (
                 f"/api/v1/etsy-spy/image-agents/designs/{match[0]}/{match[1]}/original"

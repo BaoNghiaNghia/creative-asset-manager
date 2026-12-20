@@ -2,7 +2,7 @@
 
 An artwork review compares design and placement against the reference photo.
 The C1717 constraint is for the generated wearer/hero and output video only.
-Never turn a failed review, local cache, or source metadata into approval.
+Keep automatic source authorization separate from any visual verdict.
 """
 from __future__ import annotations
 
@@ -72,6 +72,9 @@ def advisory_admitted(job):
 
 
 def source_dispatch_allowed(job):
+    from . import source_auto_approval
+    if source_auto_approval.approved(job):
+        return True
     review = (getattr(job,"output_receipts",None) or {}).get("visual_qa")
     return bool(isinstance(review,dict) and review.get("artwork_sha256")==job.artwork_sha256
         and (review.get("verdict")=="pass" or advisory_admitted(job)))
@@ -82,7 +85,11 @@ def artwork_qa(job):
     review = receipts.get("visual_qa")
     matches = isinstance(review, dict) and bool(job.artwork_sha256) and (
         review.get("artwork_sha256") == job.artwork_sha256)
-    if not isinstance(review, dict):
+    from . import source_auto_approval
+    automatic = source_auto_approval.approved(job)
+    if automatic:
+        status = "advisory"
+    elif not isinstance(review, dict):
         status = "missing"
     elif not matches:
         status = "stale"
@@ -100,7 +107,9 @@ def artwork_qa(job):
         "status": status,
         "sourceVerdict": review.get("verdict") if matches else None,
         "dispatchAuthorized": source_dispatch_allowed(job),
-        "sourceAdvisoryPolicy": (multi_placement.VERSION if adapted else ADVISORY_POLICY) if status=="advisory" else None,
+        "sourceAdvisoryPolicy": (source_auto_approval.POLICY if automatic else
+            multi_placement.VERSION if adapted else ADVISORY_POLICY if status == "advisory" else None),
+        "sourceAutoApproved": automatic,
         **({"placementAdaptation": {"sourcePlacement": adapted["sourcePlacement"],
              "outputPlacement": adapted["placement"], "sourceVerdictPreserved": True,
              "operatorAuthorized": True, "omitSleeveArtwork": True}} if adapted else {}),
@@ -131,7 +140,9 @@ def execution(job, phase, headers):
         "visualQaMode": "advisory" if advisory_enabled() else "strict",
         "creativeWarningIsNotSourceOrIntegrityApproval": True,
         "instruction": (
-            "Follow the returned phase. For create_video, use the existing CAM "
+            "Follow the returned phase. For create_video, sourceAutoApproved=true "
+            "and dispatchAuthorized=true approve the pinned original for video without "
+            "a separate artwork review. Otherwise use the existing CAM "
             "QA record; advisory with dispatchAuthorized=true is an explicit CAM source-scope or operator-approved custom-to-front adaptation disposition, not a QA pass. When placementAdaptation is present, preserve the exact Native Master but render its approved front-center output, never sleeve artwork. Missing local QA cache is not a blocker. For review_artwork "
             "read the artwork review contract; source garment is not an output QA gate. "
             "Use the exact videoJobClaim body and current headers. Do not infer "
