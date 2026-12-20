@@ -853,3 +853,7 @@ Stage the 0.11.267 receiver for C1717 source photos and require matching live ve
 ### 2026-12-18 Picked ten-image color plan
 
 Bind one catalog palette to each approved C1717 pack at dispatch. Use the base for slots 1, 2 and 4, six distinct variants for 5 through 10 and a multicolor card at 3. Accept exactly ten slots on new Listing Images deliveries. Support repeatable recovery of missing color labels from the original worker plan for both direct uploads and approved native outputs.
+
+## 2026-12-20 • Empty Etsy Design retries
+
+Rotate every new empty-design retry away from the previous paired profile. Preserve the two-turn limit and first-pass priority.

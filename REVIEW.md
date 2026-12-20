@@ -3531,3 +3531,7 @@ The paired worker now reports the cached seven-shade plan with its existing star
 Recovery uses bounded batches under the fleet lock. It verifies the same tenant, active device, dispatch, Picked epoch, pack, design, source, placement and complete set of saved content hashes. Preview is the default. Apply fills missing gallery evidence only. No worker queue, images, Drive files, SMS product or confirmed labels are replaced. Run a second preview to check idempotence. The receipt records the worker, original child, plan hash and per-output identity. A plan is not pixel-level confirmation.
 
 No DDL, additional credential, dependency or permission changes. Tests cover stale receipts, wrong worker and tenant, overlapping updates, replay, palette changes, old upload size rejection, operator edits, completion and native gallery promotion. Rollback through the previous backend release, then restore the verified worker dispatch backup. Nested plan evidence remains inert on older versions.
+
+## 2026-12-20 • Design retry assignment
+
+The tenant-scoped candidate filter uses the closed receipt or the prior attempt owner. It preserves live leases and checks new work, pending images and eligibility before spending another attempt. Regression coverage includes re-pairing, provider restrictions, second-round rotation, queue ordering, expiry, late PNGs and the dispatch limit. No migration or credentials required. Revert through the previous backend release if routing regresses.

@@ -907,7 +907,10 @@ def claim_image_job(
         if job is None and requested_orchestrator and not design_retry.busy(db, agent.tenant_id, now):
             # Do not discover more Eligible listings in this pass. Drain queued
             # recoveries before creating another one, under the same tenant lock.
-            recoveries = candidates.where(kind == design_retry.KIND)
+            recoveries = candidates.where(kind == design_retry.KIND, design_retry.other_account(agent))
+            if requested_gemini:
+                # An expired ChatGPT lease remains in its original provider lane.
+                recoveries = recoveries.where(ProcessingJobModel.attempt_count == 0)
             for refill in (False, True):
                 if refill and not design_retry.replenish(db, agent.tenant_id, now):
                     break
@@ -942,6 +945,15 @@ def claim_image_job(
             job.completed_at = now
             db.commit()
             return {"task": None, "pause_reason": "design_retry_superseded"}
+        if previous is not None and (job.payload_json.get("retry") or {}).get("kind") == design_retry.KIND:
+            # A fresh /claim for an expired non-Gemini retry would spend
+            # another turn on the same account. Release it without charging
+            # a turn and retain claimed_by for the next candidate check.
+            # Live replays and same-lease /check-job renewals stay unchanged.
+            job.status, job.lease_expires_at, job.next_attempt_at = "retry", None, now
+            agent.last_seen_at = now
+            db.commit()
+            return {"task": None, "pause_reason": "design_retry_waiting_for_other_account"}
         if (previous is None and not job.attempt_count and design_retry.enabled(agent.tenant_id)
                 and not (job.payload_json.get("retry") or {}).get("provider")):
             job.payload_json = {**job.payload_json, design_retry.TRACK: True}

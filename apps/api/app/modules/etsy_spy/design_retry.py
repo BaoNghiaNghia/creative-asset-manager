@@ -12,14 +12,14 @@ import os
 import re
 from time import monotonic
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import aliased
 
 from app.modules.processing.model import ProcessingJobModel as Job
 from .extension_observations import FIELD
 from .extraction import (EXTRACTION_ENGINE, EXTRACTION_JOB_TYPE, extraction_enabled,
                          extraction_access_condition, eligible_extraction_enabled, lock_extraction_queue)
-from .model import EtsySpyPicked
+from .model import EtsySpyAgent, EtsySpyPicked
 from .service import verified_image_url
 from .sms_listing_idea_lifecycle import render_allowed
 
@@ -225,6 +225,27 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None, preview=F
         entity_id=key, provider_key=EXTRACTION_ENGINE, provider_scope="external",
         priority=20 if picked else (11 if reviewed else 10), max_attempts=3,
         status="pending", idempotency_key=identity, payload_json=child, next_attempt_at=now)
+
+
+def other_account(agent):
+    """Exclude the previous paired profile before ordering and limiting the queue.
+
+    Even older pending children point to their closed parent. On a subsequent
+    lease the child itself retains the most recent owner. Pairing the same
+    named profile again must not count as a different account.
+    """
+    tenant = agent.tenant_id
+    parent = aliased(Job)
+    source_owner = select(parent.claimed_by).where(
+        *scope(tenant, parent), parent.entity_id == Job.entity_id,
+        parent.id == Job.payload_json["retry"]["parent_id"].as_string(),
+    ).correlate(Job).scalar_subquery()
+    last_owner = case((Job.attempt_count > 0, Job.claimed_by), else_=source_owner)
+    same_slot = select("etsy-image:" + EtsySpyAgent.id).where(
+        EtsySpyAgent.tenant_id == tenant,
+        or_(EtsySpyAgent.id == agent.id,
+            func.lower(func.trim(EtsySpyAgent.name)) == func.lower(func.trim(agent.name))))
+    return last_owner.not_in(same_slot)
 
 
 def reclaim_exhausted(db, tenant, job):

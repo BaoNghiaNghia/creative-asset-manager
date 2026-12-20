@@ -1,12 +1,13 @@
 """Design retries use the existing paired claim endpoint, with no provider traffic."""
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from test_etsy_spy import scenario
 from test_image_fleet_priority import prepare
 from app.modules.etsy_spy import design_retry as dr
 from app.modules.etsy_spy.extraction import create_extraction_on_pick
-from app.modules.etsy_spy.model import EtsySpyListing as Listing, EtsySpyPicked as Pick
+from app.modules.etsy_spy.model import EtsySpyAgent, EtsySpyListing as Listing, EtsySpyPicked as Pick
 from app.modules.etsy_spy.extension_observations import FIELD
 from app.modules.processing.model import ProcessingJobModel as Job
 
@@ -229,6 +230,7 @@ def test_two_shared_turns_even_after_legacy_batch(scenario, monkeypatch, tmp_pat
         db.flush()
         assert dr.dispatchable(db, "boostgame", child)
         child.status, child.attempt_count = "completed", 1
+        child.claimed_by = f"etsy-image:worker-{turn}"
         child.completed_at = child.updated_at = now - timedelta(hours=9)
         meta = child.payload_json["retry"]
         if manual:
@@ -315,19 +317,108 @@ def test_reclaim_checks_late_png_again(scenario, monkeypatch, tmp_path, on_child
     assert target.payload_json["design_assets"] == [{"id":"late"}]
 
 
+def paired_claim(scenario, label, *, gemini=False):
+    client, db, _ = scenario
+    device = client.post(str(client.app.url_path_for("pair_image_agent")), json={"name": label}).json()
+    path = str(client.app.url_path_for("claim_image_job", agent_id=device["agent_id"]))
+    headers = {"Authorization": "Bearer " + device["token"], "X-CAM-Executor-Session": str(uuid4()),
+               "X-CAM-Image-Worker": "gemini-web-v1" if gemini else "orchestrator-v1"}
+
+    def claim():
+        db.commit()
+        response = client.post(path, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+    return claim
+
+
+@pytest.mark.parametrize("gemini", [False, True])
+def test_only_another_account_can_take_an_empty_retry(scenario, monkeypatch, tmp_path, gemini):
+    why = "gemini_inventory_result_timeout" if gemini else "timeout_review"
+    old, db, take, now = setup_case(scenario, monkeypatch, tmp_path, why, gemini)
+    agent = db.query(EtsySpyAgent).filter_by(tenant_id="boostgame").filter(
+        EtsySpyAgent.name.startswith("CAM Image Agent / ")).one()
+    old.claimed_by = "etsy-image:" + agent.id
+    old.updated_at = now - timedelta(hours=8)  # Preserve a closed receipt outside cooldown.
+    db.commit()
+    assert take()["task"] is None
+    child = db.query(Job).filter_by(entity_id=old.entity_id, status="pending").one()
+    assert not child.attempt_count
+    same = paired_claim(scenario, agent.name.split(" / ")[1], gemini=gemini)
+    assert same()["task"] is None
+    other = paired_claim(scenario, "Other-Gemini-Web" if gemini else "Other", gemini=gemini)
+    first = other()
+    assert first["task"]["id"] == child.id and first["task"]["attempt_count"] == 1
+    assert other()["lease_token"] == first["lease_token"]
+    assert take()["task"] is None
+    db.refresh(child)
+    assert child.claimed_by != old.claimed_by and child.attempt_count == 1
+
+
+def test_second_empty_round_rotates_from_the_latest_account(scenario, monkeypatch, tmp_path):
+    old, db, take, now = setup_case(scenario, monkeypatch, tmp_path, "gemini_target_result_timeout", True)
+    first = db.get(Job, take()["task"]["id"])
+    first.status, first.lease_expires_at = "completed", None
+    first.payload_json = {**first.payload_json, "result": {**old.payload_json["result"], "receipt_id": "first"}}
+    first.completed_at = first.updated_at = now - timedelta(hours=7)
+    db.commit()
+    dr._last_scan.clear()
+    dr._cursor.clear()  # Begin a new scan after the simulated seven-hour wait.
+    rows = dr.history(db, "boostgame", old.entity_id)
+    assert dr.prepare(db, "boostgame", rows, now)[0] == "ready"
+    assert take()["task"] is None
+    queued = db.query(Job).filter_by(entity_id=old.entity_id, status="pending").one()
+    assert queued.payload_json["retry"]["round"] == 2 and queued.attempt_count == 0
+    alternate = paired_claim(scenario, "G09-Gemini-Web", gemini=True)
+    assert alternate()["task"]["id"] == queued.id
+    db.refresh(queued)
+    assert first.claimed_by != queued.claimed_by
+
+
+def test_other_account_filter_does_not_block_the_next_listing(scenario, monkeypatch, tmp_path):
+    old, db, take, now = setup_case(scenario, monkeypatch, tmp_path)
+    agent = db.query(EtsySpyAgent).filter_by(tenant_id="boostgame").filter(
+        EtsySpyAgent.name.startswith("CAM Image Agent / ")).one()
+    old.claimed_by = "etsy-image:" + agent.id
+    old.updated_at = now - timedelta(hours=8)
+    db.commit()
+    skipped = dr.replenish(db, "boostgame", now)
+    skipped.priority = 30
+    other = db.query(Listing).filter(Listing.listing_key != old.entity_id).first()
+    other.is_current = True
+    second = create_extraction_on_pick(db, "boostgame", other, now, source_scope="eligible")
+    db.flush()
+    second.status, second.attempt_count, second.claimed_by = "completed", 1, "etsy-image:another"
+    second.completed_at = second.updated_at = now - timedelta(hours=9)
+    second.payload_json = {**second.payload_json, dr.TRACK: True, "result": old.payload_json["result"],
+        FIELD: {**old.payload_json[FIELD], "listing_key": other.listing_key, "job_id": second.id}}
+    db.commit()
+    _, candidate = dr.prepare(db, "boostgame", [second], now)
+    db.add(candidate)
+    db.commit()
+    assert take()["task"]["id"] == candidate.id
+    db.refresh(skipped)
+    assert skipped.status == "pending" and skipped.attempt_count == 0
+
+
 def test_no_third_dispatch_on_expired_retry_and_late_output_clears_review(scenario, monkeypatch, tmp_path):
     old, db, take, now = setup_case(scenario, monkeypatch, tmp_path)
     child = db.get(Job, take()["task"]["id"])
     child.lease_expires_at = now - timedelta(minutes=1)
-    second = take()["task"]
+    assert take()["pause_reason"] == "design_retry_waiting_for_other_account"
+    assert take()["task"] is None
+    db.refresh(child)
+    assert child.status == "retry" and child.attempt_count == 1
+    other = paired_claim(scenario, "Alternate")
+    second = other()["task"]
     assert second["attempt_count"] == 2
-    assert take()["task"]["attempt_count"] == second["attempt_count"]
+    assert other()["task"]["attempt_count"] == second["attempt_count"]
     db.refresh(child)
     def view():
         return dr.views(db, "boostgame", dr.history(db, "boostgame", old.entity_id), now)
     assert view()[old.entity_id] == {"state":"running", "round":2}
     child.lease_expires_at = now - timedelta(seconds=1)
-    assert take()["pause_reason"] == "design_retry_exhausted"
+    assert other()["pause_reason"] == "design_retry_exhausted"
     assert take()["task"] is None
     assert view()[old.entity_id] == {"state":"exhausted", "round":2}
     old.payload_json = {**old.payload_json, "design_assets":[{"id":"late"}]}
@@ -345,7 +436,9 @@ def test_expired_recovery_waits_for_new_discovery(scenario, monkeypatch, tmp_pat
     db.refresh(child)
     assert child.attempt_count == 1
     other.is_current = False
-    assert take()["task"]["id"] == child.id
+    db.commit()
+    alternate = paired_claim(scenario, "Third")
+    assert alternate()["task"]["id"] == child.id
 
 
 def test_only_numbered_reviewed_replacements_consume_budget(scenario, monkeypatch, tmp_path):
