@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { spyFetch, type Listing, type DesignAsset } from "./api";
 import { sharedGarmentColors } from "./productColorMatch";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
-import { ImageProgress, stoppedDesignReason } from "./ImageProgress";
+import { ImageProgress, PrivateDesignThumbnails, stoppedDesignReason } from "./ImageProgress";
 import { DesignZoomStage } from "./DesignZoomStage";
 import { C1717_SMS_COLORS } from "./c1717SmsColors";
 
@@ -393,7 +393,7 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   return <>
     <div className="etsy-design-thumbnails"
       aria-label={`Ảnh thiết kế sản phẩm ${item.listingKey}`}>
-      {designs.slice(0, 1).map((design, index) => (
+      {designs.map((design, index) => (
         <button key={design.job_id + ":" + design.id} type="button"
           className="etsy-design-thumb"
           onPointerEnter={event => {
@@ -413,6 +413,7 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
           <EtsyDeferredImage src={design.thumbnail_url} alt="" />
         </button>
       ))}
+      <PrivateDesignThumbnails item={item} watermarkHold={watermarkHold} />
     </div>
 
     {hoveredDesign && active === null && createPortal(

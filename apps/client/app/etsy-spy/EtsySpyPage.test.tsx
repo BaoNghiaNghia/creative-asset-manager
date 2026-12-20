@@ -2139,7 +2139,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(document.body.querySelector(".etsy-design-gallery")).toBe(gallery);
   });
 
-  it("shows one representative Design PNG per Picked product and all positions in its gallery", async () => {
+  it("shows all four Design PNGs in the Picked row and all positions in its gallery", async () => {
     await start();
     pickedKeys.add(listing.listingKey);
     const job = "00000000-1111-4222-8333-444444444444";
@@ -2162,8 +2162,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(Array.from(container?.querySelectorAll(".etsy-data-table th .etsy-column-sort-label") || [])
       .map(x => x.textContent)).toContain("Design");
     const cell = container?.querySelector<HTMLElement>(".etsy-design-cell");
-    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(1);
-    expect(cell?.querySelectorAll("img")).toHaveLength(1);
+    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(4);
+    expect(cell?.querySelectorAll("img")).toHaveLength(4);
     expect(cell?.textContent?.trim()).toBe("");
     expect(cell?.querySelector(".etsy-design-open, .etsy-design-more, .etsy-design-review-label"))
       .toBeNull();

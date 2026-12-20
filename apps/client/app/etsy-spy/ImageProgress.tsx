@@ -84,11 +84,35 @@ export function progressText(item: Listing) {
   return label;
 }
 
-export function ImageProgress({ item, inGallery = false }: { item: Listing; inGallery?: boolean }) {
+function reviewGroups(item: Listing) {
   const designs = (item.internalReview ?? []).filter(designPreview);
   const previews = (item.internalReview ?? []).filter(x => x.kind === "muse_preview");
   const picked = (item.internalReview ?? []).filter(x => x.kind === "picked_preview");
   const rows = [...designs, ...previews, ...picked];
+  return { designs, previews, picked, rows };
+}
+
+// The API removes reviews whose PNG already has a mapped design. Keep
+// the remaining private images in the same rail, with their own review UI.
+export function PrivateDesignThumbnails({ item, watermarkHold }: {
+  item: Listing; watermarkHold: boolean;
+}) {
+  const { designs, rows } = reviewGroups(item);
+  if (!designs.length) return null;
+  return <ReviewViewer rows={rows} listingKey={item.listingKey} watermarkHold={watermarkHold}>
+    {open => designs.map((design, i) => (
+      <button type="button" key={design.id} className="etsy-design-thumb"
+        aria-label={`Xem ${title(design)} · ${design.label}`}
+        title={title(design) + " · " + design.label}
+        onClick={() => open(i)}>
+        <EtsyDeferredImage src={previewUrl(design, "thumbnail")} alt={design.label} />
+      </button>
+    ))}
+  </ReviewViewer>;
+}
+
+export function ImageProgress({ item, inGallery = false }: { item: Listing; inGallery?: boolean }) {
+  const { designs, previews, picked, rows } = reviewGroups(item);
   const hasMappedDesign = Boolean(item.designs?.length);
   const hasDesign = hasMappedDesign || designs.length > 0;
   const watermarkHold = item.extraction?.status === "watermark_hold" ||
@@ -98,24 +122,21 @@ export function ImageProgress({ item, inGallery = false }: { item: Listing; inGa
   const stopped = stoppedDesignReason(item);
   const hint = retry
     ? [stopped, item.extraction?.design_retry?.state === "waiting"
-        ? "Chờ hết thời gian nghỉ và xử lý xong các lượt tách mới." : ""].filter(Boolean).join(" · ")
+        ? "Sau thời gian nghỉ và các lượt tách mới, job sẽ chờ tài khoản khác nhận." : ""].filter(Boolean).join(" · ")
     : stopped ? "Lượt này không tự chạy lại." : undefined;
   if (hasMappedDesign && !inGallery) return null;
+  if (!inGallery && designs.length) {
+    return <div className="etsy-image-progress">
+      <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
+        <PrivateDesignThumbnails item={item} watermarkHold={watermarkHold} />
+      </div>
+    </div>;
+  }
   if (!label && !rows.length) return null;
   return <div className="etsy-image-progress">
     {label && <div title={hint || undefined}>{label}</div>}
     {rows.length > 0 && <ReviewViewer rows={rows} listingKey={item.listingKey} watermarkHold={watermarkHold}>
       {open => <>
-      {designs.length > 0 && !hasMappedDesign && !inGallery && <div className="etsy-design-thumbnails" aria-label="Bản xem trước thiết kế">
-        {designs.slice(0, 1).map((design, i) => (
-          <button type="button" key={design.id} className="etsy-design-thumb"
-            aria-label={`Xem ${title(design)} · ${design.label}`}
-            title={title(design) + " · " + design.label}
-            onClick={() => open(i)}>
-            <EtsyDeferredImage src={previewUrl(design, "thumbnail")} alt={design.label} />
-          </button>
-        ))}
-      </div>}
       {inGallery && designs.length > 0 && <button type="button" className="etsy-internal-review-link" onClick={() => open(0)}>
         Xem review ({designs.length})
       </button>}

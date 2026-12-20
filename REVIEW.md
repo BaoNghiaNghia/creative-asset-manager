@@ -3456,3 +3456,7 @@ cases until a genuinely different worker-side renderer path has evidence.
 ### 2026-12-12 | Drive recovery UI
 
 Providers shows the ImageGen panel only to platform administrators. The API continues to enforce permissions. Fixed same-origin OAuth paths, allowlisted folder links, masked accounts and no token in the panel. The callback query cannot mark a failed upload check successful. No migration or dependency. Deploy the reviewed frontend artifact independently and roll back using the frontend rollback script. Browser checks use synthetic accounts with the OAuth link focused but never followed.
+
+## 2026-12-20 • Etsy Design thumbnails
+
+Mixed and review-only rows, late PNGs, status-only cells and modal navigation covered. Checked touch and keyboard from 320 to 1440 px with the inline preview fixture. No access or storage changes. Roll back to the previous frontend package if needed.

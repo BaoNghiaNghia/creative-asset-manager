@@ -40,14 +40,15 @@ describe("Inline Design previews", () => {
     await act(async () => { dlg.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowLeft",bubbles:true})); });
     expect(dlg.querySelector("img")?.src).toContain("internal-review/id-1/original");
   });
-  it.each([false, true])("shows one representative and preserves all saved artwork (picked=%s)", async picked => {
+  it.each([false, true])("shows every private design and excludes listing photos (picked=%s)", async picked => {
     const host = document.createElement("div");
     root = createRoot(host);
     const item = listing(picked);
     await act(async () => root?.render(<><DesignCell item={item} /><ImageProgress item={item} /></>));
     const thumbs = host.querySelectorAll<HTMLButtonElement>(".etsy-design-thumb");
-    expect(thumbs).toHaveLength(1);
+    expect(thumbs).toHaveLength(2);
     expect(thumbs[0].querySelector("img")?.src).toContain("internal-review/id-0/thumbnail");
+    expect(thumbs[1].querySelector("img")?.src).toContain("internal-review/id-2/thumbnail");
     expect(host.textContent).not.toMatch(/Chờ kiểm tra|chưa đồng bộ|Chờ duyệt|Đang chờ/);
     expect(host.textContent?.trim()).toBe("");
     expect(host.querySelector("dialog img")).toBeNull();
@@ -62,7 +63,7 @@ describe("Inline Design previews", () => {
     await act(async () => { dialog.querySelector("img")?.dispatchEvent(new Event("error")); });
     expect(dialog.querySelector("[role=alert]")).not.toBeNull();
   });
-  it.each([false, true])("prefers the mapped design and preserves the review gallery (picked=%s)", async picked => {
+  it.each([false, true])("includes mapped and distinct private designs in one rail (picked=%s)", async picked => {
     const host = document.createElement("div");
     root = createRoot(host);
     const item = {...listing(picked), extraction: {status: "processing", extension_progress: {state: "waiting_result"}}, designs: [{
@@ -71,8 +72,14 @@ describe("Inline Design previews", () => {
     }]} as Listing;
     await act(async () => root?.render(<><DesignCell item={item} /><ImageProgress item={item} /></>));
     const thumbs = host.querySelectorAll(".etsy-design-thumb");
-    expect(thumbs).toHaveLength(1);
+    expect(host.querySelectorAll(".etsy-design-thumbnails")).toHaveLength(1);
+    expect(thumbs).toHaveLength(3);
     expect(thumbs[0].querySelector("img")?.src).toContain("/mapped/thumbnail");
+    const privateDialog = host.querySelector("dialog")!;
+    privateDialog.showModal = vi.fn();
+    await act(async () => (thumbs[2] as HTMLButtonElement).click());
+    expect(privateDialog.querySelector("img")?.src).toContain("internal-review/id-2/original");
+    await act(async () => { privateDialog.dispatchEvent(new Event("close")); });
     expect(host.textContent?.trim()).toBe("");
     expect(host.querySelector(".etsy-internal-review-link")).toBeNull();
     await act(async () => (thumbs[0] as HTMLButtonElement).click());
@@ -95,7 +102,7 @@ describe("Inline Design previews", () => {
       {status: "watermark_hold", reason: "watermark_protected_source"},
     ]) {
       await act(async () => root?.render(<><DesignCell item={{...listing(picked), extraction}} /><ImageProgress item={{...listing(picked), extraction}} /></>));
-      expect(host.querySelectorAll(".etsy-design-thumb")).toHaveLength(1);
+      expect(host.querySelectorAll(".etsy-design-thumb")).toHaveLength(2);
       expect(host.textContent?.trim()).toBe("");
     }
   });
@@ -154,7 +161,7 @@ describe("Inline Design previews", () => {
     await show({...empty, extraction: {status: "watermark_hold"}});
     expect(host.textContent).toContain("Watermark · Cần thay nguồn");
     await show({...listing(picked), extraction: {status: "needs_ai", reason: "gemini_provider_refusal"}});
-    expect(host.querySelectorAll(".etsy-design-thumb")).toHaveLength(1);
+    expect(host.querySelectorAll(".etsy-design-thumb")).toHaveLength(2);
     expect(host.textContent?.trim()).toBe("");
   });
   it("distinguishes no PNG from a capture that CAM has not yet received", () => {

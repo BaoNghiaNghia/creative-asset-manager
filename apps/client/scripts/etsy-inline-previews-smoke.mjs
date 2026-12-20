@@ -6,10 +6,15 @@ const bundle = await build({
   stdin: {contents:`
     import {createRoot} from 'react-dom/client';
     import {ListingImageCell} from './app/etsy-spy/ListingImageCell';
+    import {DesignCell} from './app/etsy-spy/DesignCell';
     import {ImageProgress} from './app/etsy-spy/ImageProgress';
     const design = (id,kind) => ({id,kind,label:'front '+id,width:1086,height:1448,print_ready:false});
     const item={listingKey:'1234567890',designs:[],extraction:{status:'needs_ai',extension_progress:{state:'qa_hold',captured:2}},
       internalReview:[design('a','held_design'),design('b','opaque_design')]};
+    const mapped = Array.from({length: 9}, (_,i) => ({
+      id:'d'+i, job_id:'job', position:'front', variant:i+1, output_sha256:'a'.repeat(64),
+      thumbnail_url:'/designs/'+i+'/thumbnail', original_url:'/designs/'+i+'/original'
+    }));
     const ids = ['4421186722','4625972711','4637313528'];
     createRoot(document.getElementById('listing')).render(
       <table className="etsy-data-table is-products is-picked-listings is-selectable" data-etsy-layout="picked">
@@ -23,7 +28,9 @@ const bundle = await build({
         <tbody>{ids.map(listingKey => <tr className="etsy-product-row" key={listingKey}>
           <td className="etsy-select-cell"><input type="checkbox"/></td>
           <td className="etsy-title" data-etsy-col="pageTitle">C1717 · {listingKey}</td>
-          <td className="etsy-design-cell">Design</td>
+          <td className="etsy-design-cell" data-etsy-col="design">
+            <DesignCell item={{listingKey,picked:true,pageTitle:'C1717',designs:mapped}}/>
+          </td>
           <td className="etsy-redesign-cell">—</td>
           <td className="etsy-tiktok-listing-cell">TikTok</td>
           <ListingImageCell item={{listingKey,picked:true,pageTitle:'C1717',designs:[{id:'mapped'}],
@@ -60,14 +67,14 @@ try{
   await page.route('https://fixture.invalid/**',route=>{
     const url=route.request().url();
     if(url.endsWith('fixture.invalid/'))return route.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0}*{box-sizing:border-box}</style><main class="etsy-spy-page etsy-product-viewport"><div id="cell" class="etsy-design-cell"></div><div id="missing"></div><div id="picked"></div><div class="etsy-v2-results-layout"><div class="etsy-table-wrap" id="listing"></div></div></main>'});
-    if(!url.includes('internal-review/') && !url.includes('main/thumbnail'))return route.abort();
+    if(!url.includes('/designs/') && !url.includes('internal-review/') && !url.includes('main/thumbnail'))return route.abort();
     images.push(url);
     return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1086" height="1448"><rect x="0" y="0" width="1086" height="1448" fill="#346688"/></svg>'});
   });
   await page.goto('https://fixture.invalid/');
   await page.addStyleTag({content:css});
   await page.addScriptTag({content:script});
-  await page.waitForFunction(()=>[...document.querySelectorAll('#cell img')].filter(x=>x.naturalWidth>0).length===1,null,{timeout:6500});
+  await page.waitForFunction(()=>[...document.querySelectorAll('#cell img')].filter(x=>x.naturalWidth>0).length===2,null,{timeout:6500});
   assert.ok(images.some(x=>x.endsWith('a/thumbnail'))&&images.every(x=>x.endsWith('thumbnail')));
   assert.equal((await page.locator('#cell').innerText()).trim(),'');
   assert.match(await page.locator('#missing').innerText(),new RegExp('Chưa có PNG'));
@@ -93,6 +100,24 @@ try{
   assert.ok(rect.x>=0&&rect.y>=0&&rect.width<=width&&rect.height<=height);
   await page.keyboard.press('Escape');
   await dlg.waitFor({state:'hidden',timeout:2000});
+  const rail=page.locator('td.etsy-design-cell .etsy-design-thumbnails').first();
+  await rail.evaluate(el=>el.scrollIntoView({block:'center',inline:'center'}));
+  const buttons=rail.locator('button.etsy-design-thumb');
+  assert.equal(await buttons.count(),9);
+  assert.ok(await rail.evaluate(el=>el.scrollWidth>el.clientWidth && el.scrollLeft===0 &&
+    el.clientWidth<=el.closest('td').clientWidth && getComputedStyle(el).overflowX==='auto'));
+  await rail.evaluate(el=>{el.scrollLeft=el.scrollWidth});
+  const last=buttons.last();
+  await last.locator('img[data-image-state="ready"]').waitFor({timeout:5000});
+  assert.ok(await rail.evaluate(el=>el.scrollLeft>0));
+  if(hasTouch)await last.tap();else{await last.focus();await page.keyboard.press('Enter')}
+  const gallery=page.locator('.etsy-design-gallery');
+  await gallery.waitFor({timeout:2500});
+  assert.equal(await gallery.locator('.etsy-design-gallery-artwork-original').getAttribute('src'),'/designs/8/original');
+  await page.keyboard.press('Escape');
+  await gallery.waitFor({state:'hidden',timeout:2000});
+  await rail.evaluate(el=>{el.scrollLeft=0});
+  await buttons.first().locator('img[data-image-state="ready"]').waitFor({timeout:5000});
   const cells=page.locator('.etsy-tiktok-listing-cell + .etsy-listing-image-cell');
   assert.equal(await cells.count(),3);
   assert.equal(await cells.locator('img').count(),3);

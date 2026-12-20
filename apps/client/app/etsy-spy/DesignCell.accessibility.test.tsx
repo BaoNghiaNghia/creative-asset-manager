@@ -78,7 +78,7 @@ describe("Picked Design gallery accessibility and refresh", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("shows one representative thumbnail at its native aspect ratio", async () => {
+  it("shows each thumbnail at its native aspect ratio and opens the selected design", async () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -90,7 +90,10 @@ describe("Picked Design gallery accessibility and refresh", () => {
       ])} />,
     ));
     const thumbnails = host.querySelectorAll<HTMLButtonElement>(".etsy-design-thumb");
-    expect(thumbnails).toHaveLength(1);
+    expect(thumbnails).toHaveLength(3);
+    await act(async () => thumbnails[2].click());
+    expect(document.querySelector(".etsy-design-gallery-stage img")?.getAttribute("src"))
+      .toBe("/original/square-back");
     for (const thumb of thumbnails) {
       const img = thumb.querySelector("img");
       expect(img).not.toBeNull();

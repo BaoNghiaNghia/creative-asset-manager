@@ -793,3 +793,7 @@ Details: [Inventory business audit — 21 October 2026](docs/operations/INVENTOR
 ### 2026-12-12 | Drive recovery UI
 
 Platform admins can check ImageGen in Providers from Muse Monitor and reconnect the folder owner. Managed Storage has its own separate recovery link and advanced token form. The ImageGen panel requests fresh readiness on return from Google.
+
+## 2026-12-20 • Etsy Spy Design
+
+Show all visible artwork in one scrollable row in Picked and Eligible. Keep the separate private review actions and on-demand image loading.

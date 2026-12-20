@@ -1533,6 +1533,7 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   align-items: center;
   justify-content: safe center;
   gap: 6px;
+  scroll-snap-type: x proximity;
   /* Bound the rail so wide artwork does not expand the auto-layout table. */
   width: 224px; /* 242px Design column minus its 9px inline cell padding */
   min-width: 0;
@@ -1549,6 +1550,8 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   justify-content: center;
   flex: 0 0 auto;
   width: max-content;
+  scroll-snap-align: start;
+  max-width: 100%;
   min-width: 44px; /* safe touch/focus target even for very narrow sleeve art */
   height: var(--etsy-design-thumbnail-height);
   padding: 0;
@@ -1570,7 +1573,7 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   flex: 0 0 auto;
   height: calc(var(--etsy-design-thumbnail-height) - 2px);
   width: auto;
-  max-width: none;
+  max-width: 100%;
   object-fit: contain; /* preserve true source aspect ratio, no square crop */
 }
 @media (max-width: 680px) {
