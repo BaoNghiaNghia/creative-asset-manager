@@ -483,9 +483,9 @@ function ReviewAssessmentBadge({ audit, itemReviews, cartLowerBound, inCarts }: 
   </details>;
 }
 
-function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDisabled, selected,
+const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPick, onLater, selectable, selectDisabled, selected,
   onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign, mediaSort }: {
-  item: Listing; canPick: boolean; busy: boolean;
+  item: Listing; canPick: boolean; busy: boolean; pending?: "pick" | "later";
   onPick: (item: Listing) => void; onLater: (item: Listing) => void;
   selectable: boolean; selectDisabled: boolean; selected: boolean;
   onSelect: (listingKey: string, checked: boolean) => void;
@@ -673,12 +673,12 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
           aria-label={(item.picked ? "Unpick " : "Pick ") + item.pageTitle}
           title={canPick ? (item.picked ? "Unpick · return to Eligible listings" : "Pick · move to Picked") : "Manage permission required"}
           aria-pressed={Boolean(item.picked)} disabled={!canPick || busy}
-          onClick={() => onPick(item)}>
+          aria-busy={pending === "pick"} onClick={() => onPick(item)}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 12.5 10 17l9-10" />
           </svg>
-          <span>{item.picked ? "Picked" : "Pick"}</span>
+          <span>{pending === "pick" ? "…" : item.picked ? "Picked" : "Pick"}</span>
         </button>
         <button type="button"
           className={"etsy-later-button" + (item.later ? " is-later" : "")}
@@ -692,13 +692,13 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
                 : "Hide this suggestion; future sync will not bring it back")
               : "Later · save as design theme and group related future products"}
           aria-pressed={Boolean(item.later)} disabled={!canPick || busy || item.picked}
-          onClick={() => onLater(item)}>
+          aria-busy={pending === "later"} onClick={() => onLater(item)}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <circle cx="12" cy="12" r="9"/>
             <path d="M12 7v5l3 2"/>
           </svg>
-          <span>Later</span>
+          <span>{pending === "later" ? "…" : "Later"}</span>
         </button>
       </div>
     </td>
@@ -724,7 +724,7 @@ function ProductRow({ item, canPick, busy, onPick, onLater, selectable, selectDi
       </div>, document.body,
     )}
   </>;
-}
+});
 
 function LogRow({ item }: { item: SpyLog }) {
   const [expanded, setExpanded] = useState(false);
@@ -913,11 +913,21 @@ export function EtsySpyPage() {
   const [winKeywords, setWinKeywords] = useState<string[]>([]);
   const [winKeywordBusy, setWinKeywordBusy] = useState(false);
   const [winKeywordError, setWinKeywordError] = useState("");
-  const [pickBusyKey, setPickBusyKey] = useState<string | null>(null);
+  // Both the row and Quick Inspect can submit a decision for one listing.
+  const inFlight = useRef(new Map<string, "pick" | "later">());
+  const [pending, setPending] = useState(() => new Map(inFlight.current));
+  const decisionVersion = useRef(0);
+  const [decisionRefresh, setDecisionRefresh] = useState(0);
+  const [savedVersion, setSavedVersion] = useState(0);
+  useEffect(() => {
+    if (savedVersion === decisionRefresh) return;
+    // One server reconciliation after a burst, including related Later matches.
+    const timer = window.setTimeout(() => setDecisionRefresh(savedVersion), 450);
+    return () => window.clearTimeout(timer);
+  }, [savedVersion, decisionRefresh]);
   const [pickError, setPickError] = useState("");
   const [extractionBackfillBusy, setExtractionBackfillBusy] = useState(false);
   const [extractionBackfillMessage, setExtractionBackfillMessage] = useState("");
-  const [laterBusyKey, setLaterBusyKey] = useState<string | null>(null);
   const [laterError, setLaterError] = useState("");
   const [selectedListings, setSelectedListings] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -970,7 +980,8 @@ export function EtsySpyPage() {
   const selectionScope = options.tab + (options.blacklistView ? ":blacklist"
     : options.winKeywordsView ? ":win-keywords" : ":records") +
     "?" + apiQuery(options).toString();
-  const requestKey = selectionScope + "#" + refresh;
+  const productRefresh = refresh + ":" + decisionRefresh;
+  const requestKey = selectionScope + "#" + (options.tab === "products" ? productRefresh : refresh);
   // Preserve mounted rows and their modals during background refreshes.
   // Only a real tab/filter/page change invalidates the visible dataset.
   const rows = tableResult?.selectionScope === selectionScope ? tableResult.data : null;
@@ -989,7 +1000,7 @@ export function EtsySpyPage() {
   const selectionLimit = isPickedSelection ? Math.min(5, pageListingKeys.length) : pageListingKeys.length;
   const allSelectedOnPage = selectionLimit > 0 &&
     pageListingKeys.slice(0, selectionLimit).every(key => selectedListings.has(key));
-  const updateSelection = (listingKey: string, checked: boolean) => {
+  const updateSelection = useCallback((listingKey: string, checked: boolean) => {
     if (checked && isPickedSelection && selectedOnPage.length >= 5 &&
       !selectedListings.has(listingKey)) {
       setBulkError("Tối đa 5 sản phẩm Picked mỗi lần. Hãy bỏ chọn bớt sản phẩm.");
@@ -1001,7 +1012,11 @@ export function EtsySpyPage() {
       return next;
     });
     setBulkError(""); setBulkMessage("");
-  };
+  }, [isPickedSelection, selectedOnPage.length, selectedListings]);
+  const inspectProduct = useCallback((item: Listing) => {
+    setInspectedKey(previous => previous === item.listingKey ? null : item.listingKey);
+  }, []);
+  const listingQueued = useCallback(() => setRefresh(value => value + 1), []);
   const updatePageSelection = (checked: boolean) => {
     setSelectedListings(checked ? new Set(pageListingKeys.slice(0, selectionLimit)) : new Set());
     setBulkError(""); setBulkMessage("");
@@ -1054,7 +1069,6 @@ export function EtsySpyPage() {
           setError(error instanceof Error ? error.message : "Cannot load overview");
         });
     };
-    load<Summary>("/summary", setSummary, true);
     load<ExtractionOverview>("/image-agents/overview", setExtraction);
     load<TikTokListingOverview>("/tiktok-listings/overview", setTiktokOverview);
     load<{ items: ImageAgentStatus[] }>("/image-agents", value => setImageAgents(value.items));
@@ -1068,6 +1082,20 @@ export function EtsySpyPage() {
       .catch(() => { if (alive) setCanManage(false); });
     return () => { alive = false; controller.abort(); };
   }, [refresh]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const version = decisionVersion.current;
+    void spyFetch<Summary>("/summary", {signal: controller.signal})
+      .then(data => {
+        if (!controller.signal.aborted && version === decisionVersion.current) setSummary(data);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted && version === decisionVersion.current) {
+          setError(error instanceof Error ? error.message : "Cannot load overview");
+        }
+      });
+    return () => controller.abort();
+  }, [productRefresh]);
   // The existing Picked-only background poll adapts to active job status.
   // Do not trigger a full-page refresh for active jobs: that duplicates data
   // requests and unnecessarily rerenders the summary, filters and open viewers.
@@ -1096,7 +1124,7 @@ export function EtsySpyPage() {
       .then(response => { if (alive) setObservedDays(response); })
       .catch(() => { if (alive) setObservedDays(null); });
     return () => { alive = false; controller.abort(); };
-  }, [facetScope, showProductFacets, refresh]);
+  }, [facetScope, showProductFacets, productRefresh]);
   useEffect(() => {
     if (!showProductFacets) return;
     let alive = true;
@@ -1106,7 +1134,7 @@ export function EtsySpyPage() {
       .then(result => { if (alive) setDayGroups(result); })
       .catch(() => { if (alive) { setDayGroups(null); setDayGroupError(true); } });
     return () => { alive = false; controller.abort(); };
-  }, [groupQuery, showProductFacets, refresh]);
+  }, [groupQuery, showProductFacets, productRefresh]);
   useEffect(() => {
     // Classification is computed from every new Windows Spy sync in SQLite/PG.
     // While this dashboard stays open, check lightweight day aggregates once
@@ -1171,11 +1199,23 @@ export function EtsySpyPage() {
       (options.tab === "products" && (options.blacklistView || options.winKeywordsView))) return;
     let alive = true;
     const controller = new AbortController();
+    const version = decisionVersion.current;
     setFetching(true); setError("");
     const endpoint = { products: "/listings", keywords: "/keywords", logs: "/logs" }[options.tab];
     spyFetch<Page<Listing | Keyword | SpyLog>>(endpoint + "?" + apiQuery(options).toString(), { signal: controller.signal })
       .then(value => { if (alive) {
-        setTableResult({ requestKey, selectionScope, data: value });
+        if (options.tab === "products" && version !== decisionVersion.current) return;
+        if (options.tab === "products" && !value.items.length &&
+            options.page > Math.max(1, value.pages) && decisionRefresh) {
+          update({page: Math.max(1, value.pages)});
+          return;
+        }
+        setTableResult(current => {
+          const previous = current?.selectionScope === selectionScope ? current.data : null;
+          const data = options.tab === "products" && previous
+            ? reconcilePickedPage(previous as Page<Listing>, value as Page<Listing>) : value;
+          return {requestKey, selectionScope, data};
+        });
         setFetching(false);
         setError("");
       } })
@@ -1201,9 +1241,10 @@ export function EtsySpyPage() {
     const poll = async (event?: Event) => {
       if (disposed || polling || document.visibilityState === "hidden" || !cadence.due(Boolean(event))) return;
       polling = true;
+      const version = decisionVersion.current;
       try {
         const latest = await spyFetch<Page<Listing>>("/listings?" + apiQuery(options).toString(), { signal: controller.signal });
-        if (disposed) return;
+        if (disposed || version !== decisionVersion.current) return;
         const previous = rows as Page<Listing> | null;
         const next = previous ? reconcilePickedPage(previous, latest) : latest;
         const active = pickedPollInterval(latest.items) === 15_000 ||
@@ -1336,50 +1377,56 @@ export function EtsySpyPage() {
       setTiktokBackfillBusy(false);
     }
   };
-  const togglePicked = async (item: Listing) => {
-    if (!canManage || pickBusyKey !== null || bulkBusy) return;
-    setPickBusyKey(item.listingKey);
-    setPickError("");
+  const confirmDecision = useCallback((ids: string[]) => {
+    // Remove only acknowledged rows, in their original view. Do not change
+    // the current page, tab, search or filters when a slow PUT completes.
+    const removed = new Set(ids);
+    setTableResult(current => {
+      if (current?.selectionScope !== selectionScope || !current.data) return current;
+      const page = current.data as Page<Listing>;
+      const items = page.items.filter(item => !removed.has(item.listingKey));
+      const count = page.items.length - items.length;
+      if (!count) return current;
+      return {...current, data: {...page, items, total: Math.max(0, page.total - count)}};
+    });
+    setSavedVersion(++decisionVersion.current);
+  }, [selectionScope]);
+  const decide = useCallback(async (item: Listing, action: "pick" | "later") => {
+    const key = item.listingKey;
+    if (!canManage || bulkBusy || tiktokSelectedBusy || inFlight.current.has(key) ||
+        (action === "later" && item.picked)) return;
+    inFlight.current.set(key, action);
+    setPending(new Map(inFlight.current));
+    const report = action === "pick" ? setPickError : setLaterError;
+    report("");
+    const field = action === "pick" ? "picked" : "later";
+    const desired = !item[field];
     try {
-      await spyFetch<{ listingKey: string; picked: boolean }>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/pick", {
-          method: "PUT", body: JSON.stringify({ picked: !item.picked }),
+      const result = await spyFetch<{listingKey: string; picked?: boolean; later?: boolean}>(
+        "/listings/" + encodeURIComponent(key) + "/" + action, {
+          method: "PUT", body: JSON.stringify({[field]: desired}),
         });
-      // Refetch the correct bucket, counters and current page atomically.
-      // Only the user decision moves a product; a Scout re-sync never resets it.
-      update({ page: 1 });
-      setRefresh(n => n + 1);
-    } catch (e) {
-      setPickError(e instanceof Error ? e.message : "Cannot change Pick state");
+      if (result.listingKey !== key || result[field] !== desired) {
+        throw new Error("CAM chưa xác nhận thay đổi");
+      }
+      confirmDecision([key]);
+    } catch (error) {
+      report("#" + key + " · " + (error instanceof Error ? error.message : "Không thể lưu"));
     } finally {
-      setPickBusyKey(null);
+      inFlight.current.delete(key);
+      setPending(new Map(inFlight.current));
     }
-  };
-  const toggleLater = async (item: Listing) => {
-    if (!canManage || laterBusyKey !== null || pickBusyKey !== null || bulkBusy || item.picked) return;
-    setLaterBusyKey(item.listingKey);
-    setLaterError("");
-    try {
-      await spyFetch<{ listingKey: string; later: boolean }>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/later", {
-          method: "PUT", body: JSON.stringify({ later: !item.later }),
-        });
-      update({ page: 1 });
-      setRefresh(n => n + 1);
-    } catch (e) {
-      setLaterError(e instanceof Error ? e.message : "Cannot update Later");
-    } finally {
-      setLaterBusyKey(null);
-    }
-  };
+  }, [canManage, bulkBusy, tiktokSelectedBusy, confirmDecision]);
+  const togglePicked = useCallback((item: Listing) => decide(item, "pick"), [decide]);
+  const toggleLater = useCallback((item: Listing) => decide(item, "later"), [decide]);
   const applyBulk = async (action: "pick" | "later") => {
     const ids = pageListingKeys.filter(key => selectedListings.has(key));
     if (!selectable || options.pickState !== "eligible" || !canManage || bulkBusy ||
-      pickBusyKey || laterBusyKey || !ids.length) return;
+      inFlight.current.size || !ids.length) return;
     setBulkBusy(true); setBulkError(""); setBulkMessage("");
     try {
       const result = await spyFetch<{
-        requested: number; applied: number; skippedCount: number;
+        requested: number; applied: number; appliedListingKeys: string[]; skippedCount: number;
         skipped: Array<{listingKey: string; reason: string}>;
       }>("/listings/bulk", {
         method: "POST", body: JSON.stringify({action, listingKeys: ids}),
@@ -1389,7 +1436,7 @@ export function EtsySpyPage() {
         " sản phẩm sang " + label + (result.skippedCount
           ? " · Bỏ qua " + result.skippedCount + " không đủ điều kiện." : "."));
       setSelectedListings(new Set());
-      setRefresh(previous => previous + 1);
+      confirmDecision(result.appliedListingKeys);
     } catch (error) {
       setBulkError(error instanceof Error ? error.message : "Cannot update selected listings");
     } finally {
@@ -1397,7 +1444,7 @@ export function EtsySpyPage() {
     }
   };
   const queueSelectedTikTok = async () => {
-    if (!isPickedSelection || !canManage || !tiktokOverview?.enabled || tiktokSelectedBusy ||
+    if (!isPickedSelection || !canManage || !tiktokOverview?.enabled || tiktokSelectedBusy || inFlight.current.size ||
       !rows || selectedOnPage.length === 0 || selectedOnPage.length > 5) return;
     const currentRows = rows.items as Listing[];
     const candidates = selectedOnPage.map(key => currentRows.find(item =>
@@ -1744,16 +1791,16 @@ export function EtsySpyPage() {
       <div className="etsy-bulk-actions">
         {isPickedSelection ? <button type="button" className="etsy-btn etsy-primary"
           onClick={() => void queueSelectedTikTok()}
-          disabled={!canManage || !tiktokOverview?.enabled || tiktokSelectedBusy || bulkBusy}>
+          disabled={!canManage || !tiktokOverview?.enabled || tiktokSelectedBusy || bulkBusy || pending.size > 0}>
           {tiktokSelectedBusy ? "Đang gửi…" :
             "Tạo TikTok SEO (" + selectedOnPage.length + "/5)"}
         </button> : <>
           <button type="button" className="etsy-btn etsy-primary" onClick={() => applyBulk("pick")}
-            disabled={!canManage || bulkBusy || pickBusyKey !== null || laterBusyKey !== null}>
+            disabled={!canManage || bulkBusy || pending.size > 0}>
             <span aria-hidden="true">✓</span> Pick ({selectedOnPage.length})
           </button>
           <button type="button" className="etsy-btn etsy-bulk-later" onClick={() => applyBulk("later")}
-            disabled={!canManage || bulkBusy || pickBusyKey !== null || laterBusyKey !== null}>
+            disabled={!canManage || bulkBusy || pending.size > 0}>
             <span aria-hidden="true">◷</span> Later ({selectedOnPage.length})
           </button>
         </>}
@@ -2094,18 +2141,18 @@ export function EtsySpyPage() {
               <ProductRow key={item.listingKey}
                 item={item} canPick={canManage && !options.galleryMode} showDesign={options.pickState !== "later"}
                 mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : options.sort === "listingImageRecent" ? "recent" : undefined}
-                busy={pickBusyKey !== null || laterBusyKey !== null || bulkBusy || tiktokSelectedBusy}
+                pending={pending.get(item.listingKey)}
+                busy={pending.has(item.listingKey) || bulkBusy || tiktokSelectedBusy}
                 selectable={selectable}
                 selectDisabled={isPickedSelection && (!tiktokOverview?.enabled ||
                   !canQueueTikTokDraft(item.tiktokListing?.status))}
                 selected={selectedListings.has(item.listingKey)}
                 onSelect={updateSelection}
-                onInspect={item => setInspectedKey(previous =>
-                  previous === item.listingKey ? null : item.listingKey)}
+                onInspect={inspectProduct}
                 isInspected={inspectedKey === item.listingKey && !!inspectedListing}
                 onPick={togglePicked} onLater={toggleLater}
                 optimizerEnabled={Boolean(tiktokOverview?.enabled)}
-                onListingQueued={() => setRefresh(value => value + 1)} />)}</ObservedClock>
+                onListingQueued={listingQueued} />)}</ObservedClock>
               : (rows.items as SpyLog[]).map(item => <LogRow key={item.eventId} item={item} />)}
           </tbody></table>
         </EtsyTableViewport>}
@@ -2134,7 +2181,7 @@ export function EtsySpyPage() {
           <button type="button" className="etsy-v2-inspector-scrim" aria-label="Đóng Quick Inspect"
             onClick={() => setInspectedKey(null)} />
           <EtsySpyQuickInspect listing={inspectedListing} canManage={canManage}
-            busy={pickBusyKey !== null || laterBusyKey !== null || bulkBusy}
+            busy={pending.has(inspectedListing.listingKey) || bulkBusy || tiktokSelectedBusy}
             onClose={() => setInspectedKey(null)} onPicked={togglePicked} onLater={toggleLater} />
         </div>}
     </div>}

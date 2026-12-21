@@ -1866,6 +1866,67 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(blockedTerms).toEqual([]);
   });
 
+  it("guards the same ID, accepts another row and coalesces out-of-order decisions on page 2", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({permissions: ["etsy_spy.manage"]} as never);
+    await start({initialUrl: "/etsy-spy?tab=products&observed_day=all&page=2", listingPages: 3});
+    const base = window.fetch;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        writes.push(path);
+        if (path.endsWith("/pick")) await gate;
+      }
+      return base(path, init);
+    });
+    const identityReads = vi.mocked(fetchAccessIdentity).mock.calls.length;
+    observed.length = 0;
+    const first = container!.querySelector<HTMLButtonElement>(".etsy-pick-button")!;
+    const later = container!.querySelectorAll<HTMLButtonElement>(".etsy-later-button");
+    await act(async () => { first.click(); first.click(); later[0].click(); });
+    expect(writes).toHaveLength(1);
+    expect(first.getAttribute("aria-busy")).toBe("true");
+    expect(later[0].disabled).toBe(true);
+    expect(later[1].disabled).toBe(false);
+    await act(async () => { later[1].click(); });
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(2);
+    await act(async () => { resume(); });
+    expect(writes).toHaveLength(2);
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(1);
+    expect(observed.filter(url => url.includes("/listings?"))).toHaveLength(0);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(observed.filter(url => url.includes("/listings?"))).toHaveLength(1);
+    expect(observed.filter(url => url.endsWith("/summary"))).toHaveLength(1);
+    expect(observed.some(url => /agents|overview|blacklist|win-keywords/.test(url))).toBe(false);
+    expect(vi.mocked(fetchAccessIdentity).mock.calls.length).toBe(identityReads);
+  });
+
+  it("keeps a rejected row available and ignores pre-decision table reads", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({permissions: ["etsy_spy.manage"]} as never);
+    await start();
+    const base = window.fetch;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/later")) return new Response("rejected", {status: 409});
+      const response = await base(path, init);
+      if (path.includes("/listings?")) await gate;
+      return response;
+    });
+    const later = container!.querySelector<HTMLButtonElement>(".etsy-later-button")!;
+    await act(async () => { later.click(); });
+    expect(later.disabled).toBe(false);
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain("409");
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(3);
+    await act(async () => { window.dispatchEvent(new Event("cam:etsy-spy:refresh")); });
+    await act(async () => { container!.querySelector<HTMLButtonElement>(".etsy-pick-button")!.click(); });
+    await act(async () => { resume(); });
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(2);
+    expect(container!.querySelector('[aria-label="Pick Rudolph Shirt"]')).toBeNull();
+  });
+
   it("keeps only Pick and Later in Action and moves a saved topic into the Later card", async () => {
     vi.mocked(fetchAccessIdentity).mockResolvedValue({
       permissions: ["etsy_spy.read", "etsy_spy.manage"],
@@ -1888,6 +1949,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       statCards.indexOf(container!.querySelector(".etsy-stat-picked")!)).toBe(1);
 
     await act(async () => { laterBtn?.click(); await new Promise(resolve => setTimeout(resolve, 75)); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(laterSeedKeys.has(listing.listingKey)).toBe(true);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(2);
     expect(container?.querySelector(".etsy-stat-later strong")?.textContent).toBe("1");
@@ -1906,6 +1968,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       container?.querySelector<HTMLButtonElement>('button[aria-label="Remove Later seed Rudolph Shirt"]')?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(laterSeedKeys.size).toBe(0);
     expect(container?.querySelector(".etsy-stat-later strong")?.textContent).toBe("0");
     await act(async () => {
@@ -1939,6 +2002,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     const pick = container?.querySelector<HTMLButtonElement>(".etsy-bulk-actions .etsy-primary");
     expect(pick?.textContent).toContain("Pick (3)");
     await act(async () => {pick?.click(); await new Promise(resolve => setTimeout(resolve, 100));});
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.size).toBe(3);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(0);
     expect(observed.filter(x => x.includes("/listings/bulk"))).toHaveLength(1);
@@ -2348,6 +2412,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       button?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.has(listing.listingKey)).toBe(true);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(2);
     expect(container?.querySelector(".etsy-stat-picked strong")?.textContent).toBe("1");
@@ -2372,6 +2437,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       unpick?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.size).toBe(0);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(0);
     expect(container?.querySelector(".etsy-stat-picked strong")?.textContent).toBe("0");
