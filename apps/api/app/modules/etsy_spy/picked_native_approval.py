@@ -39,13 +39,18 @@ def approved_keys(db, tenant, keys):
     if not keys:
         return set()
     result = set()
-    for row in db.scalars(pf.rows(tenant).where(pf.Job.entity_id.in_(keys))):
-        d = row.payload_json
+    plans = [(r.entity_id, r.payload_json) for r in db.scalars(
+        pf.rows(tenant).where(pf.Job.entity_id.in_(keys)))]
+    for listing, old in db.execute(pf.rows(tenant, pf.HISTORY).with_only_columns(
+            pf.Job.payload_json["listing"].as_string(), pf.Job.payload_json["previous"]
+    ).where(pf.Job.payload_json["listing"].as_string().in_(keys))):
+        plans.append((listing, old))
+    for listing, d in plans:
         for n, evidence in d.get("gallery_approvals", {}).items():
             digest = evidence.get("sha")
             if (evidence.get("policy") == POLICY and digest and n in d.get("saved", {})
                     and d["saved"][n][-1] == digest == d.get("qa", {}).get(n)):
-                result.add((row.entity_id, d["pack"], int(n), digest))
+                result.add((listing, d["pack"], int(n), digest))
     return result
 
 
@@ -94,6 +99,7 @@ def inspect(db, tenant, key, *, final=False):
         n = item["slot"]
         pf.require(n == next((s for s in pf.ORDER if s not in hashes), None)
                    and item["output_sha256"] not in hashes.values(), "duplicate_or_skipped_slot")
+        pf.new_output(db, plan, item["output_sha256"])
         hashes[n] = item["output_sha256"]
     pilot = any("set_id" in item for _, item in batch)
     if pilot:

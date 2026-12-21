@@ -34,6 +34,7 @@ def test_manifest_is_created_once_only_after_all_ten_outputs(monkeypatch):
         for slot in range(1, 10):
             db.add(Output(tenant_id=tenant, listing_key=listing, pack_id=pack,
                           slot=slot, garment_code=garment, design_sha256=design,
+                          native_width=2000, native_height=2000,
                           source_sha256=source, placement=placement,
                           drive_folder_id="folderOriginal12345",
                           drive_thumbnail_folder_id="folderThumbnail12345",
@@ -52,6 +53,13 @@ def test_manifest_is_created_once_only_after_all_ten_outputs(monkeypatch):
                       output_sha256="c"*64, thumbnail_sha256="d"*64,
                       drive_file_id="outputFile1234567",
                       drive_thumbnail_id="thumbFile1234567"))
+        db.commit()
+        # Ten rows with an unknown native size are still pending review.
+        assert asyncio.run(_ensure_pack_manifest(db,tenant,listing,pack,
+                           garment,design,source,placement)) is None
+        assert not calls
+        last = db.get(Output, (tenant, listing, pack, 10))
+        last.native_width = last.native_height = 2000
         db.commit()
         result = asyncio.run(_ensure_pack_manifest(db,tenant,listing,pack,
                              garment,design,source,placement))

@@ -25,9 +25,10 @@ def audit(db,tenant,*,apply=False):
     workers=list(roster["workers"])
     running=bool(workers and wd.claim_enabled(db,ImageIdentity(tenant,workers[0],"muse")))
     keys=list(db.scalars(select(Picked.listing_key).where(Picked.tenant_id==tenant).order_by(Picked.listing_key)))
+    from app.modules.etsy_spy.picked_fleet import active_image
     gallery={}
     for listing,slot in db.execute(select(Gallery.listing_key,Gallery.slot).where(
-            Gallery.tenant_id==tenant,Gallery.garment_code=="C1717")):
+            Gallery.tenant_id==tenant,Gallery.garment_code=="C1717",active_image(tenant))):
         if type(slot) is int and slot in wd.ROLE_IDS:
             gallery.setdefault(listing,set()).add(slot)
     out={"tenantId":tenant,"picked":len(keys),"slotCoverage":dict(Counter(

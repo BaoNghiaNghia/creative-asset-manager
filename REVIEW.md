@@ -3535,3 +3535,9 @@ No DDL, additional credential, dependency or permission changes. Tests cover sta
 ## 2026-12-20 • Design retry assignment
 
 The tenant-scoped candidate filter uses the closed receipt or the prior attempt owner. It preserves live leases and checks new work, pending images and eligibility before spending another attempt. Regression coverage includes re-pairing, provider restrictions, second-round rotation, queue ordering, expiry, late PNGs and the dispatch limit. No migration or credentials required. Revert through the previous backend release if routing regresses.
+
+### 2026-12-21 Picked skill-only renewal
+
+Use app.operations.picked_skill_renew with phase partial or retired and an explicit ID list. Check the selection and counts, then test the returned proof with rollback before applying the same scope. Any hold or changed proof stops the transaction. The operation runs behind the existing operator boundary with no HTTP route. It retains the old pack, plan, approval evidence and worker Send IDs. The queue still checks tenant, membership, deletion, SMS Discard, locks, live owner, master, references, color, QA and quota. Only the recorded children of the prior generation leave the per-slot check. Old child IDs remain globally fenced within the tenant. The new pack rejects old output hashes. No schema, dependency, provider, credential or role changes.
+
+Tests exercise ten distinct fresh roles, held and retired states, rollback, stale grants, tenant isolation, replays, archive retention and manifest readiness. With no cutover yet, use the standard backend rollback. After activation drain active deliveries first and retain the generation-aware backend for reconciliation. Never revert a committed Send or delete Drive files to roll back. The prior backend safely holds mixed galleries but does not understand the active generation. A restoration requires checking for new sends, preserving their receipts and reviewing the archived plan separately.

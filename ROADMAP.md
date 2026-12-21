@@ -857,3 +857,7 @@ Bind one catalog palette to each approved C1717 pack at dispatch. Use the base f
 ## 2026-12-20 • Empty Etsy Design retries
 
 Rotate every new empty-design retry away from the previous paired profile. Preserve the two-turn limit and first-pass priority.
+
+### 2026-12-21 Picked skill-only renewal
+
+The operator can create one independent C1717 ten-image generation for explicitly selected partial sets, then for eligible operator-retired sets. The first group has dispatch priority. Old Drive originals and thumbnails, history, approval records and delivery events remain intact. A new main replaces the old gallery in the current display. No new rendering input comes from the archived pack.

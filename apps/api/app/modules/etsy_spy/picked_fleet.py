@@ -94,6 +94,34 @@ def when(value):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+HISTORY = "etsy_picked_skill_history"
+
+
+def active_image(tenant):
+    """Retain previous PNGs and their authenticated URLs without counting or referencing them."""
+    previous = rows(tenant, HISTORY).with_only_columns(Job.id).where(
+        Job.entity_id == Image.pack_id,
+        Job.payload_json["listing"].as_string() == Image.listing_key,
+    ).correlate(Image)
+    return ~previous.exists()
+
+
+def new_output(db, plan, sha):
+    if plan.payload_json.get("renewal"):
+        require(not db.scalar(select(Image.slot).where(
+            Image.tenant_id == plan.tenant_id, Image.listing_key == plan.entity_id,
+            Image.pack_id == plan.payload_json["renewal"]["previous"],
+            Image.output_sha256 == sha).limit(1)), "previous_generation_output")
+
+
+def prior_children(row):
+    """Only a server-side renewal can separate the previous generation's dispatches."""
+    d = row.payload_json if row else {}
+    if d.get("renewal") and d.get("render_policy") == SKILL_ONLY:
+        return d["renewal"]["children"]
+    return ()
+
+
 def snapshot(db, t, key=None):
     q = select(Picked).where(Picked.tenant_id == t, render_allowed(t, Picked.listing_key))
     if key:
@@ -109,7 +137,7 @@ def snapshot(db, t, key=None):
             Job.cancellation_requested.is_(False)).order_by(Job.created_at.desc(), Job.id.desc())
         for j in db.scalars(history):
             jobs[j.entity_id].append(j)
-        for i in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(keys))):
+        for i in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(keys), active_image(t))):
             images[i.listing_key].append(i)
         for m in db.scalars(wd.jobs(t).where(Job.entity_id.in_(keys))):
             muse[m.entity_id].append(m)
@@ -705,12 +733,13 @@ def listing_turn_available(db, tenant, plans, now):
     ).limit(1)) is not None
 
 
-def slot_dispatches(db, tenant, listing, slot):
-    # Include cancellations and older plans in the fence, never in the allowance.
+def slot_dispatches(db, tenant, listing, slot, *, plan=None):
+    # Only the explicit history of a verified prior generation is out of scope.
     return list(db.scalars(select(Job).where(
         Job.tenant_id == tenant, Job.job_type == KIND, Job.entity_type == SEND,
         Job.payload_json["listing"].as_string() == listing,
-        Job.payload_json["slot"].as_integer() == slot)))
+        Job.payload_json["slot"].as_integer() == slot,
+        Job.entity_id.not_in(prior_children(plan)))))
 
 
 def empty_repair(db, row, slot):
@@ -722,7 +751,7 @@ def empty_repair(db, row, slot):
     if not repair or repair["slot"] != slot or repair["pack"] != d["pack"]:
         return None
     tenant, listing = row.tenant_id, row.entity_id
-    prior = slot_dispatches(db, tenant, listing, slot)
+    prior = slot_dispatches(db, tenant, listing, slot, plan=row)
     if (not 1 <= len(prior) <= 2 or sorted(x.entity_id for x in prior) != repair["sends"]
             or any(x.cancellation_requested or x.payload_json.get("plan") != row.id for x in prior)
             or not any(x.entity_id == repair["child"] and x.claimed_by == repair["worker"] for x in prior)):
@@ -752,7 +781,7 @@ def report_empty(db, device, body, now):
     require(d.get("reason") == "unconfirmed" and d.get("child") == body.child
             and d.get("visual_policy") == VISUAL and slot == choose_slot(images)
             and not d.get("legacy_images") and not row.lease_expires_at, "not_empty_role")
-    prior = slot_dispatches(db, tenant, key, slot)
+    prior = slot_dispatches(db, tenant, key, slot, plan=row)
     current = next((s for s in prior if s.entity_id == body.child), None)
     require(current and current.claimed_by == device.id and current.claimed_at
             and when(current.claimed_at) <= now - timedelta(minutes=10)
@@ -1049,14 +1078,18 @@ def command(db, device, body):
     # An explicit target narrows the live Picked set. Never fall back to an
     # unrelated listing if a pilot changes, is held or was already sent.
     candidates = {body.listing} & set(picked) if body.listing else picked
-    dispatched = set(db.execute(select(
-        Job.payload_json["listing"].as_string(), Job.payload_json["slot"].as_integer()
+    dispatches = db.execute(select(
+        Job.payload_json["listing"].as_string(), Job.payload_json["slot"].as_integer(), Job.entity_id
     ).where(Job.tenant_id == t, Job.job_type == KIND, Job.entity_type == SEND,
-            Job.payload_json["listing"].as_string().in_(candidates))))
+            Job.payload_json["listing"].as_string().in_(candidates)))
+    dispatched = {(k, slot) for k, slot, child in dispatches if child not in prior_children(plans.get(k))}
+    def priority(k):
+        d = plans[k].payload_json if k in plans else {}
+        return d.get("renewal", {}).get("priority", 2)
     def approved_priority(k):
         target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
         return bool(target and k in plans and plans[k].payload_json.get("operator_retry") == target[2])
-    for k in sorted(candidates, key=lambda k:(not approved_priority(k), k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
+    for k in sorted(candidates, key=lambda k:(priority(k), not approved_priority(k), k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
         skip = reason(k)
         if skip:
             reasons[skip]+=1
@@ -1110,6 +1143,10 @@ def command(db, device, body):
                 reasons["title_missing"]+=1
                 continue
         pack = "sp-"+proof("|".join((t,k,master["design"],master["placement"],PROTOCOL)))[:40]
+        if old and old.payload_json.get("renewal"):
+            require(strict_render(body) and old.payload_json["render_policy"] == SKILL_ONLY,
+                    "skill_only_required")
+            pack = old.payload_json["pack"]
         if (old and old.payload_json.get("legacy_review")) or seed:
             pack = (old.payload_json if old else seed)["pack"]
         ticket = secrets.token_hex(24)
@@ -1257,6 +1294,7 @@ def upload_check(db, agent, payload, *, final=False, native_size=None):
                 old.source_job_id == payload.get("source_job_id"), "receipt_gone")
         return True
     require(d["state"]=="started" and slot==d["slot"] and d["child"]==payload.get("source_job_id"))
+    new_output(db, row, payload["sha256"])
     images=inspect_plan(db,t,row,owned=agent.id,ticket=ticket)
     require(choose_slot(images)==slot and not any(v.output_sha256==payload["sha256"] for v in images))
     visual = d.get("visual_policy") == VISUAL and slot in VISUAL_SOURCES
