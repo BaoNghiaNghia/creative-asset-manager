@@ -38,7 +38,6 @@ import "./EtsySpyDesignPlacementCard.css";
 import "./EtsySpyViewportFit.css";
 import { pickedBackoff, pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
 import { TikTokListingCell, canQueueTikTokDraft } from "./TikTokListingCell";
-import { SmsSyncReceipts } from "./SmsSyncReceipts";
 import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 import "./EtsySpyOccasionBadges.css";
 import "./EtsySpyTableLayout.css";
@@ -1610,11 +1609,6 @@ export function EtsySpyPage() {
             <div className="etsy-stage-heading-actions">
             <ScoutMonitor />
             <MuseMonitor />
-            {activeTab === "products" && <button type="button" className="etsy-btn"
-              aria-pressed={Boolean(options.galleryMode)} title="Tất cả ảnh đã lưu, gồm sản phẩm Later còn quyền Picked"
-              onClick={() => selectTab("products", {pickState: "picked", galleryMode: true,
-                observedDay: "all", sort: "listingImageRecent", dir: "desc"})}>Gallery ảnh</button>}
-            {activeTab === "products" && options.pickState === "picked" && !options.galleryMode && !isBlacklistView && !isWinKeywordsView && <SmsSyncReceipts canManage={canManage} />}
             {activeTab === "products" && !isWinKeywordsView && <form className="etsy-blacklist-form"
               onSubmit={addBlacklist} aria-label="Blacklist product title phrases">
               <span className="etsy-blacklist-icon" aria-hidden="true">⊘</span>

@@ -396,12 +396,19 @@ describe("Etsy Spy native CAM dashboard", () => {
       String(url).endsWith("/agents") && init?.method === "POST")).toBe(false);
   });
 
-  it("opens all-days saved image gallery with recent ordering and restores ordinary Picked",async()=>{
-    await start({initialUrl:"/etsy-spy?pick_state=picked&observed_day=2026-12-01&sort=observedAt"});
-    const button=Array.from(container!.querySelectorAll<HTMLButtonElement>("button"))
-      .find(node=>node.textContent==="Gallery ảnh")!;
-    expect(button).toBeTruthy();
-    await act(async()=>{button.click();await new Promise(resolve=>setTimeout(resolve,65));});
+  it.each(["eligible", "picked", "later"])("omits Gallery and SMS Sync from the %s product toolbar", async (state) => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start({initialUrl: `/etsy-spy?tab=products&pick_state=${state}`});
+    const toolbar = container!.querySelector(".etsy-stage-heading-actions")!;
+    expect(toolbar.querySelector('input[aria-label="Search Spy records"]')).toBeTruthy();
+    expect(toolbar.querySelector('input[aria-label="Add blacklist phrases"]')).toBeTruthy();
+    expect(toolbar.textContent).not.toMatch(/Gallery ảnh|SMS Sync/);
+  });
+
+  it("supports saved gallery links with recent ordering and restores ordinary Picked",async()=>{
+    await start({initialUrl:"/etsy-spy?pick_state=picked&image_gallery=true&observed_day=all&sort=listingImageRecent"});
     const params=new URLSearchParams(window.location.search);
     expect(params.get("image_gallery")).toBe("true");
     expect(params.get("pick_state")).toBe("picked");
