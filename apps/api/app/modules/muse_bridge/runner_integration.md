@@ -237,3 +237,52 @@ backend rollback workflow and verify live revision, readiness and existing
 worker connectivity. No database rollback or queue reset is required for this
 backport. Existing operator utilities restricted to exactly two registered
 workers must not be used on an expanded registry.
+
+
+## Muse-03 canary and explicit config status (Bridge 1.4.30)
+
+This release makes one exception to config-only pending access. Only the
+pending muse-03 Video credential may call POST
+`/api/v1/muse-bridge/workers/muse-03/renderer-canary`. Operational auth,
+manual stop, claims, recovery, policy ACK, provider quotas and registry
+activation are unchanged. Never use Muse-02 credentials or samples.
+
+1. Keep both schedulers and all claims on HOLD. Read workers/config with
+   the Video credential and image-jobs/config with the separate Image
+   credential. Confirm the expected identities. The Video response includes
+   rendererCanaryUpload only for this pending identity and its own contract.
+2. Use an existing authorized native vertical self-test MP4. Send binary
+   video/mp4 with exact Content-Length, X-CAM-Canary-Run-Id (original
+   lowercase run UUID), X-CAM-Canary-Sha256 (64 lowercase hex characters)
+   and X-CAM-Canary-Mode verify. No user URLs, JSON body or login data.
+   Use the dimensions, duration and limits in the advertised contract.
+   A 200 verify result proves byte transfer and declared container metadata
+   only. No persistent upload or renderer operation occurs.
+3. Review the sample identity and independent run evidence. Only an operator
+   may approve one exact storage transfer by adding muse03RendererCanary to
+   the existing protected Video registration file, preserving the snapshot,
+   owner, permissions and all other records. Keys are tenantId, workerId
+   (muse-03), credentialSha256 (the current registered Video fingerprint),
+   runId, sha256, bytes (integer), expiresAt (short UTC Unix seconds deadline).
+   Never send the credential or its fingerprint to the worker. Delete only
+   this grant to revoke it. No automatic grant, new secret or schema migration.
+4. Refresh config. Only if storageAllowed is true and approvedSample matches,
+   replay identical bytes in mode store. CAM verifies the restricted
+   muse_03_renderer_canary folder, provenance and full saved bytes. A lost
+   reply can be retried with the same immutable identifiers. Stop on mismatch,
+   expiry, permission errors or an uncertain renderer. Never relax sharing.
+   storageVerified does not attest provider identity, visual acceptance,
+   scheduled origin, account availability or a listing receipt.
+5. Retain all independent Gateway account, resource, drain, integration,
+   PostgreSQL, review and canary gates. Complete enrollment only through
+   authorized operator controls. Apply and acknowledge the current Image
+   policy after operational admission. Refresh both configs using the two
+   worker credentials. Require matching verified account IDs, ACTIVE, READY,
+   readOnlyPreflight false, claimAllowed true and the corresponding flow
+   flag true. Image BLOCKED includes claimBlockedReason. Image resumeAllowed
+   is separate. Video has no generic resume grant. Never infer permission
+   from absent fields, config discovery or a successful canary.
+
+Rollback through the reviewed prior backend release, retaining worker
+registrations, existing leases and saved media. Remove any unused grant
+through scoped operator action. Keep the pair held until verified.

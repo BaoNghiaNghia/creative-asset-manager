@@ -32,7 +32,8 @@ from app.modules.etsy_spy.model import (
 )
 from app.modules.processing.model import ProcessingJobModel as Job
 from app.modules.muse_bridge.worker_accounts import (
-    WorkerAccountConfigError, activated_image_workers, load_roster, read_registration,
+    WorkerAccountConfigError, activated_image_workers, gateway_account_bindings,
+    load_roster, read_registration,
 )
 from . import candidate_discovery, policy as p, shared_image_policy as sp
 from app.modules.muse_bridge.router import _operator
@@ -1141,8 +1142,17 @@ def bind(db,job,who,request=None,*,final_infographic=False):
 @router.get("/config")
 def config(response:Response,who:ConfigIdentity,db:Db):
     private(response)
+    binding_fields = {}
+    if who.worker in PENDING_IMAGE_WORKERS:
+        try:
+            binding = next((item for item in gateway_account_bindings(os.environ, who.tenant)
+                            if item.image_worker_id == who.worker), None)
+        except WorkerAccountConfigError:
+            raise HTTPException(503, "image_worker_registry_invalid") from None
+        binding_fields = {"accountBindingRegistered": binding is not None,
+                          "accountId": binding.account_id if binding else None}
     if who.worker in PENDING_IMAGE_WORKERS and who.worker not in (read_roster() or {}).get("workers",{}):
-        return {"protocol":PROTOCOL,"workerId":who.worker,
+        return {"protocol":PROTOCOL,"workerId":who.worker,**binding_fields,
                 "registrationStatus":"REGISTERED_PENDING_ACTIVATION",
                 "executionStatus":"PENDING_INTEGRATION_VERIFICATION",
                 "readOnlyPreflight":True,"claimAllowed":False,
@@ -1157,6 +1167,9 @@ def config(response:Response,who:ConfigIdentity,db:Db):
     allowed,blocked=claim_admission(transport,manual_worker_allowed(who.tenant,who.worker),
                                     sync,health,gateway_block)
     return {"protocol":PROTOCOL,"workerId":who.worker,"jobType":"create_listing_images",
+        **binding_fields, "registrationStatus":"ACTIVE", "readOnlyPreflight":False,
+        "executionStatus":"READY" if allowed else "BLOCKED",
+        "imageClaimAllowed":allowed,
         "sharedImagePolicy":sp.describe(state,who.worker,workers),
         "policySyncRequired":not sync,"resumeAllowed":transport,
         "availableColors":available_colors(),

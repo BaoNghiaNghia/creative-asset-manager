@@ -74,7 +74,7 @@ from . import source_qa_recheck as recheck
 from . import receipt_ack as ack_replay
 from . import progress_watch
 from . import latest_artwork
-from . import renderer_canary
+from . import renderer_canary, muse03_canary
 from . import shared_video_policy
 from . import banked_video_repair
 from . import execution_policy, production_recovery, native_contract_recovery, multi_placement
@@ -93,7 +93,7 @@ class MuseObservedRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/v1/muse-bridge", tags=["muse-bridge"], route_class=MuseObservedRoute)
-BRIDGE_VERSION = "1.4.29"
+BRIDGE_VERSION = "1.4.30"
 HEX64 = re.compile(r"^[a-f0-9]{64}$")
 LISTING_ID = re.compile(r"^[0-9]{5,20}$")
 ARTWORK_PATH = re.compile(
@@ -1855,6 +1855,8 @@ def muse_worker_shared_config(
                     "policyVersion": POLICY_VERSION,
                     "bridgeVersion": BRIDGE_VERSION,
                     "workerId": pending.id,
+                    **({"rendererCanaryUpload": muse03_canary.contract(_tenant)}
+                       if pending.id == "muse-03" else {}),
                     "registrationStatus": "REGISTERED_PENDING_ACTIVATION",
                     "accountBindingRegistered": binding is not None,
                     "accountId": binding.account_id if binding else None,
@@ -2315,6 +2317,17 @@ def muse_worker_shared_config(
                    "imageClaimAllowed": False, "imageRendererAllowed": False,
                    "imageExecutionStatus": "PREPARED_DISABLED",
                    "imageCentralSchemaReady": False})
+    if active_dual and identity.id == "muse-03":
+        try:
+            binding = next((b for b in gateway_account_bindings(os.environ, _tenant)
+                            if b.video_worker_id == identity.id), None)
+        except WorkerAccountConfigError:
+            raise HTTPException(503, "Muse account binding unavailable") from None
+        if binding is None:
+            raise HTTPException(503, "Muse account binding unavailable")
+        # No generic video resume grant. Recovery remains tied to existing leases.
+        config.update(accountBindingRegistered=True, accountId=binding.account_id,
+                      resumeAllowed=False)
     if active_dual and identity.id == "muse-02":
         config["rendererCanaryUpload"] = renderer_canary.contract()
     if not manual_worker_allowed(_tenant, identity.id):
@@ -2324,6 +2337,17 @@ def muse_worker_shared_config(
     config["videoWorkerDriven"] = execution_policy.worker_driven_contract(
         active_dual and worker_driven_enabled(os.environ))
     return config
+
+
+@router.post("/workers/muse-03/renderer-canary", openapi_extra={
+    "requestBody": {"required": True, "content": {
+        "video/mp4": {"schema": {"type": "string", "format": "binary"}}}},
+})
+async def upload_muse03_renderer_canary(request: Request, response: Response):
+    """Isolated pending-03 media check. No job, policy or activation privileges."""
+    response.headers["Cache-Control"] = "private, no-store"
+    token, tenant = _configured()
+    return await muse03_canary.ingest(request, tenant, token)
 
 
 @router.post("/workers/muse-02/renderer-canary",
