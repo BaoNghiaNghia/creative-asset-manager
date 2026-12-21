@@ -42,6 +42,18 @@ TARGETS = (
 )
 
 
+# These six plans already had an older, superseded send before their
+# currently saved Main. Other sends still block both reservation and start.
+SUPERSEDED = {
+    TARGETS[21]: "sg-dc5ba76d1471041ef67b7ca8d6570e9942c53b4a",
+    TARGETS[22]: "sg-59fa7e96b2930520f13f6430a87aa16dedc60b42",
+    TARGETS[23]: "sg-114a50a91d619d4710c737532fb6c0816d79bb59",
+    TARGETS[24]: "sg-f211bbc0da13a5057b376d652b5451f15dd5f309",
+    TARGETS[25]: "sg-e3c78876d029ae2428631afb67b8f7cce91ae31b",
+    TARGETS[26]: "sg-d5fa108c1a3eacf68a78563e67567d379f5cf4ea",
+}
+
+
 def front(tenant, slot, placement):
     return tenant == TENANT and slot == 1 and placement in ("front", "left_chest", "right_chest")
 

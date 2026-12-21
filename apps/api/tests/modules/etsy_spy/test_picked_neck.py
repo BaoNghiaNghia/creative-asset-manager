@@ -45,10 +45,16 @@ def test_only_a_verified_front_can_replace_a_saved_main(scenario, monkeypatch, t
     assert not neck.target(tenant, key, dict(d, placement="back"))
     policy = dict(visual_policy=pf.VISUAL, render_policy=pf.SKILL_ONLY, skill_only=True)
     assert post("scan", **policy)["picked"][0][4] == list(range(2, 11))
+    older = "sg-" + "d"*40
+    pf.record(db, tenant, pf.SEND, older, {"listing":key, "slot":1, "plan":plan.id})
+    db.commit()
+    assert post("claim", **policy)["task"] is None
+    monkeypatch.setattr(neck, "SUPERSEDED", {scope: older})
     t = post("claim", **policy)["task"]
     assert t["slot"] == 1 and t["pack"] == d["pack"] and not t["references"]
     grant = dict(ticket=t["ticket"], listing=key)
     child = "sg-" + "c"*40
+    assert older in pf.prior_children(plan)
     post("start", child=child, **grant, **policy)
     post("defer", reason="unconfirmed", **grant)
     agent = db.get(EtsySpyAgent, plan.claimed_by)
@@ -75,7 +81,24 @@ def test_only_a_verified_front_can_replace_a_saved_main(scenario, monkeypatch, t
     assert auto.publish(db, tenant, key, stamp, remote(batch)) == "complete"
     assert plan.payload_json["neck_previous"]["output_sha256"] == old
     assert plan.payload_json["saved"]["1"][3] == digest
+    assert older not in pf.prior_children(plan)
     assert not neck.target(tenant, key, plan.payload_json)
     assert not ir.summaries(db, tenant, [key])
     assert {i.slot:i.output_sha256 for i in db.query(pf.Image)} == {1:digest, **keep}
     assert post("claim", **policy)["task"] is None
+
+def test_existing_preview_and_direct_upload_need_collar_evidence(scenario, monkeypatch, tmp_path):
+    _, db, tenant, key, plan, receive = prepare(scenario, monkeypatch, tmp_path)
+    digest = receive(1)
+    d = plan.payload_json
+    monkeypatch.setattr(neck, "TENANT", tenant)
+    with pytest.raises(HTTPException) as blocked:
+        auto.inspect(db, tenant, key)
+    assert "missing_neck_review" in str(blocked.value.detail)
+    agent = db.get(EtsySpyAgent, plan.claimed_by)
+    with pytest.raises(HTTPException) as direct:
+        pf.upload_check(db, agent, dict(listing_id=key, slot=1, pack_id=d["pack"],
+            source_sha256=d["source"], design_sha256=d["design"], garment_code="C1717",
+            placement=d["placement"], expected_slots=10, sha256=digest, fleet_ticket="0"*48))
+    assert "independent_neck_review_required" in str(direct.value.detail)
+    assert not db.query(pf.Image).count()

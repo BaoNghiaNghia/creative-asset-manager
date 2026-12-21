@@ -122,6 +122,8 @@ def prior_children(row):
     prior = list(d["renewal"]["children"]) if d.get("renewal") and d.get("render_policy") == SKILL_ONLY else []
     if d.get("neck_revision") and neck.active(row.tenant_id, row.entity_id, d):
         prior.append(d["saved"]["1"][2])
+        if older := neck.SUPERSEDED.get(d["neck_revision"]):
+            prior.append(older)
     return tuple(prior)
 
 
@@ -1117,7 +1119,15 @@ def command(db, device, body):
         if revising:
             sent = slot_dispatches(db, t, k, 1, plan=plans[k])
             previous = plans[k].payload_json["saved"]["1"][2]
-            if any(j.entity_id != previous for j in sent) or any(
+            expected = {previous}
+            if older := neck.SUPERSEDED.get(revising):
+                expected.add(older)
+            if (not plans[k].payload_json.get("neck_revision") and
+                    {j.entity_id for j in sent} != expected):
+                reasons["neck_revision_conflict"] += 1
+                continue
+            if any(j.entity_id not in expected or j.payload_json.get("plan") != plans[k].id
+                   or j.cancellation_requested for j in sent) or any(
                     i.drive_manifest_id for i in gallery[k]):
                 reasons["neck_revision_conflict"] += 1
                 continue
