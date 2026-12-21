@@ -1,3 +1,8 @@
+## 2026-12-21 — Muse-03 enrollment checks
+
+- [x] Isolated Video canary verification and operator-pinned Drive readback. Report Image admission separately from registration and resume.
+- [ ] Confirm real provider, shared resource, scheduled output, storage and both worker-side config readbacks before enabling automation.
+
 ## 2026-12-18 — Strict Listing Image source isolation and media admission
 
 - [x] Require versioned skill-only grants for production Listing Image claims and starts; preserve existing receipts and prevent reuse of unversioned reference packs.

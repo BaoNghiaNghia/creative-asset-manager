@@ -1,3 +1,7 @@
+## 2026-12-21 — Muse-03 enrollment boundary
+
+Pending Video 03 gains a bounded native container check and an exact operator-pinned canary transfer. Tests cover tenant and credential isolation, revocation, immutable replay, readback and blocked Image admission. No new dependency, migration, job grant or credential rotation. The previous backend can be restored without changing the worker roster. Real independent renderer evidence is still required.
+
 ## 2026-12-18 — Strict Listing Image source isolation and media admission
 
 Production Picked Listing Image claims and new starts require C1717_SKILL_ONLY_V1 plus the existing worker skill-only assertion. Strict grants omit source photos, source view geometry and listing titles; the original source digest and named artwork placement remain storage identity. A legacy gallery cannot be promoted to the new policy. Existing started work and historical receipts remain eligible for reconciliation under their original policy; new starts require the strict marker. Unverified legacy galleries are held, not deleted. The upgraded worker must verify exact reference hashes and use only same-policy approved generated role photos. The version marker alone is not proof of actual native provider inputs.

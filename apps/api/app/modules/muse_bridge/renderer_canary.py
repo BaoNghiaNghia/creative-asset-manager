@@ -110,33 +110,36 @@ async def _check_folder(provider, tenant):
     await verify_private_drive_destination(provider, ROOT_FOLDER_ID)
     await verify_private_drive_destination(provider, FOLDER_ID, verified_parent=ROOT_FOLDER_ID)
 
-async def _readback(provider, tenant, asset_id, file_id):
+async def _readback(provider, tenant, asset_id, file_id, *, folder=None, size=None, sha=None, strict=False):
+    folder = FOLDER_ID if folder is None else folder
+    size = SIZE if size is None else size
+    sha = SHA256 if sha is None else sha
     meta = await _metadata(provider, file_id, "id,parents,trashed,mimeType,size,permissions(type,role,allowFileDiscovery)")
     permissions = meta.get("permissions")
     if (meta.get("id") != file_id or meta.get("trashed") is not False
             or meta.get("mimeType") != "video/mp4"
-            or FOLDER_ID not in (meta.get("parents") or [])
-            or meta.get("size") != str(SIZE)
+            or folder not in (meta.get("parents") or [])
+            or meta.get("size") != str(size)
             or not isinstance(permissions, list) or not permissions
             or any(not isinstance(p, dict) or (
                 p.get("type") not in {"user", "group"} and not (
-                    root_link_viewer_enabled() and link_viewer_permission(p)))
+                    not strict and root_link_viewer_enabled() and link_viewer_permission(p)))
                    for p in permissions)):
         raise HTTPException(409, "Canary saved file identity or privacy mismatch")
     stream = await provider.open_asset(OpenStoredAssetInput(
         tenant_id=tenant, asset_id=asset_id, remote_file_id=file_id,
-        content_type="video/mp4", size_bytes=SIZE))
+        content_type="video/mp4", size_bytes=size))
     digest = hashlib.sha256()
     count = 0
     try:
         async for part in stream.body:
             count += len(part)
-            if count > SIZE:
+            if count > size:
                 raise HTTPException(409, "Canary readback exceeds approved byte count")
             digest.update(part)
     finally:
         await stream.close()
-    if count != SIZE or digest.hexdigest() != SHA256:
+    if count != size or digest.hexdigest() != sha:
         raise HTTPException(409, "Canary readback SHA or size mismatch")
 
 async def ingest(request, tenant, worker, run_id, sha256):
