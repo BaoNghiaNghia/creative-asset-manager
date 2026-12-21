@@ -154,3 +154,13 @@ def test_failed_thumbnail_fetch_not_cached_and_is_retried_later():
     with patch.object(imagegen_drive, "provider_and_folder", return_value=(provider, "folder")), \
          patch.object(imagegen_drive, "_THUMBNAIL_CACHE", cache):
         asyncio.run(run())
+
+
+def test_decision_timing_never_uses_a_listing_id_as_a_label():
+    root = "/api/v1/etsy-spy/listings/"
+    assert route_label("PUT", root + "1234567890/pick") == "pick"
+    assert route_label("PUT", root + "1234567890/later") == "later"
+    assert route_label("POST", root + "bulk") == "bulk"
+    assert route_label("PUT", root + "other/pick") is None
+    assert route_label("GET", root + "1234567890/pick") is None
+    assert route_label("PUT", root + "1234567890/later?foo") is None

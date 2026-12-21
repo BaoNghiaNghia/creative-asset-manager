@@ -128,21 +128,32 @@ class Match:
     reason: str
 
 
+@dataclass(frozen=True)
+class PreparedTitle:
+    occasions: frozenset[str]
+    topic: Topic
+
+
+def prepare_title(title: str) -> PreparedTitle:
+    return PreparedTitle(title_occasion_scope(title), analyze_title(title))
+
+
 def match_title(seed_title: str, candidate_title: str) -> Match | None:
     """Detect one clearly shared specific theme, or >=2 design-defining tokens.
 
     A single high-level occasion, product name, material, brand, apparel or
     merchant keyword is insufficient. No fuzzy edit distance / false closeness.
     """
+    return match_prepared(prepare_title(seed_title), prepare_title(candidate_title))
+
+
+def match_prepared(left: PreparedTitle, right: PreparedTitle) -> Match | None:
     # A manual Later seed for one occasion must not auto-pull a design
     # from a different (or unspecified) occasion just for sharing a motif.
     # This is deliberately conservative for holiday-themed apparel.
-    seed_occasion = title_occasion_scope(seed_title)
-    candidate_occasion = title_occasion_scope(candidate_title)
-    if (seed_occasion or candidate_occasion) and seed_occasion != candidate_occasion:
+    if left.occasions != right.occasions:
         return None
-    seed = analyze_title(seed_title)
-    candidate = analyze_title(candidate_title)
+    seed, candidate = left.topic, right.topic
     if not seed.terms or not candidate.terms:
         return None
 

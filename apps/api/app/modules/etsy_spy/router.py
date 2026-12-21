@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 import httpx
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, RedirectResponse
 from sqlalchemy import and_, any_, asc, case, cast, desc, func, or_, select, not_, literal, Text, tuple_
@@ -250,7 +251,7 @@ def _later_condition(tenant: str):
             .exists())
 
 
-def _auto_later_ids(tenant: str):
+def _auto_later_ids(tenant: str, listing_keys: list[str] | None = None):
     """IDs with a single, unambiguous title-owned target occasion.
 
     A source keyword does not identify the artwork's occasion. Across
@@ -267,10 +268,15 @@ def _auto_later_ids(tenant: str):
         for code in ("thanksgiving", "halloween")
     }
     other = func.max(case((other_occasion_sql(source), 1), else_=0))
-    return select(source.listing_key).where(
+    query = select(source.listing_key).where(
         source.tenant_id == tenant,
         source.is_current.is_(True),
-    ).group_by(source.listing_key).having(
+    )
+    if listing_keys is not None:
+        # Restrict BEFORE aggregating title evidence. All current aliases
+        # for each requested ID still vote, including conflicting occasions.
+        query = query.where(source.listing_key.in_(listing_keys))
+    return query.group_by(source.listing_key).having(
         or_(*(flags[code] == 1 for code in configured)),
         other == 0,
         not_(and_(flags["thanksgiving"] == 1, flags["halloween"] == 1)),
@@ -941,7 +947,6 @@ def summary(
     later_filter = _effective_later_condition(tenant)
     eligible = [*active, not_(picked_filter), not_(later_filter)]
     later = [*active, not_(picked_filter), later_filter]
-    listings_count = int(db.scalar(select(unique).where(*eligible)) or 0)
     selected = [Listing.tenant_id == tenant, picked_filter]
     # Count the same distinct durable Picked listings, with the exact same
     # lifecycle classification as the Listing Ideas table filter. A product
@@ -977,24 +982,24 @@ def summary(
     picked_images = {"checked": len(picked_sources), "complete": complete_count,
                      "missing": len(picked_sources) - complete_count}
     later_count = int(db.scalar(select(unique).where(*later)) or 0)
-    search_count = int(db.scalar(select(unique).where(
-        *eligible, _source_qualified_condition("search"))) or 0)
-    shop_count = int(db.scalar(select(unique).where(
-        *eligible, _source_qualified_condition("shop"))) or 0)
     tm_join = and_(
         Trademark.tenant_id == Listing.tenant_id,
         Trademark.agent_id == Listing.agent_id,
         Trademark.check_id == Listing.tm_key,
         Trademark.kind == "product",
     )
-    tm_query = select(unique).select_from(Listing).outerjoin(
-        Trademark, tm_join).where(*eligible)
-    pending = int(db.scalar(tm_query.where(or_(
-        Trademark.check_id.is_(None),
-        Trademark.status.in_(["pending", "running"]),
-    ))) or 0)
-    checked = int(db.scalar(tm_query.where(
-        Trademark.status.in_(["complete", "cached", "checked"]))) or 0)
+    # All five counts have the same eligibility gate. The outer join cannot
+    # inflate any of them because each counts distinct listing keys.
+    listings_count, search_count, shop_count, pending, checked = db.execute(
+        select(
+            unique,
+            unique.filter(_source_qualified_condition("search")),
+            unique.filter(_source_qualified_condition("shop")),
+            unique.filter(or_(Trademark.check_id.is_(None),
+                              Trademark.status.in_(["pending", "running"]))),
+            unique.filter(Trademark.status.in_(["complete", "cached", "checked"])),
+        ).select_from(Listing).outerjoin(Trademark, tm_join).where(*eligible)
+    ).one()
     errors = count(db, Log, tenant, [Log.level == "error", Log.event_at >= system_log_cutoff()])
     warnings = count(db, Log, tenant, [Log.level.in_(["warn", "warning"]), Log.event_at >= system_log_cutoff()])
     inventories = db.scalars(select(Agent).where(
@@ -1487,7 +1492,10 @@ async def set_listing_pick(
         raise HTTPException(422, "JSON object required") from None
     if not isinstance(payload, dict) or not isinstance(payload.get("picked"), bool):
         raise HTTPException(422, "picked must be true or false")
-    tenant = principal.active_tenant_id
+    return await run_in_threadpool(_write_pick, db, principal.active_tenant_id, listing_key, payload)
+
+
+def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
     lock_extraction_queue(db, tenant)
     target = db.get(Picked, (tenant, listing_key))
     extraction_job = None
@@ -1503,10 +1511,7 @@ async def set_listing_pick(
         ).order_by(desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
         if eligible is None:
             raise HTTPException(404, "Eligible listing not found")
-        if db.scalar(select(Listing.listing_key).where(
-            Listing.tenant_id == tenant, Listing.listing_key == listing_key,
-            _auto_later_condition(tenant),
-        ).limit(1)) is not None:
+        if db.scalar(_auto_later_ids(tenant, [listing_key])) is not None:
             raise HTTPException(409, "Listing is automatically classified Later by seasonal keyword")
         if target is None:
             target = Picked(tenant_id=tenant, listing_key=listing_key,
@@ -2662,14 +2667,24 @@ async def set_listing_later(
         raise HTTPException(422, "JSON object required") from None
     if not isinstance(payload, dict) or not isinstance(payload.get("later"), bool):
         raise HTTPException(422, "later must be true or false")
-    tenant = principal.active_tenant_id
+    return await run_in_threadpool(_write_later, db, principal.active_tenant_id, listing_key, payload)
+
+
+def _lock_later_edits(db: Session, tenant: str) -> None:
+    # Two browser writes can now arrive together. Serialize their seed
+    # snapshots per tenant without holding the extraction/worker queue lock.
+    if db.get_bind().dialect.name == "postgresql":
+        digest = hashlib.sha256(("cam:later:v1:" + tenant).encode()).digest()
+        key = int.from_bytes(digest[:8], "big", signed=True)
+        db.scalar(select(func.pg_advisory_xact_lock(key)))
+
+
+def _write_later(db: Session, tenant: str, listing_key: str, payload: dict):
+    _lock_later_edits(db, tenant)
     identity = (tenant, listing_key)
     seed = db.get(LaterSeed, identity)
     match = db.get(LaterMatch, identity)
-    if db.scalar(select(Listing.listing_key).where(
-        Listing.tenant_id == tenant, Listing.listing_key == listing_key,
-        _auto_later_condition(tenant),
-    ).limit(1)) is not None:
+    if db.scalar(_auto_later_ids(tenant, [listing_key])) is not None:
         if not payload["later"]:
             raise HTTPException(409, "Automatic Later keyword rule cannot be dismissed")
         return {"listingKey": listing_key, "later": True, "auto": True}
@@ -2739,7 +2754,14 @@ async def bulk_listing_decision(
     if any(not isinstance(item, str) or not re.fullmatch(r"[0-9]{5,20}", item)
            for item in ids) or len(set(ids)) != len(ids):
         raise HTTPException(422, "Invalid or duplicate Etsy listing ID")
-    tenant = principal.active_tenant_id
+    return await run_in_threadpool(_write_bulk, db, principal.active_tenant_id, action, ids)
+
+
+def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
+    if action == "later":
+        _lock_later_edits(db, tenant)
+    else:
+        lock_extraction_queue(db, tenant)
     qualified = db.scalars(select(Listing).where(
         Listing.tenant_id == tenant, Listing.listing_key.in_(ids),
         Listing.is_current.is_(True), ~Listing.title.ilike("%custom%"),
@@ -2748,10 +2770,7 @@ async def bulk_listing_decision(
     sources = {}
     for source in qualified:
         sources.setdefault(source.listing_key, source)
-    blocked = set(db.scalars(select(Listing.listing_key).where(
-        Listing.tenant_id == tenant, Listing.listing_key.in_(ids),
-        _auto_later_condition(tenant),
-    )).all())
+    blocked = set(db.scalars(_auto_later_ids(tenant, ids)).all())
     picked = {row.listing_key: row for row in db.scalars(select(Picked).where(
         Picked.tenant_id == tenant, Picked.listing_key.in_(ids))).all()}
     seeds = set(db.scalars(select(LaterSeed.listing_key).where(
