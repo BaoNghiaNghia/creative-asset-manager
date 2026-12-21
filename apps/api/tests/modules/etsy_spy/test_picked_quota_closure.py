@@ -10,19 +10,21 @@ from test_picked_fleet import setup
 from test_picked_missing_slots import dispatched
 
 
-def test_scoped_quota_closure(monkeypatch):
+@pytest.mark.parametrize("slot", [4, 7])
+def test_scoped_quota_closure(monkeypatch, slot):
     t, key, child, evidence = "creative-assets-prod", "321231", "sg-" + "a"*40, "9"*64
     main = "4"*64
-    d = dict(pack="sp-" + "1"*40, slot=4, design="2"*64, source="3"*64, render_policy=pf.SKILL_ONLY,
+    d = dict(pack="sp-" + "1"*40, slot=slot, design="2"*64, source="3"*64, render_policy=pf.SKILL_ONLY,
              qa={"1": main}, visual_passes={"1": main})
-    fingerprint = "|".join([t, key, d["pack"], "4", d["design"], d["source"], child, main, evidence])
+    fingerprint = "|".join([t, key, d["pack"], str(slot), d["design"], d["source"], child, main, evidence])
     assert not pf.quota_closure(t, key, d, child, evidence)
     monkeypatch.setattr(pf, "_QUOTA_CLOSURES", {hashlib.sha256(fingerprint.encode()).hexdigest()})
     assert pf.quota_closure(t, key, d, child, evidence)
-    for change in (dict(pack="old"), dict(design="6"*64), dict(source="7"*64), dict(slot=9),
+    for change in (dict(pack="old"), dict(slot=8), dict(design="6"*64), dict(source="7"*64), dict(slot=9),
                    dict(render_policy=""), dict(qa={}), dict(visual_passes={}),
                    dict(qa={"1": "8"*64}, visual_passes={"1": "8"*64})):
         assert not pf.quota_closure(t, key, {**d, **change}, child, evidence)
+    assert not pf.quota_closure("another-tenant", key, d, child, evidence)
     assert not pf.quota_closure(t, "654321", d, child, evidence)
     assert not pf.quota_closure(t, key, d, "sg-" + "b"*40, evidence)
     assert not pf.quota_closure(t, key, d, child, "0"*64)

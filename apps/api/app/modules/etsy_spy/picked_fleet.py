@@ -750,6 +750,7 @@ def slot_dispatches(db, tenant, listing, slot, *, plan=None):
 # One-off denials confirmed at the original executors. No blanket retry for
 # timeouts, quota reports, or slots with missing gallery entries.
 _QUOTA_CLOSURES = frozenset({
+    "2da6c969282f48c264f969d910d40c028a5965f1c4deecab8aafb788e57bfbbc",
     "27a903be5bcec44c928b7e3842e0ef119e93056b9cea2556b622439310a7abef",
     "98c17a24490e14be58b95840c336c4b3cc81ac5108031e328857c4c4d189c709",
     "21e11353dcd8cefc50917e28d7f3b1778110a5c2969e372a2b965de54c26cdfc",
@@ -758,7 +759,7 @@ _QUOTA_CLOSURES = frozenset({
 
 def quota_closure(tenant, key, d, child, evidence):
     main = d.get("qa", {}).get("1")
-    if (tenant != "creative-assets-prod" or d.get("slot") not in (4, 9, 10)
+    if (tenant != "creative-assets-prod" or d.get("slot") not in (4, 7, 9, 10)
             or d.get("render_policy") != SKILL_ONLY or not main
             or d.get("visual_passes", {}).get("1") != main):
         return False
