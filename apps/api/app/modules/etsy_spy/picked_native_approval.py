@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 
 from app.core.database import SessionLocal
+from . import picked_neck as neck
 from . import internal_review as ir, picked_fleet as pf, sms_listing_idea_lifecycle as sms
 
 TENANT = "creative-assets-prod"
@@ -39,13 +40,22 @@ def approved_keys(db, tenant, keys):
     if not keys:
         return set()
     result = set()
-    for row in db.scalars(pf.rows(tenant).where(pf.Job.entity_id.in_(keys))):
-        d = row.payload_json
+    plans = [(r.entity_id, r.payload_json) for r in db.scalars(
+        pf.rows(tenant).where(pf.Job.entity_id.in_(keys)))]
+    for listing, old in db.execute(pf.rows(tenant, pf.HISTORY).with_only_columns(
+            pf.Job.payload_json["listing"].as_string(), pf.Job.payload_json["previous"]
+    ).where(pf.Job.payload_json["listing"].as_string().in_(keys))):
+        plans.append((listing, old))
+    for listing, d in plans:
+        # A retired receipt stays private and must not reappear as a pending thumbnail.
+        prior = d.get("neck_previous", {})
+        if prior.get("scope") in neck.TARGETS and prior.get("output_sha256"):
+            result.add((listing, d["pack"], 1, prior["output_sha256"]))
         for n, evidence in d.get("gallery_approvals", {}).items():
             digest = evidence.get("sha")
             if (evidence.get("policy") == POLICY and digest and n in d.get("saved", {})
                     and d["saved"][n][-1] == digest == d.get("qa", {}).get(n)):
-                result.add((row.entity_id, d["pack"], int(n), digest))
+                result.add((listing, d["pack"], int(n), digest))
     return result
 
 
@@ -69,19 +79,32 @@ def inspect(db, tenant, key, *, final=False):
     pf.require(d.get("visual_policy") == pf.VISUAL and d.get("reason") in ("unconfirmed", "busy")
                and d.get("child") and plan.claimed_by and d.get("token_hash"), "not_a_held_role")
     images = pf.inspect_plan(db, tenant, plan, allowed=("review",))
+    revising = neck.active(tenant, key, d)
+    pf.require(not d.get("neck_revision") or revising, "neck_changed")
     hashes = {i.slot: i.output_sha256 for i in images}
+    if revising:
+        pf.require(hashes.pop(1, None) == d["saved"]["1"][3], "prior_main_changed")
     batch = []
     for r in db.scalars(ir._query(tenant).where(pf.Job.entity_id == key)):
         item = r.payload_json
         if (item.get("kind") != "picked_preview" or item.get("pack_id") != d["pack"]
                 or item["slot"] in hashes):
             continue
+        if revising and item["slot"] == 1 and item["source_job_id"] != d["child"]:
+            continue
+        if neck.front(tenant, item["slot"], item["placement"]):
+            pf.require(neck.verified(key, item), "missing_neck_review")
+        if revising:
+            pf.require(item["slot"] == 1 and item["output_sha256"] != d["saved"]["1"][3],
+                       "wrong_revision")
+            item = dict(item, neck_revision=d["neck_revision"])
         pf.require(ir._allowed(db, tenant, key, item, r.claimed_by), "not_bound_to_dispatch")
         pf.require(item["width"] == item["height"] and 1254 <= item["width"] <= 2000
                    and item["review_only"] is True and item["print_ready"] is False, "native_size")
         batch.append((r.id, item))
     batch.sort(key=lambda pair: pf.ORDER.index(pair[1]["slot"]))
     if not batch:
+        pf.require(not neck.front(tenant, d["slot"], d["placement"]), "missing_neck_review")
         # A normal gallery upload may have committed the PNG before its preview hold.
         saved = d.get("saved", {}).get(str(d["slot"]))
         current = next((i for i in images if i.slot == d["slot"]), None)
@@ -94,6 +117,7 @@ def inspect(db, tenant, key, *, final=False):
         n = item["slot"]
         pf.require(n == next((s for s in pf.ORDER if s not in hashes), None)
                    and item["output_sha256"] not in hashes.values(), "duplicate_or_skipped_slot")
+        pf.new_output(db, plan, item["output_sha256"])
         hashes[n] = item["output_sha256"]
     pilot = any("set_id" in item for _, item in batch)
     if pilot:
@@ -122,7 +146,8 @@ async def stage(tenant, key, identity, item):
     remote = await store_listing_output_to_drive(
         tenant_id=tenant, pack_id=item["pack_id"], slot=item["slot"], digest=item["output_sha256"],
         png=png, listing_id=key, design_sha256=item["design_sha256"], placement=item["placement"],
-        garment_code="C1717", expected_slots=10)
+        garment_code="C1717", expected_slots=10,
+        **({"main_revision_number": 1} if item.get("neck_revision") else {}))
     pf.require(remote["native_width"] == item["width"] and remote["native_height"] == item["height"]
                and remote["drive_file_id"] != remote["drive_thumbnail_id"]
                and remote["drive_checksum_verified"] == {"original": True, "thumbnail": True},
@@ -147,6 +172,12 @@ def publish(db, tenant, key, stamp, staged):
             garment_code="C1717", design_sha256=d["design"], source_sha256=d["source"],
             placement=d["placement"], output_sha256=sha, source_job_id=item["source_job_id"],
             **staged[identity])
+        if item.get("neck_revision"):
+            prior = next(i for i in images if i.slot == 1)
+            images = [i for i in images if i.slot != 1]
+            row = neck.swap(prior, row, d, pf)
+        if item.get("neck_review"):
+            d["neck_review"] = item["neck_review"]
         saved[str(slot)] = [plan.claimed_by, d["token_hash"], row.source_job_id, sha]
         pf.colors10.attach(row, d)
         confirmed.append((identity, row))
@@ -159,7 +190,8 @@ def publish(db, tenant, key, stamp, staged):
         if row.slot in pf.VISUAL_SOURCES:
             visual[n] = sha
         approvals[n] = {"policy": POLICY, "sha": sha, "receipt": identity,
-            "mode": "user_approved_set" if pilot else "default_approval",
+            "mode": ("neck_verified" if row.slot == 1 and d.get("neck_review") else
+                     "user_approved_set" if pilot else "default_approval"),
             "at": pf.utcnow().isoformat()}
     all_images = images + [row for _, row in confirmed] if batch else images
     last = confirmed[-1][1]

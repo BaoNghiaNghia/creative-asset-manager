@@ -55,7 +55,8 @@ def ensure_unsent(db, tenant, row, child):
         job.tenant_id == tenant, job.job_type == pf.KIND, job.entity_type == pf.SEND,
         or_(job.entity_id == child,
             (job.payload_json["listing"].as_string() == row.entity_id) &
-            (job.payload_json["slot"].as_integer() == row.payload_json["slot"])))
+            (job.payload_json["slot"].as_integer() == row.payload_json["slot"]) &
+            job.entity_id.not_in(pf.prior_children(row))))
     target = RETRY_CHILDREN.get((row.entity_id, row.payload_json.get("slot")))
     if target and row.payload_json.get("operator_retry") == target[2]:
         approval = retry_approval(db, tenant, row, row.payload_json["slot"], child)

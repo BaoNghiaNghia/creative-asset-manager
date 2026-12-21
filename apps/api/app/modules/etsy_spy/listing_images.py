@@ -852,6 +852,19 @@ def _native_output_key(row):
     return (row.listing_key, row.pack_id, row.slot, row.output_sha256)
 
 
+def _display_rows(db, tenant, images):
+    """Keep the previous gallery visible until the first replacement arrives."""
+    from . import picked_fleet as pf
+    keys = {r.listing_key for r in images}
+    if not keys:
+        return images
+    previous = set(db.execute(pf.rows(tenant, pf.HISTORY).with_only_columns(
+        pf.Job.payload_json["listing"].as_string(), pf.Job.entity_id
+    ).where(pf.Job.payload_json["listing"].as_string().in_(keys))))
+    replaced = {i.listing_key for i in images if (i.listing_key, i.pack_id) not in previous}
+    return [i for i in images if i.listing_key not in replaced or (i.listing_key, i.pack_id) not in previous]
+
+
 def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
     """Batch gallery projections from saved rows, not generated-job totals."""
     if not listing_keys:
@@ -861,6 +874,7 @@ def listing_badges(db: Session, tenant_id: str, listing_keys: set[str]):
         ListingImage.listing_key.in_(listing_keys),
     ).order_by(ListingImage.created_at.desc(), ListingImage.pack_id.desc(),
                ListingImage.slot.asc())))
+    saved = _display_rows(db, tenant_id, saved)
     counts = defaultdict(dict)
     legacy_muse = _legacy_muse_jobs(db, tenant_id,
         ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in saved))
@@ -1005,6 +1019,7 @@ def _read_galleries(db: Session, tenant: str, requested: list[str]) -> list[dict
         ListingImage.tenant_id == tenant, ListingImage.listing_key.in_(allowed)
     ).order_by(ListingImage.listing_key, ListingImage.garment_code, ListingImage.created_at,
                ListingImage.pack_id, ListingImage.slot)).all()
+    rows = _display_rows(db, tenant, rows)
     legacy_muse = _legacy_muse_jobs(db, tenant,
         ((row.listing_key, row.source_job_id, row.sms_color_metadata) for row in rows))
     from .garment_color_observation import row_observation
