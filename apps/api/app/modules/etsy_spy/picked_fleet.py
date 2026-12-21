@@ -9,6 +9,8 @@ import hashlib
 import os
 import re
 import secrets
+
+from . import picked_neck as neck
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone
 from typing import Literal
@@ -117,9 +119,10 @@ def new_output(db, plan, sha):
 def prior_children(row):
     """Only a server-side renewal can separate the previous generation's dispatches."""
     d = row.payload_json if row else {}
-    if d.get("renewal") and d.get("render_policy") == SKILL_ONLY:
-        return d["renewal"]["children"]
-    return ()
+    prior = list(d["renewal"]["children"]) if d.get("renewal") and d.get("render_policy") == SKILL_ONLY else []
+    if d.get("neck_revision") and neck.active(row.tenant_id, row.entity_id, d):
+        prior.append(d["saved"]["1"][2])
+    return tuple(prior)
 
 
 def snapshot(db, t, key=None):
@@ -852,7 +855,11 @@ def command(db, device, body):
         d = dict(row.payload_json)
         if body.op == "start":
             require(body.child and (d["state"] == "reserved" or d["child"] == body.child))
-            require(choose_slot(images) == d["slot"], "slot_already_received")
+            if d.get("neck_revision"):
+                require(neck.active(t, body.listing, d) and body.child != d["saved"]["1"][2]
+                        and strict_render(body) and body.skill_only, "stale_neck_revision")
+            else:
+                require(choose_slot(images) == d["slot"], "slot_already_received")
             if d.get("require_ten_colors"):
                 require(body.colors, "color_plan_required")
             if body.colors:
@@ -909,6 +916,10 @@ def command(db, device, body):
     elif body.op != "claim":
         picked, h, gallery, muse, deleted = snapshot(db, t)
     plans = {r.entity_id:r for r in db.scalars(rows(t))}
+    def revision(k):
+        if k not in plans or not strict_render(body) or not body.skill_only:
+            return None
+        return neck.target(t, k, plans[k].payload_json)
     workers = {r.entity_id:r for r in db.scalars(rows(t, ROSTER))}
     worker = workers.get(device.id)
     if body.op in ("offer","confirm"):
@@ -996,15 +1007,20 @@ def command(db, device, body):
                       when(old.lease_expires_at) <= now)) and
                     (old.payload_json.get("retry_at", 0) <= now.timestamp() or
                      source_owner_retry(old, worker, now)))
+                if revision(k) and old.payload_json.get("state") == "complete":
+                    eligible = True
                 eligible = eligible and compatible_photos(old.payload_json if old else seed or {}, gallery[k], body)
                 if eligible and body.visual_policy == VISUAL and not strict_render(body):
                     eligible = placement_photo(h[k][0], source) is not None
                 candidate = bool(eligible and transferable(k, source, old))
             item = (h[k][0].payload_json if h[k] else {})
+            revising = revision(k)
             index.append([k, "" if strict_render(body) or t == "creative-assets-prod" else
                 str(titles.get(k) or item.get("listing_title") or "")[:500],
-                (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER}),
-                (plans[k].payload_json.get("state") if k in plans else None)])
+                (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER
+                            and not (i.slot == 1 and revising)}),
+                ("available" if revising and plans[k].payload_json["state"] == "complete" else
+                 plans[k].payload_json.get("state") if k in plans else None)])
         if preferred:
             worker.payload_json = listing_hint(worker.payload_json, now, candidate)
         return {"picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
@@ -1058,7 +1074,7 @@ def command(db, device, body):
         if k in deleted: return "deletion"
         if k in active: return "existing_local"
         if k in local: return "legacy_pack"
-        if set(ORDER) <= {i.slot for i in gallery[k]} and len({i.pack_id for i in gallery[k]})==1:
+        if not revision(k) and set(ORDER) <= {i.slot for i in gallery[k]} and len({i.pack_id for i in gallery[k]})==1:
             return "covered"
         if k not in plans and gallery[k] and not os.environ.get("CAM_C1717_REVIEWED_PACKS"):
             return "legacy_gallery"
@@ -1085,6 +1101,8 @@ def command(db, device, body):
     dispatched = {(k, slot) for k, slot, child in dispatches if child not in prior_children(plans.get(k))}
     def priority(k):
         d = plans[k].payload_json if k in plans else {}
+        if revision(k):
+            return neck.TARGETS.index(revision(k)) - len(neck.TARGETS)
         return d.get("renewal", {}).get("priority", 2)
     def approved_priority(k):
         target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
@@ -1094,9 +1112,17 @@ def command(db, device, body):
         if skip:
             reasons[skip]+=1
             continue
-        missing = choose_slot(gallery[k])
+        revising = revision(k)
+        missing = 1 if revising else choose_slot(gallery[k])
+        if revising:
+            sent = slot_dispatches(db, t, k, 1, plan=plans[k])
+            previous = plans[k].payload_json["saved"]["1"][2]
+            if any(j.entity_id != previous for j in sent) or any(
+                    i.drive_manifest_id for i in gallery[k]):
+                reasons["neck_revision_conflict"] += 1
+                continue
         repair = empty_repair(db, plans.get(k), missing) if body.skill_only and body.visual_policy == VISUAL else None
-        if (((k, missing) in dispatched or approved_priority(k)) and not repair
+        if (not revising and ((k, missing) in dispatched or approved_priority(k)) and not repair
                 and not retry_approval(db, t, plans.get(k), missing)):
             reasons["prior_dispatch"] += 1
             continue
@@ -1150,10 +1176,13 @@ def command(db, device, body):
         if (old and old.payload_json.get("legacy_review")) or seed:
             pack = (old.payload_json if old else seed)["pack"]
         ticket = secrets.token_hex(24)
-        slot = choose_slot(gallery[k])
+        slot = missing
         data = {**(old.payload_json if old else seed or {}),**master, "pack":pack, "title":title,
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
                 "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
+        if revising:
+            require(old.payload_json["pack"] == pack and not repair, "neck_pack_changed")
+            data["neck_revision"] = revising
         extra = {}
         if strict_render(body):
             data.pop("view", None)
@@ -1286,6 +1315,8 @@ def upload_check(db, agent, payload, *, final=False, native_size=None):
     require(isinstance(ticket,str) and re.fullmatch("[0-9a-f]{48}",ticket), "grant_required")
     require(str(slot) not in d.get("legacy_images", {}), "immutable_slot")
     grant = d.get("saved",{}).get(str(slot))
+    if neck.front(t, slot, d["placement"]) and not grant:
+        require(False, "independent_neck_review_required")
     if grant:
         require(grant == [agent.id,proof(ticket),payload.get("source_job_id"),payload["sha256"]],
                 "receipt_conflict")

@@ -6,6 +6,8 @@ import io
 import os
 import re
 import tempfile
+
+from . import picked_neck as neck
 from uuid import uuid4
 
 from fastapi import HTTPException, Response
@@ -114,6 +116,11 @@ def _parse(data):
                 _set_evidence(data, evidence, slot)
         # One immutable receipt per pack slot across all delivery paths.
         key = f"{pack}:{slot}"
+        if picked and slot == 1 and "neck_review" in data:
+            evidence["neck_review"] = data["neck_review"]
+            if not neck.verified(listing, evidence):
+                raise HTTPException(422, "Invalid collar review")
+            key += ":" + child
     return listing, evidence, f"{REVIEW}:{listing}:{kind}:{key}"
 
 
@@ -125,12 +132,15 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
     if not plan or not plan.claimed_by or owner != "etsy-image:" + plan.claimed_by:
         return False
     d, slot = plan.payload_json, item["slot"]
+    revising = slot == 1 and neck.active(tenant, listing, d)
+    if neck.front(tenant, slot, item["placement"]) and not neck.verified(listing, item):
+        return False
     is_set = "set_id" in item
     child = item["parent_job_id"] if is_set else item["source_job_id"]
     parent_slot = 2 if is_set else slot
     if (d.get("state") != "review" or d.get("reason") != "unconfirmed"
             or d.get("visual_policy") != pf.VISUAL or d.get("child") != child
-            or d.get("slot") != parent_slot or str(slot) in d.get("saved", {})
+            or d.get("slot") != parent_slot or (not revising and str(slot) in d.get("saved", {}))
             or d.get("pack") != item["pack_id"] or d.get("design") != item["design_sha256"]
             or d.get("placement") != item["placement"] or d.get("source") != item["source_sha256"]):
         return False
@@ -147,7 +157,7 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
         return False
     picked = db.scalar(select(Picked).where(Picked.tenant_id == tenant, Picked.listing_key == listing))
     return (picked is not None and pf.when(picked.picked_at).isoformat() == d.get("picked_at")
-            and db.get(pf.Image, (tenant, listing, d["pack"], slot)) is None
+            and ((db.get(pf.Image, (tenant, listing, d["pack"], slot)) is not None) == revising)
             and not db.scalar(select(Deleted.listing_key).where(
                 Deleted.tenant_id == tenant, Deleted.listing_key == listing).limit(1)))
 
