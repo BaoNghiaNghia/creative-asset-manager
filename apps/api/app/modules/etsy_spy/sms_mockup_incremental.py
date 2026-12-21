@@ -1,7 +1,7 @@
 """V4.1 append-only mockup planner and operator readback. No SMS writes."""
 import re
 from .sms_mockup_sync import SHA, UUID, digest, template_name, pack_sha
-from .garment_color_observation import sms_allowed
+from . import sms_picked_ten as ten
 
 POLICY="CAM_SMS_MOCKUP_SYNC_V41"
 KEY="_sms_mockups_v41_progress"
@@ -28,8 +28,8 @@ def snapshot(v):
         raise ValueError("invalid_sms_gallery")
     choices=v["color_choices"]
     if (not isinstance(choices,list) or len(choices)>100 or
-        any(not isinstance(c,str) or not 1<=len(c)<=64 for c in choices) or
-        len({c.casefold() for c in choices})!=len(choices)):
+        any(not isinstance(c,str) or not 1<=len(c)<=64 or not c.strip() for c in choices) or
+        len({c.strip().casefold() for c in choices})!=len(choices)):
         raise ValueError("invalid_sms_color_choices")
     colors=v["colors"]
     if colors is not None and (not isinstance(colors,dict) or
@@ -40,6 +40,8 @@ def snapshot(v):
 
 def eligible(pack):
     p=pack.get("photos",[])
+    if "verified_ten" in pack and (not pack["verified_ten"] or tuple(x["slot"] for x in p)!=ten.ORDER):
+        return False
     return bool(pack.get("matches_current_master") and p and
         len({x["slot"] for x in p})==len(p) and
         len({x["output_sha256"] for x in p})==len(p) and
@@ -53,7 +55,7 @@ def advisory(pack):
             "available_slots":[p["slot"] for p in pack["photos"]],
             "below_2000_slots":[p["slot"] for p in pack["photos"] if p["preview_only"]],
             "color_unverified_slots":[p["slot"] for p in pack["photos"]
-                if p["slot"] in (1,*range(5,13)) and not sms_allowed(p)],
+                if p["slot"] in (1,*range(5,13)) and not ten.allowed(pack,p)],
             "observed_color_candidates":[{"slot":p["slot"],"observation":p["color_observation"],
                 "advisory":p["color_advisory"]} for p in pack["photos"] if p.get("color_observation")],
             "requires_original_sha_verification":True}
@@ -63,6 +65,8 @@ def check(pack,progress,live,idea_id,target_id,shop):
         or not isinstance(target_id,str) or not UUID.fullmatch(target_id)):
         raise ValueError("invalid_incremental_pack_or_target")
     live=snapshot(live)
+    if pack.get("verified_ten") and (not live["color_choices"] or live["colors"] is None):
+        raise ValueError("live_target_color_choices_and_map_required")
     identity={"policy":POLICY,"idea_id":idea_id,"target_id":target_id,
               "shop":shop,"pack_id":pack["pack_id"],"garment_code":pack["garment_code"],
               "design_sha256":pack["photos"][0]["design_sha256"]}
@@ -83,12 +87,20 @@ def check(pack,progress,live,idea_id,target_id,shop):
         if (row["position"]!=pos or row["sms_file"]!=file["file"] or p is None
             or row["output_sha256"]!=p["output_sha256"]):
             raise ValueError("sms_picture_identity_changed")
+    if pack.get("verified_ten") and [r["slot"] for r in received]!=list(ten.ORDER[:len(received)]):
+        raise ValueError("unexpected_ten_photo_order")
+    if pack.get("verified_ten") and any(int(pos) not in ten.TAGS for pos in live["colors"]):
+        raise ValueError("unexpected_existing_variant_on_non_color_photo")
     return progress
 
 def pending_slots(pack,progress,live,*,idea_id,target_id,shop,allow_low_resolution):
     progress=check(pack,progress,live,idea_id,target_id,shop)
     received={x["slot"] for x in progress["received"]}
     photos={p["slot"]:p for p in pack["photos"]}
+    if pack.get("verified_ten"):
+        if not allow_low_resolution and any(p["preview_only"] for n,p in photos.items() if n not in received):
+            raise ValueError("low_resolution_original_requires_confirmation")
+        return [n for n in ten.ORDER if n not in received][:6]
     return [n for n in ORDER if n in photos and n not in received
             and (allow_low_resolution or not photos[n]["preview_only"])][:6]
 
@@ -125,7 +137,7 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
         if not p["metadata"] or not can_tag:
             warnings.append({"slot":n,"reason":"color_metadata_missing" if not p["metadata"] else "target_color_choices_unavailable"})
             continue
-        if not sms_allowed(p):
+        if not ten.allowed(pack,p):
             warnings.append({"slot":n,"reason":"observed_garment_color_requires_review"})
             continue
         try:
@@ -139,7 +151,7 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
             if old!=color:
                 warnings.append({"slot":n,"reason":"existing_color_conflict_keep"})
             continue
-        if color in expected.values():
+        if any(color.strip().casefold()==value.strip().casefold() for value in expected.values()):
             warnings.append({"slot":n,"reason":"color_already_assigned"})
             continue
         updates[row.get("url",pos)]=color
@@ -150,9 +162,10 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
     desired=min(9,total)
     if total and (additions or (live["gallery"] is not None and live["gallery"]!=desired)):
         changes["gallery"]=desired
-    if total>=9 and [r["slot"] for r in all_rows[:9]]!=list(ORDER[:9]):
+    order=ten.ORDER if pack.get("verified_ten") else ORDER
+    if total>=9 and [r["slot"] for r in all_rows[:9]]!=list(order[:9]):
         warnings.append({"reason":"gallery_keeps_append_order_no_reorder"})
-    unsent=[n for n in ORDER if n in photos and n not in {r["slot"] for r in all_rows}]
+    unsent=[n for n in order if n in photos and n not in {r["slot"] for r in all_rows}]
     if unsent and not allow_low_resolution and any(photos[n]["preview_only"] for n in unsent):
         warnings.append({"reason":"low_resolution_original_requires_confirmation"})
     if len(changes)==1:

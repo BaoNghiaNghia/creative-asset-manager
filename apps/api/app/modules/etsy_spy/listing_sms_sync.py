@@ -113,13 +113,15 @@ def audit_media(extraction, designs, muse, rows):
         manifest_ready = (not mixed and len(manifests) == 1 and not low_resolution
                           and all(r.drive_manifest_id in manifests for r in group)
                           and slots in (list(range(1, 11)), list(range(1, 14))))
-        known_count = 13 if any(x > 10 for x in slots) else (10 if manifest_ready else None)
+        from .picked_colors import observed_plan
+        picked_ten = bool(group and not mixed and all(observed_plan(r) for r in group))
+        known_count = 13 if any(x > 10 for x in slots) else (10 if manifest_ready or picked_ten else None)
         missing = [x for x in range(1, 14) if x not in slots]
         packs.append({"pack_id": pack_id, "garment_code": garment,
                       "design_sha256": digest, "source_sha256": source, "placement": placement,
                       "state": state, "saved_slots": slots, "missing_main": 1 not in slots,
                       "expected_slots_known": known_count,
-                      "missing_v13_slots_advisory": missing,
+                      "missing_v13_slots_advisory": [] if picked_ten else missing,
                       "missing_required_slots": ([x for x in range(1, known_count + 1) if x not in slots]
                                                  if known_count else []),
                       "preview_only_slots": sorted(low_resolution), "manifest_ready": manifest_ready})

@@ -1916,6 +1916,16 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
     table_links = table_video_links(muse_job, video, key)
     image_rows = db.scalars(select(ListingImage).where(
         ListingImage.tenant_id == tenant, ListingImage.listing_key == key)).all()
+    from . import picked_fleet as pf, sms_picked_ten as ten, sms_listing_idea_lifecycle as lifecycle
+    from .listing_idea_preflight import sms_tiktok_target_video_plan
+    plan = pf.tracked(db,tenant,key) if image_rows else None
+    active = plan.payload_json if plan else None
+    if active is not None or any(ten.marked(r) for r in image_rows):
+        # A previous pack may still supply a gallery preview. Never offer it for SMS.
+        image_rows = [r for r in image_rows if active and r.pack_id == active.get("pack")]
+        if (active and (active.get("picked_at") != pf.when(picked.picked_at).isoformat()
+                or lifecycle.render_blocked(db,tenant,key))):
+            image_rows, active = [], None
     draft = picked.listing_idea_draft if draft_override is None else draft_override
     draft = draft if isinstance(draft, dict) else {}
     from .sms_mockup_incremental import KEY as mockup_progress_key, POLICY as incremental_policy
@@ -1930,7 +1940,9 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
     from .sms_mockup_sync import project as project_sms_mockups
     master_sha = (view["media_integrity"].get("video_artwork_sha256")
                   if view["media_integrity"].get("current_video_master_verified") else None)
-    view["sms_mockups_v4"] = project_sms_mockups(image_rows, master_sha)
+    vertical = sms_tiktok_target_video_plan(table_links)["candidates"]
+    view["sms_mockups_v4"] = project_sms_mockups(image_rows, master_sha, picked_plan=active,
+        video_sha=vertical[0]["sha256"] if vertical else None)
     progress = draft.get(mockup_progress_key)
     pending = progress.get("pending") if isinstance(progress,dict) else None
     view["sms_mockups_v41"] = {
@@ -2140,6 +2152,8 @@ async def report_sms_mockup_colors(listing_key:str,request:Request,response:Resp
         raise HTTPException(422,"Invalid color evidence size")
     tenant=principal.active_tenant_id
     pack,rows,_=_sms_mockup_pack(db,tenant,listing_key,body,lock=True)
+    if "verified_ten" in pack:
+        raise HTTPException(409,"Use SHA-bound gallery assignments for ten-image packs")
     by_slot={r.slot:r for r in rows}
     if not by_slot or not set(by_slot)<=set(range(1,14)):
         raise HTTPException(409,"Valid saved V13 slots required")

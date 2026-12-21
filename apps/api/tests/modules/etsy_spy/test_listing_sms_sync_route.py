@@ -317,3 +317,52 @@ def test_v41_partial_append_reserve_readback_and_color_evidence(scenario,monkeyp
            "images":[{"slot":2,"output_sha256":"e"*64,"color_name":"Bay"}]}
     assert client.post(base+"/sms-mockups-color-evidence",json=color).json()["updated"]==1
     assert client.get(PREFLIGHT).json()["sms_mockups_v41"]["received_count"]==1
+
+
+def test_ten_pack_preflight_uses_active_plan_video_and_saved_qa(scenario):
+    from app.modules.etsy_spy import picked_fleet as pf, picked_colors as pc
+    from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+    client,db,principal = scenario
+    EtsySpyListingIdeaLifecycle.__table__.create(db.get_bind(), checkfirst=True)
+    picked = db.get(EtsySpyPicked,(TENANT,KEY))
+    pack = "sp-"+"9"*40
+    d = dict(pack=pack, source="d"*64, design=MASTER, placement="front", qa={}, saved={},
+             picked_at=pf.when(picked.picked_at).isoformat(), state="complete", visual_policy=pf.VISUAL)
+    d[pc.KEY] = dict(shades=["Pepper","Brick","Moss","Blue Jean","Grey","Bay","Sandstone"],
+        scope=pc.scope(TENANT,KEY,pack,MASTER,d["source"],"front"),plan_sha="d"*64)
+    for i in range(1,11):
+        image=EtsySpyListingImage(tenant_id=TENANT,listing_key=KEY,pack_id=pack,slot=i,
+            garment_code="C1717",design_sha256=MASTER,source_sha256=d["source"],placement="front",
+            drive_folder_id="exampleImageFolder",drive_thumbnail_folder_id="exampleThumbFolder",
+            output_sha256=f"{i:064x}",thumbnail_sha256=f"{100+i:064x}",
+            drive_file_id=f"exampleOriginal{i:03}",drive_thumbnail_id=f"exampleThumb{i:03}",
+            native_width=1254,native_height=1254,source_job_id=f"sg-{i:040x}")
+        image.sms_color_metadata={pc.KEY:pc.evidence(image,d[pc.KEY])}
+        d["saved"][str(i)]=["runner","token-hash",image.source_job_id,image.output_sha256]
+        d["qa"][str(i)]=image.output_sha256
+        db.add(image)
+    job = ProcessingJobModel(tenant_id=TENANT, entity_id=KEY, entity_type=pf.PLAN, job_type=pf.KIND,
+        idempotency_key="ten",status="completed",payload_json=d)
+    db.add(job)
+    db.commit()
+    v=client.get(PREFLIGHT).json()
+    assert v["media_integrity"]["image_count"]==10
+    assert v["media_integrity"]["packs"][0]["expected_slots_known"]==10
+    p,=v["sms_mockups_v4"]["packs"]
+    assert p["verified_ten"] and p["color_metadata_count"]==10 and p["pack_id"]==pack
+    assert p["incremental"]["can_prepare_incremental"]
+    assert p["vertical_video_sha256"]=="c"*64 and p["photos"][5]["metadata"]["color_name"]=="Moss"
+    assert p["photos"][2]["metadata"]["color_name"] is None
+    job.payload_json=dict(d,qa={})
+    db.commit()
+    assert not client.get(PREFLIGHT).json()["sms_mockups_v4"]["packs"][0]["verified_ten"]
+    job.payload_json=d
+    m=db.get(CamMuseJob,(TENANT,KEY))
+    m.output_receipts={}
+    db.commit()
+    assert not client.get(PREFLIGHT).json()["sms_mockups_v4"]["packs"][0]["verified_ten"]
+    db.add(EtsySpyListingIdeaLifecycle(tenant_id=TENANT,listing_key=KEY,idea_id="1"*36,
+        idea_code="I1851",status="discarded",evidence="sms_discarded_list",
+        observed_at=datetime.now(timezone.utc)))
+    db.commit()
+    assert client.get(PREFLIGHT).json()["sms_mockups_v4"]["packs"]==[]

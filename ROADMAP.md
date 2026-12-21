@@ -1,3 +1,8 @@
+## 2026-12-21 — SMS mapping for ten-image Picked sets
+
+- [x] Bind C1717 SMS review to the complete active set, 10 saved and QA hashes, matched video artwork and one storage-verified vertical video. Keep legacy receipts readable.
+- [ ] Compare the live target palette, files and videos before each authorized SMS handoff and verify the resulting target. No automatic marketplace publication.
+
 ## 2026-12-21 — Muse-03 Video only
 
 - [x] Remove the Image dependency and disable muse-image-03 operations. Allow an isolated historical MP4 transfer check.

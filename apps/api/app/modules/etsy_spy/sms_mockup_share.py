@@ -57,7 +57,7 @@ async def prepare(pack,rows,choices,*,target_id,shop):
     if (await run_root_sharing(apply=False)).get("state")!="link_viewer":
         raise ValueError("approved_root_not_link_viewer")
     expected={p["slot"]:p for p in pack["photos"]}
-    if len(rows)!=13 or {r.slot for r in rows}!=set(expected):
+    if len(rows)!=(10 if pack.get("verified_ten") else 13) or {r.slot for r in rows}!=set(expected):
         raise ValueError("pack_changed")
     evidence={}
     total=0

@@ -1,3 +1,9 @@
+## 2026-12-21 — SMS mapping for ten-image Picked sets
+
+The current Picked set supplies ordered slots 1 to 10. The main and colorways (1 and 5 to 10) are the only variant candidates. Exclude retired sets, duplicate images, stale or partial receipts, discarded Ideas and mismatched video masters. Only a validated assignment or matching saved plan can supply a name. Hold conflicting or unsupported tags. The original 2000 px full-export check and the incremental explicit native-size opt-in still apply.
+
+Tests cover mixed history, 6+4 delivery, retry and remote file changes, missing video, mismatched designs, missing QA, operator overrides and unsupported colors. The authenticated operator still owns live confirmation and readback. No changes to DB schema, dependencies, worker admission, credentials or sharing. Roll back with the preceding backend release. Resolve any pending external operation before continuing. Rollback does not undo remote changes.
+
 ## 2026-12-21 — Muse-03 Video only
 
 The disabled Image credential can read its stop status. No claim, policy ACK or resume is granted. Video requires an explicit null Image mapping in the reviewed binding and retains account fencing. The historical MP4 transport check verifies length and digest under pending Video auth and cannot store media or change admission. Negative tests cover collision, wrong role, revoked credentials, mismatched digest and attempts to store horizontal footage. No registry, database or secret edits. For rollback before enrollment, return to the preceding release. After enrollment first drain and restore a compatible registry snapshot.

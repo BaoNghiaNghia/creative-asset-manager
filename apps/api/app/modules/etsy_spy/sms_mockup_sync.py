@@ -99,14 +99,18 @@ def row_metadata(row):
 def pack_sha(pack):
     return digest({k:v for k,v in pack.items() if k!="review_sha256"})
 
-def project(rows,master_sha):
+def project(rows,master_sha,*,picked_plan=None,video_sha=None):
     """Expose only role/colour/identity metadata. No Drive IDs or public URLs."""
     from .garment_color_observation import row_observation,sms_color_advisory,sms_allowed
+    from . import sms_picked_ten as ten
     groups=defaultdict(list)
     for row in rows:
         groups[(row.garment_code,row.pack_id)].append(row)
     packs=[]
     for (sku,pack),items in sorted(groups.items()):
+        if any(ten.marked(r) for r in items) or (picked_plan and picked_plan.get("pack")==pack):
+            packs.append(ten.project(items, master_sha, picked_plan, video_sha))
+            continue
         slots=sorted(r.slot for r in items)
         consistent=(len(set(slots))==len(items) and all(1<=n<=13 for n in slots)
             and len({(r.design_sha256,r.source_sha256,r.placement) for r in items})==1)
@@ -146,7 +150,7 @@ def project(rows,master_sha):
             "requires_explicit_confirmation":True,"automatic_sms_writes":False}
 
 def plan_chunks(pack, verified_urls, choices, *, target_id, shop):
-    """Pure review plan only: full coherent V13 and exact verified ORIGINAL PNG links.
+    """Pure review plan only: a full coherent set and exact verified ORIGINAL PNG links.
     Caller must independently verify each link's bytes and target snapshot.
     """
     if not pack.get("ready_for_mockup_review") or not pack.get("palette_coherent"):
@@ -155,11 +159,11 @@ def plan_chunks(pack, verified_urls, choices, *, target_id, shop):
         raise ValueError("live_target_color_choices_required")
     if not isinstance(target_id,str) or not UUID.fullmatch(target_id) or shop!="Tiktok_McGowanshopdesigns":
         raise ValueError("target_identity_required")
-    from .garment_color_observation import sms_allowed
+    from . import sms_picked_ten as ten
     photos={p["slot"]:p for p in pack["photos"]}
-    if set(photos)!=set(range(1,14)):
-        raise ValueError("incomplete_v13")
-    order=[1,2,3,4,5,6,7,8,13,9,10,11,12]
+    order=list(ten.ORDER) if pack.get("verified_ten") else [1,2,3,4,5,6,7,8,13,9,10,11,12]
+    if set(photos)!=set(order) or len(pack["photos"])!=len(order):
+        raise ValueError("incomplete_mockup_pack")
     urls=[]; colors={}
     for pos,slot in enumerate(order,1):
         p=photos[slot]
@@ -171,7 +175,7 @@ def plan_chunks(pack, verified_urls, choices, *, target_id, shop):
             raise ValueError("invalid_or_duplicate_original_link")
         urls.append(url)
         if slot==1 or 5<=slot<=12:
-            if not sms_allowed(p):
+            if not ten.allowed(pack,p):
                 raise ValueError("observed_garment_color_requires_review")
             colors[str(pos)]=template_name(pack["garment_code"],p["metadata"]["color_name"],choices)
     chunks=[]
