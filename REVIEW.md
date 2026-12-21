@@ -1,3 +1,7 @@
+## 2026-12-21 — Muse-03 Video only
+
+The disabled Image credential can read its stop status. No claim, policy ACK or resume is granted. Video requires an explicit null Image mapping in the reviewed binding and retains account fencing. The historical MP4 transport check verifies length and digest under pending Video auth and cannot store media or change admission. Negative tests cover collision, wrong role, revoked credentials, mismatched digest and attempts to store horizontal footage. No registry, database or secret edits. For rollback before enrollment, return to the preceding release. After enrollment first drain and restore a compatible registry snapshot.
+
 ## 2026-12-21 — Muse-03 enrollment boundary
 
 Pending Video 03 gains a bounded native container check and an exact operator-pinned canary transfer. Tests cover tenant and credential isolation, revocation, immutable replay, readback and blocked Image admission. No new dependency, migration, job grant or credential rotation. The previous backend can be restored without changing the worker roster. Real independent renderer evidence is still required.

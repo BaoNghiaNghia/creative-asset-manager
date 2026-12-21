@@ -93,7 +93,7 @@ class MuseObservedRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/v1/muse-bridge", tags=["muse-bridge"], route_class=MuseObservedRoute)
-BRIDGE_VERSION = "1.4.30"
+BRIDGE_VERSION = "1.4.31"
 HEX64 = re.compile(r"^[a-f0-9]{64}$")
 LISTING_ID = re.compile(r"^[0-9]{5,20}$")
 ARTWORK_PATH = re.compile(
@@ -1855,7 +1855,8 @@ def muse_worker_shared_config(
                     "policyVersion": POLICY_VERSION,
                     "bridgeVersion": BRIDGE_VERSION,
                     "workerId": pending.id,
-                    **({"rendererCanaryUpload": muse03_canary.contract(_tenant)}
+                    **({"rendererCanaryUpload": muse03_canary.contract(_tenant),
+                        "workerMode": "VIDEO_ONLY", "imageWorkerRequired": False}
                        if pending.id == "muse-03" else {}),
                     "registrationStatus": "REGISTERED_PENDING_ACTIVATION",
                     "accountBindingRegistered": binding is not None,
@@ -2327,6 +2328,8 @@ def muse_worker_shared_config(
             raise HTTPException(503, "Muse account binding unavailable")
         # No generic video resume grant. Recovery remains tied to existing leases.
         config.update(accountBindingRegistered=True, accountId=binding.account_id,
+                      workerMode="VIDEO_ONLY", imageWorkerRequired=False,
+                      imageReadApiEnabled=False, imageExecutionStatus="DISABLED",
                       resumeAllowed=False)
     if active_dual and identity.id == "muse-02":
         config["rendererCanaryUpload"] = renderer_canary.contract()

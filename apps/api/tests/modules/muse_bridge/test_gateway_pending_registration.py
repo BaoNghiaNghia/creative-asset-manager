@@ -58,7 +58,8 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
             account = f"muse-{i:02d}"
             rows[account] = {
                 "resourceId": f"provider-resource-{i}",
-                "imageWorkerId": f"muse-image-{5-i:02d}",
+                "imageWorkerId": {1:"muse-image-04", 2:"muse-image-01",
+                                  3:None, 4:"muse-image-02"}[i],
                 "videoWorkerId": account,
                 "providerIdentitySha256": str(i) * 64,
                 "verificationReceiptSha256": str(i+4) * 64,
@@ -122,6 +123,23 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
         self.assertNotIn("providerIdentitySha256", result)
         self.assertNotIn("verificationReceiptSha256", result)
         self.assertNotIn("resourceId", result)
+
+    def test_video_only_scope_is_exact_and_fail_closed(self):
+        rows = self.add_bindings()
+        self.assertIsNone(accounts.gateway_binding_for(
+            self.env, "test-tenant", "muse-03", "video").image_worker_id)
+        for worker in (None, "muse-03", "muse-image-03"):
+            with self.assertRaises(accounts.WorkerAccountConfigError):
+                accounts.gateway_binding_for(self.env, "test-tenant", worker, "image")
+            with self.assertRaises(accounts.WorkerAccountConfigError):
+                accounts.gateway_claim_binding(self.env, "test-tenant", worker, "image")
+        for video, image in (("muse-03", "muse-image-03"), ("muse-04", None),
+                             ("muse-04", "muse-image-03"), ("muse-03", 0)):
+            rows = self.add_bindings()
+            rows[video]["imageWorkerId"] = image
+            self.write_record()
+            with self.assertRaises(accounts.WorkerAccountConfigError):
+                accounts.gateway_account_bindings(self.env, "test-tenant")
 
     def test_binding_digest_changes_on_provider_reassignment(self):
         rows = self.add_bindings()
@@ -318,9 +336,9 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
     def test_additional_mapped_image_cannot_claim_unpinned_before_activation(self):
         from app.modules.render_resources import service
         self.add_bindings()
-        # In this fixture Muse-03 is paired with muse-image-02, not -03.
+        # In this fixture Muse-04 is explicitly paired with muse-image-02.
         # Pending state must not offer a legacy grant through either receiver.
-        for worker in ("muse-image-02","muse-03"):
+        for worker in ("muse-image-02","muse-04"):
             with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
                 service.reject_unfenced_claim("test-tenant",worker,"image",environ=self.env)
             with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
@@ -330,13 +348,13 @@ class GatewayPendingRegistrationTests(unittest.TestCase):
         # retains legacy drain behavior until its own explicit activation.
         self.assertIsNone(service.reserve_claim_account(None,"test-tenant",
             "muse-image-04","image","pack",0,environ=self.env))
-        self.activate_additional("muse-04")
+        self.activate_additional("muse-03")
         with self.assertRaisesRegex(service.ResourceConflict,"gateway_claim_activation_invalid"):
             service.claim_block_reason(None,"test-tenant","muse-image-02","image",0,
                                        environ=self.env)
-        self.activate_additional("muse-03")
+        self.activate_additional("muse-04")
         bound=accounts.gateway_claim_binding(self.env,"test-tenant","muse-image-02","image")
-        self.assertEqual(bound.account_id,"muse-03")
+        self.assertEqual(bound.account_id,"muse-04")
         with self.assertRaisesRegex(service.ResourceConflict,"gateway_legacy_claim_disabled"):
             service.reject_unfenced_claim("test-tenant","muse-image-02","image",environ=self.env)
 

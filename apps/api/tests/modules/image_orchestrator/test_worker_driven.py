@@ -2347,7 +2347,7 @@ def test_extra_gateway_image_credentials_config_only(env):
         assert r.status_code==200,r.text
         d=r.json()
         assert d["workerId"]==worker and d["readOnlyPreflight"]
-        assert d["registrationStatus"]=="REGISTERED_PENDING_ACTIVATION"
+        assert d["registrationStatus"]==("DISABLED" if worker=="muse-image-03" else "REGISTERED_PENDING_ACTIVATION")
         assert not d["claimAllowed"] and not d["resumeAllowed"]
         assert c.get(wd.sp.BASE,headers=auth(token)).status_code==401
         assert claim(c,token).status_code==401
@@ -2384,7 +2384,7 @@ def test_extra_image_activation_reuses_paired_account_fence(env,monkeypatch,tmp_
         "workers":{w:{"status":"active" if w in accounts.WORKER_IDS else "pending_activation",
                       "token_sha256":wd.digest(t)} for w,t in tokens.items()},
         "gatewayAccountBindings":{"tenantId":TENANT,"accounts":{
-            f"muse-0{i}":{"resourceId":f"shared-{i}","imageWorkerId":f"muse-image-0{i}",
+            f"muse-0{i}":{"resourceId":f"shared-{i}","imageWorkerId":None if i==3 else f"muse-image-0{i}",
                 "videoWorkerId":f"muse-0{i}","providerIdentitySha256":str(i)*64,
                 "verificationReceiptSha256":str(i+4)*64} for i in (3,4)}}}
     def save():
@@ -2392,11 +2392,11 @@ def test_extra_image_activation_reuses_paired_account_fence(env,monkeypatch,tmp_
     save()
     assert c.get(wd.PREFIX+"/config",headers=auth(t3)).json()["readOnlyPreflight"]
     assert claim(c,t3).status_code==401
-    binding=accounts.gateway_binding_for(wd.os.environ,TENANT,"muse-image-03","image")
-    record["workers"]["muse-03"].update({"status":"active",**{field:True for field in (
+    binding=accounts.gateway_binding_for(wd.os.environ,TENANT,"muse-image-04","image")
+    record["workers"]["muse-04"].update({"status":"active",**{field:True for field in (
         "persistentRunnerVerified","rendererVerified","scheduledRendererSelfTestVerified",
         "canaryOutputContractVerified","canaryUploadReceiptVerified")}})
-    record["gatewayClaimActivation"]={"muse-03":{"bindingSha256":binding.binding_sha256,
+    record["gatewayClaimActivation"]={"muse-04":{"bindingSha256":binding.binding_sha256,
         "drainReceiptSha256":"a"*64,"integrationReceiptSha256":"b"*64}}
     save()
     RenderResource.__table__.create(eng,checkfirst=True)
@@ -2405,24 +2405,24 @@ def test_extra_image_activation_reuses_paired_account_fence(env,monkeypatch,tmp_
                               integration_verified=True,shared_with_video=True))
     lock=res._lock
     monkeypatch.setattr(res,"_lock",lambda db,tenant,rid,test_sqlite:lock(db,tenant,rid,True))
-    assert set(wd.read_roster()["workers"])=={"muse-image-01","muse-image-02","muse-image-03"}
-    cfg=c.get(wd.PREFIX+"/config",headers=auth(t3))
+    assert set(wd.read_roster()["workers"])=={"muse-image-01","muse-image-02","muse-image-04"}
+    cfg=c.get(wd.PREFIX+"/config",headers=auth(t4))
     assert cfg.status_code==200,cfg.text
     assert cfg.json()["claimAllowed"] is False
-    policy=c.get(wd.sp.BASE,headers=auth(t3)).json()
-    ack=c.post(wd.sp.BASE+"/ack",headers=auth(t3),json={
+    policy=c.get(wd.sp.BASE,headers=auth(t4)).json()
+    ack=c.post(wd.sp.BASE+"/ack",headers=auth(t4),json={
         "revision":policy["revision"],"sha256":policy["sha256"],"runnerVersion":"fixture-v1"})
     assert ack.status_code==200,ack.text
-    job,lease=grant(c,t3)
+    job,lease=grant(c,t4)
     with Session(eng) as db:
         row=db.get(RenderResource,(TENANT,binding.resource_id))
-        assert (row.owner_flow,row.owner_worker,row.owner_operation)==("image","muse-image-03",job["jobId"])
+        assert (row.owner_flow,row.owner_worker,row.owner_operation)==("image","muse-image-04",job["jobId"])
     with pytest.raises(res.ResourceConflict,match="resource_busy"):
         with Session(eng) as db,db.begin():
-            res.reserve_claim_account(db,TENANT,"muse-03","video","other-command",
+            res.reserve_claim_account(db,TENANT,"muse-04","video","other-command",
                                        int(wd.utc().timestamp()),environ=wd.os.environ)
-    assert claim(c,t4).status_code==401
-    assert c.get(wd.PREFIX+"/config",headers=auth(t4)).json()["readOnlyPreflight"]
+    assert claim(c,t3).status_code==401
+    assert c.get(wd.PREFIX+"/config",headers=auth(t3)).json()["executionStatus"]=="DISABLED"
     remote.assert_not_called()
 
 def test_sms_discard_skips_fresh_pack_preserves_inflight_and_blocks_new_retry(env):

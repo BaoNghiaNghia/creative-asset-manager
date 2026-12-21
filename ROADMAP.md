@@ -1,7 +1,7 @@
-## 2026-12-21 — Muse-03 enrollment checks
+## 2026-12-21 — Muse-03 Video only
 
-- [x] Isolated Video canary verification and operator-pinned Drive readback. Report Image admission separately from registration and resume.
-- [ ] Confirm real provider, shared resource, scheduled output, storage and both worker-side config readbacks before enabling automation.
+- [x] Remove the Image dependency and disable muse-image-03 operations. Allow an isolated historical MP4 transfer check.
+- [ ] Keep Video on HOLD until current provider access, verified identity, resource, runner, native output and storage receipts are reviewed and the worker reads back active Video config.
 
 ## 2026-12-18 — Strict Listing Image source isolation and media admission
 

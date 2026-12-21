@@ -234,26 +234,30 @@ def gateway_accounts(db, tenant, now=None, *, workers=()):
                     try:
                         video_cool = cooldown_status(os.environ, binding.video_worker_id,
                                                      now=instant, read_only=True)
-                        image_health = wd.worker_health(db,
-                            ImageIdentity(tenant,binding.image_worker_id,"muse"),instant)
-                        image_block = res.claim_block_reason(db,tenant,binding.image_worker_id,
-                                                             "image",now,environ=os.environ)
                         video_block = res.claim_block_reason(db,tenant,binding.video_worker_id,
                                                              "video",now,environ=os.environ)
-                        for flow, block, cooling, healthy in (
-                            ("image", image_block, image_health["state"]=="cooldown",
-                             image_health["claimAllowed"]),
-                            ("video", video_block, video_cool["cooldownActive"], True)):
+                        checks = [("video", video_block, video_cool["cooldownActive"], True)]
+                        if binding.image_worker_id is not None:
+                            image_health = wd.worker_health(db,
+                                ImageIdentity(tenant,binding.image_worker_id,"muse"),instant)
+                            image_block = res.claim_block_reason(db,tenant,binding.image_worker_id,
+                                                                 "image",now,environ=os.environ)
+                            checks.append(("image", image_block, image_health["state"]=="cooldown",
+                                           image_health["claimAllowed"]))
+                        for flow, block, cooling, healthy in checks:
                             if cooling or block=="gateway_account_cooldown":
                                 row[flow]="COOLDOWN"
                             elif block or not healthy:
                                 row[flow]="HOLD"
                     except (WorkerAccountConfigError, res.ResourceConflict):
                         row["image"] = row["video"] = "HOLD"
-                if active:
+                if binding.image_worker_id is None:
+                    row["image"] = "DISABLED"
+                elif active:
                     row["completedImageJobs24h"] = count_releases(binding, Image,
                         Image.payload_json,binding.image_worker_id,Image.status=="completed",
                         Image.job_type.in_((wd.TYPE,sr.TYPE)),Image.completed_at>=since)
+                if active:
                     row["completedVideoJobs24h"] = count_releases(binding, Command,
                         Command.details,binding.video_worker_id,Command.phase=="create_video",
                         Command.status.in_(("receipt_submitted","completed")),Command.finished_at>=since)
@@ -309,6 +313,7 @@ def worker_registration_summary(tenant):
                     any(all_workers.get(wid) != fp for wid, fp in admitted.items())):
                 raise ValueError("Registry changed during observation")
             image = {wid: ("NOT_REGISTERED" if wid not in all_workers else
+                           "DISABLED" if wid == wa.DISABLED_IMAGE_WORKER else
                            "CONFIG_ONLY" if wid not in admitted else
                            "REGISTERED" if configured["enabled"] else "DISABLED")
                      for wid in image_ids}

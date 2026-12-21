@@ -214,24 +214,28 @@ def test_canary_rejects_cross_tenant_and_forged_binding(ctx):
     assert send(ctx).status_code == 503
 
 
-def test_image_config_matches_admission_and_binding(ctx, monkeypatch):
-    def get():
+def test_video_only_admission_cannot_open_image(ctx):
+    def assert_disabled():
         response = ctx.client.get(wd.PREFIX+"/config", headers=auth("muse-image-03"))
-        assert response.status_code == 200, response.text
-        return response.json()
+        assert response.status_code == 200
+        disabled = response.json()
+        assert disabled["registrationStatus"] == disabled["executionStatus"] == "DISABLED"
+        assert disabled["readOnlyPreflight"] and disabled["accountId"] is None
+        for key in ("accountBindingRegistered", "claimAllowed", "imageClaimAllowed", "resumeAllowed"):
+            assert disabled[key] is False
+        for name in ("muse-image-03", "muse-03"):
+            assert ctx.client.post(wd.PREFIX+"/claim-next", headers=auth(name), json={}).status_code == 401
 
-    pending = get()
-    assert pending["readOnlyPreflight"] and pending["registrationStatus"] == "REGISTERED_PENDING_ACTIVATION"
-    assert not pending["accountBindingRegistered"] and pending["accountId"] is None
-    assert not pending["claimAllowed"] and not pending["resumeAllowed"]
+    assert_disabled()
+    pending = ctx.client.get(BASE+"/workers/config", headers=auth("muse-03")).json()
+    assert pending["workerMode"] == "VIDEO_ONLY" and pending["imageWorkerRequired"] is False
+    assert pending["claimAllowed"] is False
     account = "muse-04"
     ctx.row["gatewayAccountBindings"] = {"tenantId": TENANT, "accounts": {
         account: {"resourceId": "isolated-resource", "videoWorkerId": "muse-03",
-                  "imageWorkerId": "muse-image-03", "providerIdentitySha256": "a"*64,
+                  "imageWorkerId": None, "providerIdentitySha256": "a"*64,
                   "verificationReceiptSha256": "b"*64}}}
     ctx.save()
-    assert get()["accountId"] == account and not get()["imageClaimAllowed"]
-    assert not set(get()).intersection({"resourceId", "providerIdentitySha256", "verificationReceiptSha256"})
     import os
     bound = wa.gateway_binding_for(os.environ, TENANT, "muse-03", "video")
     ctx.row["workers"]["muse-03"].update(
@@ -246,6 +250,78 @@ def test_image_config_matches_admission_and_binding(ctx, monkeypatch):
     assert video["registrationStatus"] == "ACTIVE" and video["executionStatus"] == "READY"
     assert video["accountId"] == account and video["accountBindingRegistered"] is True
     assert not video["resumeAllowed"] and "rendererCanaryUpload" not in video
+    assert video["videoClaimAllowed"] and video["claimAllowed"]
+    assert video["workerMode"] == "VIDEO_ONLY" and video["imageWorkerRequired"] is False
+    assert video["imageClaimAllowed"] is video["imageReadApiEnabled"] is False
+    assert_disabled()
+    assert "muse-image-03" not in wd.read_roster()["workers"]
+    ctx.image.unlink()
+    assert ctx.client.get(BASE+"/workers/config", headers=auth("muse-03")).json()["videoClaimAllowed"]
+
+
+def test_optional_image_registry_and_transport_only(ctx):
+    row = json.loads(ctx.image.read_text())
+    del row["workers"]["muse-image-03"]
+    ctx.image.write_text(json.dumps(row))
+    assert send(ctx).status_code == 200
+    ctx.image.unlink()
+    assert send(ctx).status_code == 200
+    desc = ctx.client.get(BASE+"/workers/config", headers=auth("muse-03")).json()
+    headers = {"X-CAM-Canary-Mode": desc["rendererCanaryUpload"]["transportOnly"]["mode"]}
+    assert send(ctx, **headers).status_code == 422
+    ctx.raw = fixture(width=1280, height=720)
+    pin(ctx)
+    before = ctx.video.read_bytes()
+    with patch.object(canary, "_store", AsyncMock()) as store:
+        assert send(ctx).status_code == 422
+        assert send(ctx, **{"X-CAM-Canary-Mode": "store"}).status_code == 422
+        assert send(ctx, "muse-image-03", **headers).status_code == 401
+        assert send(ctx, **{**headers, "X-CAM-Canary-Sha256": "0"*64}).status_code == 422
+        assert send(ctx, **{**headers, "Content-Length": str(4194305)}).status_code == 413
+        result = send(ctx, **headers)
+        assert result.status_code == 200, result.text
+        body = result.json()
+        assert body["transportVerified"] and body["sha256"] == digest(ctx.raw)
+        assert body["bytes"] == len(ctx.raw) and body["mode"] == "transport"
+        for key in ("containerVerified", "storageVerified", "rendererVerified",
+                    "productionClaimChanged", "readinessRegistryChanged"):
+            assert body[key] is False
+        ctx.raw = fixture(width=1280, height=720, ticks=9000)
+        assert send(ctx, **headers).status_code == 422
+        store.assert_not_awaited()
+    assert ctx.video.read_bytes() == before
+
+
+def test_other_image_config_matches_admission_and_binding(ctx, monkeypatch):
+    row = json.loads(ctx.image.read_text())
+    row["workers"]["muse-image-04"] = fingerprint("muse-image-04")
+    ctx.image.write_text(json.dumps(row))
+    def get():
+        response = ctx.client.get(wd.PREFIX+"/config", headers=auth("muse-image-04"))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    pending = get()
+    assert pending["readOnlyPreflight"] and pending["registrationStatus"] == "REGISTERED_PENDING_ACTIVATION"
+    assert not pending["accountBindingRegistered"] and pending["accountId"] is None
+    assert not pending["claimAllowed"] and not pending["resumeAllowed"]
+    account = "muse-04"
+    ctx.row["gatewayAccountBindings"] = {"tenantId": TENANT, "accounts": {
+        account: {"resourceId": "isolated-resource", "videoWorkerId": "muse-04",
+                  "imageWorkerId": "muse-image-04", "providerIdentitySha256": "a"*64,
+                  "verificationReceiptSha256": "b"*64}}}
+    ctx.save()
+    assert get()["accountId"] == account and not get()["imageClaimAllowed"]
+    assert not set(get()).intersection({"resourceId", "providerIdentitySha256", "verificationReceiptSha256"})
+    import os
+    bound = wa.gateway_binding_for(os.environ, TENANT, "muse-04", "video")
+    ctx.row["workers"]["muse-04"].update(
+        status="active", persistentRunnerVerified=True, rendererVerified=True,
+        scheduledRendererSelfTestVerified=True, canaryOutputContractVerified=True,
+        canaryUploadReceiptVerified=True)
+    ctx.row["gatewayClaimActivation"] = {account: {"bindingSha256": bound.binding_sha256,
+        "drainReceiptSha256": "a"*64, "integrationReceiptSha256": "b"*64}}
+    ctx.save()
     monkeypatch.setattr(wd, "claim_enabled", lambda *args: True)
     monkeypatch.setattr(wd, "worker_health", lambda *args: {"state":"ready","claimAllowed":True,"retryAt":None})
     monkeypatch.setattr(wd, "gateway_claim_block", lambda *args: None)
