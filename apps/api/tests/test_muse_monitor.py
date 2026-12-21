@@ -175,7 +175,7 @@ class MonitorTests(unittest.TestCase):
         expiry=NOW+timedelta(seconds=60)
         record={"workers":{"muse-03":{"status":"active"}},
             "gatewayAccountBindings":{"tenantId":"tenant-a","accounts":{
-                "muse-03":{"resourceId":"shared","imageWorkerId":"muse-image-01",
+                "muse-03":{"resourceId":"shared","imageWorkerId":None,
                     "videoWorkerId":"muse-03","providerIdentitySha256":"1"*64,
                     "verificationReceiptSha256":"2"*64}}}}
         engine=create_engine("sqlite:///:memory:")
@@ -211,7 +211,8 @@ class MonitorTests(unittest.TestCase):
                     details={**data,"lastHeartbeatAt":NOW.isoformat(),"progressNote":"not for display"}))
             with Session(engine) as db:
                 row=monitor.gateway_accounts(db,"tenant-a",now=now)[2]
-                self.assertEqual((row["image"],row["video"]),("WAITING","BUSY"))
+                self.assertEqual((row["image"],row["video"]),("DISABLED","BUSY"))
+                self.assertIsNone(row["imageWorkerId"])
                 self.assertEqual((row["current"]["saved"],row["current"]["required"]),(1,2))
                 self.assertEqual(row["current"]["jobId"],command_id)
                 self.assertNotIn("not for display",str(row))
@@ -243,7 +244,7 @@ class MonitorTests(unittest.TestCase):
             for n in range(1,5):
                 expected="REGISTERED" if n<=2 else "CONFIG_ONLY"
                 self.assertEqual(result["video"][f"muse-{n:02}"],expected)
-                self.assertEqual(result["image"][f"muse-image-{n:02}"],expected)
+                self.assertEqual(result["image"][f"muse-image-{n:02}"],"DISABLED" if n==3 else expected)
             self.assertNotIn(hashes["muse-03"],str(result))
             self.assertNotIn(image_hashes["muse-image-03"],str(result))
             self.assertTrue(all(v=="UNKNOWN" for f in monitor.worker_registration_summary("foreign").values() for v in f.values()))

@@ -26,6 +26,7 @@ POLICY = "CAM_MUSE_03_RENDERER_CANARY_V1"
 _RUN = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 _SHA = re.compile(r"[a-f0-9]{64}")
 _LOCK = asyncio.Lock()
+_TRANSPORT_LIMIT = 4 * 1024 * 1024
 
 
 def _grant(tenant):
@@ -58,6 +59,9 @@ def contract(tenant):
             "minBytes": MIN_VIDEO_BYTES, "maxBytes": MAX_VIDEO_BYTES,
             "minWidth": 720, "durationSecondsRange": list(LITE_DURATION_BOUNDS),
             "storageAllowed": pin is not None, "approvedSample": pin,
+            "transportOnly": {"mode": "transport", "width": 1280, "height": 720,
+                              "durationSeconds": 10, "maxBytes": _TRANSPORT_LIMIT,
+                              "storageAllowed": False, "rendererProof": False},
             "productionClaimAllowedByCanary": False}
 
 
@@ -70,11 +74,11 @@ def _authenticate(request, tenant, token):
             auth[0] if len(auth) == 1 else None, environ=os.environ, legacy_token=token)
         if not identity or identity.id != WORKER:
             raise HTTPException(401, "Pending Muse-03 video authentication required")
-        # Also validate the separate Image roster and cross-flow collisions.
-        images = read_roster(include_pending=True) or {}
-        if (images.get("tenantId") != tenant
-                or "muse-image-03" not in images.get("workers", {})):
-            raise HTTPException(409, "Paired Image registration unavailable")
+        # An Image registry is optional. If present, retain its tenant and
+        # cross-credential collision checks, including disabled credentials.
+        images = read_roster(include_pending=True)
+        if images is not None and images.get("tenantId") != tenant:
+            raise HTTPException(503, "Image registry tenant mismatch")
     except WorkerAccountConfigError:
         raise HTTPException(503, "Muse registry unavailable") from None
     request.state.muse_worker_id = WORKER
@@ -91,7 +95,7 @@ def _check_request(headers, tenant):
     mode = single("x-cam-canary-mode", "verify")
     run = single("x-cam-canary-run-id")
     sha = single("x-cam-canary-sha256")
-    if mode not in ("verify", "store") or not _RUN.fullmatch(run) or not _SHA.fullmatch(sha):
+    if mode not in ("verify", "store", "transport") or not _RUN.fullmatch(run) or not _SHA.fullmatch(sha):
         raise HTTPException(422, "Invalid canary mode, run UUID or SHA-256")
     if (single("content-type").lower() != "video/mp4"
             or single("content-encoding", "identity").lower() != "identity"):
@@ -100,7 +104,8 @@ def _check_request(headers, tenant):
     if not re.fullmatch(r"[1-9][0-9]{0,8}", length):
         raise HTTPException(411, "Exact Content-Length required")
     size = int(length)
-    if not MIN_VIDEO_BYTES <= size <= MAX_VIDEO_BYTES:
+    limit = _TRANSPORT_LIMIT if mode == "transport" else MAX_VIDEO_BYTES
+    if not MIN_VIDEO_BYTES <= size <= limit:
         raise HTTPException(413, "Canary size outside allowed range")
     if mode == "store":
         pin = _grant(tenant)
@@ -179,6 +184,18 @@ async def ingest(request, tenant, token):
             raise HTTPException(408, "Canary upload timed out") from None
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
             raise HTTPException(422, "Canary SHA-256 or size mismatch")
+        if mode == "transport":
+            # Diagnostic loopback only. A historical clip can never satisfy
+            # native output verification or enter the approved Drive path.
+            meta = validate_mp4(raw, "horizontal")
+            if (meta.get("width"), meta.get("height"), meta.get("durationSeconds")) != (1280, 720, 10):
+                raise HTTPException(422, "Transport requires original 1280x720 10s sample")
+            recheck()
+            return {"ok": True, "mode": mode, "workerId": WORKER, "runId": run,
+                    "sha256": sha, "bytes": size, "transportVerified": True,
+                    "containerVerified": False, "storageVerified": False,
+                    "rendererVerified": False, "productionClaimChanged": False,
+                    "readinessRegistryChanged": False, **meta}
         meta = validate_mp4(raw, "vertical")
         w, h = meta.get("width", 0), meta.get("height", 0)
         if (not 720 <= w <= 4320 or w * 16 != h * 9

@@ -808,7 +808,7 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
             account=f"muse-0{i}"
             self.record["workers"][account]={"status":"active"}
             self.record["gatewayAccountBindings"]["accounts"][account]={
-                "resourceId":f"shared-{i}","imageWorkerId":f"muse-image-0{i}",
+                "resourceId":f"shared-{i}","imageWorkerId":None if i==3 else f"muse-image-0{i}",
                 "videoWorkerId":account,"providerIdentitySha256":str(i)*64,
                 "verificationReceiptSha256":str(i+2)*64}
         bindings=accounts.gateway_account_bindings(self.env,TENANT)
@@ -850,7 +850,7 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         self.add_idle_gateway_accounts()
         a=self.completed_adapter()
         await self.submit(a)
-        offered,descriptor=self.round_image_offer("muse-03")
+        offered,descriptor=self.round_image_offer("muse-04")
         image3="00000000-0000-4000-8000-000000000003"
         provider_calls=[]
         def handle(req):
@@ -858,8 +858,8 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200,json=self.state("image","queued"))
         adapters={"muse-01":a,"muse-02":self.adapter(
             lambda req:self.fail("failed contract must not contact provider"),"muse-02"),
-            "muse-03":self.adapter(handle,"muse-03"),
-            "muse-04":self.adapter(lambda req:self.fail("invalid poll contacted provider"),"muse-04")}
+            "muse-04":self.adapter(handle,"muse-04"),
+            "muse-03":self.adapter(lambda req:self.fail("invalid poll contacted provider"),"muse-03")}
         claims=[]
         async def claim(offer):
             claims.append(offer.account_id)
@@ -881,19 +881,19 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
             return row.payload_json["receipts"],{},{}
         with patch("app.modules.image_orchestrator.worker_driven.receipt_state",side_effect=receipt_state):
             result=await g.dispatch_round_once(self.sessions,TENANT,adapters,
-                {"muse-03":[self.round_poll(offered)],"muse-04":[{"bad":"fixture"}]},
+                {"muse-04":[self.round_poll(offered)],"muse-03":[{"bad":"fixture"}]},
                 environ=self.env,clock=self.clock,claim_offer=claim,prepare_unit=prepare,
                 import_media=upload,**FLAGS)
         self.assertEqual({r.account_id:r.state for r in result},
-            {"muse-01":"imported","muse-02":"runner_error","muse-03":"submitted","muse-04":"poll_invalid"})
-        self.assertEqual(claims,["muse-03"])
+            {"muse-01":"imported","muse-02":"runner_error","muse-04":"submitted","muse-03":"poll_invalid"})
+        self.assertEqual(claims,["muse-04"])
         self.assertEqual(imports,[IMAGE_ID])
         self.assertEqual(provider_calls,["POST"])
         self.assertEqual(self.item(self.image)["state"],"imported")
         self.assertNotIn("private fixture error",str(result))
         with self.sessions() as db:
-            self.assertIsNone(db.get(R,(TENANT,"shared-4")).owner_operation)
-            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+            self.assertIsNone(db.get(R,(TENANT,"shared-3")).owner_operation)
+            self.assertEqual(db.get(R,(TENANT,"shared-4")).owner_operation,image3)
 
     async def test_round_allocates_four_concurrent_units_without_fixed_flow_partition(self):
         import asyncio
@@ -983,14 +983,15 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(entered),{18761,18762,18763,18764})
         self.assertEqual([flow for _,flow,_ in claims].count("image"),3)
         self.assertEqual([flow for _,flow,_ in claims].count("video"),1)
+        self.assertIn(("muse-03","video",video_key),claims)
         self.assertEqual(len({work for _,_,work in claims}),4)
 
     async def test_round_claim_timeout_keeps_committed_grant_for_next_recovery(self):
         import asyncio
         self.add_idle_gateway_accounts()
-        offered,descriptor=self.round_image_offer("muse-03")
+        offered,descriptor=self.round_image_offer("muse-04")
         image3="00000000-0000-4000-8000-000000000003"
-        never=self.adapter(lambda req:self.fail("timeout caused provider submission"),"muse-03")
+        never=self.adapter(lambda req:self.fail("timeout caused provider submission"),"muse-04")
         claims=[]
         async def claim(offer):
             claims.append(offer.work_id)
@@ -998,14 +999,14 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
         async def unexpected(*args):
             self.fail("unexpected callback")
-        args=(self.sessions,TENANT,{"muse-03":never},{"muse-03":[self.round_poll(offered)]})
+        args=(self.sessions,TENANT,{"muse-04":never},{"muse-04":[self.round_poll(offered)]})
         kw=dict(environ=self.env,clock=self.clock,claim_offer=claim,
                 prepare_unit=unexpected,import_media=unexpected,
                 timeouts=g.RoundTimeouts(claim=.05),**FLAGS)
         result=await g.dispatch_round_once(*args,**kw)
         self.assertEqual(result[0].state,"callback_timeout")
         with self.sessions() as db:
-            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+            self.assertEqual(db.get(R,(TENANT,"shared-4")).owner_operation,image3)
             self.assertNotIn(g.JOURNAL,db.get(P,image3).payload_json)
         async def prepare(owner):
             self.assertEqual(owner.operation,image3)
@@ -1049,7 +1050,7 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prepare_timeout_isolated_from_other_account_and_preserves_pin(self):
         import asyncio
-        offered,descriptor=self.round_image_offer("muse-03")
+        offered,descriptor=self.round_image_offer("muse-04")
         self.add_idle_gateway_accounts()
         image3="00000000-0000-4000-8000-000000000003"
         async def prepare(owner):
@@ -1069,32 +1070,32 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
         async def unexpected(*args):
             self.fail("unexpected callback")
         a=self.adapter(lambda req:self.fail("expired prepare caused submit"))
-        b=self.adapter(lambda req:httpx.Response(200,json=self.state("image","queued")),"muse-03")
-        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-01":a,"muse-03":b},
-            {"muse-03":[self.round_poll(offered)]},environ=self.env,clock=self.clock,
+        b=self.adapter(lambda req:httpx.Response(200,json=self.state("image","queued")),"muse-04")
+        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-01":a,"muse-04":b},
+            {"muse-04":[self.round_poll(offered)]},environ=self.env,clock=self.clock,
             claim_offer=claim,prepare_unit=prepare,import_media=unexpected,
             timeouts=g.RoundTimeouts(prepare=.05),**FLAGS)
         self.assertEqual([r.state for r in result],["callback_timeout","submitted"])
         self.assertIsNone(self.item(self.image))
         with self.sessions() as db:
             self.assertEqual(db.get(R,(TENANT,"shared-1")).owner_operation,IMAGE_ID)
-            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+            self.assertEqual(db.get(R,(TENANT,"shared-4")).owner_operation,image3)
 
     async def test_round_does_not_submit_when_exact_claim_or_import_receipt_missing(self):
         self.add_idle_gateway_accounts()
-        offered,descriptor=self.round_image_offer("muse-03")
+        offered,descriptor=self.round_image_offer("muse-04")
         image3="00000000-0000-4000-8000-000000000003"
-        never=self.adapter(lambda req:self.fail("mismatched claim contacted provider"),"muse-03")
+        never=self.adapter(lambda req:self.fail("mismatched claim contacted provider"),"muse-04")
         async def wrong_claim(offer):
             await self.claim_round_image(offer,descriptor,"123456794",image3)
         async def unexpected(*args):
             self.fail("unexpected callback")
-        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-03":never},
-            {"muse-03":[self.round_poll(offered)]},environ=self.env,clock=self.clock,
+        result=await g.dispatch_round_once(self.sessions,TENANT,{"muse-04":never},
+            {"muse-04":[self.round_poll(offered)]},environ=self.env,clock=self.clock,
             claim_offer=wrong_claim,prepare_unit=unexpected,import_media=unexpected,**FLAGS)
         self.assertEqual(result[0].state,"hold")
         with self.sessions() as db:
-            self.assertEqual(db.get(R,(TENANT,"shared-3")).owner_operation,image3)
+            self.assertEqual(db.get(R,(TENANT,"shared-4")).owner_operation,image3)
             self.assertNotIn(g.JOURNAL,db.get(P,image3).payload_json)
         a=self.completed_adapter()
         await self.submit(a)

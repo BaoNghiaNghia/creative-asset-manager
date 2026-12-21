@@ -202,6 +202,8 @@ def _paired_cooldown_reason(db, tenant, binding, flow, now, environ):
     # HTTP gate retains its existing video-only budget/review exception.
     if status["cooldownActive"] and status.get("reason") == "provider_rate_limit":
         return "gateway_account_cooldown"
+    if binding.image_worker_id is None:
+        return None
     from app.modules.processing.model import ProcessingJobModel as Job
     cd = Job.payload_json["poolCooldownUntil"][binding.image_worker_id].as_string()
     stamp = db.scalar(select(func.max(cd)).where(

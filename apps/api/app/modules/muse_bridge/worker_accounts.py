@@ -22,6 +22,9 @@ WORKER_IDS = ("muse-01", "muse-02")
 # Policy protocol compatibility is separate from the active auth roster.
 # New workers must not claim until account binding and fencing are verified.
 PENDING_WORKER_IDS = ("muse-03", "muse-04")
+# Deployment roles are explicit worker identities, never physical account IDs.
+VIDEO_ONLY_WORKER = "muse-03"
+DISABLED_IMAGE_WORKER = "muse-image-03"
 SUPPORTED_POLICY_WORKER_IDS = (*WORKER_IDS, *PENDING_WORKER_IDS)
 PROTOCOL = "CAM_MUSE_DUAL_WORKER_V1"
 POLICY_VERSION = "2026-11-23.dual-worker.1"
@@ -93,7 +96,7 @@ class GatewayAccountBinding:
     """Operator-owned mapping; not a provider session or admission grant."""
     account_id: str
     resource_id: str
-    image_worker_id: str
+    image_worker_id: str | None
     video_worker_id: str
     provider_identity_sha256: str
     verification_receipt_sha256: str
@@ -131,19 +134,26 @@ def _gateway_account_bindings(record, environ, tenant):
         raise WorkerAccountConfigError("Gateway account count invalid")
     required = {"resourceId", "imageWorkerId", "videoWorkerId",
                 "providerIdentitySha256", "verificationReceiptSha256"}
-    image_ids = {f"muse-image-{n:02d}" for n in range(1, 5)}
+    image_ids = {f"muse-image-{n:02d}" for n in range(1, 5)} - {DISABLED_IMAGE_WORKER}
     result = []
     seen = {"resourceId": set(), "imageWorkerId": set(),
             "videoWorkerId": set(), "providerIdentitySha256": set()}
     for account_id, item in sorted(accounts.items()):
         if (account_id not in SUPPORTED_POLICY_WORKER_IDS
                 or not isinstance(item, dict) or set(item) != required
-                or any(not isinstance(item[key], str) for key in required)):
+                or any(not isinstance(item[key], str) for key in required - {"imageWorkerId"})):
             raise WorkerAccountConfigError("Gateway account binding invalid")
         video = item["videoWorkerId"]
         member = record["workers"].get(video)
+        # An explicit null participates in the lease digest. An old paired
+        # receipt cannot authorize a video-only deployment.
+        image = item["imageWorkerId"]
+        if video == VIDEO_ONLY_WORKER:
+            if image is not None:
+                raise WorkerAccountConfigError("Video-only worker cannot have an Image mapping")
+        elif not isinstance(image, str) or image not in image_ids:
+            raise WorkerAccountConfigError("Gateway worker role mismatch")
         if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item["resourceId"])
-                or item["imageWorkerId"] not in image_ids
                 or video not in SUPPORTED_POLICY_WORKER_IDS
                 or not isinstance(member, dict)
                 or member.get("status") not in ("active", "pending_activation")
@@ -167,7 +177,7 @@ def gateway_binding_for(environ: Mapping[str, str], tenant: str,
         raise WorkerAccountConfigError("Gateway flow invalid")
     for binding in gateway_account_bindings(environ, tenant):
         expected = binding.image_worker_id if flow == "image" else binding.video_worker_id
-        if expected == worker:
+        if expected is not None and expected == worker:
             return binding
     raise WorkerAccountConfigError("Gateway worker account binding missing")
 
@@ -187,6 +197,8 @@ def gateway_claim_binding(environ: Mapping[str, str], tenant: str,
 def _gateway_claim_binding(record, environ, tenant, worker, flow):
     if flow not in ("image", "video"):
         raise WorkerAccountConfigError("Gateway flow invalid")
+    if flow == "image" and worker in (DISABLED_IMAGE_WORKER, VIDEO_ONLY_WORKER, None):
+        raise WorkerAccountConfigError("Image execution disabled for this identity")
     # Reserve the two new enrollment identities without deriving their
     # physical account from a suffix. Until an explicit mapping exists,
     # their credentials can authenticate config but cannot get a legacy
@@ -267,7 +279,8 @@ def activated_image_workers(record, environ, tenant, video_roster, workers):
     return frozenset(
         binding.image_worker_id
         for binding in _gateway_account_bindings(record, environ, tenant)
-        if binding.image_worker_id in workers and binding.account_id in activation
+        if binding.image_worker_id is not None and binding.image_worker_id in workers
+        and binding.account_id in activation
         and _gateway_claim_binding(record, environ, tenant, binding.image_worker_id, "image") == binding
     )
 

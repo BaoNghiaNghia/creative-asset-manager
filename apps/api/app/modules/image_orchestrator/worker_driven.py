@@ -32,7 +32,7 @@ from app.modules.etsy_spy.model import (
 )
 from app.modules.processing.model import ProcessingJobModel as Job
 from app.modules.muse_bridge.worker_accounts import (
-    WorkerAccountConfigError, activated_image_workers, gateway_account_bindings,
+    DISABLED_IMAGE_WORKER, WorkerAccountConfigError, activated_image_workers, gateway_account_bindings,
     load_roster, read_registration,
 )
 from . import candidate_discovery, policy as p, shared_image_policy as sp
@@ -327,6 +327,7 @@ def read_roster(*, include_pending=False):
         extra=PENDING_IMAGE_WORKERS.intersection(raw["workers"])
         active_extra=(activated_image_workers(registration,os.environ,raw["tenantId"],
                       video_roster,extra) if extra else frozenset())
+        active_extra = active_extra - {DISABLED_IMAGE_WORKER}
         pending=extra-active_extra
         check(not pending.intersection(retired),"image_worker_registry_invalid",503)
         # New identities remain config-only until the existing exact paired
@@ -1142,6 +1143,14 @@ def bind(db,job,who,request=None,*,final_infographic=False):
 @router.get("/config")
 def config(response:Response,who:ConfigIdentity,db:Db):
     private(response)
+    if who.worker == DISABLED_IMAGE_WORKER:
+        # Retain only a read-only stop signal for the old credential.
+        return {"protocol": PROTOCOL, "workerId": who.worker,
+                "registrationStatus": "DISABLED", "executionStatus": "DISABLED",
+                "accountBindingRegistered": False, "accountId": None,
+                "readOnlyPreflight": True, "claimAllowed": False,
+                "resumeAllowed": False, "imageClaimAllowed": False,
+                "claimBlockedReason": "video_only_worker"}
     binding_fields = {}
     if who.worker in PENDING_IMAGE_WORKERS:
         try:
