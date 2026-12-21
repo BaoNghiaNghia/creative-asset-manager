@@ -4501,3 +4501,49 @@ def test_scout_progress_bound_to_paired_tenant_and_owner(scenario):
     assert [r["status"] for m in machines for r in m["roots"]] == ["done"]
     principal.effective_permissions = frozenset()
     assert client.get(base + "/scout-progress").status_code == 403
+
+
+def test_later_index_preserves_best_seed_ties_and_theme_only_hits(scenario, monkeypatch):
+    from app.modules.etsy_spy import later_queue
+    from app.modules.etsy_spy.later_matching import match_title
+
+    client, db, principal = scenario
+    agent, headers = pair(client, db)
+    tenant = principal.active_tenant_id
+    samples = ["Critical thinking shirt", "Overthinking tee", "Goose tee",
+               "Reading club shirt", "Geese tee", "Christmas goose",
+               "Summer reading club", "Goose party", "Plain tee"]
+    data = batch("later-index")
+    data["records"]["listings"] = [
+        {**product(title=title), "listingKey": str(9000000 + i),
+         "url": f"https://www.etsy.com/listing/{9000000 + i}"}
+        for i, title in enumerate(samples)
+    ]
+    assert sync(client, agent, headers, data).status_code == 200
+    seeds = [0, 2, 3, 4]
+    for i in seeds:
+        db.add(EtsySpyLaterSeed(tenant_id=tenant, listing_key=str(9000000 + i),
+               title=samples[i], analysis_json={}, created_at=datetime.now(timezone.utc)))
+    db.flush()
+    seen = []
+    prepare = later_queue.prepare_title
+
+    def counted(title):
+        seen.append(title)
+        return prepare(title)
+
+    monkeypatch.setattr(later_queue, "prepare_title", counted)
+    later_queue.refresh_later_matches(db, tenant)
+    db.flush()
+    assert len(seen) == len(samples)
+    for i, title in enumerate(samples):
+        if i in seeds:
+            continue
+        choices = [(j, match_title(samples[j], title)) for j in seeds]
+        best = max(((j, m) for j, m in choices if m), key=lambda x: x[1].score, default=None)
+        row = db.get(EtsySpyLaterMatch, (tenant, str(9000000 + i)))
+        if best is None:
+            assert row is None
+        else:
+            assert (row.seed_listing_key, row.score, row.reason) == (
+                str(9000000 + best[0]), best[1].score, best[1].reason)

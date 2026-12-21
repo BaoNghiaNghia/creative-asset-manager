@@ -21,6 +21,8 @@ _FIXED_GET = {
     f"{_PREFIX}/listings/observed-day-groups": "observed_day_groups",
     f"{_PREFIX}/image-agents/overview": "image_overview",
 }
+_DECISION_PATH = re.compile(r"^/api/v1/etsy-spy/listings/[0-9]{5,20}/(pick|later)$")
+_DECISION_LABELS = frozenset({"pick", "later", "bulk"})
 _THUMB_PATH = re.compile(
     r"^/api/v1/etsy-spy/image-agents/designs/[^/]+/[^/]+/thumbnail$"
 )
@@ -40,6 +42,11 @@ _BOUNDS_MS = (50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000)
 
 
 def route_label(method: str, path: str) -> str | None:
+    if method == "PUT":
+        match = _DECISION_PATH.fullmatch(path)
+        return match.group(1) if match else None
+    if method == "POST" and path == f"{_PREFIX}/listings/bulk":
+        return "bulk"
     if method != "GET":
         return None
     if path in _FIXED_GET:
@@ -113,7 +120,7 @@ class EtsyPerformanceMeter:
 
     def record(self, label: str, *, status_code: int, duration_ms: float,
                now: float | None = None) -> None:
-        if label not in set(_FIXED_GET.values()) | _IMAGE_LABELS | _MEDIA_LABELS:
+        if label not in set(_FIXED_GET.values()) | _IMAGE_LABELS | _MEDIA_LABELS | _DECISION_LABELS:
             return
         with self._lock:
             completed = self._advance(time() if now is None else now)

@@ -19,7 +19,7 @@ import time
 BOUNDS_MS = (50, 100, 250, 500, 1000, 2000, 5000, 10000, 30000)
 KNOWN_ROUTES = {
     "summary", "listings", "observed_days", "observed_day_groups",
-    "image_overview", "design_thumbnail",
+    "image_overview", "design_thumbnail", "pick", "later", "bulk",
 }
 
 

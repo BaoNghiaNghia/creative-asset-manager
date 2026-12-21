@@ -11,7 +11,9 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .later_matching import analyze_title, match_title, priority_occasion_title
+from .later_matching import (
+    analyze_title, match_prepared, prepare_title, priority_occasion_title,
+)
 from .model import EtsySpyLaterMatch as LaterMatch
 from .model import EtsySpyLaterSeed as LaterSeed
 from .model import EtsySpyListing as Listing, utcnow
@@ -53,6 +55,14 @@ def refresh_later_matches(
             titles[listing_key].add(title)
     prior = {item.listing_key: item for item in db.scalars(match_query)}
     seed_by_id = {item.listing_key: item for item in seeds}
+    # Local to this tenant and refresh. Every possible match shares an
+    # occasion scope and at least one term OR theme (e.g. critical thinking
+    # and overthinking can share a theme without any literal term).
+    prepared = [prepare_title(seed.title) for seed in seeds]
+    by_token: dict[tuple[frozenset[str], str], set[int]] = defaultdict(set)
+    for index, value in enumerate(prepared):
+        for token in value.topic.terms | value.topic.themes:
+            by_token[value.occasions, token].add(index)
     considered = (set(titles) | set(prior)) if keys is None else keys
     changed = 0
     for listing_key in considered:
@@ -65,14 +75,21 @@ def refresh_later_matches(
         best_reason = None
         if listing_key in seed_by_id and listing_key in titles:
             best_score, best_seed, best_reason = 100, listing_key, "Được chọn Later"
-        elif listing_key in titles and not any(priority_occasion_title(title) for title in titles[listing_key]):
+        elif seeds and listing_key in titles and not any(
+            priority_occasion_title(title) for title in titles[listing_key]
+        ):
             # Keep current Valentine / Super Bowl candidates reviewable.
             # Explicit Later seed and dismissal branches above remain authoritative.
-            for seed in seeds:
-                if seed.listing_key == listing_key:
-                    continue
-                for title in titles[listing_key]:
-                    match = match_title(seed.title, title)
+            candidates = [prepare_title(title) for title in titles[listing_key]]
+            possible: set[int] = set()
+            for candidate in candidates:
+                for token in candidate.topic.terms | candidate.topic.themes:
+                    possible.update(by_token.get((candidate.occasions, token), ()))
+            # Keep the original seed order and title order for ties.
+            for index in sorted(possible):
+                seed = seeds[index]
+                for candidate in candidates:
+                    match = match_prepared(prepared[index], candidate)
                     if match is not None and match.score > best_score:
                         best_score = match.score
                         best_seed = seed.listing_key
