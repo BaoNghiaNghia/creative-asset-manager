@@ -92,10 +92,8 @@ def test_exact_match_only_conflict_and_operator():
         candidate_hex=sync.resolve_color("C1717","Grey")["hex"])
     pack = project(rows,plan)
     assert pack["observed_color_review_slots"] == [6]
-    op,_ = inc.plan_next(pack,None,snapshot(choices=["Pepper","Chili","Moss"]),links(rows),**OPTS)
-    assert op["expected_colors"] == {"1":"Pepper"}
-    assert {v["reason"] for v in op["warnings"]} == {"target_color_not_supported",
-        "observed_garment_color_requires_review"}
+    with pytest.raises(ValueError, match="observed_garment_color_requires_review"):
+        inc.plan_next(pack,None,snapshot(),links(rows),**OPTS)
     colors.set_assignment(rows[5],"Moss")
     pack = project(rows,plan)
     assert pack["photos"][5]["metadata"]["color_source"] == "operator_verified"
@@ -137,3 +135,44 @@ def test_full_ten_and_exact_sha():
         inc.plan_next(p,None,snapshot(),bad,**OPTS)
     with pytest.raises(ValueError, match="unresolved"):
         sync.plan_chunks(p,links(rows),SHADES[1:],**args)
+
+def test_missing_last_shade_stops_first_batch_and_legacy_is_rejected():
+    rows, plan = fixture()
+    pack = project(rows, plan)
+    with pytest.raises(ValueError, match="target_color_choice_unresolved"):
+        inc.plan_next(pack, None, snapshot(choices=SHADES[:-1]), links(rows), **OPTS)
+    legacy = dict(pack, full_v13=True, ready_for_mockup_review=True)
+    legacy.pop("verified_ten")
+    assert not inc.eligible(legacy)
+    with pytest.raises(ValueError, match="verified_ten_required"):
+        sync.plan_chunks(legacy, links(rows), SHADES, target_id=OPTS["target_id"], shop=inc.SHOP)
+    for row in rows:
+        row.sms_color_metadata = {}
+    assert sync.project(rows, MASTER)["packs"] == []
+
+
+def test_partial_readback_and_cancel_retry_with_live_color_map():
+    rows, plan = fixture()
+    p = project(rows, plan)
+    first, state = inc.plan_next(p,None,snapshot(),links(rows),**OPTS)
+    pending = inc.reserve(state, first)
+    with pytest.raises(ValueError, match="reconcile"):
+        inc.record(pending, first["operation_id"], snapshot(1), outcome="not_applied")
+    cancelled = inc.record(pending, first["operation_id"], snapshot(), outcome="not_applied")
+    assert cancelled["pending"] is None
+    current = snapshot(3, {"1":SHADES[0]})
+    prefix = inc.record(pending, first["operation_id"], current, outcome="partially_applied")
+    assert len(prefix["received"]) == 3 and "partial_append_reconciled" in prefix["last_warnings"]
+    assert prefix["sms_image_bytes_verified"] is False
+    op,_=inc.plan_next(p,prefix,current,links(rows),**OPTS)
+    assert [r["slot"] for r in op["additions"]] == [4,5,6,7,8,9]
+    with pytest.raises(ValueError,match="conflict"):
+        inc.plan_next(p,prefix,snapshot(3,{"1":SHADES[2]}),links(rows),**OPTS)
+    with pytest.raises(ValueError):
+        inc.plan_next(p,prefix,snapshot(3,{"2":SHADES[0]}),links(rows),**OPTS)
+    stale = snapshot(3)
+    stale["files"][0]["file"] = "other"
+    with pytest.raises(ValueError):
+        inc.plan_next(p,prefix,stale,links(rows),**OPTS)
+    plan,_=inc.plan_next(p,prefix,snapshot(3),links(rows),**OPTS)
+    assert plan["payload"]["targets"][0]["mockup_colors"]["1"] == SHADES[0]

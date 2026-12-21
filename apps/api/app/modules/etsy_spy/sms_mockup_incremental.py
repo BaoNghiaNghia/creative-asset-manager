@@ -1,19 +1,19 @@
 """V4.1 append-only mockup planner and operator readback. No SMS writes."""
 import re
-from .sms_mockup_sync import SHA, UUID, digest, template_name, pack_sha
+from .sms_mockup_sync import SHA, UUID, digest, pack_sha
 from . import sms_picked_ten as ten
 
 POLICY="CAM_SMS_MOCKUP_SYNC_V41"
 KEY="_sms_mockups_v41_progress"
 SHOP="Tiktok_McGowanshopdesigns"
-ORDER=(1,2,3,4,5,6,7,8,13,9,10,11,12)
+ORDER=ten.ORDER
 URL=re.compile(r"https://drive\.google\.com/uc\?export=download&id=[A-Za-z0-9_-]{10,128}\Z")
 
 def snapshot(v):
     if not isinstance(v,dict) or set(v)!={"files","gallery","colors","color_choices"}:
         raise ValueError("invalid_sms_snapshot")
     files=v["files"]
-    if not isinstance(files,list) or len(files)>13:
+    if not isinstance(files,list) or len(files)>len(ORDER):
         raise ValueError("invalid_sms_file_count")
     seen=set()
     for pos,row in enumerate(files,1):
@@ -40,7 +40,7 @@ def snapshot(v):
 
 def eligible(pack):
     p=pack.get("photos",[])
-    if "verified_ten" in pack and (not pack["verified_ten"] or tuple(x["slot"] for x in p)!=ten.ORDER):
+    if pack.get("verified_ten") is not True or tuple(x["slot"] for x in p)!=ORDER:
         return False
     return bool(pack.get("matches_current_master") and p and
         len({x["slot"] for x in p})==len(p) and
@@ -55,7 +55,7 @@ def advisory(pack):
             "available_slots":[p["slot"] for p in pack["photos"]],
             "below_2000_slots":[p["slot"] for p in pack["photos"] if p["preview_only"]],
             "color_unverified_slots":[p["slot"] for p in pack["photos"]
-                if p["slot"] in (1,*range(5,13)) and not ten.allowed(pack,p)],
+                if p["slot"] in ten.TAGS and not ten.allowed(pack,p)],
             "observed_color_candidates":[{"slot":p["slot"],"observation":p["color_observation"],
                 "advisory":p["color_advisory"]} for p in pack["photos"] if p.get("color_observation")],
             "requires_original_sha_verification":True}
@@ -67,6 +67,9 @@ def check(pack,progress,live,idea_id,target_id,shop):
     live=snapshot(live)
     if pack.get("verified_ten") and (not live["color_choices"] or live["colors"] is None):
         raise ValueError("live_target_color_choices_and_map_required")
+    exact = ten.target_colors(pack, live["color_choices"])
+    if any(exact.get(pos) != name for pos, name in live["colors"].items()):
+        raise ValueError("existing_variant_color_conflict")
     identity={"policy":POLICY,"idea_id":idea_id,"target_id":target_id,
               "shop":shop,"pack_id":pack["pack_id"],"garment_code":pack["garment_code"],
               "design_sha256":pack["photos"][0]["design_sha256"]}
@@ -97,12 +100,9 @@ def pending_slots(pack,progress,live,*,idea_id,target_id,shop,allow_low_resoluti
     progress=check(pack,progress,live,idea_id,target_id,shop)
     received={x["slot"] for x in progress["received"]}
     photos={p["slot"]:p for p in pack["photos"]}
-    if pack.get("verified_ten"):
-        if not allow_low_resolution and any(p["preview_only"] for n,p in photos.items() if n not in received):
-            raise ValueError("low_resolution_original_requires_confirmation")
-        return [n for n in ten.ORDER if n not in received][:6]
-    return [n for n in ORDER if n in photos and n not in received
-            and (allow_low_resolution or not photos[n]["preview_only"])][:6]
+    if not allow_low_resolution and any(p["preview_only"] for n,p in photos.items() if n not in received):
+        raise ValueError("low_resolution_original_requires_confirmation")
+    return [n for n in ORDER if n not in received][:6]
 
 def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_low_resolution=False):
     progress=check(pack,progress,live,idea_id,target_id,shop)
@@ -128,41 +128,20 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
     updates={}
     expected=dict(live["colors"] or {})
     warnings=[]
-    can_tag=bool(live["color_choices"] and live["colors"] is not None)
+    targets=ten.target_colors(pack, live["color_choices"])
     all_rows=previous+additions
     for row in all_rows:
-        n=row["slot"];p=photos[n]
-        if n not in (1,*range(5,13)):
-            continue
-        if not p["metadata"] or not can_tag:
-            warnings.append({"slot":n,"reason":"color_metadata_missing" if not p["metadata"] else "target_color_choices_unavailable"})
-            continue
-        if not ten.allowed(pack,p):
-            warnings.append({"slot":n,"reason":"observed_garment_color_requires_review"})
-            continue
-        try:
-            color=template_name(pack["garment_code"],p["metadata"]["color_name"],live["color_choices"])
-        except ValueError:
-            warnings.append({"slot":n,"reason":"target_color_not_supported"})
-            continue
         pos=str(row["position"])
-        old=expected.get(pos)
-        if old is not None:
-            if old!=color:
-                warnings.append({"slot":n,"reason":"existing_color_conflict_keep"})
-            continue
-        if any(color.strip().casefold()==value.strip().casefold() for value in expected.values()):
-            warnings.append({"slot":n,"reason":"color_already_assigned"})
-            continue
-        updates[row.get("url",pos)]=color
-        expected[pos]=color
+        if pos in targets and pos not in expected:
+            updates[row.get("url",pos)]=targets[pos]
+            expected[pos]=targets[pos]
     if updates:
         changes["mockup_colors"]=updates
     total=len(all_rows)
     desired=min(9,total)
     if total and (additions or (live["gallery"] is not None and live["gallery"]!=desired)):
         changes["gallery"]=desired
-    order=ten.ORDER if pack.get("verified_ten") else ORDER
+    order=ORDER
     if total>=9 and [r["slot"] for r in all_rows[:9]]!=list(order[:9]):
         warnings.append({"reason":"gallery_keeps_append_order_no_reorder"})
     unsent=[n for n in order if n in photos and n not in {r["slot"] for r in all_rows}]
@@ -175,7 +154,7 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
     operation={"policy":POLICY,"idea_id":idea_id,"target_id":target_id,
                "pack_sha256":pack_sha(pack),"before":live,"additions":additions,
                "expected_count":total,"expected_gallery":changes.get("gallery",live["gallery"]),
-               "expected_colors":expected if can_tag else None,
+               "expected_colors":expected,
                "payload":{"idea_id":idea_id,"mode":"update","targets":[changes]}}
     operation["operation_id"]=digest(operation)
     return {**operation,"state":"review_required","warnings":warnings,

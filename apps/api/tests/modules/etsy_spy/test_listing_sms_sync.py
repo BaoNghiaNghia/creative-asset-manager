@@ -116,7 +116,7 @@ def test_integrity_distinguishes_current_alternate_and_not_current():
     assert audit["matching_video_master_has_main"] is False
     assert audit["packs"][0]["expected_slots_known"] is None
     assert audit["packs"][0]["missing_required_slots"]==[]
-    assert 1 in audit["packs"][0]["missing_v13_slots_advisory"]
+    assert audit["packs"][0]["missing_v13_slots_advisory"] == []
     assert audit["preview_only_count"]==4
 
 
@@ -128,9 +128,9 @@ def test_unresolved_master_does_not_label_stale():
 
 def test_known_v13_and_mixed_pack_and_manifest():
     a=audit_media(extraction(),[entry()],muse(),[row(1),row(11),row(1,pack="mixed"),row(2,"f"*64,"mixed")])
-    assert a["packs"][1]["expected_slots_known"]==13
-    assert 13 in a["packs"][1]["missing_required_slots"]
-    assert a["ambiguous_pack_count"]==1
+    assert a["packs"][1]["expected_slots_known"] is None
+    assert a["packs"][1]["missing_required_slots"] == []
+    assert a["ambiguous_pack_count"]==2
     b=audit_media(extraction(),[entry()],muse(),[row(i,native_width=2000,native_height=2000,drive_manifest_id="manifest") for i in range(1,11)])
     assert b["manifest_ready_count"]==1
     assert b["packs"][0]["expected_slots_known"]==10

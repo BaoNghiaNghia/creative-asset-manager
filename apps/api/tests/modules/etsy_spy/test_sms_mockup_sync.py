@@ -44,37 +44,13 @@ def test_upload_metadata_sha_contract_and_legacy():
     with pytest.raises(ValueError):v.input_metadata(raw,**dict(args,expected_slots=10))
     with pytest.raises(ValueError):v.metadata(sku="C1717",slot=13,design_sha=SHA,image_sha="c"*64,color_name="Bay",source="generation_plan")
 
-def test_pack_ready_and_fail_closed():
-    p=pack()
-    assert p["ready_for_mockup_review"] and p["unique_color_count"]==9 and p["review_sha256"]==v.pack_sha(p)
-    rr=rows();rr[0].sms_color_metadata=None
-    assert v.project(rr,SHA)["packs"][0]["missing_metadata_slots"]==[1]
-    rr=rows();rr[0].native_width=1254
-    assert not v.project(rr,SHA)["packs"][0]["ready_for_mockup_review"]
-    assert not v.project(rows(),"d"*64)["packs"][0]["matches_current_master"]
-    rr=rows();rr[4].sms_color_metadata=dict(rr[4].sms_color_metadata,output_sha256="f"*64)
-    assert not v.project(rr,SHA)["packs"][0]["ready_for_mockup_review"]
-    rr=rows();rr[4].sms_color_metadata=v.metadata(sku="C1717",slot=5,design_sha=SHA,image_sha=rr[4].output_sha256,color_name="Bay",source="generation_plan")
-    assert not v.project(rr,SHA)["packs"][0]["palette_coherent"]
+def test_archived_metadata_never_promoted_to_current():
+    for group in (rows(),rows()[:10],rows()[:4]):
+        assert v.project(group,SHA)["packs"] == []
+    with pytest.raises(ValueError):
+        v.plan_chunks({"ready_for_mockup_review":True,"palette_coherent":True,
+                       "full_v13":True,"photos":[]},links(),NAMES,target_id=TARGET,shop=SHOP)
 
-def test_exact_order_chunks_and_no_other_fields():
-    plan=v.plan_chunks(pack(),links(),NAMES,target_id=TARGET,shop=SHOP)
-    assert plan["ordered_slots"]==[1,2,3,4,5,6,7,8,13,9,10,11,12]
-    assert plan["gallery"]==9 and plan["unique_colors"]==9 and not plan["publish"]
-    assert [len(c["targets"][0]["image_urls"]) for c in plan["chunks"]]==[6,6,1]
-    assert [c["expected_after_mockups"] for c in plan["chunks"]]==[6,12,13]
-    assert plan["chunks"][-1]["targets"][0]["gallery"]==9
-    assert "9" not in plan["expected_colors_by_position"]
-    assert plan["expected_colors_by_position"]["1"]=="Bay"
-    assert plan["expected_colors_by_position"]["10"]=="Blue Jean"
-    for chunk in plan["chunks"]:
-        t=chunk["targets"][0];assert set(t)<={"target_id","image_urls","mockup_colors","gallery"}
-        assert t["target_id"]==TARGET and chunk["mode"]=="update"
-        assert set(t["mockup_colors"])<=set(t["image_urls"])
-    for choices in [[],["White"]]:
-        with pytest.raises(ValueError):v.plan_chunks(pack(),links(),choices,target_id=TARGET,shop=SHOP)
-    bad=links();bad[1]["output_sha256"]="f"*64
-    with pytest.raises(ValueError):v.plan_chunks(pack(),bad,NAMES,target_id=TARGET,shop=SHOP)
 
 def test_anonymous_original_png_stream_no_redirect_escape():
     raw=b"\x89PNG\r\n\x1a\n"+b"fixture"

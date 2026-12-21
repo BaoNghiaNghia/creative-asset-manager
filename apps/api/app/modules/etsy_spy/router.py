@@ -2140,56 +2140,7 @@ def _sms_mockup_pack(db, tenant, listing_key, body, *, lock=False):
 @router.post("/listings/{listing_key}/sms-mockups-color-evidence")
 async def report_sms_mockup_colors(listing_key:str,request:Request,response:Response,
         principal:CurrentPrincipal=Depends(MANAGE),db:Session=Depends(get_db)):
-    """Operator-confirmed color backfill for a verified current V13 image, not image QA."""
-    from .sms_mockup_sync import metadata,CONTRACT
-    from .sms_color_v3 import base_metadata,set_assignment
-    from app.modules.auth_persistence.model import AuthAuditEventModel
-    body=await _sms_mockup_body(request)
-    response.headers["Cache-Control"]="private, no-store"
-    if set(body)!={"confirm","pack_id","garment_code","expected_pack_sha256","role_contract","images"} or body["role_contract"]!=CONTRACT:
-        raise HTTPException(422,"Exact V13 color evidence required")
-    if not isinstance(body["images"],list) or not 1<=len(body["images"])<=13:
-        raise HTTPException(422,"Invalid color evidence size")
-    tenant=principal.active_tenant_id
-    pack,rows,_=_sms_mockup_pack(db,tenant,listing_key,body,lock=True)
-    if "verified_ten" in pack:
-        raise HTTPException(409,"Use SHA-bound gallery assignments for ten-image packs")
-    by_slot={r.slot:r for r in rows}
-    if not by_slot or not set(by_slot)<=set(range(1,14)):
-        raise HTTPException(409,"Valid saved V13 slots required")
-    pending=[]
-    seen=set()
-    try:
-        for item in body["images"]:
-            if (not isinstance(item,dict) or set(item)!={"slot","output_sha256","color_name"}
-                    or type(item["slot"]) is not int or item["slot"] not in by_slot or item["slot"] in seen):
-                raise ValueError("invalid_color_evidence")
-            r=by_slot[item["slot"]]
-            seen.add(r.slot)
-            if r.output_sha256!=item["output_sha256"]:
-                raise ValueError("image_changed")
-            m=metadata(sku=r.garment_code,slot=r.slot,design_sha=r.design_sha256,
-                       image_sha=r.output_sha256,color_name=item["color_name"],source="operator_verified")
-            prior=base_metadata(r.sms_color_metadata)
-            if prior is not None and any(prior.get(key)!=m[key] for key in ("schema","role_contract","output_sha256","design_sha256")):
-                raise ValueError("existing_color_metadata_identity_conflict")
-            if r.slot==13 and prior is not None:
-                continue
-            pending.append((r,m))
-    except (ValueError,TypeError,AttributeError) as exc:
-        raise HTTPException(409,detail={"code":str(exc)}) from None
-    for r,m in pending:
-        if base_metadata(r.sms_color_metadata) is None:
-            r.sms_color_metadata={**(r.sms_color_metadata or {}),**m}
-        elif r.slot!=13:
-            set_assignment(r,m["color_name"])
-    if pending:
-        db.add(AuthAuditEventModel(tenant_id=tenant,actor_id=principal.user_id,
-            action="sms_mockup_color_evidence_reported",detail_json={
-                "listing_key":listing_key,"pack_id":pack["pack_id"],"slots":[r.slot for r,_ in pending],
-                "source":"operator_verified"}))
-        db.commit()
-    return {"updated":len(pending),"sms_written":False,"visual_qa_certified":False}
+    raise HTTPException(410, "Retired color protocol. Use the verified ten-image plan.")
 
 
 @router.post("/listings/{listing_key}/sms-mockups-prepare")

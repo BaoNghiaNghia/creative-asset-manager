@@ -11,6 +11,7 @@ import re
 import secrets
 
 from . import picked_neck as neck
+from . import picked_main_anchor as anchor
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone
 from typing import Literal
@@ -44,6 +45,7 @@ VISUAL_SOURCES = frozenset({1, 4, 5, 6, 7})
 
 
 class Command(BaseModel):
+    anchor_version: Literal[0, 1] = 0
     model_config = ConfigDict(extra="forbid", strict=True)
     visual_policy: Literal["", "C1717_SOURCE_V4"] = ""
     render_policy: Literal["", "C1717_SKILL_ONLY_V1"] = ""
@@ -847,6 +849,8 @@ def command(db, device, body):
         inspected = {k: design(discovery[1][k]) for k in discovery[0]}
         stamps = {k: when(p.picked_at) for k, p in discovery[0].items()}
     if body.op == "claim":
+        if t == "creative-assets-prod" and body.anchor_version != anchor.VERSION:
+            return {"task":None, "reason":"main_anchor_worker_required"}
         from .image_agent import design_storage_capacity
         can_store = design_storage_capacity()["ready"]
     lock(db, t)
@@ -891,6 +895,11 @@ def command(db, device, body):
             if d.get("require_ten_colors"):
                 require(body.colors, "color_plan_required")
             if body.colors:
+                if d.get("anchor_version") == anchor.VERSION:
+                    incoming = body.colors[0].shades
+                    require(anchor.valid(incoming) and (not anchor.palette(d) or anchor.palette(d) == incoming),
+                            "template_palette_changed")
+                    anchor.bind(d)
                 colors10.bind_start(t, body.listing, d, body.child, body.colors[0])
                 for image in images:
                     colors10.attach(image, d)
@@ -1051,7 +1060,7 @@ def command(db, device, body):
                  plans[k].payload_json.get("state") if k in plans else None)])
         if preferred:
             worker.payload_json = listing_hint(worker.payload_json, now, candidate)
-        return {"picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
+        return {"anchor_version": anchor.VERSION, "picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
                 "visual_policy": VISUAL, "render_policy": SKILL_ONLY}
     require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
     worker.payload_json = {**worker.payload_json, "ready_until":0}
@@ -1112,6 +1121,10 @@ def command(db, device, body):
                 return "receipt_conflict"
             d = old.payload_json
             if d["state"] in ("review", "started"): return d["state"]
+            if body.anchor_version and d.get("saved") and not d.get("anchor_version"):
+                return "main_revision_required"
+            if body.anchor_version and anchor.palette(d) and not anchor.valid(anchor.palette(d)):
+                return "palette_revision_required"
             if d["state"]=="reserved" and when(old.lease_expires_at)>now: return "leased"
             if d.get("retry_at",0)>now.timestamp():
                 if not source_owner_retry(old, worker, now) or gallery[k] or db.scalar(
@@ -1241,6 +1254,9 @@ def command(db, device, body):
             extra = {"visual_policy": VISUAL, **({} if body.skill_only else {"source_reference": view}),
                      "color_schema": colors10.SCHEMA,
                      "main_pass": data.get("visual_passes", {}).get("1")}
+        if body.anchor_version == anchor.VERSION and strict_render(body):
+            data["anchor_version"] = anchor.VERSION
+            extra["main_anchor"] = anchor.grant(data)
         if repair:
             extra["recovery_attempt"] = len(repair["sends"])
         if k in adopted:
@@ -1324,6 +1340,8 @@ def receipt_state(plan, images, slot, sha, qa):
             return "review"
     if set(received) != set(ORDER):
         return "available"
+    if plan.get("anchor_version") and not anchor.ready({**plan,"qa":qa}):
+        return "review"
     if plan.get("require_ten_colors") and not plan.get(colors10.KEY):
         return "review"
     return "complete"
@@ -1364,7 +1382,8 @@ def upload_check(db, agent, payload, *, final=False, native_size=None):
     new_output(db, row, payload["sha256"])
     images=inspect_plan(db,t,row,owned=agent.id,ticket=ticket)
     require(choose_slot(images)==slot and not any(v.output_sha256==payload["sha256"] for v in images))
-    visual = d.get("visual_policy") == VISUAL and slot in VISUAL_SOURCES
+    visual = d.get("visual_policy") == VISUAL and (slot in VISUAL_SOURCES or
+            (d.get("anchor_version") == anchor.VERSION and slot in anchor.WEAR))
     if visual:
         require(visual_receipt(d, payload), "visual_approval_required")
     if final:

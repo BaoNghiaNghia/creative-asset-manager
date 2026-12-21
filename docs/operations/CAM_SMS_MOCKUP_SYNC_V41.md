@@ -30,3 +30,36 @@ Use only the active pack with verified_ten=true in SMS preflight. It requires te
 Use the incremental route with the actual color_choices and observed position map, including an empty object for a verified empty map. Request native originals below 2000 px only with explicit allow_low_resolution. Sequence 1 through 10 in two calls (6 then 4), with readback after each. Map only 1 and 5 through 10. The operator correction takes precedence over the exact saved shade. A review-only observation cannot supply a color. A contradictory candidate or a name unavailable in the live target holds that tag for review. Never substitute a similar name. The other views and the infographic do not receive tags. Report unresolved tags independently of media counts.
 
 The prior V13 evidence endpoint cannot convert a Picked set. Correct colors via the existing per-image SHA and revision protected assignment API. A changed pack requires a fresh preflight. The original legacy preview and observation rules continue to apply to non-Picked sets.
+
+## 2026-12-21 · C1717 Main anchor and template cutover
+
+This section supersedes the historical 13-role and partial-upload instructions.
+The old color-evidence route is retired. Only a complete active C1717 ten-image
+set with role-specific receipts is eligible. Compare the live target choices
+to all seven planned colors before the first batch. Reject unsupported dyes,
+misplaced labels and conflicts. Use slots 1 and 5 through 10 only. Keep the
+SMS confirmation and readback workflow, including the 6+4 upload limit.
+The shop template and available verified supplier fronts currently intersect
+on seven colors. Refresh their intersection when the template changes.
+Never rename unsupported fabric using a similar color.
+
+Deploy API together with the version 1 Main anchor dispatcher. Stale workers
+can drain existing deliveries but cannot claim new production listing roles.
+CAM binds each dependent role to the approved Main digest. The infographic
+also binds to the four approved photos. Reject a changed reference at export.
+Retain existing pending, unconfirmed and discarded jobs. No schema migration,
+credential rotation, new external service, or new runtime dependency.
+
+Run app.operations.picked_main_refresh with --mode check first. Review the
+individual scope, then run --keys with the same selection and proof in test
+mode before apply. The transaction archives the previous plan and keeps all
+previous images. New generations reference unchanged originals, including
+the approved Main. Recreate worn views that predate the latest Main, a
+changed dye, and the dependent infographic. No worker Send happens in this
+command. Existing dispatches and unresolved evidence must be accounted for.
+A gallery with a primary color change needs separate review.
+
+Rollback uses the previous deployment and the paired dispatcher backup.
+Before reverting, preserve in-flight receipts and stop new claims. A release
+rollback does not roll back job data or SMS. Check the immutable pack history
+and reconcile all new sends before reverting any individual generation.

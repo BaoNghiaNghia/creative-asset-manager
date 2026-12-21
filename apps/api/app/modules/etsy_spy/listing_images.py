@@ -43,7 +43,7 @@ _DRIVE_ROOT = "1JdCzemUBcLhfro5IbOq5jPze7rdDIJMl"
 _GARMENTS = frozenset({"C1717", "G500", "G180", "G185"})
 _MAX_BODY = 112 * 1024 * 1024
 _MAX_PNG = 80 * 1024 * 1024
-_SUPPORTED_SLOT_COUNTS = frozenset({10, 13})
+_SUPPORTED_SLOT_COUNTS = frozenset({10})
 
 
 def listing_preview_requires_review(width: int | None, height: int | None) -> bool:
@@ -84,7 +84,7 @@ async def _ensure_pack_manifest(
     design_sha: str, source_sha: str, placement: str,
     *, main_revision: bool = False, expected_slots: int = 10,
 ) -> str | None:
-    """Manifest requires all ten legacy or thirteen V13 saved slots.
+    """Manifest requires the ten current slots.
 
     Retries, including a lost ACK after the last upload, recreate neither
     images nor a manifest; they only reconcile the original immutable pack.
@@ -660,7 +660,7 @@ async def delete_listing_image(
     after remote deletion succeeds is the gallery row removed; old SHA
     receipts are durably tombstoned for a later regeneration pass.
     """
-    verified_identity(listing_key, pack_id, slot, expected_slots=13)
+    verified_identity(listing_key, pack_id, slot, expected_slots=10)
     if not _SHA.fullmatch(sha256):
         raise HTTPException(422, "Selected Listing Image SHA required")
     tenant = principal.active_tenant_id

@@ -413,11 +413,11 @@ def test_existing_private_r2_cache_only_after_picked_acl(monkeypatch):
         engine.dispose()
 
 
-def test_v13_slot_bounds_accept_final_infographic_without_relaxing_legacy():
+def test_retired_v13_slot_bounds_reject_even_explicit_count():
     from fastapi import HTTPException
 
-    verified_identity("1234567890", "sp-" + "a" * 40, 13, "C1717",
-                      expected_slots=13)
+    with __import__("pytest").raises(HTTPException):
+        verified_identity("1234567890", "sp-" + "a" * 40, 13, "C1717", expected_slots=13)
     with __import__("pytest").raises(HTTPException):
         verified_identity("1234567890", "sp-" + "a" * 40, 13, "C1717")
     with __import__("pytest").raises(HTTPException):

@@ -201,7 +201,7 @@ def publish(db, tenant, key, stamp, staged):
     for identity, row in confirmed:
         n, sha = str(row.slot), row.output_sha256
         qa[n] = sha
-        if row.slot in pf.VISUAL_SOURCES:
+        if row.slot in pf.VISUAL_SOURCES or (d.get("anchor_version") and row.slot in pf.anchor.WEAR):
             visual[n] = sha
         approvals[n] = {"policy": POLICY, "sha": sha, "receipt": identity,
             "mode": ("neck_verified" if row.slot == 1 and d.get("neck_review") else

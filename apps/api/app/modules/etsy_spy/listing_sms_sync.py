@@ -89,7 +89,7 @@ def audit_media(extraction, designs, muse, rows):
     packs = []
     for pack_id, group in sorted(grouped.items()):
         identity = {(r.garment_code, r.design_sha256, r.source_sha256, r.placement) for r in group}
-        slots = sorted({r.slot for r in group if type(r.slot) is int and 1 <= r.slot <= 13})
+        slots = sorted({r.slot for r in group if type(r.slot) is int and 1 <= r.slot <= 10})
         mixed = len(identity) != 1 or len(slots) != len(group)
         garment, digest, source, placement = next(iter(identity)) if len(identity) == 1 else (None, None, None, None)
         if mixed:
@@ -107,21 +107,19 @@ def audit_media(extraction, designs, muse, rows):
         low_resolution = [r.slot for r in group if not isinstance(r.native_width, int)
                           or not isinstance(r.native_height, int)
                           or min(r.native_width, r.native_height) < 2000]
-        # Role count was not persisted in historical receipts. Slots 11-13
-        # prove V13; a manifest proves a complete legacy/V13 pack as stored.
+        # Role count was not persisted in historical receipts. Only ten roles are eligible.
         manifests = {r.drive_manifest_id for r in group if r.drive_manifest_id}
         manifest_ready = (not mixed and len(manifests) == 1 and not low_resolution
                           and all(r.drive_manifest_id in manifests for r in group)
-                          and slots in (list(range(1, 11)), list(range(1, 14))))
+                          and slots == list(range(1, 11)))
         from .picked_colors import observed_plan
         picked_ten = bool(group and not mixed and all(observed_plan(r) for r in group))
-        known_count = 13 if any(x > 10 for x in slots) else (10 if manifest_ready or picked_ten else None)
-        missing = [x for x in range(1, 14) if x not in slots]
+        known_count = 10 if manifest_ready or picked_ten else None
         packs.append({"pack_id": pack_id, "garment_code": garment,
                       "design_sha256": digest, "source_sha256": source, "placement": placement,
                       "state": state, "saved_slots": slots, "missing_main": 1 not in slots,
                       "expected_slots_known": known_count,
-                      "missing_v13_slots_advisory": [] if picked_ten else missing,
+                      "missing_v13_slots_advisory": [],
                       "missing_required_slots": ([x for x in range(1, known_count + 1) if x not in slots]
                                                  if known_count else []),
                       "preview_only_slots": sorted(low_resolution), "manifest_ready": manifest_ready})

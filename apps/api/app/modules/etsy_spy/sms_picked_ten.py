@@ -38,7 +38,13 @@ def active(items, plan, video_sha):
     """A worker plan alone is insufficient. Check all independent saved and QA identities."""
     if not plan or plan.get("state") != "complete" or not SHA.fullmatch(video_sha or ""):
         return False
-    from . import picked_fleet as fleet
+    from . import picked_fleet as fleet, picked_main_anchor as anchor
+    if any(i.tenant_id == "creative-assets-prod" for i in items) and (
+            not anchor.valid(anchor.palette(plan)) or any(i.slot in anchor.WEAR and
+            i.created_at < items[0].created_at for i in items)):
+        return False
+    if plan.get("anchor_version") and not anchor.ready(plan):
+        return False
     try:
         palette = plan[pc.KEY]
         return (plan.get("visual_policy") == fleet.VISUAL
@@ -93,9 +99,28 @@ def project(items, master_sha, plan, video_sha):
 
 def allowed(pack, photo):
     if pack.get("role_contract") != pc.SCHEMA:
-        from .garment_color_observation import sms_allowed
-        return sms_allowed(photo)
+        return False
     # A reviewed, identity-checked native plan is usable for exact target matching.
     # A CV candidate in conflict is never used as a substitute or sent as a tag.
     return bool(pack.get("verified_ten") and photo["slot"] in TAGS
                 and photo["metadata"] and photo["slot"] not in pack["observed_color_review_slots"])
+
+def target_colors(pack, choices):
+    """Validate all seven, including the second batch, before sharing any link."""
+    from .sms_mockup_sync import template_name
+    if (pack.get("verified_ten") is not True or pack.get("role_contract") != pc.SCHEMA
+            or pack.get("garment_code") != "C1717" or not pack.get("palette_coherent")
+            or tuple(p["slot"] for p in pack["photos"]) != ORDER):
+        raise ValueError("verified_ten_required")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("live_target_color_choices_required")
+    result = {}
+    for slot in TAGS:
+        photo = pack["photos"][slot - 1]
+        if not allowed(pack, photo):
+            raise ValueError("observed_garment_color_requires_review")
+        name = photo["metadata"]["color_name"]
+        result[str(slot)] = template_name("C1717", name, choices)
+    if len(set(result.values())) != 7:
+        raise ValueError("seven_unique_colors_required")
+    return result

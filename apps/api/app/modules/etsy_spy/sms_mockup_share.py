@@ -52,12 +52,14 @@ async def prepare(pack,rows,choices,*,target_id,shop):
     # Reuse the already-approved root sharing policy. A restricted root is a
     # blocker, never an invitation to grant permissions.
     from .imagegen_root_sharing import run_root_sharing
+    from .sms_picked_ten import target_colors
+    target_colors(pack, choices)
     if not pack.get("ready_for_mockup_review"):
         raise ValueError("pack_not_ready")
     if (await run_root_sharing(apply=False)).get("state")!="link_viewer":
         raise ValueError("approved_root_not_link_viewer")
     expected={p["slot"]:p for p in pack["photos"]}
-    if len(rows)!=(10 if pack.get("verified_ten") else 13) or {r.slot for r in rows}!=set(expected):
+    if not pack.get("verified_ten") or len(rows)!=10 or {r.slot for r in rows}!=set(expected):
         raise ValueError("pack_changed")
     evidence={}
     total=0
