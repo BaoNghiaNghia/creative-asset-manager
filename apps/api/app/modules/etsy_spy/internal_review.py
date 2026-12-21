@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 
-from . import picked_neck as neck
+from . import picked_neck as neck, picked_stock as stock
 from uuid import uuid4
 
 from fastapi import HTTPException, Response
@@ -116,6 +116,11 @@ def _parse(data):
                 _set_evidence(data, evidence, slot)
         # One immutable receipt per pack slot across all delivery paths.
         key = f"{pack}:{slot}"
+        if "stock_main" in data:
+            if not picked or slot != 1:
+                raise HTTPException(422, "Invalid stock role")
+            stock.parse(listing, evidence, data)
+            key += ":stock:" + evidence["stock_main"]["dispatch"]
         if picked and slot == 1 and "neck_review" in data:
             evidence["neck_review"] = data["neck_review"]
             if not neck.verified(listing, evidence):
@@ -133,11 +138,17 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
         return False
     d, slot = plan.payload_json, item["slot"]
     revising = slot == 1 and neck.active(tenant, listing, d)
-    if neck.front(tenant, slot, item["placement"]) and not neck.verified(listing, item):
-        return False
     is_set = "set_id" in item
     child = item["parent_job_id"] if is_set else item["source_job_id"]
     parent_slot = 2 if is_set else slot
+    if "stock_main" in item:
+        if not stock.allowed(tenant, listing, d, item, pf):
+            return False
+        parent_slot, child = d["slot"], item["stock_main"]["dispatch"]
+        revising = revising or parent_slot != 1
+    elif neck.front(tenant, slot, item["placement"]):
+        if tenant == stock.REQUIRED or not neck.verified(listing, item):
+            return False
     if (d.get("state") != "review" or d.get("reason") != "unconfirmed"
             or d.get("visual_policy") != pf.VISUAL or d.get("child") != child
             or d.get("slot") != parent_slot or (not revising and str(slot) in d.get("saved", {}))
@@ -251,6 +262,8 @@ def receive(db, device, data):
     if not _allowed(db, tenant, listing, item, owner, ticket=ticket):
         raise HTTPException(409, "Review source unavailable")
     png = _decode(data.get("png_base64"), item)
+    if "stock_main" in item:
+        stock.verify(listing, item, data, png)
     # Revalidate under lock after CPU-heavy PNG validation.
     if not _allowed(db, tenant, listing, item, owner, lock=True, ticket=ticket):
         raise HTTPException(409, "Review source unavailable")

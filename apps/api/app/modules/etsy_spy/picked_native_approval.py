@@ -85,19 +85,29 @@ def inspect(db, tenant, key, *, final=False):
     if revising:
         pf.require(hashes.pop(1, None) == d["saved"]["1"][3], "prior_main_changed")
     batch = []
-    for r in db.scalars(ir._query(tenant).where(pf.Job.entity_id == key)):
-        item = r.payload_json
+    items = [(r, r.payload_json) for r in db.scalars(ir._query(tenant).where(pf.Job.entity_id == key))]
+    # An independently verified Main may arrive while a different role is on hold.
+    # Never release, consume or change that other grant.
+    side = not revising and d["slot"] != 1 and neck.target(tenant, key, d) and any(
+        i.get("stock_main", {}).get("dispatch") == d["child"] and i.get("pack_id") == d["pack"]
+        for _, i in items)
+    if side:
+        pf.require(hashes.pop(1, None) == d["saved"]["1"][3], "prior_main_changed")
+    for r, item in items:
+        if side and item.get("stock_main", {}).get("dispatch") != d["child"]:
+            continue
         if (item.get("kind") != "picked_preview" or item.get("pack_id") != d["pack"]
                 or item["slot"] in hashes):
             continue
-        if revising and item["slot"] == 1 and item["source_job_id"] != d["child"]:
+        if revising and item["slot"] == 1 and item.get("stock_main", {}).get(
+                "dispatch", item["source_job_id"]) != d["child"]:
             continue
         if neck.front(tenant, item["slot"], item["placement"]):
             pf.require(neck.verified(key, item), "missing_neck_review")
-        if revising:
+        if revising or side:
             pf.require(item["slot"] == 1 and item["output_sha256"] != d["saved"]["1"][3],
                        "wrong_revision")
-            item = dict(item, neck_revision=d["neck_revision"])
+            item = dict(item, neck_revision=side or d["neck_revision"])
         pf.require(ir._allowed(db, tenant, key, item, r.claimed_by), "not_bound_to_dispatch")
         pf.require(item["width"] == item["height"] and 1254 <= item["width"] <= 2000
                    and item["review_only"] is True and item["print_ready"] is False, "native_size")
@@ -124,7 +134,8 @@ def inspect(db, tenant, key, *, final=False):
         pf.require(len(batch) == 9 and set(hashes) == set(pf.ORDER)
                    and binding(tenant, key, d, hashes) in PILOTS, "pilot_changed")
     else:
-        pf.require(len(batch) <= 1 and (not batch or batch[0][1]["slot"] == d["slot"]), "wrong_role")
+        pf.require(len(batch) <= 1 and (not batch or batch[0][1]["slot"] == (1 if side else d["slot"])),
+                   "wrong_role")
     stamp = (plan.id, plan.claimed_by, d["child"], d["token_hash"], d["pack"], d["design"],
              d["source"], d["picked_at"], hashes, batch)
     return plan, images, batch, stamp, pilot
@@ -175,9 +186,12 @@ def publish(db, tenant, key, stamp, staged):
         if item.get("neck_revision"):
             prior = next(i for i in images if i.slot == 1)
             images = [i for i in images if i.slot != 1]
+            d["neck_revision"] = item["neck_revision"]
             row = neck.swap(prior, row, d, pf)
         if item.get("neck_review"):
             d["neck_review"] = item["neck_review"]
+        if item.get("stock_main"):
+            d["stock_main"] = item["stock_main"]
         saved[str(slot)] = [plan.claimed_by, d["token_hash"], row.source_job_id, sha]
         pf.colors10.attach(row, d)
         confirmed.append((identity, row))
@@ -201,8 +215,12 @@ def publish(db, tenant, key, stamp, staged):
     pf.require(result in ("available", "complete") and pf.receipts_match(all_images, d)
                and pf.usable_images(all_images, d) and pf.visual_ready(d, all_images, pf.VISUAL)
                and len({i.drive_folder_id for i in all_images}) == 1, "approval_conflict")
-    d.update(state=result, slot=pf.choose_slot(all_images) or last.slot, retry_at=0)
-    d.pop("reason", None)
+    if last.slot == 1 and d["slot"] != 1 and batch and batch[0][1].get("stock_main"):
+        pf.require(result == "available" and pf.choose_slot(all_images) == d["slot"], "held_role_changed")
+        result = d["state"]
+    else:
+        d.update(state=result, slot=pf.choose_slot(all_images) or last.slot, retry_at=0)
+        d.pop("reason", None)
     plan.payload_json = d
     db.flush()
     pf.require(not sms.render_blocked(db, tenant, key), "sms_discarded")
@@ -227,10 +245,14 @@ def pending(db, tenant):
     """Wait for durable delivery, not a count, a timeout or an old private receipt."""
     cutoff = pf.utcnow() - timedelta(seconds=30)
     receipts = set()
+    stock_receipts = set()
     sets = set()
     for key, item in db.execute(ir._query(tenant).with_only_columns(
             pf.Job.entity_id, pf.Job.payload_json).where(pf.Job.created_at <= cutoff,
                 pf.Job.payload_json["kind"].as_string() == "picked_preview")):
+        if "stock_main" in item:
+            stock_receipts.add((key, item["pack_id"], item["stock_main"]["dispatch"]))
+            continue
         receipts.add((key, item["pack_id"], item.get("parent_job_id", item["source_job_id"])))
         if item.get("set_id"):
             sets.add(key)
@@ -239,8 +261,11 @@ def pending(db, tenant):
             pf.Job.payload_json).where(sms.render_allowed(tenant, pf.Job.entity_id),
             pf.Job.payload_json["state"].as_string() == "review")):
         n = str(d.get("slot"))
+        # A lateral Main must never consume a later receipt for the pending role.
+        grant = (key, d.get("pack"), d.get("child"))
         if (d.get("reason") in ("unconfirmed", "busy") and d.get("visual_policy") == pf.VISUAL
-                and ((key, d["pack"], d.get("child")) in receipts
+                and (grant in receipts
+                     or (grant in stock_receipts and d.get("stock_main", {}).get("dispatch") != d.get("child"))
                      or (n in d.get("saved", {}) and n not in d.get("qa", {})))):
             queue.append((key not in sets, -len(d.get("saved", {})), key))
     return [key for _, _, key in sorted(queue)]

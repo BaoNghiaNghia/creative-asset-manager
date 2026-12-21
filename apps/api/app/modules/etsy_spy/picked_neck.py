@@ -60,6 +60,18 @@ def front(tenant, slot, placement):
 
 def verified(listing, item):
     p = item.get("neck_review")
+    if "stock_main" in item:
+        from . import picked_stock as stock
+        s = item["stock_main"]
+        return (isinstance(p, dict) and s.get("renderer") == stock.VERSION
+                and s["stock"] == stock.PINS.get(s["shade"])
+                and p.get("passed") is True and p.get("brand") == "COMFORT COLORS"
+                and p.get("policy") == stock.VERSION and p.get("id") == item["source_job_id"]
+                and p.get("listing") == listing and p.get("pack") == item["pack_id"]
+                and p.get("slot") == item["slot"] == 1 and p.get("placement") == item["placement"]
+                and p.get("stock") == s["stock"] and p.get("design") == item["design_sha256"]
+                and p.get("output") == item["output_sha256"] and p.get("differences") == 0
+                and re.fullmatch("[a-f0-9]{64}", p.get("neck", "")) is not None)
     return (isinstance(p, dict) and p.get("passed") is True and type(p.get("slot")) is int
             and isinstance(p.get("review"), str) and re.fullmatch(
                 r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", p["review"]) is not None
