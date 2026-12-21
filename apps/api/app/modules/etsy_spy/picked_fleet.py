@@ -49,7 +49,7 @@ class Command(BaseModel):
     render_policy: Literal["", "C1717_SKILL_ONLY_V1"] = ""
     op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors", "empty_role"]
     skill_only: bool = False
-    empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing"] = ""
+    empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing", "quota_exhausted"] = ""
     evidence: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     colors: list[colors10.Report] = Field(default_factory=list, max_length=12)
     apply_colors: bool = False
@@ -747,6 +747,25 @@ def slot_dispatches(db, tenant, listing, slot, *, plan=None):
         Job.entity_id.not_in(prior_children(plan)))))
 
 
+# One-off denials confirmed at the original executors. No blanket retry for
+# timeouts, quota reports, or slots with missing gallery entries.
+_QUOTA_CLOSURES = frozenset({
+    "27a903be5bcec44c928b7e3842e0ef119e93056b9cea2556b622439310a7abef",
+    "98c17a24490e14be58b95840c336c4b3cc81ac5108031e328857c4c4d189c709",
+    "21e11353dcd8cefc50917e28d7f3b1778110a5c2969e372a2b965de54c26cdfc",
+})
+
+
+def quota_closure(tenant, key, d, child, evidence):
+    main = d.get("qa", {}).get("1")
+    if (tenant != "creative-assets-prod" or d.get("slot") not in (4, 9, 10)
+            or d.get("render_policy") != SKILL_ONLY or not main
+            or d.get("visual_passes", {}).get("1") != main):
+        return False
+    fields = (tenant, key, d["pack"], str(d["slot"]), d["design"], d["source"], child, main, evidence)
+    return hashlib.sha256("|".join(fields).encode()).hexdigest() in _QUOTA_CLOSURES
+
+
 def empty_repair(db, row, slot):
     """Revalidate the exact closed attempt at claim and again under the start lock."""
     if not row:
@@ -757,6 +776,9 @@ def empty_repair(db, row, slot):
         return None
     tenant, listing = row.tenant_id, row.entity_id
     prior = slot_dispatches(db, tenant, listing, slot, plan=row)
+    if repair.get("reason") == "quota_exhausted" and (len(prior) != 1 or not quota_closure(
+            tenant, listing, d, repair["child"], repair["evidence"])):
+        return None
     if (not 1 <= len(prior) <= 2 or sorted(x.entity_id for x in prior) != repair["sends"]
             or any(x.cancellation_requested or x.payload_json.get("plan") != row.id for x in prior)
             or not any(x.entity_id == repair["child"] and x.claimed_by == repair["worker"] for x in prior)):
@@ -795,6 +817,9 @@ def report_empty(db, device, body, now):
     require(len(prior) <= 2, "empty_retry_exhausted")
     require(d.get("pack") and all(s.payload_json["slot"] == slot for s in prior),
             "invalid_empty_report")
+    if body.empty_reason == "quota_exhausted":
+        require(len(prior) == 1 and quota_closure(tenant, key, d, body.child, body.evidence),
+                "quota_receipt_mismatch")
     repair = dict(slot=slot, pack=d["pack"], sends=sorted(s.entity_id for s in prior),
                   worker=device.id, child=body.child, reason=body.empty_reason,
                   evidence=body.evidence, at=now.isoformat())
