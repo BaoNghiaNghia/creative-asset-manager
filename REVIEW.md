@@ -1,3 +1,13 @@
+## 2026-12-22 — Picked gallery continuation
+
+Workers used to request another listing during private preview approval. After approval, another worker could claim the next role first. The roster now remembers the listing, pack, child and a five-minute deadline. The original worker waits for automatic review, then prefers the same gallery. A fresh, available peer keeps its own turn. A stale, paused or quota-limited peer releases the preference. Targeted requests keep their existing scope.
+
+Expiry never closes a dispatch or certifies an image. A held role still requires its original receipt or the existing verified recovery flow. Busy workers may lose their preference. Waiting for a missing receipt can cost up to five minutes of worker time. Multiple workers can still complete separate galleries in parallel.
+
+The new integration tests reproduce a premature switch and a peer taking the next role. They verify all ten distinct slots and the final transition, quota handoff, timeout with no replay, disabled approval, a competing partial set and stale identities. The focused API suite passed 146 tests using isolated data and simulated storage receipts.
+
+No migration, dependency, new flag, credential, access rule or Windows update is needed. Use the standard backend release with --no-migrate. The previous release ignores the optional roster field. Roll back via scripts/cam-rebuild-backend.sh --rollback and verify API and worker health.
+
 ## 2026-12-22 — CAM vertical product video
 
 Jenca rejects landscape, mismatched pricing, stale runner submissions and missing shot evidence. The portable runner reports observed frames and a hard cut against the exact native digest. Independent review stays pending. Continuous refill defers landscape after verified portrait delivery. Existing leases, accepted legacy attempts, Muse rendering, tenant checks and spending controls are preserved. Tests use an isolated database, simulated provider and MP4 headers. Real edit quality and runner adoption still need verification before rollout with spending enabled.

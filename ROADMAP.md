@@ -1,3 +1,7 @@
+## 2026-12-22 — Finish the current Picked gallery
+
+For automatic skill-only claims, keep each worker on its current listing through native review and publication. A short preference covers up to five minutes after each role. A peer can continue the next missing slot when the worker is unavailable. Existing dispatch and image checks still apply to every slot.
+
 ## 2026-12-22 — CAM vertical product video
 
 - [x] Default continuous generation to vertical only and preserve active scopes.

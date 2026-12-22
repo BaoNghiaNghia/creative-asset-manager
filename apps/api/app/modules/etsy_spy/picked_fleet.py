@@ -684,13 +684,39 @@ def listing_hint(roster, now, candidate):
     return {**roster, "listing_until": stamp + 105, "next_window": 0}
 
 
-def after_role(db, agent, now):
-    # While processing an image the companion may not scan for several
-    # minutes. Cover the gap until its next scan, including after a hold.
+# Covers the private preview upload, native approval and the next worker poll.
+# Expiry releases only the scheduling preference, never the dispatch or its receipt.
+CONTINUATION_SECONDS = 300
+
+
+def after_role(db, agent, now, listing, data):
+    worker = db.scalar(rows(agent.tenant_id, ROSTER).where(Job.entity_id == agent.id))
+    if worker is None:
+        return
+    roster = dict(worker.payload_json)
     if lane(agent) == "listing":
-        worker = db.scalar(rows(agent.tenant_id, ROSTER).where(Job.entity_id == agent.id))
-        if worker is not None:
-            worker.payload_json = listing_hint({**worker.payload_json, "next_window": 0}, now, True)
+        roster = listing_hint({**roster, "next_window": 0}, now, True)
+    roster.pop("continuation", None)
+    if (data.get("render_policy") == SKILL_ONLY and data.get("child") and
+            (data["state"] == "available" or
+             (data["state"] == "review" and data.get("reason") in ("unconfirmed", "busy")))):
+        roster["continuation"] = dict(listing=listing, pack=data["pack"], child=data["child"],
+                                      until=now.timestamp() + CONTINUATION_SECONDS)
+    worker.payload_json = roster
+
+
+def continuation(worker, plans, now):
+    """A roster hint can rank a candidate, never authorize a new Send."""
+    hint = worker.payload_json.get("continuation")
+    if not hint or hint["until"] <= now.timestamp():
+        return None
+    plan = plans.get(hint["listing"])
+    if not plan or plan.claimed_by != worker.entity_id:
+        return None
+    d = plan.payload_json
+    if (d.get("pack") == hint["pack"] and d.get("child") == hint["child"]
+            and d.get("render_policy") == SKILL_ONLY and d["state"] in ("review", "available")):
+        return plan.entity_id
 
 
 def legacy_exclusions(db, tenant, device):
@@ -1018,7 +1044,7 @@ def command(db, device, body):
             d.update(state="review" if hold else "deferred", reason=body.reason,
                      retry_at=now.timestamp()+seconds)
             row.lease_expires_at = None
-            after_role(db, device, now)
+            after_role(db, device, now, body.listing, d)
         row.payload_json = d
         return {"task": details(row, images, body.ticket)}
     if body.op == "scan":
@@ -1217,6 +1243,24 @@ def command(db, device, body):
     # An explicit target narrows the live Picked set. Never fall back to an
     # unrelated listing if a pilot changes, is held or was already sent.
     candidates = {body.listing} & set(picked) if body.listing else picked
+    preferred = None
+    peer_turns = set()
+    if strict_render(body) and not body.listing:
+        preferred = continuation(worker, plans, now)
+        if preferred in candidates and preferred not in deleted:
+            current = plans[preferred].payload_json
+            if current["state"] == "review" and current.get("reason") in ("unconfirmed", "busy"):
+                from . import picked_native_approval as native
+                if t == native.TENANT and native.enabled():
+                    return {"task": None, "reason": "awaiting_gallery_approval", "listing": preferred}
+        # Keep a just-approved role for its live worker. Stale and quota-limited
+        # workers must not hold up another device that can continue the same pack.
+        for peer in workers.values():
+            if peer.entity_id == device.id or peer.payload_json.get("seen", 0) <= now.timestamp() - 180:
+                continue
+            key = continuation(peer, plans, now)
+            if key and plans[key].payload_json["state"] == "available" and not unavailable(peer, now):
+                peer_turns.add(key)
     dispatches = db.execute(select(
         Job.payload_json["listing"].as_string(), Job.payload_json["slot"].as_integer(), Job.entity_id
     ).where(Job.tenant_id == t, Job.job_type == KIND, Job.entity_type == SEND,
@@ -1232,7 +1276,14 @@ def command(db, device, body):
     def approved_priority(k):
         target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
         return bool(target and k in plans and plans[k].payload_json.get("operator_retry") == target[2])
-    for k in sorted(candidates, key=lambda k:(priority(k), not approved_priority(k), k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)):
+    def rank(k):
+        return (k != preferred, priority(k), not approved_priority(k), k not in plans,
+                -len(gallery[k]), when(picked[k].picked_at), k)
+
+    for k in sorted(candidates, key=rank):
+        if k in peer_turns:
+            reasons["continuing_on_peer"] += 1
+            continue
         skip = reason(k)
         if skip:
             reasons[skip]+=1
@@ -1365,7 +1416,9 @@ def command(db, device, body):
         row.payload_json = dict(data)
         row.lease_expires_at = now+timedelta(minutes=3)
         row.claimed_by = device.id
-        worker.payload_json = {**worker.payload_json, "ready_until":now.timestamp()+25}
+        roster = {**worker.payload_json, "ready_until": now.timestamp()+25}
+        roster.pop("continuation", None)
+        worker.payload_json = roster
         return {"task":{**details(row,gallery[k],ticket), **extra}}
     if preference == "listing":
         worker.payload_json = {**worker.payload_json, "listing_until": 0, "next_window": now.timestamp() + 90}
@@ -1491,5 +1544,5 @@ def upload_check(db, agent, payload, *, final=False, native_size=None):
             d = {**d, "visual_passes": {**d.get("visual_passes", {}), str(slot): payload["sha256"]}}
         state = receipt_state(d, images, slot, payload["sha256"], qa)
         row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
-        after_role(db, agent, utcnow())
+        after_role(db, agent, utcnow(), k, row.payload_json)
     return True
