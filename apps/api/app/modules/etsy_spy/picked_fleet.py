@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 
+from . import picked_backfill as backfill
 from . import picked_neck as neck
 from . import picked_main_anchor as anchor
 from collections import Counter, defaultdict
@@ -694,7 +695,7 @@ def after_role(db, agent, now, listing, data):
     if worker is None:
         return
     roster = dict(worker.payload_json)
-    if lane(agent) == "listing":
+    if lane(agent) == "listing" or (agent.tenant_id == backfill.TENANT and roster.get("active_gallery")):
         roster = listing_hint({**roster, "next_window": 0}, now, True)
     roster.pop("continuation", None)
     if (data.get("render_policy") == SKILL_ONLY and data.get("child") and
@@ -717,6 +718,30 @@ def continuation(worker, plans, now):
     if (d.get("pack") == hint["pack"] and d.get("child") == hint["child"]
             and d.get("render_policy") == SKILL_ONLY and d["state"] in ("review", "available")):
         return plan.entity_id
+
+
+def assigned_gallery(worker, plans):
+    """Keep the production worker on its active pack across polls and restarts."""
+    roster = worker.payload_json
+    assignment = roster.get("active_gallery")
+    # The previous release stored a per-image hint. Adopt it only if the exact
+    # dispatch still belongs to this worker, including during a slow approval.
+    hint = assignment or roster.get("continuation")
+    if not hint:
+        return None
+    row = plans.get(hint["listing"])
+    if not row or row.tenant_id != worker.tenant_id or row.claimed_by != worker.entity_id:
+        return None
+    d = row.payload_json
+    if (d.get("render_policy") != SKILL_ONLY or d.get("pack") != hint["pack"]
+            or d.get("state") == "complete" or d.get("reason") == "operator_retired"):
+        return None
+    if assignment:
+        if row.id != assignment["plan"]:
+            return None
+    elif not hint.get("child") or hint["child"] != (d.get("child") or d.get("empty_repair", {}).get("child")):
+        return None
+    return row.entity_id
 
 
 def legacy_exclusions(db, tenant, device):
@@ -1066,6 +1091,17 @@ def command(db, device, body):
         return neck.target(t, k, plans[k].payload_json)
     workers = {r.entity_id:r for r in db.scalars(rows(t, ROSTER))}
     worker = workers.get(device.id)
+    finish_ten = t == backfill.TENANT and strict_render(body)
+    assigned = assigned_gallery(worker, plans) if finish_ten and worker else None
+
+    def prefer_gallery(picked, deleted):
+        if not finish_ten:
+            return False
+        if assigned in picked and assigned not in deleted:
+            return True
+        return any(k in picked and k not in deleted and r.payload_json.get("state") == "available"
+                   and backfill.priority(r) for k, r in plans.items())
+
     if body.op in ("offer","confirm"):
         require(worker and worker.payload_json.get("seen",0) > now.timestamp()-240, "scan_required")
         d=worker.payload_json
@@ -1137,7 +1173,7 @@ def command(db, device, body):
         # Titles were read before acquiring the advisory lock.
         index = []
         admission = render_admission(t, body)
-        preferred = lane(device) == "listing"
+        preferred = lane(device) == "listing" or (lane(device) == "shared" and prefer_gallery(picked, deleted))
         local, active = legacy_inventory(workers)
         candidate = False
         for k in picked:
@@ -1166,7 +1202,8 @@ def command(db, device, body):
                 ("available" if revising and plans[k].payload_json["state"] == "complete" else
                  plans[k].payload_json.get("state") if k in plans else None)])
         if preferred:
-            worker.payload_json = listing_hint(worker.payload_json, now, candidate)
+            continuing = assigned in picked and assigned not in deleted
+            worker.payload_json = listing_hint(worker.payload_json, now, candidate or continuing)
         return {"anchor_version": anchor.VERSION, "picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
                 "quota_handoff_v2": bool(codex_slot(device) and os.environ.get("CAM_PICKED_QUOTA_HANDOFF", "1") == "1"),
                 "visual_policy": VISUAL, "render_policy": SKILL_ONLY}
@@ -1198,6 +1235,8 @@ def command(db, device, body):
     if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
         return {"task":None,"reason":"extraction_owned"}
     picked, h, gallery, muse, deleted = snapshot(db, t)
+    if preference == "shared" and prefer_gallery(picked, deleted):
+        preference = "listing"
     from .sms_listing_idea_lifecycle import render_allowed as can_render
     ready = live.where(Job.status.in_(("pending","retry")), Job.attempt_count<Job.max_attempts,
                        Job.next_attempt_at<=now, can_render(t,Job.entity_id),
@@ -1245,7 +1284,30 @@ def command(db, device, body):
     candidates = {body.listing} & set(picked) if body.listing else picked
     preferred = None
     peer_turns = set()
-    if strict_render(body) and not body.listing:
+    if finish_ten:
+        # Restrict candidates before ranking. A hold, backoff or failed check
+        # must never fall through to a different listing on this worker.
+        if assigned in picked and assigned not in deleted:
+            if body.listing and body.listing != assigned:
+                return {"task": None, "reason": "gallery_in_progress", "listing": assigned}
+            if plans[assigned].payload_json["state"] == "review":
+                return {"task": None, "reason": "awaiting_gallery_approval", "listing": assigned}
+            candidates = {assigned}
+        for peer in workers.values():
+            if peer.entity_id == device.id:
+                continue
+            key = assigned_gallery(peer, plans)
+            if not key or key not in candidates:
+                continue
+            # A busy worker can be finishing a preview. Only a missing worker,
+            # a pause or quota can release the next safe slot to someone else.
+            recent = (peer.payload_json.get("seen", 0) > now.timestamp() - 180
+                      or continuation(peer, plans, now) == key)
+            if (not recent or unavailable(peer, now) in ("worker_quota", "worker_paused")
+                    or plans[key].payload_json.get("empty_repair", {}).get("reason") == "quota_exhausted"):
+                continue
+            peer_turns.add(key)
+    elif strict_render(body) and not body.listing:
         preferred = continuation(worker, plans, now)
         if preferred in candidates and preferred not in deleted:
             current = plans[preferred].payload_json
@@ -1277,8 +1339,9 @@ def command(db, device, body):
         target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
         return bool(target and k in plans and plans[k].payload_json.get("operator_retry") == target[2])
     def rank(k):
-        return (k != preferred, priority(k), not approved_priority(k), k not in plans,
-                -len(gallery[k]), when(picked[k].picked_at), k)
+        expedited = finish_ten and backfill.priority(plans.get(k))
+        return (k != preferred, not expedited, priority(k), not approved_priority(k),
+                k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)
 
     for k in sorted(candidates, key=rank):
         if k in peer_turns:
@@ -1418,8 +1481,12 @@ def command(db, device, body):
         row.claimed_by = device.id
         roster = {**worker.payload_json, "ready_until": now.timestamp()+25}
         roster.pop("continuation", None)
+        if finish_ten:
+            roster["active_gallery"] = dict(listing=k, pack=pack, plan=row.id)
         worker.payload_json = roster
         return {"task":{**details(row,gallery[k],ticket), **extra}}
+    if finish_ten and assigned in candidates:
+        return {"task": None, "reason": "gallery_blocked", "listing": assigned, "counts": dict(reasons)}
     if preference == "listing":
         worker.payload_json = {**worker.payload_json, "listing_until": 0, "next_window": now.timestamp() + 90}
     return {"task":None,"reason":"drained","counts":dict(reasons)}

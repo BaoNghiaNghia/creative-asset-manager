@@ -154,3 +154,131 @@ def test_old_preferences_cannot_hold_a_changed_grant(change):
     else:
         data[change] = "new"
     assert pf.continuation(worker, {OTHER: plan}, now) is None
+
+
+def finish_mode(monkeypatch, tenant):
+    from app.modules.etsy_spy import picked_backfill
+    monkeypatch.setattr(picked_backfill, "TENANT", tenant)
+    return picked_backfill
+
+
+def test_finish_mode_keeps_the_pack_past_review_timeout_and_restart(scenario, monkeypatch, tmp_path):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    finish_mode(monkeypatch, job.tenant_id)
+    task = post("claim", **MODE)["task"]
+    child = send_to_review(post, task)
+    # The five-minute hint may have expired before upload or approval.
+    future = pf.utcnow() + timedelta(hours=2)
+    monkeypatch.setattr(pf, "utcnow", lambda: future)
+    db.expire_all()
+    post("scan", **MODE)
+    assert post("claim", **MODE)["reason"] == "awaiting_gallery_approval"
+    assert post("claim", listing=OTHER, **MODE)["task"] is None
+    assert len(list(db.scalars(pf.rows(job.tenant_id, pf.SEND)))) == 1
+    assert approve(db, owner, task, child) == "available"
+    follow = post("claim", **MODE)["task"]
+    assert (follow["listing"], follow["slot"]) == (task["listing"], 2)
+    post("defer", listing=follow["listing"], ticket=follow["ticket"], reason="busy")
+    assert post("claim", **MODE)["task"] is None
+    monkeypatch.setattr(pf, "utcnow", lambda: future + timedelta(seconds=31))
+    retry = post("claim", **MODE)["task"]
+    assert retry["pack"] == task["pack"] and retry["slot"] == 2
+
+
+def test_batch_beats_larger_pack_then_stays_pinned_until_ten(scenario, monkeypatch, tmp_path):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    # Existing packs before rollout. Older A has two photos and B has one.
+    for key in (OTHER, job.entity_id, job.entity_id):
+        task = post("claim", listing=key, **MODE)["task"]
+        approve(db, owner, task, send_to_review(post, task))
+    cohort = finish_mode(monkeypatch, job.tenant_id)
+    b = pf.tracked(db, job.tenant_id, OTHER)
+    fingerprint = cohort.identity(b)
+    monkeypatch.setattr(cohort, "PACKS", frozenset({fingerprint}))
+    # Finish the existing selection even though B has priority.
+    assert post("claim", listing=OTHER, **MODE)["task"] is None
+    for n in pf.ORDER[2:]:
+        task = post("claim", **MODE)["task"]
+        assert (task["listing"], task["slot"]) == (job.entity_id, n)
+        approve(db, owner, task, send_to_review(post, task))
+    assert pf.tracked(db, job.tenant_id, job.entity_id).payload_json["state"] == "complete"
+    for n in pf.ORDER[1:]:
+        task = post("claim", **MODE)["task"]
+        assert (task["listing"], task["slot"]) == (OTHER, n)
+        assert task["pack"] == b.payload_json["pack"]
+        approve(db, owner, task, send_to_review(post, task))
+    assert pf.tracked(db, job.tenant_id, OTHER).payload_json["state"] == "complete"
+    assert post("claim", **MODE)["task"] is None
+    assert db.query(pf.Image).count() == 20
+    assert len(list(db.scalars(pf.rows(job.tenant_id, pf.SEND)))) == 20
+
+
+def test_idle_worker_prefers_exact_batch_over_more_complete_listing(scenario, monkeypatch, tmp_path):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    for key in (OTHER, job.entity_id, job.entity_id):
+        task = post("claim", listing=key, **MODE)["task"]
+        approve(db, owner, task, send_to_review(post, task))
+    cohort = finish_mode(monkeypatch, job.tenant_id)
+    target = pf.tracked(db, job.tenant_id, OTHER)
+    monkeypatch.setattr(cohort, "PACKS", frozenset({cohort.identity(target)}))
+    saved = dict(target.payload_json)
+    for field in ("pack", "picked_at"):
+        target.payload_json = {**saved, field: "different"}
+        assert not cohort.priority(target)
+    target.payload_json = saved
+    assert cohort.priority(target)
+    post("capacity", availability="quota", retry_seconds=600)
+    client = scenario[0]
+    peer = client.post(str(client.app.url_path_for("pair_image_agent")), json={"name": "Peer"}).json()
+    other = db.get(type(owner), peer["agent_id"])
+    pf.command(db, other, pf.Command(op="scan", **MODE))
+    db.commit()
+    grant = pf.command(db, other, pf.Command(op="claim", **MODE))["task"]
+    assert (grant["listing"], grant["slot"]) == (OTHER, 2)
+    assert grant["pack"] == saved["pack"]
+
+
+def test_batch_snapshot_is_distinct_and_scoped():
+    from app.modules.etsy_spy import picked_backfill as cohort
+    assert len(cohort.PACKS) == 42 and all(pf.SHA.fullmatch(m) for m in cohort.PACKS)
+    assert not cohort.priority(None)
+
+
+def test_busy_peer_cannot_take_the_next_slot_before_quota_handoff(scenario, monkeypatch, tmp_path):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    finish_mode(monkeypatch, job.tenant_id)
+    task = post("claim", **MODE)["task"]
+    approve(db, owner, task, send_to_review(post, task))
+    post("capacity", availability="busy")
+    client = scenario[0]
+    peer = client.post(str(client.app.url_path_for("pair_image_agent")), json={"name": "Peer"}).json()
+    other = db.get(type(owner), peer["agent_id"])
+
+    def call(op, **kw):
+        response = pf.command(db, other, pf.Command(op=op, **MODE, **kw))
+        db.commit()
+        return response
+
+    call("scan")
+    assert call("claim", listing=job.entity_id)["counts"] == {"continuing_on_peer": 1}
+    post("capacity", availability="quota", retry_seconds=600)
+    handoff = call("claim")["task"]
+    assert handoff["pack"] == task["pack"] and handoff["slot"] == 2
+    assert len(list(db.scalars(pf.rows(job.tenant_id, pf.SEND)))) == 1
+    post("capacity", availability="ready")
+    # The original worker no longer owns the transferred plan.
+    assert post("claim", **MODE)["task"]["listing"] == OTHER
+
+
+def test_no_fallback_on_conflicting_receipt(scenario, monkeypatch, tmp_path):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    finish_mode(monkeypatch, job.tenant_id)
+    task = post("claim", **MODE)["task"]
+    approve(db, owner, task, send_to_review(post, task))
+    photo = db.query(pf.Image).one()
+    photo.output_sha256 = "c"*64
+    db.commit()
+    blocked = post("claim", **MODE)
+    assert blocked["task"] is None and blocked["reason"] == "gallery_blocked"
+    assert blocked["counts"] == {"receipt_conflict": 1}
+    assert not pf.tracked(db, job.tenant_id, OTHER)

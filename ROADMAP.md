@@ -1,3 +1,7 @@
+## 2026-12-22 — Prioritize the 42 unfinished Picked galleries
+
+The production queue keeps a worker on its assigned gallery until completion. Idle workers prefer the exact 39 one-image and three two-image sets checked at 22:26 ICT. That left 375 missing roles at the start. The preceding five-minute preference remains available for other tenants.
+
 ## 2026-12-22 — Finish the current Picked gallery
 
 For automatic skill-only claims, keep each worker on its current listing through native review and publication. A short preference covers up to five minutes after each role. A peer can continue the next missing slot when the worker is unavailable. Existing dispatch and image checks still apply to every slot.

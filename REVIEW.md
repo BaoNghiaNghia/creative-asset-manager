@@ -1,3 +1,11 @@
+## 2026-12-22 — Complete each Picked gallery before taking another
+
+The production skill-only queue now persists each assignment in its existing worker roster. It also recognizes an in-flight dispatch from the previous version. A review, retry delay or ambiguous result keeps the assignment even after five minutes. No new dispatch is permitted for an unresolved Send. When a worker is unavailable, another eligible worker may continue a safely released slot. A busy worker retains its turn. Removing a listing from scope or retiring its pack releases the assignment.
+
+Priority is limited to the 42 measured tenant, listing, pack and Picked timestamp combinations. It survives progress past two images. Re-picks and renewals do not inherit it. Shared workers may prefer this batch or their assigned gallery while existing extraction work, credentials, daily caps, approval and receipt checks remain in force. A worker can wait indefinitely if review never resolves. Investigate its original receipt without replaying the dispatch.
+
+162 focused API tests passed in isolation. They include two competing galleries through 20 approved slots, a two-hour wait, restart, explicit targeting, exact membership, changed receipts, backoff and quota handoff. There is no migration, new flag, new dependency, secret change, image replacement or manual database update. Deploy the standard backend with --no-migrate. Verify live version, health, roster assignments and membership. After reconciling outstanding work, scripts/cam-rebuild-backend.sh --rollback --no-migrate restores the previous scheduler, which ignores the additive roster field.
+
 ## 2026-12-22 — Picked gallery continuation
 
 Workers used to request another listing during private preview approval. After approval, another worker could claim the next role first. The roster now remembers the listing, pack, child and a five-minute deadline. The original worker waits for automatic review, then prefers the same gallery. A fresh, available peer keeps its own turn. A stale, paused or quota-limited peer releases the preference. Targeted requests keep their existing scope.
