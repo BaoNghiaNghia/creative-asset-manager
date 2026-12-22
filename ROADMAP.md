@@ -884,3 +884,11 @@ The operator can create one independent C1717 ten-image generation for explicitl
 Rank idle, bound CLI workers by their smallest available quota window. Preserve the review and Send records for a denied role. Give another worker 30 minutes of priority when the original worker certifies an approved empty attempt. Keep manual pauses, master validation, image receipts and the tenant cap in force.
 
 The scheduler skips accounts with at most one percent remaining. A fifth-image denial received during the rollout is eligible for the same audited handoff. A new denial after Send still needs its own verified evidence.
+
+### 2026-12-22 • Machine 2 Codex routing
+
+Route paired 07 and 08 to Listing Images with the same quota and receipt safeguards as the existing workers. Keep 05 and 06 on shared scheduling. Match Codex 01 through 08 in the CAM dashboard only for the known production labels. Use scripts/image_orchestrator/windows/upgrade-codex-routing-8.mjs from the local CAM-Codex-CLI directory with check and then install against the verified December 22 runtime. Installation alone never authorizes a worker.
+
+### 2026-12-22 • Codex 01 through 06
+
+Enable bounded automatic handoff after two matching reports of explicit provider denial without any output. Check held profiles on their five-minute schedules and retain the separate per-profile cooldown. Leave 07 and 08 unpaired until interactive login is completed.
