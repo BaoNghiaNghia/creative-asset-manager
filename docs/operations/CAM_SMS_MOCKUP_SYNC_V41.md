@@ -63,3 +63,11 @@ Rollback uses the previous deployment and the paired dispatcher backup.
 Before reverting, preserve in-flight receipts and stop new claims. A release
 rollback does not roll back job data or SMS. Check the immutable pack history
 and reconcile all new sends before reverting any individual generation.
+
+### 2026-12-22 · Picked detail review and waiting Main priority
+
+For a single inherited C1717 detail with visually incorrect artwork, run `app.operations.picked_main_refresh --keys LISTING --stale-detail-sha SHA256`. The digest must identify the original slot 2. This is for a detail older than the approved Main, without an existing slot 2 Main binding. The other nine roles must already match the validated Main, panel and palette. Verify the listing has no delivered mockups in SMS. The operator archives the existing set on Drive, carries the verified photos by identity, and queues slot 2 only. Inspect the replacement artwork before any SMS delivery.
+
+For idle full Main renewals only, use `--keys LISTING ... --expedite-waiting` separately. It applies the existing preferred queue order. It cannot claim, dispatch or cancel a task. Check the archived batch, run the default read-only check, then repeat the same selection with `--proof DIGEST --mode test` and finally `--proof DIGEST --mode apply`. Stop on a changed selection, a claim, or a conflict. Verify the returned state and the archived receipts. No automatic SMS upload.
+
+This operator update requires normal CAM deployment and existing operator permissions. It has no API, schema, dependency, credential or sharing changes. Use the normal backend rollout with `--no-migrate`. The preceding Drive-aware release can read the plans. Rolling back code leaves accepted jobs intact. Preserve their history and reconcile new receipts before another repair.

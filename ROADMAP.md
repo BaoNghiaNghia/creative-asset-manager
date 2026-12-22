@@ -871,3 +871,5 @@ Rotate every new empty-design retry away from the previous paired profile. Prese
 ### 2026-12-21 Picked skill-only renewal
 
 The operator can create one independent C1717 ten-image generation for explicitly selected partial sets, then for eligible operator-retired sets. The first group has dispatch priority. Old Drive originals and thumbnails, history, approval records and delivery events remain intact. A new main replaces the old gallery in the current display. No new rendering input comes from the archived pack.
+
+- 2026-12-22 · Added an explicit review path for a mismatched inherited detail and priority for unclaimed full Main renewals. See the V4.1 SMS mockup runbook.

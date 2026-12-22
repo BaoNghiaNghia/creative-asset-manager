@@ -14,7 +14,40 @@ from app.modules.image_orchestrator import lite_api, slot_rerun as sr
 from app.operations.picked_skill_renew import TENANT, digest
 
 
-def inspect(db, tenant, scope, primary=False):
+def stale_detail(d, images, expected):
+    """An operator identified the wrong artwork on one inherited detail."""
+    slots = {i.slot: i for i in images}
+    if (len(images) != 10 or set(slots) != set(range(1, 11))
+            or d.get("state") != "complete" or d.get("anchor_version") != policy.VERSION
+            or d.get("render_policy") != pf.SKILL_ONLY or not d.get("stock_main")
+            or not policy.ready(d) or not policy.valid(policy.palette(d))
+            or "2" in d["main_inputs"] or not expected
+            or slots[2].output_sha256 != expected
+            or slots[2].created_at >= slots[1].created_at):
+        raise ValueError("stale_detail_not_proven")
+    return [2]
+
+
+def prioritize_waiting(d, archived):
+    """Reorder a proven unclaimed Main renewal without touching any receipt."""
+    renewal = d.get("renewal") or {}
+    if (not archived or not renewal.get("fingerprint") or not d.get("pack")
+            or d.get("state") != "available" or d.get("slot") != 1 or d.get("child")
+            or d.get("saved") or d.get("qa") or d.get("retry_at") or d.get("reason")
+            or d.get("anchor_version") != policy.VERSION or d.get("render_policy") != pf.SKILL_ONLY
+            or not policy.valid(d.get("anchor_shades")) or renewal.get("priority") != 0
+            or archived.get("replacement") != d["pack"] or archived.get("target") != d["anchor_shades"]
+            or archived.get("fingerprint") != renewal["fingerprint"]
+            or archived.get("redo") != list(range(1, 11))
+            or archived.get("children") != renewal.get("children")):
+        raise ValueError("not_waiting_for_main")
+    return {**d, "renewal": {**renewal, "priority": -2}}
+
+
+def inspect(db, tenant, scope, primary=False, *, detail=None, expedite=False):
+    if ((detail is not None and (len(scope) != 1 or primary or expedite))
+            or (expedite and (primary or not scope))):
+        raise ValueError("invalid selection")
     picked, history, gallery, muse, deleted = pf.snapshot(db, tenant)
     plans = {r.entity_id:r for r in db.scalars(pf.rows(tenant))}
     local, active = pf.legacy_inventory({w.entity_id:w for w in db.scalars(pf.rows(tenant,pf.ROSTER))})
@@ -38,8 +71,30 @@ def inspect(db, tenant, scope, primary=False):
             holds[key]="not_eligible"
             continue
         d=row.payload_json
-        if (not images or row.lease_expires_at or row.status!="completed"
-                or d["state"] not in ("complete","available") or d.get("anchor_version")
+        if expedite:
+            previous = (d.get("renewal") or {}).get("previous")
+            master, _ = pf.design(history[key])
+            archive = db.scalar(pf.rows(tenant, pf.HISTORY).where(pf.Job.entity_id == previous)) if previous else None
+            if (not archive or archive.payload_json.get("listing") != key
+                    or not master or any(d.get(a) != value for a, value in master.items())
+                    or d.get("picked_at") != pf.when(picked[key].picked_at).isoformat()
+                    or any(s.cancellation_requested or s.status != "completed" or not s.claimed_by
+                           or not s.claimed_at or s.payload_json.get("plan") != row.id for s in sends[key])
+                    or row.lease_expires_at or row.claimed_by or row.cancellation_requested
+                    or row.status != "completed" or images or (picked[key].listing_idea_draft or {}).get(inc.KEY)
+                    or {s.entity_id for s in sends[key]} != set(pf.prior_children(row))):
+                holds[key] = "changed_renewal"
+                continue
+            try:
+                prioritize_waiting(d, archive.payload_json)
+            except ValueError as exc:
+                holds[key] = str(exc)
+                continue
+            batch[key] = dict(listing=key, plan=row.id, previous=d, redo=[], expedite=True,
+                              archive=archive.payload_json)
+            continue
+        if (not images or row.lease_expires_at or row.cancellation_requested or row.status!="completed"
+                or d["state"] not in ("complete","available") or (d.get("anchor_version") and detail is None)
                 or d.get("neck_revision") or d.get("legacy_images") or d.get("handoff")
                 or d.get("render_policy") not in (None,pf.SKILL_ONLY) or d.get("visual_policy")!=pf.VISUAL
                 or (not d.get("render_policy") and not d.get("view"))
@@ -63,6 +118,10 @@ def inspect(db, tenant, scope, primary=False):
         names=d[pc.KEY]["shades"]
         try:
             target, redo=policy.changes(images,names,replace_primary=primary)
+            if detail is not None:
+                if redo or target != names:
+                    raise ValueError("other_photos_stale")
+                redo = stale_detail(d, images, detail)
         except ValueError as e:
             holds[key]=str(e)
             continue
@@ -118,6 +177,11 @@ def apply(db,tenant,batch,proof,preferred):
                       .execution_options(populate_existing=True))
         if (not row or row.id!=event["plan"] or row.payload_json!=d or row.lease_expires_at):
             raise ValueError("plan changed")
+        if event.get("expedite"):
+            if row.claimed_by or row.cancellation_requested or row.status != "completed":
+                raise ValueError("plan claimed")
+            row.payload_json = prioritize_waiting(d, event["archive"])
+            continue
         existing=list(db.scalars(select(pf.Image).where(pf.Image.tenant_id==tenant,
             pf.Image.listing_key==key,pf.Image.pack_id==d["pack"]).with_for_update()))
         if sorted((i.slot,i.output_sha256,i.drive_file_id,i.drive_thumbnail_id) for i in existing)!=event["files"]:
@@ -147,6 +211,11 @@ def apply(db,tenant,batch,proof,preferred):
                 if name in d:
                     state[name]=d[name]
             state["main_inputs"]={k:state["qa"]["1"] for k in slots if int(k) in policy.WEAR}
+        if event["redo"] == [2]:
+            # The card is bound to unchanged slots 4-7. Carry its actual proof.
+            state["panel_inputs"] = dict(d["panel_inputs"])
+            if not policy.ready(state):
+                raise ValueError("invalid panel evidence")
         state.update(pack=pack,slot=pf.choose_slot(kept),state="available",child=None,retry_at=0,
              require_ten_colors=True,anchor_version=policy.VERSION,anchor_shades=event["target"],
              renewal=dict(previous=d["pack"],children=event["children"],priority=-2 if key in preferred else 0,
@@ -160,6 +229,11 @@ def apply(db,tenant,batch,proof,preferred):
     picked,_,gallery,_,deleted=pf.snapshot(db,tenant)
     for k,event in batch.items():
         d=pf.tracked(db,tenant,k).payload_json
+        if event.get("expedite"):
+            if (k not in picked or k in deleted or gallery[k]
+                    or d != prioritize_waiting(event["previous"], event["archive"])):
+                raise ValueError("priority postcondition")
+            continue
         if (k not in picked or k in deleted or d["state"]!="available" or
                 not pf.receipts_match(gallery[k],d) or not pf.usable_images(gallery[k],d)
                 or len(gallery[k])+len(event["redo"])!=len(event["files"])):
@@ -173,7 +247,11 @@ def main():
     parser.add_argument("--priority",nargs="+",default=[])
     parser.add_argument("--proof")
     parser.add_argument("--replace-primary",action="store_true")
+    parser.add_argument("--stale-detail-sha", help="Exact SHA-256 of one visually rejected inherited slot 2")
+    parser.add_argument("--expedite-waiting", action="store_true", help="Prioritize only unclaimed full Main renewals")
     args=parser.parse_args()
+    if args.expedite_waiting and args.priority:
+        raise ValueError("invalid selection")
     if any(not pf.ID.fullmatch(k) for k in args.keys+args.priority):
         raise ValueError("invalid selection")
     with SessionLocal() as db:
@@ -185,7 +263,8 @@ def main():
             if not args.keys or not args.proof or pf.admission_mode(TENANT,pf.VISUAL)!="live":
                 raise ValueError("selection required")
             pf.lock(db,TENANT)
-        batch,holds=inspect(db,TENANT,set(args.keys),args.replace_primary)
+        batch,holds=inspect(db,TENANT,set(args.keys),args.replace_primary,
+                            detail=args.stale_detail_sha, expedite=args.expedite_waiting)
         proof=digest([TENANT,batch])
         print(json.dumps(dict(proof=proof,ready={k:e["redo"] for k,e in batch.items()},holds=holds)),flush=True)
         if args.mode!="check":
