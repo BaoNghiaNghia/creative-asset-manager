@@ -892,3 +892,5 @@ Route paired 07 and 08 to Listing Images with the same quota and receipt safegua
 ### 2026-12-22 • Codex 01 through 06
 
 Enable bounded automatic handoff after two matching reports of explicit provider denial without any output. Check held profiles on their five-minute schedules and retain the separate per-profile cooldown. Leave 07 and 08 unpaired until interactive login is completed.
+
+The machine 2 capacity report now reflects active listing cooldowns. A positive usage balance by itself does not clear an explicit image denial.
