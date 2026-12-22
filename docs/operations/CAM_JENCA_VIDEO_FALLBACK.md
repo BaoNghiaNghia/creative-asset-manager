@@ -1,28 +1,55 @@
-# CAM video fallback via Jenca Studio MCP
+# CAM video via Jenca Studio MCP with Muse fallback
 
 This change is staged for free checks only. Keep existing Muse workers, discovery feed, leases and verification. Never submit a production job as a smoke test.
 
 ## Configuration
 
-The following settings describe the intended Muse-first rollout with paid routing **off**.
+Use Jenca first with Muse as the fallback. Paid routing stays **off** during free checks.
 
 ```ini
-CAM_JENCA_MODE=muse_first
+CAM_JENCA_MODE=jenca_first
 CAM_JENCA_PAID_ENABLED=false
 CAM_JENCA_MODEL=xai/grok-imagine-video-1.5-lite
 CAM_JENCA_MAX_CREDITS=0
 ```
 
-A rotated JENCA_API_KEY belongs only in the protected backend environment. Never paste it into worker prompts, command lines, Git or logs. A later paid rollout requires explicit spending approval, an approved positive per-video cap, the exact model above and the paid flag. A positive cap is a preflight check. Standard Jenca video prices are not locked. No daily spending guarantee is implemented. The alternate jenca_first mode is not selected for this rollout.
+A rotated JENCA_API_KEY belongs only in the protected backend environment. Never paste it into worker prompts, command lines, Git or logs. A later paid rollout requires explicit spending approval, an approved positive per-video cap, the exact model above and the paid flag. A positive cap is a preflight check. Standard Jenca video prices are not locked. No daily spending guarantee is implemented. The default priority is jenca_first. An explicit muse_first restores the earlier behavior. A blank or unknown mode disables paid routing.
 
 From apps/api, run `PYTHONPATH=. python scripts/check_jenca_video.py`. This reads the public catalog for six-second 720p i2v in both ratios. Without a key it expects an anonymous 401. With a key it checks MCP initialization, required tools, available credit and pricing. No upload, claim, generation or CAM database write. A public catalog check alone says nothing about account readiness.
+
+## Optional local Codex verification
+
+For an independent Windows CLI check, add the following table once to the user's .codex/config.toml. The tools in this list only read data or estimate cost. They cannot create jobs.
+
+```toml
+[mcp_servers.jenca-studio]
+url = "https://studio-worker.jenca.dev/mcp"
+bearer_token_env_var = "JENCA_API_KEY"
+enabled_tools = ["get_wallet", "list_models", "get_pricing", "quote_standard_media", "get_job"]
+```
+
+Launch Codex from the same PowerShell session. Use a dedicated rotated key and clear the temporary environment on exit.
+
+```powershell
+$key = Read-Host 'Jenca API key' -AsSecureString
+try {
+    $env:JENCA_API_KEY = [System.Net.NetworkCredential]::new('', $key).Password
+    codex mcp list
+    codex
+} finally {
+    Remove-Item Env:JENCA_API_KEY -ErrorAction SilentlyContinue
+    $key.Dispose()
+}
+```
+
+Run /mcp in Codex, then ask it to verify wallet access and list the 6s 720p i2v price with get_pricing. CAM uses its own protected runtime environment and MCP client. A local Codex setup has no effect on the CAM service.
 
 ## Existing runner integration
 
 1. Install app/modules/muse_bridge/jenca_runner.py into the existing authenticated worker runtime. Use the account's single-run lock, durable outbox and CAM-only transport. Refresh /workers/config. Without a videoProvider continue ordinary Muse operation.
-2. Use claim_headers(config) for /commands or /commands/wait and both claim requests. A positive fallbackClaimAllowed permits the marked backup requests only. Leave videoClaimAllowed unchanged. A different ready Muse account takes priority. A Jenca-only claim requires a pending native Story Lite command and no gateway binding. Record backup_claim from the claim headers in the local lease state. Never replay an unmarked claim to bypass a blocked renderer.
+2. Use claim_headers(config) for /commands or /commands/wait and both claim requests. A positive fallbackClaimAllowed permits the marked backup requests only. Leave videoClaimAllowed unchanged. A ready worker can take the ordinary claim and still try Jenca first. A Jenca-only claim requires a pending native Story Lite command and no gateway binding. Record backup_claim from the claim headers in the local lease state. Never replay an unmarked claim to bypass a blocked renderer.
 3. Verify current Original SHA, the pinned hero request, adult subject and source QA. Pass the exact approved reference in the requested ratio. Use dispatch(post, muse_once, refresh_config, **work) with render_step arguments, including the claimed command and video leases. Do not send artwork originals or Drive URLs to Jenca. post must be CAM-authenticated, bounded, with redirects and automatic retries disabled. muse_once must use the existing Muse submission journal. Return MuseRejectedBeforeRender only for a genuine Muse 429 with confirmed non-acceptance and observed retry timing. Unknown, accepted or refused Muse work must never be presented as a quota rejection.
-4. On a confirmed rejection dispatch records the cooldown and refreshes config. If another Muse worker can run, use ordinary CAM yield when permitted. If no worker is available and the account is cooling, the backend independently validates backup eligibility before and after preflight. There is no fallback from arbitrary failures.
+4. Try Jenca on a normal claim. Only a single-use use_muse_once response can authorize the fallback after a safe preflight failure or confirmed rejection. If all Muse accounts are cooling, use the Jenca-only path with a verified worker. Never invoke Muse on a Jenca-only claim. If Jenca rejects the job during cooldown, honor Retry-After and wait for availability. A timeout during creation, an uncertain task or a content refusal must never trigger a second render.
 5. For Step("poll") checkpoint the phase before waiting, honor poll_after, maintain normal lease heartbeats and resume with phase="poll" even if cooldown ends. Handle Step("native_qa") with the existing real video QA, unchanged MP4 upload, private storage verification and completion acknowledgment. Never infer QA from download success. On Reconcile, stop new renders and inspect the saved attempt. A pending submission or accepted job blocks re-claim and yield. Never repost a paid create to investigate a timeout.
 
 ## Security and rollback

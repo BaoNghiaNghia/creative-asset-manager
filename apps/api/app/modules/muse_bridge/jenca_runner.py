@@ -23,7 +23,7 @@ def claim_headers(config):
     """Merge into discovery and BOTH claims. Never override Muse readiness."""
     policy = config.get("videoProvider") or {}
     if (policy.get("version") == "CAM_JENCA_I2V_V1"
-            and policy.get("order") == ["muse", "jenca"]
+            and policy.get("order") in (["muse", "jenca"], ["jenca", "muse"])
             and policy.get("fallbackClaimAllowed") is True
             and config.get("videoClaimAllowed") is False
             and (config.get("cooldown") or {}).get("cooldownActive") is True):
@@ -46,23 +46,26 @@ def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
     order = config["videoProvider"].get("order")
     if order not in (["muse", "jenca"], ["jenca", "muse"]):
         raise Reconcile("check_provider_order")
-    backup = order[0] == "muse"
+    muse_first = order[0] == "muse"
+    cooling = bool(claim_headers(config))
+    jenca_only = backup_claim or cooling
     if phase != "poll":
         if not reference:
             raise Reconcile("missing_reference")
-        if backup and config.get("videoClaimAllowed") is True:
+        if muse_first and config.get("videoClaimAllowed") is True:
             if backup_claim or phase != "new":
                 raise Reconcile("revalidate_claim_before_muse")
             return muse_once()
-        if backup and not claim_headers(config):
+        if (muse_first or backup_claim) and not cooling:
             raise Reconcile("no_confirmed_cooldown")
-        if not backup and (phase != "new" or config.get("videoClaimAllowed") is not True):
+        if not muse_first and (phase != "new" or
+                               (not cooling and config.get("videoClaimAllowed") is not True)):
             raise Reconcile("check_runner_admission")
     headers = {"X-CAM-Command-Id": command_id, "X-CAM-Command-Lease": command_lease,
                "X-Muse-Lease": job_lease, "X-CAM-Artwork-Sha256": artwork_sha,
                "X-CAM-Hero-Request-Id": hero_id, "X-CAM-Reference-QA": source_qa,
                "X-CAM-Subject-Age-QA": age_qa}
-    if backup:
+    if jenca_only or muse_first:
         headers["X-CAM-Video-Provider"] = "jenca_on_cooldown"
     if phase != "poll":
         state = "not_started" if phase == "new" else phase
@@ -79,7 +82,7 @@ def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
     if (reply.status_code == 200 and reply.headers.get("content-type") == "video/mp4"
             and 2048 <= len(reply.content) <= 40 * 1024 * 1024):
         return Step("native_qa", mp4=reply.content)
-    if (reply.status_code == 204 and not backup and phase == "new"
+    if (reply.status_code == 204 and not muse_first and not jenca_only and phase == "new"
             and reply.headers.get("x-cam-action") == "use_muse_once"
             and config.get("videoClaimAllowed") is True):
         return muse_once()

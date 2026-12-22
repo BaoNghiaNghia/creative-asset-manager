@@ -26,18 +26,24 @@ FIRST = "jenca_first"
 MODES = {"muse_first", FIRST}
 
 
+def mode():
+    # Ordering is independent from payment permission. An explicit blank or
+    # unrecognized mode remains invalid and cannot authorize live rendering.
+    return os.getenv("CAM_JENCA_MODE", FIRST)
+
+
 def configured():
     # A credential or a price limit alone is never spending authorization.
     cap = os.getenv("CAM_JENCA_MAX_CREDITS", "")
     return (os.getenv("CAM_JENCA_PAID_ENABLED") == "true"
-            and os.getenv("CAM_JENCA_MODE") in MODES
+            and mode() in MODES
             and os.getenv("CAM_JENCA_MODEL") == MODEL
             and bool(os.getenv("JENCA_API_KEY", "").strip())
             and cap.isascii() and cap.isdigit() and 0 < len(cap) <= 7 and int(cap) > 0)
 
 
 def contract():
-    first = os.getenv("CAM_JENCA_MODE") == FIRST
+    first = mode() == FIRST
     return {"order": ["jenca", "muse"] if first else ["muse", "jenca"],
             "version": "CAM_JENCA_I2V_V1", "model": MODEL,
             "path": "/api/v1/muse-bridge/jobs/{listing_id}/jenca/{aspect}",
@@ -51,9 +57,9 @@ def requested(request):
 
 
 def available(worker, own, route):
-    # A different ready Muse account always takes priority. Never infer a
+    # Route through a ready worker when possible. Never infer a
     # cooldown from timeouts, a provider refusal, a pause or an empty queue.
-    return (configured() and os.environ["CAM_JENCA_MODE"] == "muse_first"
+    return (configured()
             and worker in ("muse-01", "muse-02")
             and route.get("dispatchMode") == "worker_driven"
             and route.get("eligibleWorkers") == []
@@ -110,7 +116,10 @@ def advance(db, request, tenant, listing, aspect, image):
     who = bridge._muse_identity(request)
     require(who in ("muse-01", "muse-02") and bridge._muse_dual_enabled())
     ratio = HERO_RATIOS[aspect]
-    is_backup = os.environ["CAM_JENCA_MODE"] == "muse_first"
+    # Cooldown-only claims can use Jenca in either order. Such claims
+    # must never return a Muse permit, including after the timer expires.
+    muse_first = mode() == "muse_first"
+    jenca_only = requested(request)
     headers = request.headers
     command_id = headers.get("x-cam-command-id", "")
     mime = headers.get("content-type", "").split(";")[0].lower()
@@ -151,7 +160,7 @@ def advance(db, request, tenant, listing, aspect, image):
         plan = (pin.get("heroGenerationPlans") or {}).get(ratio) or {}
         require(plan.get("heroRequestId") and plan["heroRequestId"] == headers.get("x-cam-hero-request-id"))
         if scope.get("jencaOnly"):
-            require(is_backup and requested(request), "jenca_claim_required")
+            require(jenca_only, "jenca_claim_required")
         item = (r.get(JOURNAL) or {}).get(ratio)
         return job, item
 
@@ -159,14 +168,14 @@ def advance(db, request, tenant, listing, aspect, image):
     api = mcp.Jenca(os.environ["JENCA_API_KEY"])
 
     def check_route():
-        require(requested(request) == is_backup, "jenca_routing_changed")
+        require(not muse_first or jenca_only, "jenca_routing_changed")
         bridge._assert_muse_executor_ready(request, existing_command_job=True,
-                                           jenca_only=is_backup)
+                                           jenca_only=jenca_only)
 
     if item is None:
         # Poll requests can never create a job, even if the initial POST was lost.
         require(image and headers.get("x-cam-render-state") in (
-            ("not_started", "rejected_before_render") if is_backup else ("not_started",)
+            ("not_started", "rejected_before_render") if muse_first else ("not_started",)
         ), "render_reconciliation_required")
         require(not pending(job.output_receipts), "render_reconciliation_required")
         check_route()
@@ -207,7 +216,7 @@ def advance(db, request, tenant, listing, aspect, image):
                 delay = max(delay, exc.delay)
                 job, existing = load()
                 require(existing == item)
-                if is_backup:
+                if jenca_only:
                     # Definitive rejection, no accepted task. Keep the cooling
                     # Muse provider blocked. A later ordinary claim can recover.
                     journal = dict(job.output_receipts[JOURNAL])
@@ -228,7 +237,7 @@ def advance(db, request, tenant, listing, aspect, image):
                         "render_reconciliation_required")
                 _save(db, job, ratio, {**item, "state": "accepted", "id": job_id})
                 return Response(status_code=202, headers={**NO_STORE, "Retry-After": "15"})
-        if is_backup:
+        if jenca_only:
             raise HTTPException(503, "jenca_unavailable_wait_for_muse",
                                 headers={**NO_STORE, "Retry-After": str(delay)})
         # The single-use fallback is issued only after an unambiguous non-acceptance.

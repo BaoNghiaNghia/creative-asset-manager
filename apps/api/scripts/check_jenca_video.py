@@ -1,10 +1,11 @@
 """Read-only compatibility check. No media, paid tools or CAM job claims."""
 import os
 from app.modules.muse_bridge.jenca_mcp import Jenca, Rejected, request, catalog_price
-from app.modules.muse_bridge.jenca_video import MODEL, configured
+from app.modules.muse_bridge.jenca_video import MODEL, configured, contract
 
 
 def check():
+    print("Preferred order:", " -> ".join(contract()["order"]))
     print("Paid routing enabled:", configured())
     for ratio in ("9:16", "16:9"):
         cost = catalog_price(request, MODEL, ratio)

@@ -2,6 +2,7 @@
 import hashlib
 from io import BytesIO
 import json
+import os
 import secrets
 from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
@@ -150,6 +151,25 @@ class RouteTests(TestCase):
                    "X-Muse-Lease": self.kw["job_lease"], "X-CAM-Motion-Version": m.STORY_VERSION,
                    "X-CAM-Story-Output-Contract": m.LITE_OUTPUT, "X-CAM-Story-Source-Contract": m.LITE_SOURCE}
         return self.client.post(PREFIX + "/jobs/" + LID + "/videos/vertical", headers=headers, content=content)
+
+    def test_default_order_never_enables_billing(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(v.contract()["order"], ["jenca", "muse"])
+            self.assertFalse(v.configured())
+        with patch.dict(os.environ, {}):
+            del os.environ["CAM_JENCA_MODE"]
+            self.assertTrue(v.configured())
+            self.assertEqual(self.step().state, "poll")
+            self.muse.assert_not_called()
+
+    def test_jenca_first_insufficient_credit_falls_back_only_once(self):
+        self.sim.available = 0
+        self.assertEqual(runner.dispatch(self.post, self.muse, Mock(), **self.kw).state, "muse_callback")
+        self.assertFalse(self.sim.ref)
+        self.assertNotIn("create_video_job", self.sim.calls)
+        with self.assertRaises(runner.Reconcile):
+            self.step()
+        self.muse.assert_called_once()
 
     def test_submit_poll_download_and_cam_receipt(self):
         self.assertEqual(self.step().state, "poll")
@@ -308,6 +328,27 @@ class CooldownTests(TestCase):
         self.config = self.kw["config"]
         self.config.update(videoClaimAllowed=False, cooldown=self.cool)
         self.config["videoProvider"]["fallbackClaimAllowed"] = True
+
+    def test_jenca_first_works_even_while_muse_cools(self):
+        with patch.dict(os.environ, {"CAM_JENCA_MODE": "jenca_first"}):
+            self.config["videoProvider"].update(v.contract())
+            self.assertEqual(runner.claim_headers(self.config), {v.FALLBACK_HEADER: v.FALLBACK})
+            self.assertEqual(self.step(backup_claim=True).state, "poll")
+            self.cool.update(cooldownActive=False, secondsRemaining=0)
+            self.config.update(videoClaimAllowed=True)
+            self.sim.state = "completed"
+            self.assertEqual(self.step(backup_claim=True, phase="poll").mp4, self.sim.video)
+            self.assertEqual(self.sim.calls.count("create_video_job"), 1)
+            self.muse.assert_not_called()
+
+    def test_jenca_rejected_while_muse_cools_never_routes_back(self):
+        with patch.dict(os.environ, {"CAM_JENCA_MODE": "jenca_first"}):
+            self.config["videoProvider"].update(v.contract())
+            self.sim.error_status = 429
+            with self.assertRaises(runner.Reconcile):
+                self.step(backup_claim=True)
+            self.assertEqual(self.reply.status_code, 503)
+            self.muse.assert_not_called()
 
     def test_muse_ready_stays_on_muse(self):
         self.config.update(videoClaimAllowed=True, cooldown={"cooldownActive": False})
@@ -492,13 +533,19 @@ class CooldownTests(TestCase):
 
 
 class FallbackAdmission(TestCase):
+    def test_jenca_primary_poll_and_both_claims(self):
+        self.check_claims("jenca_first")
+
     def test_end_to_end_poll_and_both_claims(self):
+        self.check_claims("muse_first")
+
+    def check_claims(self, mode):
         case = existing.AtomicClaimTests()
         self.addCleanup(case.doCleanups)
         case.setUp()
         case.client._transport.raise_server_exceptions = True
         self.enterContext(patch.dict("os.environ", {
-            "CAM_JENCA_MODE": "muse_first", "CAM_JENCA_PAID_ENABLED": "true",
+            "CAM_JENCA_MODE": mode, "CAM_JENCA_PAID_ENABLED": "true",
             "CAM_JENCA_MODEL": v.MODEL, "CAM_JENCA_MAX_CREDITS": "210",
             "JENCA_API_KEY": secrets.token_urlsafe(32)}))
         self.enterContext(patch.object(m, "_assert_muse_executor_ready", _gate))
