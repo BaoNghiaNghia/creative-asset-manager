@@ -58,6 +58,55 @@ receipts. Keep a compatible collector for any pending operator jobs. Revert
 the motion and operator changes together on the previous compatible backend.
 No migration, added dependency, token change, public endpoint or new timer.
 
+## Choosing a model and an execution path
+
+On 2026-12-22 the public [catalog](https://studio-worker.jenca.dev/v1/models)
+returned these fixed prices for an active video model with one i2v reference,
+9:16 support, 15s duration and 720p output. Recheck before every start.
+
+| Standard model ID | Credits per output |
+| --- | ---: |
+| xai/grok-imagine-video-1.5-lite | 480 |
+| xai/grok-imagine-video | 1,056 |
+| xai/grok-imagine-video-1.5 | 2,130 |
+
+Keep Lite as the candidate for a separately approved pilot. The table excludes
+dynamic quotes. It measures price only. Compare first-pass usable outputs and
+credits per accepted video in a pilot, reviewing full-print fidelity, the two
+cuts, motion, continuity and the original MP4. Hold failures for review.
+
+The [Jenca API reference](https://jencastudio.com/docs) documents a price
+check on submission for extended models via expectedCost. Standard creation
+does not lock prices. A hard per-video price guarantee therefore needs a
+compatible extended model and its exact input schema, estimate and expectedCost.
+Do not switch models, transport or provider to retry an uncertain create.
+
+## Direct dispatcher in development
+
+Keep CAM_JENCA_DIRECT=false. The worker path and the direct dispatcher have
+separate permission requirements. A successful monitor check or a configured
+worker alone cannot start a batch. The direct path is scoped to the existing
+finite campaign, requires explicit additional authorization, and uses Gemini
+for visual checks. Those calls may incur separate costs. Never test the
+dispatcher by starting it against live data. The local suite uses simulated
+providers and a generated test chart, with Linux memfd and FFmpeg/ffprobe
+support for the fd protocol. No new database migration or Python package.
+
+- A pending intent blocks another start. Only an explicit rejection without
+  evidence of acceptance may release an ordinary CAM claim. The authorized
+  worker still needs a fresh eligible claim and a single Muse permit.
+- Store the job ID on the original intent even when a source photo changes
+  during creation. Recheck both photos before collecting. Keep operator holds
+  separate. Do not promote them into automatic Drive delivery.
+- A get_job-only MCP session can retrieve a saved job while CAM routing remains
+  enabled. A timeout, conflicting response, missing cut, half-second stall or
+  damaged MP4 requires reconciliation. Inspect the original task and its
+  receipts before taking action. Never resubmit just to obtain a fresh link.
+- Verify storage identity before recording delivery. A storage receipt does
+  not confirm an SMS target. Stop new dispatches before rollback and keep
+  unresolved receipts and the compatible collector. No change to credentials
+  or SMS permissions is required.
+
 ## Configuration
 
 Use Jenca first with Muse as the fallback. Paid routing stays **off** during free checks.
@@ -65,6 +114,7 @@ Use Jenca first with Muse as the fallback. Paid routing stays **off** during fre
 ```ini
 CAM_JENCA_MODE=jenca_first
 CAM_JENCA_PAID_ENABLED=false
+CAM_JENCA_DIRECT=false
 CAM_JENCA_MODEL=xai/grok-imagine-video-1.5-lite
 CAM_JENCA_MAX_CREDITS=0
 ```
@@ -140,3 +190,12 @@ Run /mcp in Codex, then ask it to verify wallet access and list the 9:16 15s 720
 The adapter uses the pinned studio-worker.jenca.dev host via HTTPS, no redirects or proxy, restricted media paths, bounded responses and separate unauthenticated downloads. MCP handles discovery, wallet, generation and polling. The public catalog covers fixed prices. For compatible dynamic pricing use the MCP quote tool. Upload uses the provider's multipart reference endpoint. PostgreSQL job receipts store the intent, job ID and output digest. No new schema, provider SDK or scheduler is required. The encrypted credential lives in the private systemd state directory, outside release trees.
 
 Before activation, test a real authenticated read-only check and runner adoption, then obtain separate spending approval. After activation pause new work and reconcile outstanding submissions before disabling. Disabling prevents polling through the integration as well as new submissions. Preserve receipts and active leases. Do not roll back to a binary without the upload and claim guards while attempts remain unresolved. Existing storage and content QA remain authoritative.
+
+## Private review in CAM
+
+An authorized CAM manager can stream a stored Jenca edit at
+the `read_jenca_preview` endpoint for the active tenant.
+Only a verified private review copy linked to the matching source is eligible.
+This route does not generate a video, change review status, or promote the
+edit to the final UGC gallery. A missing or mismatched edit stays unavailable.
+Keep the direct dispatcher off until both workflow and spending are approved.

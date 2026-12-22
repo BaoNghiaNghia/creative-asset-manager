@@ -69,10 +69,18 @@ def available(worker, own, route):
             and own.get("reason") in ("video_daily_budget_exhausted", "provider_rate_limit"))
 
 
+def direct_rejected(item):
+    # No worker can consume a fallback for an ambiguous or accepted submission.
+    return (item.get("state") == "direct_rejected"
+            and item.get("rejectionStatus") in (401, 402, 429)
+            and item.get("model") == MODEL and item.get("profile") == story.VERSION
+            and not any(k in item for k in ("id", "jobId", "job_id", "sha256")))
+
+
 def pending(receipts):
     uploads = receipts.get("drive_uploads") or {}
     for ratio, entry in (receipts.get(JOURNAL) or {}).items():
-        if entry.get("state") == "muse_reserved":
+        if entry.get("state") == "muse_reserved" or direct_rejected(entry):
             continue
         saved = uploads.get(ratio) or {}
         if (entry.get("state") != "downloaded" or not entry.get("sha256")
@@ -181,7 +189,7 @@ def advance(db, request, tenant, listing, aspect, image):
         bridge._assert_muse_executor_ready(request, existing_command_job=True,
                                            jenca_only=jenca_only)
 
-    if item is None:
+    if item is None or direct_rejected(item):
         # Only a runner that understands the shot review may initiate a paid task.
         require(ratio == story.ASPECT and headers.get("x-cam-jenca-contract") == story.VERSION,
                 "jenca_vertical_story_required")
@@ -211,6 +219,15 @@ def advance(db, request, tenant, listing, aspect, image):
         base = {"command": command_id, "worker": who, "model": MODEL,
                 "hero": reference["sha256"], "artwork": job.artwork_sha256,
                 "plan": headers["x-cam-hero-request-id"], "at": bridge._utc().isoformat()}
+        if item is not None:
+            require(not jenca_only and not muse_first
+                    and item.get("command") == command_id and item.get("listing") == listing
+                    and item.get("artwork") == job.artwork_sha256,
+                    "render_reconciliation_required")
+            # The rejected direct request is final. Do not upload another image
+            # to Jenca. Consume the Muse permit under the existing row locks.
+            _save(db, job, ratio, {**item, **base, "state": "muse_reserved"})
+            return Response(status_code=204, headers={**NO_STORE, "X-CAM-Action": "use_muse_once"})
         db.rollback()
         delay = 60
         try:

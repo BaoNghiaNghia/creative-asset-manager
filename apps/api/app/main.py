@@ -208,6 +208,7 @@ async def lifespan(_app: FastAPI):
     muse_recovery_task = None
     muse_watchdog_task = None
     jenca_monitor_task = None
+    jenca_direct_task = None
     muse_image_admission_task = None
     muse_image_readback_task = None
     picked_approval_task = None
@@ -222,6 +223,9 @@ async def lifespan(_app: FastAPI):
         from app.modules.muse_bridge import jenca_control
         if jenca_control.monitor_enabled():
             jenca_monitor_task = asyncio.create_task(jenca_control.monitor())
+            from app.modules.muse_bridge import jenca_direct
+            if jenca_direct.enabled():
+                jenca_direct_task = asyncio.create_task(jenca_direct.serve())
         if recovery_enabled():
             muse_recovery_task = asyncio.create_task(_periodic_muse_queue_recovery())
         from app.modules.muse_bridge.alerting import enabled as watchdog_enabled
@@ -254,6 +258,12 @@ async def lifespan(_app: FastAPI):
             muse_image_admission_task.cancel()
             try:
                 await muse_image_admission_task
+            except asyncio.CancelledError:
+                pass
+        if jenca_direct_task is not None:
+            jenca_direct_task.cancel()
+            try:
+                await jenca_direct_task
             except asyncio.CancelledError:
                 pass
         if jenca_monitor_task is not None:

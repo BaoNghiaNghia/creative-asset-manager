@@ -31,7 +31,8 @@ class PlanHttpTests(TestCase):
         self.engine=create_engine("sqlite+pysqlite:///:memory:",
             connect_args={"check_same_thread":False}, poolclass=StaticPool)
         self.addCleanup(self.engine.dispose)
-        for model in (P,J,C):
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        for model in (P,J,C,EtsySpyListingIdeaLifecycle):
             model.__table__.create(self.engine)
         self.extract_id=str(uuid4())
         self.add_listing(TENANT,LID,self.extract_id,"back")

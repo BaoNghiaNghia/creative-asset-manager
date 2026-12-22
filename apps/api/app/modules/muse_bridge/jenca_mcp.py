@@ -64,21 +64,43 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
             self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=HOST)
 
 
+def _may_have_job(payload):
+    if isinstance(payload, list):
+        return any(_may_have_job(value) for value in payload)
+    if not isinstance(payload, dict):
+        return False
+    if any(k in payload for k in ("job", "jobId", "job_id", "outputs")):
+        return True
+    if "id" in payload and payload.get("jsonrpc") != "2.0":
+        return True
+    if payload.get("status") in ("queued", "pending", "running", "completed"):
+        return True
+    return any(_may_have_job(value) for value in payload.values())
+
+
 def request(method, path, headers, body, limit):
     conn = _PinnedHTTPS(HOST, timeout=15)
     try:
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
-        if response.status in (401, 402, 429):
-            delay = response.getheader("Retry-After") or ""
-            raise Rejected(int(delay) if re.fullmatch("[0-9]{1,8}", delay) else 60, response.status)
-        if response.status not in (200, 201, 202, 204):
+        if response.status not in (200, 201, 202, 204, 401, 402, 429):
             raise Unavailable()
         if response.length is not None and response.length > limit:
             raise Refusal()
         raw = response.read(limit + 1)
         if len(raw) > limit:
             raise Refusal()
+        if response.status in (401, 402, 429):
+            if raw:
+                try:
+                    payload = json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise Refusal() from None
+                if (not isinstance(payload, dict) or _may_have_job(payload)
+                        or "result" in payload or payload.get("ok") is True):
+                    raise Refusal()
+            delay = response.getheader("Retry-After") or ""
+            raise Rejected(int(delay) if re.fullmatch("[0-9]{1,8}", delay) else 60, response.status)
         return {k.lower(): v for k, v in response.getheaders()}, raw
     except (OSError, ValueError, http.client.HTTPException):
         raise Unavailable() from None
@@ -173,7 +195,10 @@ class Jenca:
                 self._headers["Mcp-Session-Id"] = session
         return result
 
-    def connect(self):
+    def connect(self, *, poll_only=False):
+        self.schemas.clear()
+        self._headers.pop("Mcp-Session-Id", None)
+        self._headers.pop("MCP-Protocol-Version", None)
         self.rpc("initialize", {"protocolVersion": VERSIONS[0], "capabilities": {},
                                 "clientInfo": {"name": "cam-video", "version": "1.0"}})
         self.rpc("notifications/initialized", {})
@@ -186,7 +211,9 @@ class Jenca:
             if not page.get("nextCursor"):
                 break
             params = {"cursor": page["nextCursor"]}
-        if set(self.schemas) != set(TOOLS):
+        # Previously accepted jobs must remain readable when creation is disabled.
+        required = {"get_job"} if poll_only else set(TOOLS)
+        if not required.issubset(self.schemas):
             raise Unavailable()
         self.lookup_args("1")  # Verify polling is possible before a paid call.
 
@@ -210,8 +237,9 @@ class Jenca:
         if "status" in result and type(result["status"]) is int:
             status = result["status"]
             if status in (401, 402, 429):
-                data = result.get("data")
-                if isinstance(data, dict) and any(k in data for k in ("id", "job", "jobId")):
+                # Even a rejection code cannot release a second renderer if the
+                # response also looks like an accepted task.
+                if _may_have_job(result) or result.get("ok") is True:
                     raise Refusal()
                 raise Rejected(result.get("retryAfterSeconds", 60), status)
             if not 200 <= status < 300 or result.get("error"):
@@ -288,7 +316,7 @@ class Jenca:
                                     else int(job_id)})
 
     def poll(self, job_id, model):
-        self.connect()
+        self.connect(poll_only=True)
         result = self.call(TOOLS[2], self.lookup_args(job_id))
         job = result.get("job", result)
         if (str(job.get("id", job.get("jobId"))) != job_id

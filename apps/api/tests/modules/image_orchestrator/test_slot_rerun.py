@@ -222,3 +222,17 @@ def test_gateway_exact_slot_upload_confirms_journal_without_publishing(env,monke
         assert db.get(Gallery,(TENANT,L1,PACK,2)).output_sha256==wd.digest(png(2))
     assert c.put(job["uploadPath"],content=data,headers=h).status_code==200
     assert mock.await_count==1
+
+
+def test_rerun_limits_to_ten_gallery_positions(env):
+    _, eng, _, art, _ = env
+    create_rows(eng, art)
+    with Session(eng) as db, db.begin():
+        second = db.get(Gallery, (TENANT, L1, PACK, 2))
+        second.slot = 10
+        db.flush()
+        assert sr.target(db, TENANT, L1, PACK, 10, second.output_sha256) is second
+        for retired in (0, 11, 12, 13, True):
+            with pytest.raises(HTTPException) as error:
+                sr.target(db, TENANT, L1, PACK, retired, second.output_sha256)
+            assert error.value.status_code == 422

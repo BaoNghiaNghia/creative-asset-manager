@@ -67,7 +67,9 @@ def request_view(job):
 
 def target(db, tenant, listing, pack, slot, sha, *, lock=False):
     from app.modules.etsy_spy.listing_images import verified_identity
-    verified_identity(listing, pack, slot, expected_slots=13)
+    # A rerun targets an existing gallery position. Its limit comes from
+    # the gallery, independently of the older Muse rendering role contract.
+    verified_identity(listing, pack, slot)
     if db.get(Picked, (tenant, listing)) is None:
         raise HTTPException(404, "Picked listing not found")
     q = select(Gallery).where(

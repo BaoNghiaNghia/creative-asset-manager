@@ -3510,10 +3510,6 @@ async def read_muse_ugc_video(
     Only CAM-verified MP4s under the right listing/design Drive folder can play.
     Range requests are passed to Google Drive for normal browser seeking.
     """
-    from app.modules.etsy_spy.imagegen_drive import provider_and_folder
-    from app.modules.etsy_spy.listing_drive_folders import (
-        ROOT_FOLDER_ID, verify_listing_file_provenance,
-    )
     if not re.fullmatch(r"[0-9]{5,20}", listing_id) or aspect not in ("vertical", "horizontal"):
         raise HTTPException(404, "Video not found")
     tenant = principal.active_tenant_id
@@ -3524,6 +3520,52 @@ async def read_muse_ugc_video(
     uploads = receipt.get("drive_uploads") or {}
     ratio = "9:16" if aspect == "vertical" else "16:9"
     video = uploads.get(ratio) if isinstance(uploads, dict) else None
+    return await _play_stored_ugc(db, request, tenant, listing_id, aspect, job, video=video)
+
+
+@router.get("/video-ugc/{listing_id}/jenca/preview", include_in_schema=False,
+            dependencies=[Depends(READ)])
+async def read_jenca_preview(
+    listing_id: str, request: Request,
+    principal: CurrentPrincipal = Depends(MANAGE), db: Session = Depends(get_db),
+):
+    """Allow managers to inspect a held edit without marking it as delivered."""
+    from app.modules.muse_bridge import jenca_control, jenca_story
+
+    tenant = principal.active_tenant_id
+    missing = HTTPException(404, "Jenca review preview unavailable")
+    if not re.fullmatch(r"[0-9]{5,20}", listing_id) or not db.get(Picked, (tenant, listing_id)):
+        raise missing
+    job = db.get(CamMuseJob, (tenant, listing_id))
+    if not job or not job.artwork_sha256 or not isinstance(job.output_receipts, dict):
+        raise missing
+    journal = job.output_receipts.get("jencaVideoV1")
+    item = journal.get("9:16") if isinstance(journal, dict) else None
+    if (not isinstance(item, dict) or item.get("state") != "operator_review"
+            or item.get("listing") != listing_id or item.get("artwork") != job.artwork_sha256
+            or item.get("model") != jenca_control.MODEL or item.get("profile") != jenca_story.VERSION
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", str(item.get("id")))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256")))):
+        raise missing
+    review, video = item.get("candidateReview"), item.get("editedPreview")
+    folder = f"listing_{listing_id}/design_{job.artwork_sha256[:16]}_front/video_ugc"
+    if (not isinstance(review, dict) or review.get("status") != "hold"
+            or review.get("reviewedSha256") != item["sha256"]
+            or not isinstance(video, dict) or video.get("previewOnly") is not True
+            or video.get("qaStatus") != "pending_review" or video.get("storageVerified") is not True
+            or video.get("sourceSha256") != item["sha256"] or video.get("relativeFolder") != folder
+            or video.get("aspectRatio") != "9:16" or video.get("contentType") != "video/mp4"
+            or video.get("storageRevision") != str(video.get("sha256"))[:32]):
+        raise missing
+    return await _play_stored_ugc(db, request, tenant, listing_id, "vertical", job,
+                                  video=video, preview=True)
+
+
+async def _play_stored_ugc(db, request, tenant, listing_id, aspect, job, *, video, preview=False):
+    from app.modules.etsy_spy.imagegen_drive import provider_and_folder
+    from app.modules.etsy_spy.listing_drive_folders import (
+        ROOT_FOLDER_ID, verify_listing_file_provenance,
+    )
     if (not isinstance(video, dict) or video.get("storageVerified") is not True
             or video.get("storage_provider") != "google_drive_managed"
             or not job or not job.artwork_sha256):
@@ -3551,7 +3593,7 @@ async def read_muse_ugc_video(
         config_for_tenant, available, object_key, signed_url,
         worker_ready, proxy_video,
     )
-    config = config_for_tenant(tenant)
+    config = None if preview else config_for_tenant(tenant)
     db.rollback()  # Never hold a SELECT transaction across external I/O.
     is_cached = bool(config and await available(config, tenant=tenant, sha=sha, kind="playback"))
     if config:
@@ -3616,6 +3658,13 @@ async def read_muse_ugc_video(
         "Accept-Ranges": "bytes",
         "Content-Disposition": f'inline; filename="ugc-{aspect}.mp4"',
     }
+    if preview:
+        headers.update({
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'inline; filename="jenca-review-preview.mp4"',
+            "X-CAM-Preview-Only": "true",
+            "Referrer-Policy": "no-referrer",
+        })
     for key in ("content-range", "content-length"):
         if upstream.headers.get(key):
             headers[key.title()] = upstream.headers[key]

@@ -29,6 +29,8 @@ class Simulator:
         self.available = 500
         self.dynamic = False
         self.error_status = None
+        self.conflicting_id = None
+        self.poll_only = False
         self.create_error = None
         self.state = "queued"
         self.expired = False
@@ -70,6 +72,8 @@ class Simulator:
                                {"jobId": {"type": "integer"}}, {}]
                 result = {"tools": [{"name": n, "inputSchema": {"properties": f, "required": list(f)}}
                                     for n, f in zip(p.TOOLS, definitions)]}
+                if self.poll_only:
+                    result["tools"] = [t for t in result["tools"] if t["name"] == "get_job"]
             else:
                 assert method == "tools/call"
                 name, args = params["name"], params["arguments"]
@@ -96,6 +100,8 @@ class Simulator:
                         result = {"isError": True, "structuredContent": {
                             "status": self.error_status, "data": {"error": "fixture"},
                             "retryAfterSeconds": 120}}
+                        if self.conflicting_id:
+                            result["structuredContent"]["jobId"] = self.conflicting_id
                 else:
                     assert name == "get_job" and args == {"jobId": 123}
                     result = {"structuredContent": {"status": 200, "data": {"job": {"id": self.job_id, "model": v.MODEL,
@@ -271,6 +277,40 @@ class RouteTests(TestCase):
         self.assertEqual(self.sim.calls.count("create_video_job"), 1)
         self.muse.assert_called_once()
 
+    def test_confirmed_direct_rejection_allows_only_one_muse_permit(self):
+        with Session(self.case.engine) as db:
+            job = db.get(J, (TENANT, LID))
+            item = dict(command=CID, artwork=SHA, listing=LID, state="direct_rejected",
+                        rejectionStatus=429, model=v.MODEL, profile=v.story.VERSION)
+            job.output_receipts = {**job.output_receipts, v.JOURNAL: {"9:16": item}}
+            db.commit()
+        with self.assertRaises(runner.Reconcile):
+            self.step(phase="poll")
+        self.assertEqual(self.step().state, "muse_callback")
+        with self.assertRaises(runner.Reconcile):
+            self.step()
+        self.assertFalse(self.sim.calls)
+        self.assertFalse(self.sim.ref)
+        self.muse.assert_called_once()
+
+    def test_conflicting_rejection_and_job_id_must_not_trigger_muse(self):
+        self.sim.error_status = 429
+        self.sim.conflicting_id = 123
+        for _ in range(2):
+            with self.assertRaises(runner.Reconcile):
+                self.step()
+        self.assertEqual(self.saved()[v.JOURNAL]["9:16"]["state"], "submitting")
+        self.assertEqual(self.sim.calls.count("create_video_job"), 1)
+        self.muse.assert_not_called()
+
+    def test_read_only_mcp_can_finish_an_already_paid_job(self):
+        self.assertEqual(self.step().state, "poll")
+        self.sim.poll_only = True
+        self.sim.state = "completed"
+        self.assertEqual(self.step(phase="poll").mp4, self.sim.video)
+        self.assertEqual(self.sim.calls, ["get_wallet", "create_video_job", "get_job"])
+        self.muse.assert_not_called()
+
     def test_lost_submit_response_fences_both_providers(self):
         self.sim.create_error = p.Unavailable()
         for _ in range(2):
@@ -384,6 +424,18 @@ class ContractTests(TestCase):
         for value in (None, True, -1, 0, 1.5, "210"):
             with self.assertRaises(p.Refusal):
                 p._amount({"cost": value})
+
+    def test_ambiguous_http_rejection_never_releases_a_second_render(self):
+        with patch.object(p, "_PinnedHTTPS") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status, response.length = 429, None
+            response.getheader.return_value = "120"
+            response.read.return_value = b'{"jobId":123,"status":"queued"}'
+            with self.assertRaises(p.Refusal):
+                p.request("POST", "/mcp", {}, b"{}", 65536)
+            response.read.return_value = b'{"error":"rate limit"}'
+            with self.assertRaises(p.Rejected):
+                p.request("POST", "/mcp", {}, b"{}", 65536)
 
     def test_bad_rpc_or_missing_id(self):
         with self.assertRaises(p.Unavailable):
