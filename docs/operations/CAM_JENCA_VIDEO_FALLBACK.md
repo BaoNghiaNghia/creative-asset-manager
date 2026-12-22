@@ -2,6 +2,28 @@
 
 The production default allows only free checks. Keep existing Muse workers, discovery feed, leases and verification. Never submit a production job as a smoke test.
 
+## Vertical video profile
+
+New Jenca submissions use CAM_JENCA_VERTICAL_15_V2. Each request uses one approved
+9:16 on-body reference and requests one native 15s 720p video. CAM checks the
+current price for that exact combination. The 2026-12-22 catalog listed 480
+credits. Never substitute a shorter price or enable billing from this example.
+
+CAM selects the opening and payoff from controlled themes and asks the renderer
+to use the motif visible on the actual shirt. The planned edit shows the full
+shirt from 0 to 5 seconds, the entire print on fabric from 5 to 10, and the
+adult's reaction in the original framing from 10 to 15. Keep both hard cuts in
+the prompt. For acceptance require at least two distinct shots, a real cut
+between full shirt and close-up, legible unchanged artwork and continuity.
+A zoom alone fails. The server checks native 720 x 1280 and 14.75 to 15.25
+seconds for encoder rounding. It never joins, crops or re-encodes the output.
+
+Continuous CAM video now defaults to vertical_only. Stop after the verified
+vertical upload. Keep existing stored media, in-flight work and deferred
+landscape requests. CAM_MUSE_ASPECT_PHASE can explicitly select the former
+vertical_first or both queue behavior. Jenca remains portrait-only in all
+modes. Existing Muse fallback timing and approvals remain independent.
+
 ## Configuration
 
 Use Jenca first with Muse as the fallback. Paid routing stays **off** during free checks.
@@ -24,7 +46,7 @@ cd /opt/creative-asset-manager/current/apps/api
 sudo -u creative-assets .venv/bin/python -I -B scripts/check_jenca_video.py --setup
 ```
 
-Paste the key at the hidden prompt. Wait for MCP OK and SAVED. The console checks tool availability, wallet and both 6s 720p i2v prices, then writes a private encrypted credential. A rejected key leaves the old credential untouched. Setup does not enable rendering or change the queue. The service account reads the existing protected CAM environment through the native parser. The state directory must belong to the service account. Keep the current CAM tenant and encryption key stable or re-enroll after a rotation.
+Paste the key at the hidden prompt. Wait for MCP OK and SAVED. The console checks tool availability, wallet and the 9:16 15s 720p i2v price, then writes a private encrypted credential. A rejected key leaves the old credential untouched. Setup does not enable rendering or change the queue. The service account reads the existing protected CAM environment through the native parser. The state directory must belong to the service account. Keep the current CAM tenant and encryption key stable or re-enroll after a rotation.
 
 ```bash
 sudo -u creative-assets .venv/bin/python -I -B scripts/check_jenca_video.py --status
@@ -60,7 +82,7 @@ try {
 }
 ```
 
-Run /mcp in Codex, then ask it to verify wallet access and list the 6s 720p i2v price with get_pricing. CAM uses its own protected runtime environment and MCP client. A local Codex setup has no effect on the CAM service.
+Run /mcp in Codex, then ask it to verify wallet access and list the 9:16 15s 720p i2v price with get_pricing. CAM uses its own protected runtime environment and MCP client. A local Codex setup has no effect on the CAM service.
 
 ## Existing runner integration
 
@@ -69,6 +91,15 @@ Run /mcp in Codex, then ask it to verify wallet access and list the 6s 720p i2v 
 3. Verify current Original SHA, the pinned hero request, adult subject and source QA. Pass the exact approved reference in the requested ratio. Use dispatch(post, muse_once, refresh_config, **work) with render_step arguments, including the claimed command and video leases. Do not send artwork originals or Drive URLs to Jenca. post must be CAM-authenticated, bounded, with redirects and automatic retries disabled. muse_once must use the existing Muse submission journal. Return MuseRejectedBeforeRender only for a genuine Muse 429 with confirmed non-acceptance and observed retry timing. Unknown, accepted or refused Muse work must never be presented as a quota rejection.
 4. Try Jenca on a normal claim. Only a single-use use_muse_once response can authorize the fallback after a safe preflight failure or confirmed rejection. If all Muse accounts are cooling, use the Jenca-only path with a verified worker. Never invoke Muse on a Jenca-only claim. If Jenca rejects the job during cooldown, honor Retry-After and wait for availability. A timeout during creation, an uncertain task or a content refusal must never trigger a second render.
 5. For Step("poll") checkpoint the phase before waiting, honor poll_after, maintain normal lease heartbeats and resume with phase="poll" even if cooldown ends. Handle Step("native_qa") with the existing real video QA, unchanged MP4 upload, private storage verification and completion acknowledgment. Never infer QA from download success. On Reconcile, stop new renders and inspect the saved attempt. A pending submission or accepted job blocks re-claim and yield. Never repost a paid create to investigate a timeout.
+
+6. The updated portable runner sends X-CAM-Jenca-Contract before a new submission.
+   Before uploading Jenca bytes, watch the actual edit and compare both shots to the
+   approved reference. Use shot_qa_headers with observed full_shirt_ms, hard_cut_ms,
+   close_up_ms and verified print_matches and continuity booleans. Merge the returned
+   header into the existing authenticated MP4 upload and preserve it for exact retries.
+   Missing, out-of-order, unrelated or uncertain evidence must stop delivery.
+   This evidence is worker-reported. It leaves independent review pending.
+   Hold a single-shot result for reconciliation without a new paid submission.
 
 ## Security and rollback
 

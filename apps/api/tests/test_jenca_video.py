@@ -17,17 +17,22 @@ from tests.modules.muse_bridge.test_native_video_direct import fixture
 from app.modules.muse_bridge import jenca_mcp as p, jenca_runner as runner, jenca_video as v, video_storage
 
 
+def vertical_video(ms=15000):
+    return fixture(ms).replace((288 << 16).to_bytes(4, "big") + (512 << 16).to_bytes(4, "big"),
+                               (720 << 16).to_bytes(4, "big") + (1280 << 16).to_bytes(4, "big"))
+
+
 class Simulator:
     def __init__(self):
         self.calls = []
-        self.cost = 210
+        self.cost = 480
         self.available = 500
         self.dynamic = False
         self.error_status = None
         self.create_error = None
         self.state = "queued"
         self.expired = False
-        self.video = fixture()
+        self.video = vertical_video()
         self.downloads = 0
         self.ref = False
         self.job_id = 123
@@ -41,11 +46,11 @@ class Simulator:
         if path == "/v1/models":
             assert method == "GET" and not headers
             caps = dict(modes=["i2v"], aspectRatios=["9:16", "16:9"], maxRefs=1,
-                        resolutions=["720p"], durations=["6s"], livePricing=self.dynamic)
+                        resolutions=["720p"], durations=["6s", "15s"], livePricing=self.dynamic)
             model = dict(id=v.MODEL, type="video", is_active=1, is_maintenance=0, caps=caps)
-            price = dict(model=v.MODEL, input_mode="i2v", duration="6s", resolution="720p",
+            price = dict(model=v.MODEL, input_mode="i2v", duration="15s", resolution="720p",
                          price_unit="per_video", service_type="video", sell_price=self.cost)
-            return {}, json.dumps({"models": [model], "pricing": [price]}).encode()
+            return {}, json.dumps({"models": [model], "pricing": [dict(price, duration="6s", sell_price=210), price]}).encode()
         if method == "GET":
             assert path == "/media/relay/clip" and limit == p.MAX_VIDEO_BYTES and not headers
             self.downloads += 1
@@ -74,11 +79,16 @@ class Simulator:
                               "data": {"wallet": {"available": self.available}}}}
                 elif name == "quote_standard_media":
                     assert args["mode"] == "i2v" and args["model"] == v.MODEL
-                    assert args["duration"] == "6s" and args["resolution"] == "720p"
+                    assert args["duration"] == "15s" and args["resolution"] == "720p"
                     result = {"content": [{"type": "text", "text": json.dumps({"cost": self.cost})}]}
                 elif name == "create_video_job":
                     assert self.ref and args["referenceImages"] == [p.BASE + "/media/uploads/fixture.png"]
-                    assert args["aspectRatio"] == "9:16" and args["prompt"]
+                    assert args["aspectRatio"] == "9:16" and args["duration"] == "15s"
+                    assert args["resolution"] == "720p"
+                    assert "FULL SHIRT" in args["prompt"] and "DESIGN CLOSE-UP" in args["prompt"]
+                    assert "take in the view" in args["prompt"] and "Mountain Hiking" not in args["prompt"]
+                    assert args["prompt"].count("HARD CUT") == 2
+                    assert "Fixed camera and framing" not in args["prompt"]
                     if self.create_error:
                         raise self.create_error
                     result = {"structuredContent": {"status": 201, "data": {"jobId": 123}}}
@@ -114,7 +124,7 @@ class RouteTests(TestCase):
         self.secret = secrets.token_urlsafe(32)
         self.enterContext(patch.dict("os.environ", {"CAM_JENCA_MODE": "muse_first" if backup else "jenca_first",
             "CAM_JENCA_PAID_ENABLED": "true",
-            "CAM_JENCA_MODEL": v.MODEL, "CAM_JENCA_MAX_CREDITS": "210", "JENCA_API_KEY": self.secret}))
+            "CAM_JENCA_MODEL": v.MODEL, "CAM_JENCA_MAX_CREDITS": "480", "JENCA_API_KEY": self.secret}))
         self.enterContext(patch.object(p, "Jenca", side_effect=lambda key: client(key, self.sim)))
         if backup:
             headers = case.headers
@@ -146,11 +156,46 @@ class RouteTests(TestCase):
         with Session(self.case.engine) as db:
             return db.get(J, (TENANT, LID)).output_receipts
 
-    def upload(self, content):
-        headers = {**self.case.headers(), "Content-Type": "video/mp4",
+    def upload(self, content, qa=None):
+        headers = {**self.case.headers(), **(qa or {}), "Content-Type": "video/mp4",
                    "X-Muse-Lease": self.kw["job_lease"], "X-CAM-Motion-Version": m.STORY_VERSION,
                    "X-CAM-Story-Output-Contract": m.LITE_OUTPUT, "X-CAM-Story-Source-Contract": m.LITE_SOURCE}
         return self.client.post(PREFIX + "/jobs/" + LID + "/videos/vertical", headers=headers, content=content)
+
+    def test_vertical_profile_and_legacy_runner_cannot_spend(self):
+        contract = self.kw["config"]["videoProvider"]
+        self.assertEqual((contract["duration"], contract["aspectRatio"]), ("15s", "9:16"))
+        self.assertEqual(contract["minimumShots"], 2)
+        self.assertTrue(contract["mandatoryCut"])
+        def legacy(path, headers, body):
+            headers.pop("X-CAM-Jenca-Contract")
+            return self.post(path, headers, body)
+        with self.assertRaises(runner.Reconcile):
+            runner.render_step(legacy, self.muse, **self.kw)
+        self.assertEqual(self.reply.status_code, 409)
+        self.assertFalse(self.sim.calls)
+        self.assertFalse(self.sim.ref)
+
+    def test_legacy_accepted_result_is_only_polled(self):
+        self.step()
+        with Session(self.case.engine) as db:
+            job = db.get(J, (TENANT, LID))
+            saved = job.output_receipts
+            entry = dict(saved[v.JOURNAL]["9:16"])
+            entry.pop("profile")
+            entry.pop("targetDurationSeconds")
+            job.output_receipts = {**saved, v.JOURNAL: {"9:16": entry}}
+            db.commit()
+        self.sim.state = "completed"
+        self.sim.video = fixture()
+        self.assertEqual(self.step(phase="poll").mp4, self.sim.video)
+        self.assertEqual(self.sim.calls.count("create_video_job"), 1)
+
+    def test_old_cap_cannot_buy_new_video(self):
+        with patch.dict(os.environ, {"CAM_JENCA_MAX_CREDITS": "210"}):
+            self.assertEqual(self.step().state, "muse_callback")
+        self.assertFalse(self.sim.ref)
+        self.assertNotIn("create_video_job", self.sim.calls)
 
     def test_default_order_never_enables_billing(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -190,10 +235,20 @@ class RouteTests(TestCase):
         with patch.object(video_storage, "store_muse_video", AsyncMock(return_value=saved)) as storage:
             self.assertEqual(self.upload(fixture(5900)).status_code, 409)
             storage.assert_not_called()
-            response = self.upload(step.mp4)
+            self.assertEqual(self.upload(step.mp4).status_code, 409)
+            evidence = dict(full_shirt_ms=1100, hard_cut_ms=4990, close_up_ms=6700,
+                            print_matches=True, continuity=True)
+            wrong = runner.shot_qa_headers(fixture(), **evidence)
+            self.assertEqual(self.upload(step.mp4, wrong).status_code, 409)
+            self.assertEqual(self.upload(step.mp4, {v.story.QA_HEADER: digest + ":400:700:600"}).status_code, 409)
+            storage.assert_not_called()
+            qa = runner.shot_qa_headers(step.mp4, **evidence)
+            response = self.upload(step.mp4, qa)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["videoContentQa"], "pending_review")
-            self.assertTrue(self.upload(step.mp4).json()["reused"])
+            self.assertTrue(self.upload(step.mp4, qa).json()["reused"])
+            self.assertEqual(storage.await_args.kwargs["required_duration_seconds"], v.story.BOUNDS)
+            self.assertEqual(self.saved()["drive_uploads"]["9:16"]["jencaShotQa"]["hardCutMs"], 4990)
             storage.assert_awaited_once()
             self.assertEqual(storage.await_args.kwargs["mp4"], self.sim.video)
             with self.assertRaises(runner.Reconcile):
@@ -202,7 +257,7 @@ class RouteTests(TestCase):
 
     def test_quote_over_cap_routes_once_without_upload(self):
         self.sim.dynamic = True
-        self.sim.cost = 211
+        self.sim.cost = 481
         self.assertEqual(self.step().state, "muse_callback")
         self.assertFalse(self.sim.ref)
         self.assertEqual(self.sim.calls, ["quote_standard_media"])
@@ -244,7 +299,8 @@ class RouteTests(TestCase):
     def test_malformed_and_too_long_result_never_saved(self):
         self.step()
         self.sim.state = "completed"
-        for self.sim.video in (b"bad", fixture(15000)):
+        for self.sim.video in (b"bad", fixture(15000), vertical_video(6000), vertical_video(12000),
+                               vertical_video(14740), vertical_video(15260), vertical_video(0)):
             with self.assertRaises(runner.Reconcile):
                 self.step(phase="poll")
         self.assertEqual(self.saved()[v.JOURNAL]["9:16"]["state"], "accepted")
@@ -278,6 +334,39 @@ class RouteTests(TestCase):
 
 
 class ContractTests(TestCase):
+    def test_default_continuous_queue_is_vertical_only(self):
+        with patch.dict(os.environ, {"CAM_MUSE_CONTINUOUS_GEN_ENABLED": "true"}):
+            os.environ.pop("CAM_MUSE_ASPECT_PHASE", None)
+            self.assertEqual(m._video_aspect_phase(), "vertical_only")
+            self.assertEqual(m._phase_required_aspects(), ["9:16"])
+            self.assertEqual(v.contract()["version"], runner.VERSION)
+
+    def test_contextual_story_and_shot_review(self):
+        self.assertNotEqual(v.story.prompt("birthday"), v.story.prompt("pets"))
+        self.assertEqual(v.story.prompt("untrusted title"), v.story.prompt("everyday"))
+        for overrides in ({"print_matches": False}, {"continuity": None},
+                          {"hard_cut_ms": 9999}, {"close_up_ms": 15000}, {"full_shirt_ms": -1}):
+            evidence = dict(full_shirt_ms=1200, hard_cut_ms=4800, close_up_ms=7000,
+                            print_matches=True, continuity=True)
+            with self.assertRaises(runner.Reconcile):
+                runner.shot_qa_headers(vertical_video(), **{**evidence, **overrides})
+
+    def test_no_landscape_or_six_second_price_substitution(self):
+        http = Mock()
+        with self.assertRaises(p.Refusal):
+            p.catalog_price(http, v.MODEL, "16:9")
+        http.assert_not_called()
+        _, raw = Simulator()("GET", "/v1/models", {}, None, 1)
+        data = json.loads(raw)
+        data["pricing"].pop()
+        http.return_value = {}, json.dumps(data).encode()
+        with self.assertRaises(p.Refusal):
+            p.catalog_price(http, v.MODEL, "9:16")
+        data["models"][0]["caps"]["durations"] = ["6s"]
+        http.return_value = {}, json.dumps(data).encode()
+        with self.assertRaises(p.Unavailable):
+            p.catalog_price(http, v.MODEL, "9:16")
+
     def test_bad_media_paths(self):
         for value in ("http://" + p.HOST + "/media/a", "//localhost/media/a", "/mcp",
                       "https://user@" + p.HOST + "/media/file", "/media/a#b", "/media/%2e%2e/a"):
@@ -399,7 +488,7 @@ class CooldownTests(TestCase):
         with self.assertRaises(runner.Reconcile):
             self.step()
         self.sim.available = 500
-        self.sim.cost = 211
+        self.sim.cost = 481
         with self.assertRaises(runner.Reconcile):
             self.step()
         self.assertFalse(self.sim.ref)
@@ -546,7 +635,7 @@ class FallbackAdmission(TestCase):
         case.client._transport.raise_server_exceptions = True
         self.enterContext(patch.dict("os.environ", {
             "CAM_JENCA_MODE": mode, "CAM_JENCA_PAID_ENABLED": "true",
-            "CAM_JENCA_MODEL": v.MODEL, "CAM_JENCA_MAX_CREDITS": "210",
+            "CAM_JENCA_MODEL": v.MODEL, "CAM_JENCA_MAX_CREDITS": "480",
             "JENCA_API_KEY": secrets.token_urlsafe(32)}))
         self.enterContext(patch.object(m, "_assert_muse_executor_ready", _gate))
         own = dict(cooldownActive=True, secondsRemaining=60, reason="provider_rate_limit",

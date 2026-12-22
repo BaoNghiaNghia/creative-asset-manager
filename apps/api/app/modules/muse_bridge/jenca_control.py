@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from app.modules.auth_persistence.encryption import TokenCipher
-from . import jenca_mcp as mcp
+from . import jenca_mcp as mcp, jenca_story
 
 STATE_ROOT = "/var/lib/creative-asset-manager"
 KEY_FILE = "connection.enc"
@@ -97,7 +97,7 @@ def inspect_key(key, *, client_factory=mcp.Jenca):
     client = client_factory(key)
     client.connect()
     balance = client.balance()
-    prices = {ratio: client.quote(MODEL, ratio)[1] for ratio in ("9:16", "16:9")}
+    prices = {jenca_story.ASPECT: client.quote(MODEL, jenca_story.ASPECT)[1]}
     return balance, prices
 
 
@@ -135,7 +135,8 @@ def check_once(env, *, now=None, probe=inspect_key):
             generation = (folder / KEY_FILE).lstat().st_mtime_ns
         except FileNotFoundError:
             generation = 0
-        if (generation == old.get("generation") and now < old.get("nextCheck", 0)
+        if (old.get("profile") == jenca_story.VERSION and generation == old.get("generation")
+                and now < old.get("nextCheck", 0)
                 and old.get("heartbeat", now) <= now):
             report = dict(old, heartbeat=now)
         else:
@@ -154,6 +155,7 @@ def check_once(env, *, now=None, probe=inspect_key):
                 status, delay = "check_failed", 300
             report = dict(status=status, heartbeat=now, generation=generation,
                           checked=now, nextCheck=now + delay)
+        report["profile"] = jenca_story.VERSION
         write_private(state, report)
         return report["status"]
     finally:

@@ -10,7 +10,7 @@ import warnings
 
 API = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(API))
-from app.modules.muse_bridge import jenca_control as control
+from app.modules.muse_bridge import jenca_control as control, jenca_story as story
 from app.modules.muse_bridge.jenca_mcp import Rejected, request, catalog_price
 from app.modules.muse_bridge.jenca_video import MODEL, configured, contract
 
@@ -44,7 +44,7 @@ def summary(result):
     balance, prices = result
     print("MCP OK | available:", balance, "credits")
     for ratio, cost in prices.items():
-        print(MODEL, ratio, "6s 720p:", cost, "credits/video")
+        print(MODEL, ratio, story.DURATION, story.RESOLUTION, cost, "credits/video")
 
 
 def setup(env):
@@ -66,6 +66,7 @@ def status(env):
     age = max(0, int(time.time()) - data["heartbeat"])
     stamp = datetime.fromtimestamp(data["checked"], timezone.utc).isoformat()
     print("Monitor:", data["status"], "| heartbeat age:", age, "s | checked:", stamp)
+    print("Profile:", data.get("profile", "legacy"))
     if age > 180:
         raise SystemExit("Monitor heartbeat stale. Check the CAM API service.")
 
@@ -77,9 +78,8 @@ def check():
     if key:
         summary(control.inspect_key(key))
         return
-    for ratio in ("9:16", "16:9"):
-        cost = catalog_price(request, MODEL, ratio)
-        print("catalog", MODEL, "i2v 6s 720p", ratio, cost, "credits per output")
+    cost = catalog_price(request, MODEL, story.ASPECT)
+    print("catalog", MODEL, "i2v", story.DURATION, story.RESOLUTION, story.ASPECT, cost, "credits per output")
     try:
         request("POST", "/mcp", {"Content-Type": "application/json",
                                   "Accept": "application/json, text/event-stream"},

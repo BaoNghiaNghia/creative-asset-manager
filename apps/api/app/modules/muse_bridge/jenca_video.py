@@ -9,7 +9,8 @@ from fastapi import HTTPException, Response
 from sqlalchemy import select
 
 from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
-from . import jenca_mcp as mcp
+from . import jenca_mcp as mcp, jenca_story as story
+from .jenca_runner import parse_shot_qa
 from .jenca_control import MODEL, render_key
 from .hero_storage import HERO_RATIOS, validate_hero_image
 from .model import CamMuseCommand, CamMuseJob
@@ -45,9 +46,9 @@ def configured():
 def contract():
     first = mode() == FIRST
     return {"order": ["jenca", "muse"] if first else ["muse", "jenca"],
-            "version": "CAM_JENCA_I2V_V1", "model": MODEL,
+            **story.policy(), "model": MODEL,
             "path": "/api/v1/muse-bridge/jobs/{listing_id}/jenca/{aspect}",
-            "mode": "i2v", "resolution": "720p", "duration": "6s",
+            "mode": "i2v",
             "requiresOwnedStoryLiteClaim": True,
             "fallbackOnlyOn": "use_muse_once" if first else "confirmed_muse_cooldown"}
 
@@ -99,7 +100,7 @@ def _save(db, job, ratio, entry):
     db.commit()
 
 
-def guard_upload(receipts, ratio, digest):
+def guard_upload(receipts, ratio, digest, headers):
     item = (receipts.get(JOURNAL) or {}).get(ratio)
     if (receipts.get("videoWorkScope") or {}).get("jencaOnly"):
         require(item is not None, "jenca_result_required")
@@ -107,6 +108,12 @@ def guard_upload(receipts, ratio, digest):
         require(item.get("state") == "muse_reserved" or (
             item.get("state") == "downloaded" and item.get("sha256") == digest),
             "render_reconciliation_required")
+        if item.get("profile") == story.VERSION and item["state"] == "downloaded":
+            report = parse_shot_qa(headers.get(story.QA_HEADER, ""), digest)
+            require(ratio == story.ASPECT and report, "jenca_shot_qa_required")
+            require(report["closeUpMs"] < item.get("durationSeconds", 0) * 1000, "jenca_shot_qa_required")
+            return report
+    return None
 
 
 def advance(db, request, tenant, listing, aspect, image):
@@ -175,6 +182,9 @@ def advance(db, request, tenant, listing, aspect, image):
                                            jenca_only=jenca_only)
 
     if item is None:
+        # Only a runner that understands the shot review may initiate a paid task.
+        require(ratio == story.ASPECT and headers.get("x-cam-jenca-contract") == story.VERSION,
+                "jenca_vertical_story_required")
         # Poll requests can never create a job, even if the initial POST was lost.
         require(image and headers.get("x-cam-render-state") in (
             ("not_started", "rejected_before_render") if muse_first else ("not_started",)
@@ -184,8 +194,10 @@ def advance(db, request, tenant, listing, aspect, image):
         require(headers.get("x-cam-reference-qa") == "approved"
                 and headers.get("x-cam-subject-age-qa") == "adult_confirmed",
                 "reference_qa_required")
-        prompt = bridge._story_candidate_v33(job)["aspectPlans"][ratio]["prompt"]
-        require(prompt and len(image) <= mcp.MAX_REFERENCE)
+        candidate = bridge._story_candidate_v33(job)
+        require(candidate and candidate["aspectPlans"][ratio]["heroRequestId"] ==
+                headers["x-cam-hero-request-id"] and len(image) <= mcp.MAX_REFERENCE)
+        prompt = story.prompt(candidate["storyTheme"])
         reference = validate_hero_image(image, aspect, mime)
         hero = (job.output_receipts.get("hero_sources") or {}).get(ratio)
         require(not hero or (hero.get("storageVerified") is True
@@ -210,7 +222,8 @@ def advance(db, request, tenant, listing, aspect, image):
         require(existing is None and not pending(job.output_receipts), "render_already_reserved")
         check_route()
         if args is not None:
-            item = {**base, "state": "submitting", "quotedCredits": cost}
+            item = {**base, "state": "submitting", "quotedCredits": cost,
+                    "profile": story.VERSION, "targetDurationSeconds": story.SECONDS}
             _save(db, job, ratio, item)  # Commit fence BEFORE the only billable POST.
             try:
                 job_id = api.create(args)
@@ -263,11 +276,19 @@ def advance(db, request, tenant, listing, aspect, image):
     if result is None:
         return Response(status_code=202, headers={**NO_STORE, "Retry-After": "15"})
     metadata = validate_mp4(result, aspect)
-    low, high = LITE_DURATION_BOUNDS
-    require(low <= metadata.get("durationSeconds", 0) <= high
-            and metadata.get("width") and metadata.get("height"), "jenca_mp4_metadata")
+    if item.get("profile") == story.VERSION:
+        low, high = story.BOUNDS
+        require(ratio == story.ASPECT and (metadata.get("width"), metadata.get("height"))
+                == (720, 1280), "jenca_mp4_metadata")
+    else:
+        # Preserve reconciliation for accepted pre-upgrade renders only.
+        require("profile" not in item and metadata.get("width") and metadata.get("height"),
+                "jenca_mp4_metadata")
+        low, high = LITE_DURATION_BOUNDS
+    require(low <= metadata.get("durationSeconds", 0) <= high, "jenca_mp4_metadata")
     digest = hashlib.sha256(result).hexdigest()
     job, existing = load()
     require(existing == item and item.get("sha256", digest) == digest)
-    _save(db, job, ratio, {**item, "state": "downloaded", "sha256": digest})
+    _save(db, job, ratio, {**item, "state": "downloaded", "sha256": digest,
+                          "durationSeconds": metadata["durationSeconds"]})
     return Response(content=result, media_type="video/mp4", headers=NO_STORE)

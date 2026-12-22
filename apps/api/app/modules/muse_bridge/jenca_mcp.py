@@ -11,6 +11,7 @@ import ssl
 from urllib.parse import urljoin, urlsplit
 
 from .native_mp4 import MAX_VIDEO_BYTES
+from .jenca_story import ASPECT, DURATION, RESOLUTION
 
 HOST = "studio-worker.jenca.dev"
 BASE = "https://" + HOST
@@ -114,6 +115,8 @@ def _amount(result):
 
 
 def catalog_price(transport, model, ratio):
+    if ratio != ASPECT:
+        raise Refusal()
     # Fixed-price standard models use the catalog. The standard estimate
     # tool is only available for compatible models with live pricing.
     _, raw = transport("GET", "/v1/models", {}, None, 12 * 1024 * 1024)
@@ -126,14 +129,14 @@ def catalog_price(transport, model, ratio):
     if (not selected["is_active"] or selected["is_maintenance"]
             or selected["type"] != "video" or "i2v" not in caps["modes"]
             or ratio not in caps["aspectRatios"] or caps.get("maxRefs", 0) < 1
-            or "6s" not in caps["durations"] or "720p" not in caps["resolutions"]):
+            or DURATION not in caps["durations"] or RESOLUTION not in caps["resolutions"]):
         raise Unavailable()
     if caps.get("livePricing"):
         return None
     rows = [p for p in catalog["pricing"]
             if (p.get("model"), p.get("input_mode"), p.get("duration"),
                 p.get("resolution"), p.get("price_unit"), p.get("service_type"))
-            == (model, "i2v", "6s", "720p", "per_video", "video")]
+            == (model, "i2v", DURATION, RESOLUTION, "per_video", "video")]
     if len(rows) != 1:
         raise Refusal()
     return _amount({"sell_price": rows[0]["sell_price"]})
@@ -227,7 +230,7 @@ class Jenca:
         return value
 
     def quote(self, model, ratio):
-        params = dict(model=model, mode="i2v", duration="6s", resolution="720p",
+        params = dict(model=model, mode="i2v", duration=DURATION, resolution=RESOLUTION,
                       aspectRatio=ratio)
         price = catalog_price(self._http, model, ratio)
         if price is not None:
@@ -240,6 +243,8 @@ class Jenca:
         return params, _amount(quote.get("quote", quote))
 
     def prepare(self, model, ratio, cap, image, mime, prompt):
+        if ratio != ASPECT:
+            raise Refusal()
         self.connect()
         params, cost = self.quote(model, ratio)
         if cost > cap or self.balance() < cost:
@@ -264,6 +269,9 @@ class Jenca:
         return args, cost
 
     def create(self, args):
+        if (args.get("aspectRatio"), args.get("duration"), args.get("resolution")) != (
+                ASPECT, DURATION, RESOLUTION):
+            raise Refusal()
         result = self.call(TOOLS[1], args)
         job = result.get("job", result)
         value = job.get("jobId", job.get("id"))

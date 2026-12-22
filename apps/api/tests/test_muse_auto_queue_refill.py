@@ -49,6 +49,28 @@ def command(db,j,status="failed",phase="create_video",scope=None,age=20):
     db.add(c);db.flush()
     return c
 
+def test_vertical_only_defers_landscape_without_changing_saved_media(db, monkeypatch):
+    monkeypatch.setattr(m, "_video_aspect_phase", lambda: "vertical_only")
+    finished = job(db, 1, True)
+    fresh = job(db, 2)
+    deferred = job(db, 3, videoRegeneration={"requiredVideoAspectRatios": ["16:9"]})
+    old = job(db, 4, True)
+    pending = command(db, old, "pending", scope=["16:9"])
+    active = job(db, 5, True, videoWorkScope={"requiredVideoAspectRatios": ["16:9"]})
+    active.status = "claimed"
+    active.lease_expires_at = NOW + timedelta(minutes=5)
+    saved = deepcopy(finished.output_receipts)
+    db.commit()
+    assert m._job_required_aspects(active) == ["16:9"]
+    assert m._job_required_aspects(deferred) == []
+    assert m._eligible_phase(db, TENANT, old, pending) is None
+    assert m._aspect_work_view(finished)["missingVideoAspectRatios"] == []
+    report = q.reconcile_queue(db, TENANT, NOW)
+    assert [c["listingId"] for c in report["newCommands"]] == [fresh.listing_key]
+    assert finished.output_receipts == saved and pending.status == "pending"
+    assert q.reconcile_queue(db, TENANT, NOW)["newVideoCommands"] == 0
+
+
 def test_bounded_vertical_first_then_horizontal_and_idempotent(db):
     h=[job(db,i,True) for i in range(12)]
     v=[job(db,i) for i in range(20,22)]

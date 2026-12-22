@@ -1,3 +1,9 @@
+## 2026-12-22 — CAM vertical product video
+
+Jenca rejects landscape, mismatched pricing, stale runner submissions and missing shot evidence. The portable runner reports observed frames and a hard cut against the exact native digest. Independent review stays pending. Continuous refill defers landscape after verified portrait delivery. Existing leases, accepted legacy attempts, Muse rendering, tenant checks and spending controls are preserved. Tests use an isolated database, simulated provider and MP4 headers. Real edit quality and runner adoption still need verification before rollout with spending enabled.
+
+No schema, dependency, secret, service permission or billing flag change. Deploy through the backend release script. Before paid use, roll back through the previous backend release. If any Jenca jobs are accepted later, drain and reconcile before rollback.
+
 ## 2026-12-21 — SMS mapping for ten-image Picked sets
 
 The current Picked set supplies ordered slots 1 to 10. The main and colorways (1 and 5 to 10) are the only variant candidates. Exclude retired sets, duplicate images, stale or partial receipts, discarded Ideas and mismatched video masters. Only a validated assignment or matching saved plan can supply a name. Hold conflicting or unsupported tags. The original 2000 px full-export check and the incremental explicit native-size opt-in still apply.

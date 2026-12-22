@@ -145,6 +145,8 @@ def refill_block_reason(job, history, now, muse):
                             and (c.details or {}).get("origin") == POLICY]
     else:
         missing = set(muse._job_required_aspects(job)) - muse._verified_video_ratios(job)
+        if not missing and muse._video_aspect_phase() == "vertical_only":
+            return "no_missing_vertical_video"
         recovery_history = []
         for c in history:
             if c.phase != "create_video" or (c.details or {}).get("origin") != POLICY:

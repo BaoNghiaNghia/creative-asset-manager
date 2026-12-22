@@ -1,3 +1,9 @@
+## 2026-12-22 — CAM vertical product video
+
+- [x] Default continuous generation to vertical only and preserve active scopes.
+- [x] Quote and request one 15s 9:16 Jenca video with a product-specific story, full shirt and cut to the print.
+- [ ] Verify updated runner adoption and obtain explicit spending approval before any paid test.
+
 ## 2026-12-21 — SMS mapping for ten-image Picked sets
 
 - [x] Bind C1717 SMS review to the complete active set, 10 saved and QA hashes, matched video artwork and one storage-verified vertical video. Keep legacy receipts readable.

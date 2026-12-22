@@ -843,13 +843,13 @@ VIDEO_ASPECTS = ("9:16", "16:9")
 
 def _video_aspect_phase():
     value = os.getenv("CAM_MUSE_ASPECT_PHASE", "").strip().lower()
-    if value in ("both", "vertical_first"):
+    if value in ("both", "vertical_first", "vertical_only"):
         return value
-    return "vertical_first" if _continuous_gen_enabled() else "both"
+    return "vertical_only" if _continuous_gen_enabled() else "both"
 
 
 def _phase_required_aspects():
-    return ["9:16"] if _video_aspect_phase() == "vertical_first" else list(VIDEO_ASPECTS)
+    return list(VIDEO_ASPECTS) if _video_aspect_phase() == "both" else ["9:16"]
 
 
 def _pinned_work_aspects(details):
@@ -868,6 +868,9 @@ def _unleased_job_required_aspects(job):
     """
     from .regeneration import requested_aspects
     requested = requested_aspects(job)
+    if _video_aspect_phase() == "vertical_only":
+        # Defer explicit horizontal requests without converting them to a portrait rerender.
+        return ["9:16"] if not requested or "9:16" in requested else []
     if _video_aspect_phase() != "vertical_first":
         return requested or _phase_required_aspects()
     if not requested and not smart_queue_enabled():
@@ -888,12 +891,18 @@ def _video_aspect_priority(missing):
     return int(_video_aspect_phase() == "vertical_first" and "9:16" not in missing)
 
 
+def _work_phase(required):
+    if _video_aspect_phase() == "vertical_only" and required in ([], ["9:16"]):
+        return "vertical_only"
+    return "vertical_first" if required == ["9:16"] else "both"
+
+
 def _aspect_work_view(job, required=None):
     required = list(required) if required is not None else _job_required_aspects(job)
     saved = _verified_video_ratios(job)
     missing = [r for r in VIDEO_ASPECTS if r not in saved]
     return {
-        "videoAspectPhase": "vertical_first" if required == ["9:16"] else "both",
+        "videoAspectPhase": _work_phase(required),
         "requiredVideoAspectRatios": required,
         "savedVideoAspectRatios": sorted(saved),
         "missingVideoAspectRatios": [r for r in required if r not in saved],
@@ -986,7 +995,8 @@ def _video_job_claim_contract(job, *, required_aspects=None) -> dict:
         "workflowVersion": workflow,
         "creativePolicy": LITE_POLICY if lite else None,
         "renderPolicy": lite_worker_policy() if lite else None,
-        **({"videoProvider": jenca_video.contract()} if lite and jenca_video.configured() else {}),
+        **({"videoProvider": jenca_video.contract()}
+           if lite and scope["missingVideoAspectRatios"] == ["9:16"] and jenca_video.configured() else {}),
         "requiredVideoUploadHeaders": (
             ["X-Muse-Lease", "X-CAM-Motion-Version", "X-CAM-Story-Output-Contract"]
             if lite else None
@@ -2207,8 +2217,9 @@ def muse_worker_shared_config(
         "doNotWaitForDeferredAspects": True,
         "preserveExistingLeasesAndVideos": True,
         "instructions": "Render only missingVideoAspectRatios in the exact claimed contract. "
+                        "In vertical_only, defer horizontal work after 9:16 is verified. "
                         "In vertical_first, the smart CAM queue prioritizes eligible missing 9:16 and then missing 16:9. "
-                        "The global phase is an ordering hint, not a reason to reject a valid horizontal-only claim. "
+                        "Only previously claimed horizontal work can finish in vertical_only. "
                         "Explicit regeneration remains scoped to its selected missing ratios. "
                         "Complete immediately after the claimed ratios are verified. "
                         "Deferred ratios are not a failed job; existing active leases retain their scope.",
@@ -2855,8 +2866,8 @@ def missing_video_work(
             and "9:16" not in _verified_video_ratios(job)),
         "deferredHorizontalOnlyCount": sum(
             1 for job in all_jobs if _verified_video_ratios(job) == {"9:16"}
-            and _video_aspect_phase() == "vertical_first"
-            and not smart_queue_enabled()),
+            and (_video_aspect_phase() == "vertical_only" or
+                 (_video_aspect_phase() == "vertical_first" and not smart_queue_enabled()))),
         "missingHorizontalOnlyCount": sum(
             1 for job in all_jobs if _verified_video_ratios(job) == {"9:16"}),
         "autoRefillPolicy": "CAM_AUTO_QUEUE_REFILL_V1" if smart_queue_enabled() else None,
@@ -4702,7 +4713,7 @@ async def upload_ugc_video(
     gateway_pin = _gateway_record(existing_receipts) if lite else None
     gateway_work = gateway_selected = None
     expected_artwork_sha = row.artwork_sha256
-    jenca_video.guard_upload(existing_receipts, ratio, digest)
+    shot_qa = jenca_video.guard_upload(existing_receipts, ratio, digest, request.headers)
     upload_lease_hash = hashlib.sha256(lease.encode()).hexdigest()
     if gateway_pin is not None:
         from . import gateway_submission as journal
@@ -4749,11 +4760,15 @@ async def upload_ugc_video(
         storage_kwargs["storage_revision"] = storage_revision
     # Native Story Lite output goes directly to storage. Strict historical
     # contracts retain their existing declared duration requirement.
+    if shot_qa:
+        storage_kwargs["required_duration_seconds"] = jenca_video.story.BOUNDS
     if strict_story or action_pin:
         storage_kwargs["required_duration_seconds"] = STORY_FINAL_DURATION_BOUNDS
     if gateway_work is not None:
         db.rollback()  # No account or business row lock across external storage.
     stored = await store_muse_video(**storage_kwargs)
+    if shot_qa:
+        stored["jencaShotQa"] = shot_qa
     if age_evidence is not None:
         stored["subjectAgeQa"]=age_evidence
     if action_pin:
@@ -4836,7 +4851,9 @@ async def upload_ugc_video(
     if lite and _gateway_record(receipts) != gateway_pin:
         db.rollback()
         raise HTTPException(409,"gateway_video_scope_changed")
-    jenca_video.guard_upload(receipts, ratio, digest)
+    if jenca_video.guard_upload(receipts, ratio, digest, request.headers) != shot_qa:
+        db.rollback()
+        raise HTTPException(409, "jenca_review_scope_changed")
     if lite and not _story_lite_pin(_pinned_story_v33(locked)):
         db.rollback()
         raise HTTPException(409, "Story Lite contract changed during MP4 upload")
@@ -6546,6 +6563,7 @@ def claim_muse_command(command_id: str, request: Request,
                             and x_cam_gateway_offer_id is None
                             and not _gateway_record(job.output_receipts)
                             and not _gateway_record(cmd.details)
+                            and _job_required_aspects(job) == ["9:16"]
                             and direct_video_offer_supported(_video_job_claim_contract(job)),
                             "jenca_story_lite_only")
     _assert_muse_executor_ready(request, review_only=phase == "review_artwork", jenca_only=backup)
@@ -6569,7 +6587,7 @@ def claim_muse_command(command_id: str, request: Request,
             cmd.details = {k: v for k, v in cmd.details.items() if k != "jencaOnly"}
         cmd.details = {**(cmd.details or {}),
                        "requiredVideoAspectRatios": _job_required_aspects(job),
-                       "videoAspectPhase": "vertical_first" if _job_required_aspects(job) == ["9:16"] else "both",
+                       "videoAspectPhase": _work_phase(_job_required_aspects(job)),
                        "budgetClaimBaseline": {
                            "commandAttempt": cmd.attempts + 1,
                            "jobAttempts": job.attempts,

@@ -8,6 +8,9 @@ import re
 import json
 
 
+VERSION = "CAM_JENCA_VERTICAL_15_V2"
+
+
 class Reconcile(RuntimeError):
     pass
 
@@ -19,10 +22,33 @@ class Step:
     poll_after: int | None = None
 
 
+def parse_shot_qa(value, digest):
+    """Validate worker evidence, never certify the actual pixels here."""
+    match = re.fullmatch(r"([0-9a-f]{64}):([0-9]{1,5}):([0-9]{1,5}):([0-9]{1,5})", value)
+    if not match or match[1] != digest:
+        return None
+    full, cut, close = map(int, match.groups()[1:])
+    if not 0 <= full < cut < close < 15000:
+        return None
+    return {"fullShirtMs": full, "hardCutMs": cut, "closeUpMs": close,
+            "source": "worker_visual_review", "sha256": digest}
+
+
+def shot_qa_headers(mp4, *, full_shirt_ms, hard_cut_ms, close_up_ms, print_matches, continuity):
+    """Call only with observed frames and cut time from a real visual review."""
+    if print_matches is not True or continuity is not True or not mp4:
+        raise Reconcile("jenca_shot_review_failed")
+    digest = sha256(mp4).hexdigest()
+    value = f"{digest}:{full_shirt_ms}:{hard_cut_ms}:{close_up_ms}"
+    if not parse_shot_qa(value, digest):
+        raise Reconcile("jenca_shot_review_failed")
+    return {"X-CAM-Jenca-Shot-QA": value}
+
+
 def claim_headers(config):
     """Merge into discovery and BOTH claims. Never override Muse readiness."""
     policy = config.get("videoProvider") or {}
-    if (policy.get("version") == "CAM_JENCA_I2V_V1"
+    if (policy.get("version") == VERSION
             and policy.get("order") in (["muse", "jenca"], ["jenca", "muse"])
             and policy.get("fallbackClaimAllowed") is True
             and config.get("videoClaimAllowed") is False
@@ -38,9 +64,10 @@ def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
     muse_once must use the existing durable Muse submission journal.
     """
     if (not re.fullmatch(r"[0-9]{5,20}", listing_id)
-            or aspect not in ("vertical", "horizontal")
+            or aspect != "vertical" or config.get("videoProvider", {}).get("aspectRatio") != "9:16"
+            or config.get("videoProvider", {}).get("duration") != "15s"
             or phase not in ("new", "poll", "rejected_before_render")
-            or config.get("videoProvider", {}).get("version") != "CAM_JENCA_I2V_V1"
+            or config.get("videoProvider", {}).get("version") != VERSION
             or source_qa != "approved" or age_qa != "adult_confirmed"):
         raise Reconcile("check_claim_and_source")
     order = config["videoProvider"].get("order")
@@ -61,7 +88,7 @@ def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
         if not muse_first and (phase != "new" or
                                (not cooling and config.get("videoClaimAllowed") is not True)):
             raise Reconcile("check_runner_admission")
-    headers = {"X-CAM-Command-Id": command_id, "X-CAM-Command-Lease": command_lease,
+    headers = {"X-CAM-Jenca-Contract": VERSION, "X-CAM-Command-Id": command_id, "X-CAM-Command-Lease": command_lease,
                "X-Muse-Lease": job_lease, "X-CAM-Artwork-Sha256": artwork_sha,
                "X-CAM-Hero-Request-Id": hero_id, "X-CAM-Reference-QA": source_qa,
                "X-CAM-Subject-Age-QA": age_qa}

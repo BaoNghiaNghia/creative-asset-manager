@@ -29,16 +29,16 @@ def token():
 
 
 def ok(key):
-    return 131, {"9:16": 210, "16:9": 210}
+    return 131, {"9:16": 480}
 
 
 def test_probe_uses_only_free_tools(token):
     client = Mock(spec_set=["connect", "balance", "quote"])
     client.balance.return_value = 131
-    client.quote.return_value = ({}, 210)
+    client.quote.return_value = ({}, 480)
     assert control.inspect_key(token, client_factory=lambda k: client) == ok(token)
-    assert [m[0] for m in client.method_calls] == ["connect", "balance", "quote", "quote"]
-    assert [m.args for m in client.quote.call_args_list] == [(control.MODEL, x) for x in ("9:16", "16:9")]
+    assert [m[0] for m in client.method_calls] == ["connect", "balance", "quote"]
+    assert [m.args for m in client.quote.call_args_list] == [(control.MODEL, "9:16")]
 
 
 def test_no_key_means_no_network(env):
@@ -89,7 +89,7 @@ def test_monitor_detects_new_key_without_restart(env, token):
     assert control.check_once(env, now=4660, probe=probe) == "connected"
     assert probe.call_count == 2
     path = control.directory(env) / "status.json"
-    assert set(json.loads(path.read_text())) == {"status", "heartbeat", "checked", "generation", "nextCheck"}
+    assert set(json.loads(path.read_text())) == {"status", "heartbeat", "checked", "generation", "nextCheck", "profile"}
     assert token not in path.read_text()
 
 
@@ -122,8 +122,22 @@ def test_console_no_echo(env, token, monkeypatch, capsys):
     console.status(env)
     stdout, stderr = capsys.readouterr()
     assert token not in stdout + stderr
+    assert stdout.count("9:16 15s 720p 480 credits/video") == 2 and "16:9" not in stdout
     assert stdout.count("MCP OK") == 2 and "SAVED" in stdout and "connected" in stdout
     assert not video.configured()
+
+
+def test_monitor_refreshes_legacy_profile_immediately(env, token):
+    control.enroll(env, token, probe=ok)
+    path = control.directory(env) / "status.json"
+    control.check_once(env, now=1000, probe=ok)
+    state = control.read_private(path)
+    state.pop("profile")
+    control.write_private(path, state)
+    probe = Mock(side_effect=ok)
+    assert control.check_once(env, now=1001, probe=probe) == "connected"
+    probe.assert_called_once_with(token)
+    assert control.read_private(path)["profile"] == video.contract()["version"]
 
 
 def test_console_rejects_non_interactive(monkeypatch):
