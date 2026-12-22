@@ -10,7 +10,7 @@ from test_picked_fleet import setup
 from test_picked_missing_slots import dispatched
 
 
-@pytest.mark.parametrize("slot", [4, 7])
+@pytest.mark.parametrize("slot", [2, 4, 7, 10])
 def test_scoped_quota_closure(monkeypatch, slot):
     t, key, child, evidence = "creative-assets-prod", "321231", "sg-" + "a"*40, "9"*64
     main = "4"*64
@@ -40,3 +40,15 @@ def test_no_unlisted_quota_replay(scenario, monkeypatch, tmp_path):
     assert exc.value.detail == "quota_receipt_mismatch"
     db.rollback()
     assert not post("claim", visual_policy=pf.VISUAL, skill_only=True)["task"]
+
+
+def test_quota_handoff_only_excludes_denied_worker_for_one_window():
+    from datetime import timedelta
+    now = pf.utcnow()
+    event = dict(worker="denied", reason="quota_exhausted", at=now.isoformat())
+    assert pf.wait_for_another_worker(event, "denied", now)
+    assert not pf.wait_for_another_worker(event, "other", now)
+    assert not pf.wait_for_another_worker(event, "denied", now + timedelta(minutes=30))
+    assert not pf.wait_for_another_worker({**event, "reason": "reference_missing"}, "denied", now)
+    assert not pf.wait_for_another_worker(None, "denied", now)
+    assert pf.wait_for_another_worker({**event, "at": "bad"}, "denied", now)

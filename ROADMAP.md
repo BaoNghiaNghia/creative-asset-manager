@@ -879,3 +879,6 @@ Rotate every new empty-design retry away from the previous paired profile. Prese
 The operator can create one independent C1717 ten-image generation for explicitly selected partial sets, then for eligible operator-retired sets. The first group has dispatch priority. Old Drive originals and thumbnails, history, approval records and delivery events remain intact. A new main replaces the old gallery in the current display. No new rendering input comes from the archived pack.
 
 - 2026-12-22 · Added an explicit review path for a mismatched inherited detail and priority for unclaimed full Main renewals. See the V4.1 SMS mockup runbook.
+
+### 2026-12-22 • Listing Images
+Rank idle, bound CLI workers by their smallest available quota window. Preserve the review and Send records for a denied role. Give another worker 30 minutes of priority when the original worker certifies an approved empty attempt. Keep manual pauses, master validation, image receipts and the tenant cap in force.

@@ -752,6 +752,8 @@ def slot_dispatches(db, tenant, listing, slot, *, plan=None):
 # One-off denials confirmed at the original executors. No blanket retry for
 # timeouts, quota reports, or slots with missing gallery entries.
 _QUOTA_CLOSURES = frozenset({
+    "9f20bb18209e1672077e56ecf6d20efbc28e66e5b75ec799ebe933a64d662700",
+    "d5dd2a000a03bb1e94ab897dd50725af19c0d349e8a38ca688a4f49413c7b137",
     "2da6c969282f48c264f969d910d40c028a5965f1c4deecab8aafb788e57bfbbc",
     "27a903be5bcec44c928b7e3842e0ef119e93056b9cea2556b622439310a7abef",
     "98c17a24490e14be58b95840c336c4b3cc81ac5108031e328857c4c4d189c709",
@@ -761,12 +763,25 @@ _QUOTA_CLOSURES = frozenset({
 
 def quota_closure(tenant, key, d, child, evidence):
     main = d.get("qa", {}).get("1")
-    if (tenant != "creative-assets-prod" or d.get("slot") not in (4, 7, 9, 10)
+    if (tenant != "creative-assets-prod" or d.get("slot") not in (2, 4, 7, 9, 10)
             or d.get("render_policy") != SKILL_ONLY or not main
             or d.get("visual_passes", {}).get("1") != main):
         return False
     fields = (tenant, key, d["pack"], str(d["slot"]), d["design"], d["source"], child, main, evidence)
     return hashlib.sha256("|".join(fields).encode()).hexdigest() in _QUOTA_CLOSURES
+
+
+def wait_for_another_worker(repair, worker_id, now):
+    """Only a verified empty quota denial can prefer a different executor."""
+    if not repair or repair.get("reason") != "quota_exhausted" or repair.get("worker") != worker_id:
+        return False
+    try:
+        from datetime import datetime
+        reported = when(datetime.fromisoformat(repair["at"]))
+    except (KeyError, TypeError, ValueError):
+        return True
+    # Allow a recovered worker after the handoff window. Its capacity is still checked.
+    return when(now) < reported + timedelta(minutes=30)
 
 
 def empty_repair(db, row, slot):
@@ -1144,6 +1159,8 @@ def command(db, device, body):
         d = plans[k].payload_json if k in plans else {}
         if revision(k):
             return neck.TARGETS.index(revision(k)) - len(neck.TARGETS)
+        if d.get("empty_repair", {}).get("reason") == "quota_exhausted":
+            return 0
         return d.get("renewal", {}).get("priority", 2)
     def approved_priority(k):
         target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
@@ -1171,6 +1188,9 @@ def command(db, device, body):
                 reasons["neck_revision_conflict"] += 1
                 continue
         repair = empty_repair(db, plans.get(k), missing) if body.skill_only and body.visual_policy == VISUAL else None
+        if wait_for_another_worker(repair, device.id, now):
+            reasons["quota_handoff"] += 1
+            continue
         if (not revising and ((k, missing) in dispatched or approved_priority(k)) and not repair
                 and not retry_approval(db, t, plans.get(k), missing)):
             reasons["prior_dispatch"] += 1
