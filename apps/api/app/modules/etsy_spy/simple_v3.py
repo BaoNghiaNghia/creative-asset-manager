@@ -179,9 +179,11 @@ def dashboard(db, tenant):
         age = max(0, int((now - pf.when(a.last_seen_at)).total_seconds())) if a.last_seen_at else None
         gemini = ia._gemini_web_agent(a)
         name = a.name.removeprefix(ia.IMAGE_AGENT_NAME_PREFIX).strip()
-        if tenant == "creative-assets-prod":
-            name = {"DESKTOP-3FR0LF0": "Codex 01", "DESKTOP-3FR0LF0-Gemini-Web": "Gemini 05",
-                    **{"DESKTOP-KLNUCK8-ChatGPT-0" + str(i): "Codex 0" + str(i) for i in (2, 3, 4)},
+        slot = pf.codex_slot(a)
+        if slot:
+            name = f"Codex {slot}"
+        elif tenant == "creative-assets-prod":
+            name = {"DESKTOP-3FR0LF0-Gemini-Web": "Gemini 05",
                     **{"DESKTOP-KLNUCK8-G0" + str(i) + "-Gemini-Web": "Gemini 0" + str(i) for i in (6, 7)}}.get(name, name)
         status = capacity(roster.get(a.id), now)
         if status:

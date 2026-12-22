@@ -218,8 +218,19 @@ def test_fleet_lanes_and_bounded_hint():
     def device(name, tenant="creative-assets-prod"):
         return SimpleNamespace(tenant_id=tenant, name="CAM Image Agent / " + name)
     assert pf.lane(device("DESKTOP-3FR0LF0")) == "listing"
-    for n in ("02", "03", "04"):
-        assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-" + n)) == "listing"
+    for n in ("02", "03", "04", "07", "08"):
+        worker = device("DESKTOP-KLNUCK8-ChatGPT-" + n)
+        assert pf.codex_slot(worker) == n
+        assert pf.lane(worker) == "listing"
+    for n in ("05", "06"):
+        worker = device("DESKTOP-KLNUCK8-ChatGPT-" + n)
+        assert pf.codex_slot(worker) == n
+        assert pf.lane(worker) == "shared"
+    for n in ("01", "00", "09", "7", "08-extra", "007"):
+        assert pf.codex_slot(device("DESKTOP-KLNUCK8-ChatGPT-" + n)) is None
+    for n in ("07", "08"):
+        other = device("DESKTOP-KLNUCK8-ChatGPT-" + n, "other")
+        assert pf.codex_slot(other) is None and pf.lane(other) == "shared"
     assert pf.lane(device("DESKTOP-KLNUCK8-ChatGPT-04", "other")) == "shared"
     assert pf.lane(device("DESKTOP-KLNUCK8-G06-Gemini-Web")) != "listing"
     assert pf.lane(device("DESKTOP-3FR0LF0", "other")) == "shared"

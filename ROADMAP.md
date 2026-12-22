@@ -894,3 +894,11 @@ a single start. Keep uncertain or downloaded candidates out of redispatch.
 Tests cover motion, untrusted labels, operator authorization, late video,
 budget, claim exclusion and timeout. See CAM_JENCA_VIDEO_FALLBACK.md for
 review requirements and rollback. No migration or credentials change.
+
+### 2026-12-22 • Machine 2 Codex routing
+
+Route paired 07 and 08 to Listing Images with the same quota and receipt safeguards as the existing workers. Keep 05 and 06 on shared scheduling. Match Codex 01 through 08 in the CAM dashboard only for the known production labels. Use scripts/image_orchestrator/windows/upgrade-codex-routing-8.mjs from the local CAM-Codex-CLI directory with check and then install against the verified December 22 runtime. Installation alone never authorizes a worker.
+
+### 2026-12-22 • Codex 01 through 06
+
+Enable bounded automatic handoff after two matching reports of explicit provider denial without any output. Check held profiles on their five-minute schedules and retain the separate per-profile cooldown. Leave 07 and 08 unpaired until interactive login is completed.

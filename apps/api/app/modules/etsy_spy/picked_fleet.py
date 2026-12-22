@@ -51,6 +51,7 @@ class Command(BaseModel):
     render_policy: Literal["", "C1717_SKILL_ONLY_V1"] = ""
     op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors", "empty_role"]
     skill_only: bool = False
+    quota_signal: Literal["", "CAM_limited", "CAM_no_credits"] = ""
     empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing", "quota_exhausted"] = ""
     evidence: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     colors: list[colors10.Report] = Field(default_factory=list, max_length=12)
@@ -636,15 +637,23 @@ def maybe_yield(db, tenant, agent, now):
 
 # Scheduling preferences only. Authentication, tenant checks and role grants
 # still use the paired device ID. Other installations retain shared scheduling.
-def lane(device):
+_CODEX_SLOTS = {
+    "DESKTOP-3FR0LF0": "01",  # Original paired identity, now hosted on machine 2.
+    **{f"DESKTOP-KLNUCK8-ChatGPT-{i:02d}": f"{i:02d}" for i in range(2, 9)},
+}
+
+
+def codex_slot(device):
     if device.tenant_id != "creative-assets-prod":
-        return "shared"
+        return None
     from .image_agent import IMAGE_AGENT_NAME_PREFIX
     name = (device.name or "").removeprefix(IMAGE_AGENT_NAME_PREFIX).strip()
-    if name in {"DESKTOP-3FR0LF0", "DESKTOP-KLNUCK8-ChatGPT-02", "DESKTOP-KLNUCK8-ChatGPT-03",
-                "DESKTOP-KLNUCK8-ChatGPT-04"}:
-        return "listing"
-    return "shared"
+    return _CODEX_SLOTS.get(name)
+
+
+def lane(device):
+    # Preserve shared scheduling for 05 and 06. The new pair prefers listings.
+    return "listing" if codex_slot(device) in {"01", "02", "03", "04", "07", "08"} else "shared"
 
 
 def preparing(db, t, device, now):
@@ -772,6 +781,41 @@ def quota_closure(tenant, key, d, child, evidence):
     return hashlib.sha256("|".join(fields).encode()).hexdigest() in _QUOTA_CLOSURES
 
 
+def quota_binding(tenant, key, d, repair):
+    """Bind the two executor observations to the same role, artwork and Send set."""
+    main = d.get("qa", {}).get("1")
+    if (d.get("render_policy") != SKILL_ONLY or d.get("visual_policy") != VISUAL
+            or d.get("slot") not in ORDER or d.get("neck_revision") or d.get("legacy_review")
+            or d.get("legacy_images") or d.get("slot") != repair.get("slot")
+            or d.get("pack") != repair.get("pack")
+            or repair.get("signal") not in ("CAM_limited", "CAM_no_credits")
+            or not SHA.fullmatch(repair.get("evidence") or "")
+            or os.environ.get("CAM_PICKED_QUOTA_HANDOFF", "1") != "1"):
+        return None
+    if d["slot"] == 1:
+        if main or d.get("saved"):
+            return None
+    elif not main or d.get("visual_passes", {}).get("1") != main:
+        return None
+    return proof("|".join([tenant, key, d["pack"], str(d["slot"]), d["design"], d["source"],
+                           d["placement"], main or "", repair["worker"], repair["child"],
+                           repair["signal"], repair["evidence"], *repair["sends"]]))
+
+
+def observe_quota(row, repair, now):
+    """The first report cannot reopen a role. Require a new inspection after a minute."""
+    d = row.payload_json
+    binding = quota_binding(row.tenant_id, row.entity_id, d, repair)
+    require(binding, "quota_receipt_mismatch")
+    prior = d.get("quota_observation") or {}
+    stamp = now.timestamp()
+    age = stamp - prior.get("first_at", stamp)
+    if prior.get("binding") != binding or age < 0 or age > 900:
+        row.payload_json = {**d, "quota_observation": {"binding": binding, "first_at": stamp}}
+        return False
+    return age >= 60
+
+
 def wait_for_another_worker(repair, worker_id, now):
     """Only a verified empty quota denial can prefer a different executor."""
     if not repair or repair.get("reason") != "quota_exhausted" or repair.get("worker") != worker_id:
@@ -795,9 +839,13 @@ def empty_repair(db, row, slot):
         return None
     tenant, listing = row.tenant_id, row.entity_id
     prior = slot_dispatches(db, tenant, listing, slot, plan=row)
-    if repair.get("reason") == "quota_exhausted" and (len(prior) != 1 or not quota_closure(
-            tenant, listing, d, repair["child"], repair["evidence"])):
-        return None
+    if repair.get("reason") == "quota_exhausted":
+        if repair.get("signal"):
+            binding = quota_binding(tenant, listing, d, repair)
+            if not binding or (d.get("quota_observation") or {}).get("binding") != binding:
+                return None
+        elif len(prior) != 1 or not quota_closure(tenant, listing, d, repair["child"], repair["evidence"]):
+            return None
     if (not 1 <= len(prior) <= 2 or sorted(x.entity_id for x in prior) != repair["sends"]
             or any(x.cancellation_requested or x.payload_json.get("plan") != row.id for x in prior)
             or not any(x.entity_id == repair["child"] and x.claimed_by == repair["worker"] for x in prior)):
@@ -836,12 +884,27 @@ def report_empty(db, device, body, now):
     require(len(prior) <= 2, "empty_retry_exhausted")
     require(d.get("pack") and all(s.payload_json["slot"] == slot for s in prior),
             "invalid_empty_report")
-    if body.empty_reason == "quota_exhausted":
+    if body.quota_signal:
+        require(body.empty_reason == "quota_exhausted" and codex_slot(device)
+                and strict_render(body) and body.visual_policy == VISUAL
+                and all(not s.cancellation_requested and s.payload_json.get("plan") == row.id for s in prior),
+                "quota_receipt_mismatch")
+        for s in prior:
+            if s.entity_id != body.child:
+                old = db.scalar(rows(tenant, "etsy_picked_empty_receipt").where(Job.entity_id == s.entity_id))
+                require(old and old.payload_json.get("plan") == row.id
+                        and old.payload_json.get("reason") == "quota_exhausted"
+                        and old.payload_json.get("worker") == s.claimed_by, "quota_history_mismatch")
+    elif body.empty_reason == "quota_exhausted":
         require(len(prior) == 1 and quota_closure(tenant, key, d, body.child, body.evidence),
                 "quota_receipt_mismatch")
     repair = dict(slot=slot, pack=d["pack"], sends=sorted(s.entity_id for s in prior),
                   worker=device.id, child=body.child, reason=body.empty_reason,
                   evidence=body.evidence, at=now.isoformat())
+    if body.quota_signal:
+        repair["signal"] = body.quota_signal
+        if not observe_quota(row, repair, now):
+            return {"recorded": False, "observing": True, "slot": slot}
     row.payload_json = {**d, "empty_repair": repair}
     require(empty_repair(db, row, slot), "late_result_or_changed_dispatch")
     row.payload_json = {**d, "empty_repair": repair, "state": "available", "retry_at": 0,
@@ -873,6 +936,7 @@ def command(db, device, body):
     db.refresh(device)
     require(device.active and device.tenant_id == t and device.token_hash==auth and not _gemini_web_agent(device))
     now = utcnow()
+    require(not body.quota_signal or body.op == "empty_role", "invalid_empty_report")
     if body.op == "colors":
         require(body.colors and not body.child and not body.ticket and not body.listing, "invalid_color_batch")
         results = [colors10.reconcile(db, device, report, body.apply_colors) for report in body.colors]
@@ -937,6 +1001,7 @@ def command(db, device, body):
                     require(not db.scalar(select(Image.slot).where(Image.tenant_id == t,
                         Image.source_job_id == body.child).limit(1)), "already_received")
                     d.pop("empty_repair")
+                    d.pop("quota_observation", None)
                     d.pop("reason", None)
                 else:
                     ensure_unsent(db, t, row, body.child)
@@ -1077,6 +1142,7 @@ def command(db, device, body):
         if preferred:
             worker.payload_json = listing_hint(worker.payload_json, now, candidate)
         return {"anchor_version": anchor.VERSION, "picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
+                "quota_handoff_v2": bool(codex_slot(device) and os.environ.get("CAM_PICKED_QUOTA_HANDOFF", "1") == "1"),
                 "visual_policy": VISUAL, "render_policy": SKILL_ONLY}
     require(worker and worker.payload_json.get("seen",0) > now.timestamp()-180, "scan_required")
     worker.payload_json = {**worker.payload_json, "ready_until":0}

@@ -3580,3 +3580,17 @@ a single start. Keep uncertain or downloaded candidates out of redispatch.
 Tests cover motion, untrusted labels, operator authorization, late video,
 budget, claim exclusion and timeout. See CAM_JENCA_VIDEO_FALLBACK.md for
 review requirements and rollback. No migration or credentials change.
+
+### 2026-12-22 • Codex workers 07 and 08 on machine 2
+
+Picked scheduling and Simple V3 use an exact tenant and device lookup. The existing pairing, tenant lock, verified role and receipt checks remain authoritative. The Windows upgrade checks each installed file before changing the CLI binding, the dispatcher, review handling and the quota checks. It preserves existing work and rejects a mismatched worker, port, stale offer or unqualified profile. Authentication and enrollment remain separate local operations. The repository contains no user identity, browser data or login material for these accounts.
+
+Staging passed 108 Picked, Simple V3 and fleet priority tests with one warning. Windows passed 47 routing, quota, delivery and review tests with the six existing registrations. Recheck the new workers after pairing. No migration, new dependency or change to existing credentials. Only the two dedicated Windows receivers need new credentials. No activation on missing identity, unknown quota or a busy receiver. To roll back, stop new offers for the new workers, drain any outstanding work, detach 07 and 08 from the local registry and supervisor, then run the Windows upgrade in rollback mode and restore the preceding immutable backend release. Retain journals, pending outputs and quota holds.
+
+### 2026-12-22 • Automatic quota handoff on machine 2
+
+The Windows dispatcher checks the archived CLI outcome, original thread, local files, delivery state, Bridge record and current authenticated CAM ticket. Only explicit terminal limit or credit denials qualify. Each inspection repeats the local checks after reading CAM. A timeout, ambiguous invocation, missing evidence, manual stop, late image or changed owner cannot generate a new grant. The original executor must attest twice, at least 60 seconds apart within 15 minutes. The API checks the same plan and Send history under the tenant lock at report, claim and start. The prior executor waits 30 minutes. Allow at most two replacements per role, with a prior quota receipt required for the second. Keep every previous Send and receipt.
+
+Install the quota module beside the CLI binding and run the matching Windows installer after the backend update. The existing five-minute scheduled tasks check quota holds. Both windows must be fresh and above the one-percent reserve before requalification. Keep provider cooldowns separate from base usage and never clear manual pauses. No schema, credential, permission or dependency changes. The paired executor is trusted to report its local files accurately. An unavailable original host can delay reconciliation. Stop new automatic repairs with CAM_PICKED_QUOTA_HANDOFF=0, drain any in-flight work, run the quota installer in rollback mode, and restore the preceding backend release if needed. Preserve all evidence.
+
+The updated suite passed 120 tests in staging with one warning, including a second authenticated worker claiming the original missing role and repeating the same start without duplicating the Send. The Windows check ran 51 tests successfully. Existing image jobs stay on their current owner until completion or a verified empty denial.
