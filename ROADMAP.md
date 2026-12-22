@@ -882,3 +882,5 @@ The operator can create one independent C1717 ten-image generation for explicitl
 
 ### 2026-12-22 • Listing Images
 Rank idle, bound CLI workers by their smallest available quota window. Preserve the review and Send records for a denied role. Give another worker 30 minutes of priority when the original worker certifies an approved empty attempt. Keep manual pauses, master validation, image receipts and the tenant cap in force.
+
+The scheduler skips accounts with at most one percent remaining. A fifth-image denial received during the rollout is eligible for the same audited handoff. A new denial after Send still needs its own verified evidence.

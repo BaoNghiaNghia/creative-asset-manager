@@ -10,7 +10,7 @@ from test_picked_fleet import setup
 from test_picked_missing_slots import dispatched
 
 
-@pytest.mark.parametrize("slot", [2, 4, 7, 10])
+@pytest.mark.parametrize("slot", [2, 4, 5, 7, 10])
 def test_scoped_quota_closure(monkeypatch, slot):
     t, key, child, evidence = "creative-assets-prod", "321231", "sg-" + "a"*40, "9"*64
     main = "4"*64
