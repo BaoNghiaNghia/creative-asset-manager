@@ -10,13 +10,13 @@ from sqlalchemy import select
 
 from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
 from . import jenca_mcp as mcp
+from .jenca_control import MODEL, render_key
 from .hero_storage import HERO_RATIOS, validate_hero_image
 from .model import CamMuseCommand, CamMuseJob
 from .story_lite import LITE_DURATION_BOUNDS
 from .video_storage import validate_mp4
 
 JOURNAL = "jencaVideoV1"
-MODEL = "xai/grok-imagine-video-1.5-lite"
 NO_STORE = {"Cache-Control": "private, no-store"}
 
 
@@ -38,7 +38,7 @@ def configured():
     return (os.getenv("CAM_JENCA_PAID_ENABLED") == "true"
             and mode() in MODES
             and os.getenv("CAM_JENCA_MODEL") == MODEL
-            and bool(os.getenv("JENCA_API_KEY", "").strip())
+            and bool(render_key())
             and cap.isascii() and cap.isdigit() and 0 < len(cap) <= 7 and int(cap) > 0)
 
 
@@ -165,7 +165,9 @@ def advance(db, request, tenant, listing, aspect, image):
         return job, item
 
     job, item = load()
-    api = mcp.Jenca(os.environ["JENCA_API_KEY"])
+    key = render_key()
+    require(key, "jenca_unavailable")
+    api = mcp.Jenca(key)
 
     def check_route():
         require(not muse_first or jenca_only, "jenca_routing_changed")

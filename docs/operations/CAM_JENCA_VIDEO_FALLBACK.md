@@ -1,6 +1,6 @@
 # CAM video via Jenca Studio MCP with Muse fallback
 
-This change is staged for free checks only. Keep existing Muse workers, discovery feed, leases and verification. Never submit a production job as a smoke test.
+The production default allows only free checks. Keep existing Muse workers, discovery feed, leases and verification. Never submit a production job as a smoke test.
 
 ## Configuration
 
@@ -13,9 +13,27 @@ CAM_JENCA_MODEL=xai/grok-imagine-video-1.5-lite
 CAM_JENCA_MAX_CREDITS=0
 ```
 
-A rotated JENCA_API_KEY belongs only in the protected backend environment. Never paste it into worker prompts, command lines, Git or logs. A later paid rollout requires explicit spending approval, an approved positive per-video cap, the exact model above and the paid flag. A positive cap is a preflight check. Standard Jenca video prices are not locked. No daily spending guarantee is implemented. The default priority is jenca_first. An explicit muse_first restores the earlier behavior. A blank or unknown mode disables paid routing.
+Use the private CAM console below to enroll a rotated API key. Never paste it into worker prompts, command lines, Git or logs. A later paid rollout requires explicit spending approval, an approved positive per-video cap, the exact model above and the paid flag. A positive cap is a preflight check. Standard Jenca video prices are not locked. No daily spending guarantee is implemented. The default priority is jenca_first. An explicit muse_first restores the earlier behavior. A blank or unknown mode disables paid routing.
 
-From apps/api, run `PYTHONPATH=. python scripts/check_jenca_video.py`. This reads the public catalog for six-second 720p i2v in both ratios. Without a key it expects an anonymous 401. With a key it checks MCP initialization, required tools, available credit and pricing. No upload, claim, generation or CAM database write. A public catalog check alone says nothing about account readiness.
+## CAM server enrollment
+
+Revoke any previously exposed key at https://jencastudio.com/mcp#api-keys. Create a new key and use an interactive SSH terminal on CAM. Never paste it into a command. Run the following commands from the native deployment.
+
+```bash
+cd /opt/creative-asset-manager/current/apps/api
+sudo -u creative-assets .venv/bin/python -I -B scripts/check_jenca_video.py --setup
+```
+
+Paste the key at the hidden prompt. Wait for MCP OK and SAVED. The console checks tool availability, wallet and both 6s 720p i2v prices, then writes a private encrypted credential. A rejected key leaves the old credential untouched. Setup does not enable rendering or change the queue. The service account reads the existing protected CAM environment through the native parser. The state directory must belong to the service account. Keep the current CAM tenant and encryption key stable or re-enroll after a rotation.
+
+```bash
+sudo -u creative-assets .venv/bin/python -I -B scripts/check_jenca_video.py --status
+sudo -u creative-assets .venv/bin/python -I -B scripts/check_jenca_video.py --test
+```
+
+The native CAM API lifespan task refreshes its heartbeat every minute. It waits offline without a key and rechecks hourly on success. A new credential is picked up within a minute without a restart. The monitor records timing and status only. A failed check backs off for at least five minutes. A stale heartbeat over three minutes requires service inspection. Set CAM_JENCA_MONITOR=false to disable the monitor on restart. The command without arguments checks public catalog and anonymous MCP rejection when JENCA_API_KEY is unset. An anonymous 401 does not verify the account.
+
+The monitor never submits work. Keep paid routing disabled until the authenticated check passes, an authenticated worker implements the protocol below, and the owner approves spending. Existing Muse jobs operate independently. Both providers use the same private Google Drive video_ugc destination, upload receipt and checksum verification after QA. No separate public destination is configured.
 
 ## Optional local Codex verification
 
@@ -54,6 +72,6 @@ Run /mcp in Codex, then ask it to verify wallet access and list the 6s 720p i2v 
 
 ## Security and rollback
 
-The adapter uses the pinned studio-worker.jenca.dev host via HTTPS, no redirects or proxy, restricted media paths, bounded responses and separate unauthenticated downloads. MCP handles discovery, wallet, generation and polling. The public catalog covers fixed prices. For compatible dynamic pricing use the MCP quote tool. Upload uses the provider's multipart reference endpoint. PostgreSQL job receipts store the intent, job ID and output digest. No new schema, provider SDK, local credential file or scheduler is required.
+The adapter uses the pinned studio-worker.jenca.dev host via HTTPS, no redirects or proxy, restricted media paths, bounded responses and separate unauthenticated downloads. MCP handles discovery, wallet, generation and polling. The public catalog covers fixed prices. For compatible dynamic pricing use the MCP quote tool. Upload uses the provider's multipart reference endpoint. PostgreSQL job receipts store the intent, job ID and output digest. No new schema, provider SDK or scheduler is required. The encrypted credential lives in the private systemd state directory, outside release trees.
 
 Before activation, test a real authenticated read-only check and runner adoption, then obtain separate spending approval. After activation pause new work and reconcile outstanding submissions before disabling. Disabling prevents polling through the integration as well as new submissions. Preserve receipts and active leases. Do not roll back to a binary without the upload and claim guards while attempts remain unresolved. Existing storage and content QA remain authoritative.

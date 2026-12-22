@@ -207,6 +207,7 @@ async def lifespan(_app: FastAPI):
     etsy_logs_task = None
     muse_recovery_task = None
     muse_watchdog_task = None
+    jenca_monitor_task = None
     muse_image_admission_task = None
     muse_image_readback_task = None
     picked_approval_task = None
@@ -218,6 +219,9 @@ async def lifespan(_app: FastAPI):
         shadow_started = True
         etsy_logs_task = asyncio.create_task(_periodic_etsy_system_logs())
         from app.modules.muse_bridge.queue_recovery import recovery_enabled
+        from app.modules.muse_bridge import jenca_control
+        if jenca_control.monitor_enabled():
+            jenca_monitor_task = asyncio.create_task(jenca_control.monitor())
         if recovery_enabled():
             muse_recovery_task = asyncio.create_task(_periodic_muse_queue_recovery())
         from app.modules.muse_bridge.alerting import enabled as watchdog_enabled
@@ -250,6 +254,12 @@ async def lifespan(_app: FastAPI):
             muse_image_admission_task.cancel()
             try:
                 await muse_image_admission_task
+            except asyncio.CancelledError:
+                pass
+        if jenca_monitor_task is not None:
+            jenca_monitor_task.cancel()
+            try:
+                await jenca_monitor_task
             except asyncio.CancelledError:
                 pass
         if muse_watchdog_task is not None:
