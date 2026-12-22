@@ -100,7 +100,7 @@ def _parse(data):
                 or not _PLACEMENT.fullmatch(placement) or not SHA.fullmatch(design)):
             raise HTTPException(422, "Invalid preview evidence")
         picked = kind == "picked_preview"
-        verified_identity(listing, pack, slot, garment, expected_slots=10 if picked else 13)
+        verified_identity(listing, pack, slot, garment, expected_slots=10)
         if picked:
             child = data.get("source_job_id")
             if (garment != "C1717" or not isinstance(child, str)
@@ -255,7 +255,7 @@ def _persist(tenant, identity, png):
         os.link(tmp.name, target)
 
 
-def receive(db, device, data):
+def prepare(db, device, data):
     tenant, owner = device.tenant_id, "etsy-image:" + device.id
     listing, item, key = _parse(data)
     ticket = (data.get("fleet_ticket") or "") if item["kind"] == "picked_preview" else None
@@ -264,7 +264,35 @@ def receive(db, device, data):
     png = _decode(data.get("png_base64"), item)
     if "stock_main" in item:
         stock.verify(listing, item, data, png)
-    # Revalidate under lock after CPU-heavy PNG validation.
+    return tenant, owner, listing, item, key, ticket, png
+
+
+async def receive_managed(db, device, data):
+    from . import private_review_drive as remote
+    if device.tenant_id != remote.TENANT:
+        return receive(db, device, data)
+    prepared = prepare(db, device, data)
+    tenant, owner, listing, item, key, ticket, png = prepared
+    old = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.idempotency_key == key))
+    if old and (old.job_type != REVIEW or old.entity_id != listing or old.claimed_by != owner
+                or old.cancellation_requested or old.status != "completed" or old.payload_json != item):
+        raise HTTPException(409, "Immutable review receipt changed")
+    # No long-lived DB locks during network I/O. Retry finds the same Drive identity.
+    db.rollback()
+    ref = await remote.put(tenant, key, item["output_sha256"], png)
+    return finish(db, prepared, ref)
+
+
+def receive(db, device, data):
+    from .private_review_drive import TENANT
+    if device.tenant_id == TENANT:
+        raise HTTPException(503, "Managed review required")
+    return finish(db, prepare(db, device, data), None)
+
+
+def finish(db, prepared, ref):
+    tenant, owner, listing, item, key, ticket, png = prepared
+    # Revalidate the source, dispatch, pack and tenant after Drive I/O.
     if not _allowed(db, tenant, listing, item, owner, lock=True, ticket=ticket):
         raise HTTPException(409, "Review source unavailable")
     old = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.idempotency_key == key))
@@ -272,7 +300,7 @@ def receive(db, device, data):
                 or old.cancellation_requested or old.status != "completed" or old.payload_json != item):
         raise HTTPException(409, "Immutable review receipt changed")
     # Serialize the shared on-disk quota across tenants and API processes.
-    if db.get_bind().dialect.name == "postgresql":
+    if ref is None and db.get_bind().dialect.name == "postgresql":
         from sqlalchemy import func
         db.scalar(select(func.pg_advisory_xact_lock(78090124471192)))
     identity = old.id if old else str(uuid4())
@@ -282,7 +310,11 @@ def receive(db, device, data):
                    provider_key="internal_review", provider_scope="external", payload_json=item))
         db.flush()
     try:
-        _persist(tenant, identity, png)
+        if ref is None:
+            _persist(tenant, identity, png)
+        else:
+            from .private_png_locations import attach
+            attach(db, tenant, identity, key, item["output_sha256"], ref)
     except OSError:
         from .image_agent import storage_error
         raise storage_error() from None
@@ -319,16 +351,29 @@ def summaries(db, tenant, listings, *, designs=None):
     return groups
 
 
-def original(db, tenant, review_id, *, thumbnail=False):
+async def original(db, tenant, review_id, *, thumbnail=False):
     from .image_agent import _storage_path
     job = db.scalar(_query(tenant).where(Job.id == review_id))
     if not job or not _allowed(db, tenant, job.entity_id, job.payload_json, job.claimed_by):
         raise HTTPException(404, "Review not found")
-    target = _storage_path(tenant, job.id)
-    if not target.is_file() or target.is_symlink() or target.stat().st_size > LIMIT:
-        raise HTTPException(404, "Review unavailable")
-    png = target.read_bytes()
-    if hashlib.sha256(png).hexdigest() != job.payload_json["output_sha256"]:
+    from .private_png_locations import pointer
+    from .private_review_drive import read
+    location = pointer(db, tenant, job.id)
+    sha = job.payload_json["output_sha256"]
+    if location:
+        ref, key = location.payload_json, job.idempotency_key
+        db.rollback()
+        png = await read(tenant, key, sha, ref)
+        job = db.scalar(_query(tenant).where(Job.id == review_id))
+        if (not job or job.payload_json["output_sha256"] != sha
+                or not _allowed(db, tenant, job.entity_id, job.payload_json, job.claimed_by)):
+            raise HTTPException(404, "Review not found")
+    else:
+        target = _storage_path(tenant, job.id)
+        if not target.is_file() or target.is_symlink() or target.stat().st_size > LIMIT:
+            raise HTTPException(404, "Review unavailable")
+        png = target.read_bytes()
+    if hashlib.sha256(png).hexdigest() != sha:
         raise HTTPException(409, "Review checksum mismatch")
     if thumbnail:
         with Image.open(io.BytesIO(png), formats=["PNG"]) as image:

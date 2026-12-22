@@ -117,6 +117,7 @@ def test_bound_set_reviews_do_not_mutate_dispatch_or_approve(scenario, monkeypat
     deny(dict(card,source_hashes=refs[::-1]))
     ack = ir.receive(db,agent,card)
     assert not ack["print_ready"]
-    assert ir.original(db, tenant, ack["review_id"]).body == base64.b64decode(card["png_base64"])
+    import asyncio
+    assert asyncio.run(ir.original(db, tenant, ack["review_id"])).body == base64.b64decode(card["png_base64"])
     assert plan.payload_json == before and db.query(pf.Image).count() == 1
     assert len(list(db.scalars(pf.rows(tenant, pf.SEND)))) == 1

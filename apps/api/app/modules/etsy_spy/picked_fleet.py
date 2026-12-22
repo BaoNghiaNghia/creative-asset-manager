@@ -1298,6 +1298,10 @@ async def binary(db, device, body, number):
         require(raw and raw["output_sha256"] == d["design"])
         sha = d["design"]
         remote = raw.get("drive_file_id")
+        if not remote:
+            from .private_png_locations import design
+            stored = design(db, t, d["job"], d["asset"], sha)
+            remote = stored.get("drive_file_id") if stored else None
         handle = d["job"]+":"+d["asset"]+":original"
     else:
         require(number in references(d["slot"]), "reference_not_in_role")

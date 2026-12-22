@@ -153,7 +153,16 @@ def read_png(tenant, identity, item):
 async def stage(tenant, key, identity, item):
     from .imagegen_drive import store_listing_output_to_drive
     from .garment_color_observation import safe_observe
-    png = await asyncio.to_thread(read_png, tenant, identity, item)
+    from . import private_review_drive as storage
+    from .private_png_locations import lookup
+    source = None
+    if tenant == storage.TENANT:
+        with SessionLocal() as session:
+            source = lookup(session, tenant, identity, item["output_sha256"])
+    if source:
+        png = await storage.read(tenant, source[0], item["output_sha256"], source[1])
+    else:
+        png = await asyncio.to_thread(read_png, tenant, identity, item)
     remote = await store_listing_output_to_drive(
         tenant_id=tenant, pack_id=item["pack_id"], slot=item["slot"], digest=item["output_sha256"],
         png=png, listing_id=key, design_sha256=item["design_sha256"], placement=item["placement"],

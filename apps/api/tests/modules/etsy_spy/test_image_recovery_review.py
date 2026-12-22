@@ -80,10 +80,14 @@ def test_internal_muse_preserves_gallery(scenario, monkeypatch, tmp_path):
     client, db, _ = scenario
     job, path, headers = review_setup(scenario, monkeypatch, tmp_path)
     EtsySpyListingImageDeletion.__table__.create(db.get_bind(),checkfirst=True)
-    data = dict(payload(job),kind="muse_preview",pack_id="sp-"+"d"*40,slot=13,
+    data = dict(payload(job),kind="muse_preview",pack_id="sp-"+"d"*40,slot=10,
                 design_sha256="d"*64,garment_code="C1717",placement="front")
     post = lambda: client.post(client.app.url_path_for("receive_internal_review", agent_id=path), headers=headers, json=data)
     monkeypatch.setattr(lite_api, "reservation_blocks_legacy", lambda *_:False)
+    for n in (11,12,13):
+        data["slot"]=n
+        assert post().status_code == 422
+    data["slot"]=10
     assert post().status_code == 409
     monkeypatch.setattr(lite_api, "reservation_blocks_legacy", lambda *_:True)
     ack = post()

@@ -1295,24 +1295,29 @@ async def submit_image_result(
         output_hash = hashlib.sha256(raw).hexdigest()
         if output_hash != data.get("output_sha256"):
             raise HTTPException(422, "PNG SHA256 mismatch")
-        target = _storage_path(agent.tenant_id, job.id)
-        # Result endpoint holds the ProcessingJob row lock (PostgreSQL), so
-        # retries do not delete an upload currently owned by another request.
-        if target.is_file():
-            if hashlib.sha256(target.read_bytes()).hexdigest() != output_hash:
-                raise HTTPException(409, "Immutable PNG revision mismatch")
+        from .private_review_drive import TENANT as drive_tenant
+        if agent.tenant_id == drive_tenant:
+            from .private_png_locations import save_single
+            await save_single(db, agent.tenant_id, job.id, "fast", output_hash, raw)
         else:
-            pending = target.with_suffix(".pending")
-            if pending.is_file():
-                # Recover a crash after fsync but before atomic rename. A
-                # truncated temporary file can be replaced by the exact same
-                # authenticated result; no different PNG is accepted.
-                if hashlib.sha256(pending.read_bytes()).hexdigest() == output_hash:
-                    pending.replace(target)
-                else:
-                    pending.unlink()
-            if not target.is_file():
-                persist_pending(db, target, pending, raw)
+            target = _storage_path(agent.tenant_id, job.id)
+            # Result endpoint holds the ProcessingJob row lock (PostgreSQL), so
+            # retries do not delete an upload currently owned by another request.
+            if target.is_file():
+                if hashlib.sha256(target.read_bytes()).hexdigest() != output_hash:
+                    raise HTTPException(409, "Immutable PNG revision mismatch")
+            else:
+                pending = target.with_suffix(".pending")
+                if pending.is_file():
+                    # Recover a crash after fsync but before atomic rename. A
+                    # truncated temporary file can be replaced by the exact same
+                    # authenticated result; no different PNG is accepted.
+                    if hashlib.sha256(pending.read_bytes()).hexdigest() == output_hash:
+                        pending.replace(target)
+                    else:
+                        pending.unlink()
+                if not target.is_file():
+                    persist_pending(db, target, pending, raw)
     elif data.get("png_base64") or data.get("output_sha256"):
         raise HTTPException(422, "Non-PNG status must not include an output")
     receipt_id = hashlib.sha256(
@@ -1429,18 +1434,23 @@ async def submit_review_candidate(
     _verify_png(raw)
     if hashlib.sha256(raw).hexdigest() != output_sha:
         raise HTTPException(422, "Candidate PNG SHA256 mismatch")
-    target = _storage_path(agent.tenant_id, job.id).with_suffix(".candidate.png")
-    if target.is_file():
-        if hashlib.sha256(target.read_bytes()).hexdigest() != output_sha:
-            raise HTTPException(409, "Candidate storage revision mismatch")
+    from .private_review_drive import TENANT as drive_tenant
+    if agent.tenant_id == drive_tenant:
+        from .private_png_locations import save_single
+        await save_single(db, agent.tenant_id, job.id, "candidate", output_sha, raw)
     else:
-        pending = target.with_suffix(".pending")
-        if pending.is_file():
-            if hashlib.sha256(pending.read_bytes()).hexdigest() != output_sha:
-                raise HTTPException(409, "Candidate staging revision mismatch")
-            pending.replace(target)
+        target = _storage_path(agent.tenant_id, job.id).with_suffix(".candidate.png")
+        if target.is_file():
+            if hashlib.sha256(target.read_bytes()).hexdigest() != output_sha:
+                raise HTTPException(409, "Candidate storage revision mismatch")
         else:
-            persist_pending(db, target, pending, raw)
+            pending = target.with_suffix(".pending")
+            if pending.is_file():
+                if hashlib.sha256(pending.read_bytes()).hexdigest() != output_sha:
+                    raise HTTPException(409, "Candidate staging revision mismatch")
+                pending.replace(target)
+            else:
+                persist_pending(db, target, pending, raw)
     if not isinstance(old, dict):
         job.payload_json = {**payload, "review_candidate": {
             "status": "review_candidate",
@@ -1463,7 +1473,7 @@ async def submit_review_candidate(
 
 
 @image_router.get("/candidates/{job_id}")
-def read_review_candidate(
+async def read_review_candidate(
     job_id: str, principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
@@ -1480,6 +1490,15 @@ def read_review_candidate(
         not isinstance(review, dict) or
         review.get("status") != "review_candidate"):
         raise HTTPException(404, "Review candidate not available")
+    from .private_png_locations import design
+    from .imagegen_drive import read_design_from_drive
+    remote = design(db, tenant, job_id, "candidate", review.get("output_sha256"))
+    if remote:
+        db.rollback()
+        raw = await read_design_from_drive(tenant_id=tenant, asset_id=job_id+":candidate:original",
+            remote_id=remote["drive_file_id"], sha256=remote["output_sha256"], max_bytes=20*1024*1024)
+        return Response(raw, media_type="image/png", headers={"Cache-Control":"private, no-store",
+                         "X-Content-Type-Options":"nosniff"})
     file = _storage_path(tenant, job.id).with_suffix(".candidate.png")
     if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != review.get("output_sha256"):
         raise HTTPException(404, "Review candidate asset missing or changed")
@@ -1679,27 +1698,27 @@ def recoverable_image_jobs(agent_id: str, after: str = "", authorization: str | 
 @image_router.post("/{agent_id}/internal-review")
 async def receive_internal_review(agent_id: str, request: Request,
                                   authorization: str | None = Header(None), db: Session = Depends(get_db)):
-    from .internal_review import receive
+    from .internal_review import receive_managed
     device = _authenticate(db, agent_id, authorization)
     _enabled()
     if _gemini_web_agent(device):
         raise HTTPException(403, "Unsupported review device")
     data = await _bounded_json(request, 29_000_000)
-    return receive(db, device, data)
+    return await receive_managed(db, device, data)
 
 
 @image_router.get("/internal-review/{review_id}/thumbnail")
-def internal_review_thumbnail(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
+async def internal_review_thumbnail(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
                               db: Session = Depends(get_db)):
     from .internal_review import original
-    return original(db, principal.active_tenant_id, str(review_id), thumbnail=True)
+    return await original(db, principal.active_tenant_id, str(review_id), thumbnail=True)
 
 
 @image_router.get("/internal-review/{review_id}/original")
-def internal_review_original(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
+async def internal_review_original(review_id: UUID, principal: CurrentPrincipal = Depends(READ),
                              db: Session = Depends(get_db)):
     from .internal_review import original
-    return original(db, principal.active_tenant_id, str(review_id))
+    return await original(db, principal.active_tenant_id, str(review_id))
 
 
 @image_router.post("/{agent_id}/designs")
@@ -1891,7 +1910,12 @@ def _private_drive_design(job_id: str, asset_id: str, tenant: str, db: Session):
     match = next((item for item in rows if isinstance(item, dict)
                   and item.get("id") == asset_id and
                   item.get("storage_provider") == "google_drive_managed"), None)
-    return match
+    if match:
+        return match
+    from .private_png_locations import design
+    from .design_artifacts import project_design_assets
+    row = next((a for a in project_design_assets(job) if a["id"] == asset_id), None)
+    return design(db,tenant,job_id,asset_id,row["output_sha256"]) if row else None
 
 
 @image_router.get("/designs/{job_id}/{asset_id}/original")
@@ -1959,6 +1983,14 @@ async def view_design_thumbnail(
     remote = _private_drive_design(job_id, asset_id, principal.active_tenant_id, db)
     if remote:
         from .imagegen_drive import read_design_from_drive
+        if "drive_thumbnail_id" not in remote:
+            # Legacy Fast/Candidate may have no precomputed thumbnail.
+            db.rollback()
+            png = await read_design_from_drive(tenant_id=principal.active_tenant_id,
+                asset_id=job_id+":"+asset_id+":original",remote_id=remote["drive_file_id"],
+                sha256=remote["output_sha256"],max_bytes=20*1024*1024)
+            return Response(png, media_type="image/png", headers={"Cache-Control":"private, no-store",
+                            "X-Content-Type-Options":"nosniff"})
         digest = str(remote.get("thumbnail_sha256") or "")
         etag = '"' + digest + '"' if re.fullmatch(r"[0-9a-f]{64}", digest) else None
         headers = {
@@ -1996,7 +2028,7 @@ async def view_design_thumbnail(
 
 
 @image_router.get("/assets/{job_id}")
-def review_image_asset(
+async def review_image_asset(
     job_id: str, principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
@@ -2010,6 +2042,15 @@ def review_image_asset(
     result = (job.payload_json or {}).get("result") or {}
     if not isinstance(result, dict) or result.get("status") != "needs_review":
         raise HTTPException(404, "Review image not available")
+    from .private_png_locations import design
+    from .imagegen_drive import read_design_from_drive
+    remote = design(db, principal.active_tenant_id, job_id, "fast", result.get("output_sha256"))
+    if remote:
+        db.rollback()
+        raw = await read_design_from_drive(tenant_id=principal.active_tenant_id, asset_id=job_id+":fast:original",
+            remote_id=remote["drive_file_id"], sha256=remote["output_sha256"], max_bytes=20*1024*1024)
+        return Response(raw, media_type="image/png", headers={"Cache-Control":"private, no-store",
+                         "X-Content-Type-Options":"nosniff"})
     file = _storage_path(principal.active_tenant_id, job_id)
     if not file.is_file():
         raise HTTPException(404, "Review image missing from storage")
