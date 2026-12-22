@@ -37,6 +37,7 @@ from app.modules.processing.model import ProcessingJobModel
 from app.modules.etsy_spy.service import authenticate_agent
 from app.modules.etsy_spy.image_agent import _private_drive_design, _checked_design_media
 from .model import CamMuseJob, CamMuseCommand
+from . import jenca_video
 from app.modules.render_resources import service as account_resources
 from .command_queue import claimable_commands_query, project_gateway_video_offers, video_offer_id, direct_video_offer_supported
 from .queue_recovery import renderer_circuit, recovery_enabled as smart_queue_enabled
@@ -161,7 +162,7 @@ def _block_legacy_claims_during_cutover() -> None:
 
 def _assert_muse_executor_ready(
     request: Request, *, existing_command_job: bool = False,
-    review_only: bool = False,
+    review_only: bool = False, jenca_only: bool = False,
 ) -> None:
     """Independent verified accounts may take work in worker-driven mode.
     Existing owned work can finish even if the routing mode changes.
@@ -177,6 +178,10 @@ def _assert_muse_executor_ready(
         raise HTTPException(503, "Muse worker availability unavailable") from exc
     if not readiness["ready"]:
         raise HTTPException(409, "Muse worker renderer or persistent runner not verified")
+    if jenca_only:
+        jenca_video.require(jenca_video.available(identity, cooldown, route)
+                            and not review_only, "jenca_cooldown_required")
+        return
     if cooldown["cooldownActive"] and not (
             review_only and cooldown.get("reason") == "video_daily_budget_exhausted"):
         raise HTTPException(
@@ -207,8 +212,14 @@ def _muse_poll_gate(request: Request, tenant: str | None = None,
         raise HTTPException(503, "Muse failover state unavailable") from exc
     review_only = bool(cooldown["cooldownActive"]
                        and cooldown.get("reason") == "video_daily_budget_exhausted")
-    request.state.muse_review_only = review_only
-    if (capable and (not cooldown["cooldownActive"] or review_only)
+    backup = jenca_video.requested(request)
+    if backup and (not request.url.path.endswith(("/commands", "/commands/wait"))
+                   or not jenca_video.available(identity, cooldown, route)):
+        return {"ok": True, "items": [], "count": 0, "noClaim": True,
+                "blockedReason": "jenca_cooldown_required", "pollAfterSeconds": 60}
+    request.state.jenca_only = backup
+    request.state.muse_review_only = review_only and not backup
+    if (capable and (backup or not cooldown["cooldownActive"] or review_only)
             and routing_allows_worker(route, identity)):
         if tenant is None:
             return None
@@ -975,6 +986,7 @@ def _video_job_claim_contract(job, *, required_aspects=None) -> dict:
         "workflowVersion": workflow,
         "creativePolicy": LITE_POLICY if lite else None,
         "renderPolicy": lite_worker_policy() if lite else None,
+        **({"videoProvider": jenca_video.contract()} if lite and jenca_video.configured() else {}),
         "requiredVideoUploadHeaders": (
             ["X-Muse-Lease", "X-CAM-Motion-Version", "X-CAM-Story-Output-Contract"]
             if lite else None
@@ -2337,6 +2349,14 @@ def muse_worker_shared_config(
         config.update({"claimAllowed": False, "videoClaimAllowed": False,
                        "reviewClaimAllowed": False, "executionStatus": "MANUALLY_PAUSED"})
     config["sharedVideoPolicy"] = shared_video_policy.config(identity.id)
+    if active_dual and identity.id in ("muse-01", "muse-02") and jenca_video.configured():
+        config["videoProvider"] = {
+            **jenca_video.contract(),
+            "fallbackClaimAllowed": bool(
+                not preregistered and readiness["ready"]
+                and manual_worker_allowed(_tenant, identity.id)
+                and jenca_video.available(identity.id, own, route)),
+        }
     config["videoWorkerDriven"] = execution_policy.worker_driven_contract(
         active_dual and worker_driven_enabled(os.environ))
     return config
@@ -3252,7 +3272,11 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
           tenant: str = Depends(_muse), db: Session = Depends(get_db)):
     _assert_current_muse_policy(x_cam_muse_policy_version)
     _block_legacy_claims_during_cutover()
-    _assert_muse_executor_ready(request, existing_command_job=True)
+    backup = jenca_video.requested(request)
+    if backup:
+        jenca_video.require(_muse_dual_enabled() and manual_worker_allowed(tenant, _muse_identity(request))
+                            and payload.storyOutputContract == LITE_OUTPUT, "jenca_claim_required")
+    _assert_muse_executor_ready(request, existing_command_job=True, jenca_only=backup)
     if not LISTING_ID.fullmatch(listing_id):
         raise HTTPException(404)
     if _muse_dual_enabled() and payload.worker != _muse_identity(request):
@@ -3289,6 +3313,9 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked, RENDER_HOLD_REASON
     if render_blocked(db, tenant, listing_id):
         raise HTTPException(409, RENDER_HOLD_REASON)
+    if backup or (existing and (existing.details or {}).get("jencaOnly")):
+        jenca_video.require(backup and existing and (existing.details or {}).get("jencaOnly") is True,
+                            "jenca_claim_required")
     required = _pinned_work_aspects(existing.details) if existing else _phase_required_aspects()
     if existing is not None and "gatewayVideoOfferId" in (existing.details or {}):
         pending_child=db.scalar(select(CamMuseJob).where(
@@ -3520,6 +3547,8 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
                                   "commandId": existing.command_id if existing else None}
     if existing is not None:
         receipts["videoWorkScope"]["commandClaimAttempt"] = existing.attempts
+        if backup:
+            receipts["videoWorkScope"]["jencaOnly"] = True
     if account_pin is not None:
         receipts[account_resources.ACCOUNT_LEASE_KEY] = account_pin
     if _story_lite_pin(_pinned_story_v33(row)):
@@ -4535,6 +4564,22 @@ async def upload_v4_fabric_composite(
     }
 
 
+@router.post("/jobs/{listing_id}/jenca/{aspect}", include_in_schema=False)
+async def route_jenca_video(
+    listing_id: str, aspect: Literal["vertical", "horizontal"], request: Request,
+    tenant: str = Depends(_muse), db: Session = Depends(get_db),
+):
+    if not jenca_video.configured() or not LISTING_ID.fullmatch(listing_id):
+        raise HTTPException(404, "jenca_disabled")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > jenca_video.mcp.MAX_REFERENCE:
+            raise HTTPException(413, "jenca_reference_too_large")
+        data.extend(chunk)
+    return await run_in_threadpool(jenca_video.advance, db, request, tenant,
+                                   listing_id, aspect, bytes(data))
+
+
 @router.post(
     "/jobs/{listing_id}/videos/{aspect}",
     openapi_extra={
@@ -4657,6 +4702,7 @@ async def upload_ugc_video(
     gateway_pin = _gateway_record(existing_receipts) if lite else None
     gateway_work = gateway_selected = None
     expected_artwork_sha = row.artwork_sha256
+    jenca_video.guard_upload(existing_receipts, ratio, digest)
     upload_lease_hash = hashlib.sha256(lease.encode()).hexdigest()
     if gateway_pin is not None:
         from . import gateway_submission as journal
@@ -4790,6 +4836,7 @@ async def upload_ugc_video(
     if lite and _gateway_record(receipts) != gateway_pin:
         db.rollback()
         raise HTTPException(409,"gateway_video_scope_changed")
+    jenca_video.guard_upload(receipts, ratio, digest)
     if lite and not _story_lite_pin(_pinned_story_v33(locked)):
         db.rollback()
         raise HTTPException(409, "Story Lite contract changed during MP4 upload")
@@ -5458,6 +5505,8 @@ def _eligible_phase(db: Session, tenant: str,
     if not latest_artwork.current(db, tenant, job) or skips.park_active(job):
         return None
     receipts = job.output_receipts if isinstance(job.output_receipts, dict) else {}
+    if jenca_video.pending(receipts):
+        return None  # Includes uncertain submissions after lease expiry or a flag change.
     scope = recheck.marker(job)
     if job.status == "qa_hold" and scope and (
             scope.get("state") != "queued"
@@ -6156,7 +6205,7 @@ def list_muse_commands(
     if denied is not None:
         return _gateway_video_offer_view(denied,binding)
     review_only = getattr(request.state, "muse_review_only", False)
-    if gatewayOffers and not review_only:
+    if (gatewayOffers or getattr(request.state, "jenca_only", False)) and not review_only:
         payload = _muse_command_list_payload(limit, tenant, db, gateway_only=True)
     else:
         payload = (_muse_command_list_payload(limit, tenant, db, review_only=True)
@@ -6204,7 +6253,8 @@ async def wait_muse_commands(
                     "waitedSeconds": round(loop.time() - started, 3)}
         review_only = getattr(request.state, "muse_review_only", False)
         args = ((tenant, limit, True) if review_only else
-                (tenant, limit, False, True) if gatewayOffers else (tenant, limit))
+                (tenant, limit, False, True) if (gatewayOffers or getattr(request.state, "jenca_only", False))
+                else (tenant, limit))
         result = await run_in_threadpool(_read_muse_commands_for_long_poll, *args)
         if result["items"] or loop.time() >= deadline:
             _record_discovery_progress(request, result["items"])
@@ -6490,8 +6540,19 @@ def claim_muse_command(command_id: str, request: Request,
             raise HTTPException(409,"gateway_video_offer_stale")
         if not direct_video_offer_supported(_video_job_claim_contract(job)):
             raise HTTPException(409,"gateway_video_offer_lineage_required")
-    _assert_muse_executor_ready(request, review_only=phase == "review_artwork")
+    backup = jenca_video.requested(request)
+    if backup:
+        jenca_video.require(dual and phase == "create_video" and cmd.status == "pending"
+                            and x_cam_gateway_offer_id is None
+                            and not _gateway_record(job.output_receipts)
+                            and not _gateway_record(cmd.details)
+                            and direct_video_offer_supported(_video_job_claim_contract(job)),
+                            "jenca_story_lite_only")
+    _assert_muse_executor_ready(request, review_only=phase == "review_artwork", jenca_only=backup)
     account_pin = _reserve_gateway_command(db, tenant, request, cmd, job, _utc())
+    if backup and account_pin is not None:
+        db.rollback()
+        raise HTTPException(409, "jenca_gateway_not_supported")
     if x_cam_gateway_offer_id is not None and account_pin is None:
         db.rollback()
         raise HTTPException(409,"gateway_video_offer_not_admitted")
@@ -6502,6 +6563,10 @@ def claim_muse_command(command_id: str, request: Request,
     lease = secrets.token_urlsafe(36)
     cmd.phase = phase
     if phase == "create_video":
+        if backup:
+            cmd.details = {**(cmd.details or {}), "jencaOnly": True}
+        elif (cmd.details or {}).get("jencaOnly"):
+            cmd.details = {k: v for k, v in cmd.details.items() if k != "jencaOnly"}
         cmd.details = {**(cmd.details or {}),
                        "requiredVideoAspectRatios": _job_required_aspects(job),
                        "videoAspectPhase": "vertical_first" if _job_required_aspects(job) == ["9:16"] else "both",
@@ -6661,6 +6726,8 @@ def yield_muse_command_on_cooldown(
         ).with_for_update())
         if job is None:
             raise HTTPException(409, "CAM listing unavailable")
+        if jenca_video.pending(job.output_receipts or {}):
+            raise HTTPException(409, "render_reconciliation_required")
         if not daily and job.status in ("submitted", "completed", "claimed"):
             raise HTTPException(409, "A video job is in progress; do not reassign its lease")
     try:

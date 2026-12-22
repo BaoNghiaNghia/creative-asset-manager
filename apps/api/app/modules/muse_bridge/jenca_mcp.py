@@ -1,0 +1,298 @@
+"""Jenca Studio Streamable HTTP. No SDK, ambient proxy, retries or redirects."""
+from __future__ import annotations
+
+import http.client
+import ipaddress
+import json
+import re
+import secrets
+import socket
+import ssl
+from urllib.parse import urljoin, urlsplit
+
+from .native_mp4 import MAX_VIDEO_BYTES
+
+HOST = "studio-worker.jenca.dev"
+BASE = "https://" + HOST
+MAX_REFERENCE = 8 * 1024 * 1024
+VERSIONS = ("2025-06-18", "2025-03-26", "2025-11-25")
+TOOLS = ("quote_standard_media", "create_video_job", "get_job", "get_wallet")
+
+
+class Unavailable(Exception):
+    """Pre-submit failure. After create starts treat as uncertain."""
+
+
+class Rejected(Exception):
+    """Only responses known to reject before accepting work."""
+
+    def __init__(self, delay=60, status=None):
+        super().__init__()
+        self.status = status
+        self.delay = min(86400, max(1, delay)) if type(delay) is int else 60
+
+
+class Refusal(Exception):
+    """An unclassified tool error is not permission to switch providers."""
+
+
+def media_path(url):
+    if not isinstance(url, str) or not url or len(url) > 8192 or not url.isascii():
+        raise Refusal()
+    if any(ord(ch) <= 32 or ord(ch) == 127 or ch in "\\#" for ch in url):
+        raise Refusal()
+    parsed = urlsplit(urljoin(BASE, url))
+    if (parsed.scheme != "https" or parsed.netloc != HOST
+            or not parsed.path.startswith("/media/") or "%" in parsed.path
+            or any(part in (".", "..") for part in parsed.path.split("/"))):
+        raise Refusal()
+    return parsed.path + ("?" + parsed.query if parsed.query else "")
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        # The DNS result is also the connection destination. Keep normal TLS + SNI.
+        rows = socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)
+        if not rows or any(not ipaddress.ip_address(r[4][0]).is_global
+                           or ipaddress.ip_address(r[4][0]).is_multicast for r in rows):
+            raise Refusal()
+        family, kind, proto, _, addr = rows[0]
+        with socket.socket(family, kind, proto) as raw:
+            raw.settimeout(self.timeout)
+            raw.connect(addr)
+            self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=HOST)
+
+
+def request(method, path, headers, body, limit):
+    conn = _PinnedHTTPS(HOST, timeout=15)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        response = conn.getresponse()
+        if response.status in (401, 402, 429):
+            delay = response.getheader("Retry-After") or ""
+            raise Rejected(int(delay) if re.fullmatch("[0-9]{1,8}", delay) else 60, response.status)
+        if response.status not in (200, 201, 202, 204):
+            raise Unavailable()
+        if response.length is not None and response.length > limit:
+            raise Refusal()
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise Refusal()
+        return {k.lower(): v for k, v in response.getheaders()}, raw
+    except (OSError, ValueError, http.client.HTTPException):
+        raise Unavailable() from None
+    finally:
+        conn.close()
+
+
+def _reply(headers, raw, ident):
+    data = raw.decode("utf-8")
+    if "text/event-stream" in headers.get("content-type", ""):
+        records = ("\n".join(line[5:].lstrip() for line in part.splitlines()
+                              if line.startswith("data:"))
+                   for part in data.replace("\r\n", "\n").split("\n\n"))
+    else:
+        records = (data,)
+    for record in records:
+        if not record:
+            continue
+        item = json.loads(record)
+        if item.get("jsonrpc") != "2.0" or item.get("id") != ident:
+            continue
+        if "error" in item or not isinstance(item.get("result"), dict):
+            raise Refusal()
+        return item["result"]
+    raise Unavailable()
+
+
+def _amount(result):
+    for key in ("cost", "costCredits", "cost_credits", "credits", "sell_price"):
+        amount = result.get(key)
+        if type(amount) is int and amount > 0:
+            return amount
+    raise Refusal()
+
+
+def catalog_price(transport, model, ratio):
+    # Fixed-price standard models use the catalog. The standard estimate
+    # tool is only available for compatible models with live pricing.
+    _, raw = transport("GET", "/v1/models", {}, None, 12 * 1024 * 1024)
+    catalog = json.loads(raw)
+    matches = [m for m in catalog["models"] if m.get("id") == model]
+    if len(matches) != 1:
+        raise Unavailable()
+    selected = matches[0]
+    caps = selected["caps"]
+    if (not selected["is_active"] or selected["is_maintenance"]
+            or selected["type"] != "video" or "i2v" not in caps["modes"]
+            or ratio not in caps["aspectRatios"] or caps.get("maxRefs", 0) < 1
+            or "6s" not in caps["durations"] or "720p" not in caps["resolutions"]):
+        raise Unavailable()
+    if caps.get("livePricing"):
+        return None
+    rows = [p for p in catalog["pricing"]
+            if (p.get("model"), p.get("input_mode"), p.get("duration"),
+                p.get("resolution"), p.get("price_unit"), p.get("service_type"))
+            == (model, "i2v", "6s", "720p", "per_video", "video")]
+    if len(rows) != 1:
+        raise Refusal()
+    return _amount({"sell_price": rows[0]["sell_price"]})
+
+
+class Jenca:
+    def __init__(self, key, transport=request):
+        self._auth = {"Authorization": "Bearer " + key}
+        self._http = transport
+        self._headers = {**self._auth, "Content-Type": "application/json",
+                         "Accept": "application/json, text/event-stream"}
+        self._id = 0
+        self.schemas = {}
+
+    def rpc(self, method, params):
+        self._id += 1
+        msg = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not method.startswith("notifications/"):
+            msg["id"] = self._id
+        headers, raw = self._http("POST", "/mcp", self._headers,
+                                  json.dumps(msg).encode(), 2 * 1024 * 1024)
+        if "id" not in msg:
+            return None
+        result = _reply(headers, raw, self._id)
+        if method == "initialize":
+            version = result["protocolVersion"]
+            if version not in VERSIONS:
+                raise Unavailable()
+            self._headers["MCP-Protocol-Version"] = version
+            session = headers.get("mcp-session-id")
+            if session:
+                if not re.fullmatch(r"[!-~]{1,256}", session):
+                    raise Refusal()
+                self._headers["Mcp-Session-Id"] = session
+        return result
+
+    def connect(self):
+        self.rpc("initialize", {"protocolVersion": VERSIONS[0], "capabilities": {},
+                                "clientInfo": {"name": "cam-video", "version": "1.0"}})
+        self.rpc("notifications/initialized", {})
+        params = {}
+        for _ in range(5):
+            page = self.rpc("tools/list", params)
+            for tool in page["tools"]:
+                if tool["name"] in TOOLS:
+                    self.schemas[tool["name"]] = tool["inputSchema"]
+            if not page.get("nextCursor"):
+                break
+            params = {"cursor": page["nextCursor"]}
+        if set(self.schemas) != set(TOOLS):
+            raise Unavailable()
+        self.lookup_args("1")  # Verify polling is possible before a paid call.
+
+    def args(self, name, values):
+        schema = self.schemas[name]
+        fields = schema["properties"]
+        if any(k not in values for k in schema.get("required", [])):
+            raise Refusal()
+        return {k: v for k, v in values.items() if k in fields}
+
+    def call(self, name, args):
+        r = self.rpc("tools/call", {"name": name, "arguments": args})
+        result = r.get("structuredContent")
+        if result is None:
+            blocks = [b["text"] for b in r["content"] if b.get("type") == "text"]
+            if len(blocks) != 1:
+                raise Refusal()
+            result = json.loads(blocks[0])
+        if not isinstance(result, dict):
+            raise Refusal()
+        if "status" in result and type(result["status"]) is int:
+            status = result["status"]
+            if status in (401, 402, 429):
+                data = result.get("data")
+                if isinstance(data, dict) and any(k in data for k in ("id", "job", "jobId")):
+                    raise Refusal()
+                raise Rejected(result.get("retryAfterSeconds", 60), status)
+            if not 200 <= status < 300 or result.get("error"):
+                raise Refusal()
+            result = result.get("data")
+        if (r.get("isError") or not isinstance(result, dict)
+                or result.get("error") or result.get("ok") is False):
+            raise Refusal()
+        return result
+
+    def balance(self):
+        data = self.call("get_wallet", self.args("get_wallet", {}))
+        value = data.get("wallet", data).get("available")
+        if type(value) is not int or value < 0:
+            raise Refusal()
+        return value
+
+    def quote(self, model, ratio):
+        params = dict(model=model, mode="i2v", duration="6s", resolution="720p",
+                      aspectRatio=ratio)
+        price = catalog_price(self._http, model, ratio)
+        if price is not None:
+            return params, price
+        args = self.args(TOOLS[0], {**params, "type": "video", "kind": "video",
+                                     "mediaType": "video", "referenceImageCount": 1})
+        if not {"model", "mode", "duration", "resolution"} <= args.keys():
+            raise Refusal()
+        quote = self.call(TOOLS[0], args)
+        return params, _amount(quote.get("quote", quote))
+
+    def prepare(self, model, ratio, cap, image, mime, prompt):
+        self.connect()
+        params, cost = self.quote(model, ratio)
+        if cost > cap or self.balance() < cost:
+            raise Rejected()
+        if not 0 < len(image) <= MAX_REFERENCE or mime not in ("image/png", "image/jpeg"):
+            raise Refusal()
+        # Reject incompatible tool schemas before any customer image leaves CAM.
+        values = {**params, "prompt": prompt, "referenceImages": []}
+        args = self.args(TOOLS[1], values)
+        if not values.keys() <= args.keys():
+            raise Refusal()
+        boundary = secrets.token_hex(24)
+        ext = "png" if mime == "image/png" else "jpg"
+        prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+                  f'filename="reference.{ext}"\r\nContent-Type: {mime}\r\n\r\n').encode()
+        body = prefix + image + f"\r\n--{boundary}--\r\n".encode()
+        _, raw = self._http("POST", "/v1/media/upload",
+                            {**self._auth, "Content-Type": "multipart/form-data; boundary=" + boundary},
+                            body, 65536)
+        ref = BASE + media_path(json.loads(raw)["url"])
+        args["referenceImages"] = [ref]
+        return args, cost
+
+    def create(self, args):
+        result = self.call(TOOLS[1], args)
+        job = result.get("job", result)
+        value = job.get("jobId", job.get("id"))
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", str(value)):
+            raise Refusal()
+        return str(value)
+
+    def lookup_args(self, job_id):
+        fields = self.schemas[TOOLS[2]]["properties"]
+        key = next((k for k in ("jobId", "id", "job_id") if k in fields), None)
+        if not key:
+            raise Refusal()
+        return self.args(TOOLS[2], {key: str(job_id) if fields[key].get("type") == "string"
+                                    else int(job_id)})
+
+    def poll(self, job_id, model):
+        self.connect()
+        result = self.call(TOOLS[2], self.lookup_args(job_id))
+        job = result.get("job", result)
+        if (str(job.get("id", job.get("jobId"))) != job_id
+                or job.get("model") != model):
+            raise Refusal()
+        if job["status"] in ("running", "queued", "pending"):
+            return None
+        if job["status"] != "completed" or job.get("outputs_expired"):
+            raise Refusal()
+        outputs = job["outputs"]
+        if not isinstance(outputs, list) or len(outputs) != 1:
+            raise Refusal()
+        path = media_path(outputs[0])
+        # Signed relay downloads never receive the MCP or CAM credentials.
+        return self._http("GET", path, {}, None, MAX_VIDEO_BYTES)[1]

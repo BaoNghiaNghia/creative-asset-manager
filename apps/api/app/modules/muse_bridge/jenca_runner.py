@@ -1,0 +1,133 @@
+"""Portable runner hook. Call inside the current authenticated single-run lock.
+The caller owns durable outbox, real source QA, heartbeats, upload and completion.
+No Jenca secret goes to the worker.
+"""
+from dataclasses import dataclass, field
+from hashlib import sha256
+import re
+import json
+
+
+class Reconcile(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Step:
+    state: str
+    mp4: bytes | None = field(default=None, repr=False)
+    poll_after: int | None = None
+
+
+def claim_headers(config):
+    """Merge into discovery and BOTH claims. Never override Muse readiness."""
+    policy = config.get("videoProvider") or {}
+    if (policy.get("version") == "CAM_JENCA_I2V_V1"
+            and policy.get("order") == ["muse", "jenca"]
+            and policy.get("fallbackClaimAllowed") is True
+            and config.get("videoClaimAllowed") is False
+            and (config.get("cooldown") or {}).get("cooldownActive") is True):
+        return {"X-CAM-Video-Provider": "jenca_on_cooldown"}
+    return {}
+
+
+def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
+                command_lease, job_lease, artwork_sha, hero_id, reference, mime,
+                source_qa, age_qa, phase, backup_claim=False):
+    """post must use CAM-only auth, no redirects/retries and a 40 MiB response cap.
+    muse_once must use the existing durable Muse submission journal.
+    """
+    if (not re.fullmatch(r"[0-9]{5,20}", listing_id)
+            or aspect not in ("vertical", "horizontal")
+            or phase not in ("new", "poll", "rejected_before_render")
+            or config.get("videoProvider", {}).get("version") != "CAM_JENCA_I2V_V1"
+            or source_qa != "approved" or age_qa != "adult_confirmed"):
+        raise Reconcile("check_claim_and_source")
+    order = config["videoProvider"].get("order")
+    if order not in (["muse", "jenca"], ["jenca", "muse"]):
+        raise Reconcile("check_provider_order")
+    backup = order[0] == "muse"
+    if phase != "poll":
+        if not reference:
+            raise Reconcile("missing_reference")
+        if backup and config.get("videoClaimAllowed") is True:
+            if backup_claim or phase != "new":
+                raise Reconcile("revalidate_claim_before_muse")
+            return muse_once()
+        if backup and not claim_headers(config):
+            raise Reconcile("no_confirmed_cooldown")
+        if not backup and (phase != "new" or config.get("videoClaimAllowed") is not True):
+            raise Reconcile("check_runner_admission")
+    headers = {"X-CAM-Command-Id": command_id, "X-CAM-Command-Lease": command_lease,
+               "X-Muse-Lease": job_lease, "X-CAM-Artwork-Sha256": artwork_sha,
+               "X-CAM-Hero-Request-Id": hero_id, "X-CAM-Reference-QA": source_qa,
+               "X-CAM-Subject-Age-QA": age_qa}
+    if backup:
+        headers["X-CAM-Video-Provider"] = "jenca_on_cooldown"
+    if phase != "poll":
+        state = "not_started" if phase == "new" else phase
+        headers.update({"Content-Type": mime, "X-CAM-Render-State": state,
+                        "X-CAM-Hero-Sha256": sha256(reference).hexdigest()})
+    path = f"/api/v1/muse-bridge/jobs/{listing_id}/jenca/{aspect}"
+    try:
+        reply = post(path, headers, reference if phase != "poll" else b"")
+    except Exception:
+        raise Reconcile("check_cam_before_retry") from None
+    if reply.status_code == 202:
+        delay = reply.headers.get("retry-after", "15")
+        return Step("poll", poll_after=max(15, int(delay)) if re.fullmatch("[0-9]{1,8}", delay) else 30)
+    if (reply.status_code == 200 and reply.headers.get("content-type") == "video/mp4"
+            and 2048 <= len(reply.content) <= 40 * 1024 * 1024):
+        return Step("native_qa", mp4=reply.content)
+    if (reply.status_code == 204 and not backup and phase == "new"
+            and reply.headers.get("x-cam-action") == "use_muse_once"
+            and config.get("videoClaimAllowed") is True):
+        return muse_once()
+    raise Reconcile("no_render_authorization")
+
+
+@dataclass(frozen=True)
+class MuseRejectedBeforeRender:
+    """Return ONLY after Muse explicitly denied submission with a real 429."""
+    retry_after_seconds: int
+    reason: str
+    cooldown_until_utc: str | None = None
+
+
+def dispatch(post, muse_once, refresh_config, **work):
+    """One step under the existing runner lock. Resume known tasks with phase=poll.
+
+    muse_once is the journaled Muse renderer. It must never translate an
+    uncertain submission, ordinary failure or refusal to a quota rejection.
+    """
+    config = work["config"]
+    if not config.get("videoProvider"):
+        if (work["phase"] == "new" and not work.get("backup_claim")
+                and config.get("videoClaimAllowed") is True):
+            return muse_once()
+        raise Reconcile("provider_disabled_or_cooling")
+    result = render_step(post, muse_once, **work)
+    if not isinstance(result, MuseRejectedBeforeRender):
+        return result
+    if (config["videoProvider"]["order"] != ["muse", "jenca"]
+            or result.reason not in ("provider_rate_limit", "video_daily_budget_exhausted")
+            or type(result.retry_after_seconds) is not int
+            or not 60 <= result.retry_after_seconds <= 86400):
+        return result
+    report = {"providerStatus": 429, "retryAfterSeconds": result.retry_after_seconds,
+              "reason": result.reason}
+    if result.cooldown_until_utc:
+        report["cooldownUntilUtc"] = result.cooldown_until_utc
+    try:
+        ack = post("/api/v1/muse-bridge/workers/cooldown",
+                   {"Content-Type": "application/json"}, json.dumps(report).encode())
+        if ack.status_code != 200 or ack.json().get("ok") is not True:
+            raise Reconcile("cooldown_not_recorded")
+        current = refresh_config()
+    except Exception:
+        raise Reconcile("cooldown_not_confirmed") from None
+    if not claim_headers(current):
+        # The existing runner can now use the normal CAM yield path.
+        return result
+    return render_step(post, muse_once, **{**work, "config": current,
+                                           "phase": "rejected_before_render"})
