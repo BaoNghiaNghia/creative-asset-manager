@@ -1,0 +1,174 @@
+"""Bounded, server-local Jenca operation for individually reviewed Picked photos.
+
+No public route, Muse identity, synthetic worker event or delivery approval.
+The operator receives a candidate for review, never a verified Drive receipt.
+"""
+from dataclasses import dataclass
+import hashlib
+import os
+import re
+
+from sqlalchemy import select
+
+from app.modules.etsy_spy import picked_fleet
+from app.modules.etsy_spy.model import EtsySpyListingImage as Photo
+from app.modules.muse_bridge import jenca_video as v, router as bridge
+from app.modules.muse_bridge.model import CamMuseCommand as Command, CamMuseJob as Job
+
+RATIO = v.story.ASPECT
+MARK = "jencaOperatorReservationV1"
+MAX_JOBS = 37
+MAX_QUOTE = 480
+MAX_CREDITS = 17760
+
+
+@dataclass(frozen=True)
+class Approval:
+    campaign: str
+    listing: str
+    artwork: str
+    source: str
+    hero: str
+    adult: bool
+    print_matches: bool
+
+
+def _check(ok):
+    v.require(ok, "portrait_review_required")
+
+
+def _authorize(authorization, a):
+    tenant = bridge._operator(authorization)
+    _check(re.fullmatch(r"[a-z0-9-]{8,64}", a.campaign)
+           and bridge.LISTING_ID.fullmatch(a.listing)
+           and a.adult is True and a.print_matches is True
+           and all(re.fullmatch("[0-9a-f]{64}", value) for value in (a.hero, a.source, a.artwork))
+           and len({a.hero, a.source, a.artwork}) == 3)
+    return tenant
+
+
+def _check_budget(rows, approval, quote):
+    _check(type(quote) is int and 0 < quote <= MAX_QUOTE and len(rows) < MAX_JOBS)
+    spent = 0
+    for row in rows:
+        _check(row["listing"] != approval.listing and row["artwork"] != approval.artwork
+               and row["hero"] != approval.hero and type(row["reserved"]) is int
+               and 0 < row["reserved"] <= MAX_QUOTE)
+        spent += row["reserved"]
+    _check(spent + MAX_QUOTE <= MAX_CREDITS)
+
+
+def _photo(db, tenant, a):
+    rows = db.scalars(select(Photo).where(
+        Photo.tenant_id == tenant, Photo.listing_key == a.listing, Photo.slot.in_((1, 4)),
+        Photo.design_sha256 == a.artwork, Photo.placement == "front",
+        Photo.garment_code == "C1717", picked_fleet.active_image(tenant))).all()
+    _check(len(rows) == 2 and {row.slot for row in rows} == {1, 4}
+           and rows[0].pack_id == rows[1].pack_id
+           and any(row.slot == 4 and row.output_sha256 == a.source for row in rows))
+
+
+def _candidate(db, tenant, a, quote):
+    # Same transaction lock and row order as ordinary video command claims.
+    bridge._serialize_video_command_claim(db, tenant)
+    cmds = db.scalars(select(Command).where(
+        Command.tenant_id == tenant, Command.listing_key == a.listing,
+        Command.status.in_(("pending", "claimed"))).with_for_update()
+        .execution_options(populate_existing=True)).all()
+    _check(len(cmds) == 1)
+    cmd = cmds[0]
+    job = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.listing_key == a.listing)
+                    .with_for_update().execution_options(populate_existing=True))
+    _check(job and cmd.phase == cmd.action == "create_video"
+           and cmd.status == job.status == "pending" and cmd.attempts == job.attempts == 0
+           and job.artwork_sha256 == cmd.artwork_sha256 == a.artwork
+           and not any((cmd.lease_hash, cmd.lease_expires_at, job.lease_hash, job.lease_expires_at))
+           and v.configured() and v.mode() == v.FIRST
+           and bridge._continuous_gen_enabled() and bridge._video_aspect_phase() == "vertical_only")
+    receipts, details = job.output_receipts or {}, cmd.details or {}
+    _check(not any(receipts.get(k) for k in (
+        v.JOURNAL, "videos", "drive_uploads", "hero_sources", "story_action_v1",
+        "videoWorkScope", "videoCapabilityHold", "artworkVersionHistory", "gatewayProviderSubmissions"))
+        and not bridge._gateway_record(receipts) and not bridge._gateway_record(details)
+        and not details.get("gatewayProviderSubmissions") and not details.get(MARK)
+        and details.get("requiredVideoAspectRatios") == [RATIO]
+        and not bridge._verified_video_ratios(job)
+        and bridge._job_required_aspects(job) == [RATIO]
+        and bridge._eligible_phase(db, tenant, job, cmd) == "create_video"
+        and not bridge._fresh_action_story_v1(job))
+    circuit = bridge.renderer_circuit(db, tenant)
+    _check(not circuit["open"] and not circuit.get("probeRequired"))
+    _photo(db, tenant, a)
+    candidate = bridge._story_candidate_v33(job)
+    _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
+    ledger = db.scalars(select(Command.details).where(
+        Command.tenant_id == tenant,
+        Command.details[MARK]["campaign"].as_string() == a.campaign).limit(MAX_JOBS)).all()
+    _check_budget([row[MARK] for row in ledger], a, quote)
+    script, direction = v.story.brief(candidate["storyTheme"], title=job.title,
+        keyword=job.keyword, identity=f"{a.listing}:{a.artwork}")
+    return cmd, job, script, direction
+
+
+def submit(db, authorization, approval, image, *, execute=False):
+    a = approval
+    tenant = _authorize(authorization, a)
+    source = v.validate_hero_image(image, "vertical", "image/png")
+    _check(source["sha256"] == a.hero and (source["width"], source["height"]) == (720, 1280))
+    cmd, _, script, direction = _candidate(db, tenant, a, MAX_QUOTE)
+    command_id = cmd.command_id
+    db.rollback()
+    if execute is not True:
+        return direction
+    api = v.mcp.Jenca(v.render_key())
+    cap = min(MAX_QUOTE, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
+    args, quote = api.prepare(v.MODEL, RATIO, cap, image, "image/png", script)
+    cmd, job, current, _ = _candidate(db, tenant, a, quote)
+    _check(command_id == cmd.command_id and current == script and quote <= cap)
+    mark = dict(campaign=a.campaign, listing=a.listing, artwork=a.artwork,
+                hero=a.hero, reserved=MAX_QUOTE)
+    cmd.details = {**cmd.details, MARK: mark}
+    intent = {**mark, "command": command_id, "source": a.source, "direction": direction,
+              "model": v.MODEL, "profile": v.story.VERSION, "quotedCredits": quote,
+              "at": bridge._utc().isoformat(), "state": "operator_submitting"}
+    v._save(db, job, RATIO, intent)  # commit both records before the sole paid call
+    job_id = api.create(args)  # even a timeout permanently consumes this reservation
+    _attach(db, tenant, a, intent, state="operator_accepted", id=job_id)
+    return direction
+
+
+def _locked(db, tenant, a):
+    job = db.scalar(select(Job).where(
+        Job.tenant_id == tenant, Job.listing_key == a.listing, Job.artwork_sha256 == a.artwork
+    ).with_for_update().execution_options(populate_existing=True))
+    _check(job)
+    item = ((job.output_receipts or {}).get(v.JOURNAL) or {}).get(RATIO) or {}
+    _check(item.get("campaign") == a.campaign and item.get("hero") == a.hero
+           and item.get("source") == a.source and item.get("model") == v.MODEL
+           and item.get("artwork") == a.artwork and item.get("listing") == a.listing)
+    return job, item
+
+
+def _attach(db, tenant, a, expected, **changes):
+    job, item = _locked(db, tenant, a)
+    _check(item == expected)
+    v._save(db, job, RATIO, {**item, **changes})
+
+
+def collect(db, authorization, approval):
+    """Poll only the saved task. No create path, even after an unknown error."""
+    a = approval
+    tenant = _authorize(authorization, a)
+    _, item = _locked(db, tenant, a)
+    _check(item["state"] in ("operator_accepted", "operator_review") and item.get("id"))
+    db.rollback()
+    data = v.mcp.Jenca(v.render_key()).poll(item["id"], v.MODEL)
+    if data is None:
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    metadata = v.validate_mp4(data, "vertical")
+    _check(item.get("sha256", digest) == digest)
+    _attach(db, tenant, a, item, state="operator_review", sha256=digest,
+            width=metadata.get("width"), height=metadata.get("height"),
+            durationSeconds=metadata.get("durationSeconds"))
+    return data

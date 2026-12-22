@@ -884,3 +884,13 @@ The operator can create one independent C1717 ten-image generation for explicitl
 Rank idle, bound CLI workers by their smallest available quota window. Preserve the review and Send records for a denied role. Give another worker 30 minutes of priority when the original worker certifies an approved empty attempt. Keep manual pauses, master validation, image receipts and the tenant cap in force.
 
 The scheduler skips accounts with at most one percent remaining. A fifth-image denial received during the rollout is eligible for the same audited handoff. A new denial after Send still needs its own verified evidence.
+
+## 2026-12-22 · Real-time Jenca portrait direction
+
+Shorten the print detail to two seconds with constant camera travel. Choose
+controlled occasion, gesture and response from approved context. Preserve V2.
+A private operator run checks current photos and eligibility before reserving
+a single start. Keep uncertain or downloaded candidates out of redispatch.
+Tests cover motion, untrusted labels, operator authorization, late video,
+budget, claim exclusion and timeout. See CAM_JENCA_VIDEO_FALLBACK.md for
+review requirements and rollback. No migration or credentials change.

@@ -11,8 +11,8 @@ credits. Never substitute a shorter price or enable billing from this example.
 
 CAM selects the opening and payoff from controlled themes and asks the renderer
 to use the motif visible on the actual shirt. The planned edit shows the full
-shirt from 0 to 5 seconds, the entire print on fabric from 5 to 10, and the
-adult's reaction in the original framing from 10 to 15. Keep both hard cuts in
+shirt from 0 to 6 seconds, the entire print on fabric from 6 to 8, and the
+adult's response in the original framing from 8 to 15. Keep both hard cuts in
 the prompt. For acceptance require at least two distinct shots, a real cut
 between full shirt and close-up, legible unchanged artwork and continuity.
 A zoom alone fails. The server checks native 720 x 1280 and 14.75 to 15.25
@@ -23,6 +23,40 @@ vertical upload. Keep existing stored media, in-flight work and deferred
 landscape requests. CAM_MUSE_ASPECT_PHASE can explicitly select the former
 vertical_first or both queue behavior. Jenca remains portrait-only in all
 modes. Existing Muse fallback timing and approvals remain independent.
+
+### Real-time motion and bounded operator runs
+
+CAM_JENCA_REALTIME_1 changes direction for new starts. The V2 wire protocol,
+accepted jobs and matching upload evidence stay unchanged. Local allowlists
+select an occasion and a motif from title and keyword. Stable artwork and
+listing identifiers choose a pair of gestures and travel direction. Raw
+listing copy stays in CAM. A remembrance cue overrides celebratory choices.
+Watch the two-second lateral camera move at normal speed. Check for
+double exposure, speed changes, stalled or jumping motion, and print drift.
+Even presentation timestamps alone cannot certify smooth motion.
+
+For a finite operator-approved run, the service-local jenca_portrait operation
+requires CAM operator authorization, individually reviewed adult and print
+evidence, and matching current front C1717 Main and on-body photos. Pin the
+source, artwork and approved portrait digests. Exclude all prior trials and
+in-progress work. Use one immutable campaign ID for the entire approval.
+submit defaults to a non-billing preflight. The execute option requires
+specific approval. The command ledger reserves 480 credits per start up to
+37 starts and 17,760 quoted credits per campaign. Check the live quote and
+wallet independently. These bounds apply to that campaign. They cannot lock
+a provider price or other independent account activity.
+
+CAM serializes admission with regular command claims, rechecks after upload
+and commits an operator intent before the one paid request. Never retry an
+uncertain intent. collect only polls the recorded job. operator_review is
+a candidate hold. It cannot satisfy a worker upload, visual QA or a verified
+Drive delivery. Keep candidates private and reconcile by original ID. Do not
+create an alternative job for a missing cut or refused result.
+
+Rollback by stopping new starts, polling outstanding IDs and retaining the
+receipts. Keep a compatible collector for any pending operator jobs. Revert
+the motion and operator changes together on the previous compatible backend.
+No migration, added dependency, token change, public endpoint or new timer.
 
 ## Configuration
 

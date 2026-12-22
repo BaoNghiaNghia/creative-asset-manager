@@ -197,7 +197,10 @@ def advance(db, request, tenant, listing, aspect, image):
         candidate = bridge._story_candidate_v33(job)
         require(candidate and candidate["aspectPlans"][ratio]["heroRequestId"] ==
                 headers["x-cam-hero-request-id"] and len(image) <= mcp.MAX_REFERENCE)
-        prompt = story.prompt(candidate["storyTheme"])
+        prompt, direction = story.brief(
+            candidate["storyTheme"], title=job.title, keyword=job.keyword,
+            identity=f"{listing}:{job.artwork_sha256}",
+        )
         reference = validate_hero_image(image, aspect, mime)
         hero = (job.output_receipts.get("hero_sources") or {}).get(ratio)
         require(not hero or (hero.get("storageVerified") is True
@@ -223,7 +226,8 @@ def advance(db, request, tenant, listing, aspect, image):
         check_route()
         if args is not None:
             item = {**base, "state": "submitting", "quotedCredits": cost,
-                    "profile": story.VERSION, "targetDurationSeconds": story.SECONDS}
+                    "profile": story.VERSION, "targetDurationSeconds": story.SECONDS,
+                    "direction": direction}
             _save(db, job, ratio, item)  # Commit fence BEFORE the only billable POST.
             try:
                 job_id = api.create(args)

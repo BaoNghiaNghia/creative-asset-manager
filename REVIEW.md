@@ -3570,3 +3570,13 @@ The authenticated owner must reconcile the exact ticket and child at the origina
 The Picked and Simple V3 suites passed 96 tests in a staging copy with the release Python runtime. No schema change, additional package, secret or permission change. For rollback drain active repairs or keep them in review, then use the backend release rollback and restore the Windows dispatcher and review tick from before-routing-1222. Preserve all archive files and Send entries. No gallery rollback or automatic retry of an ambiguous submission.
 
 The same day, one more denial arrived while a short quota window was nearly exhausted. Two independent reads on its original executor after the settlement window returned the same proof. Both the local output and the Bridge delivery were empty. Only the matching fifth image can be reclaimed. A stale ticket or changed output remains blocked. The amended Picked and Simple V3 staging run passed 97 tests with one warning. This data-only extension to the allowlist uses the same controls and rollback steps as the handoff release.
+
+## 2026-12-22 · Real-time Jenca portrait direction
+
+Shorten the print detail to two seconds with constant camera travel. Choose
+controlled occasion, gesture and response from approved context. Preserve V2.
+A private operator run checks current photos and eligibility before reserving
+a single start. Keep uncertain or downloaded candidates out of redispatch.
+Tests cover motion, untrusted labels, operator authorization, late video,
+budget, claim exclusion and timeout. See CAM_JENCA_VIDEO_FALLBACK.md for
+review requirements and rollback. No migration or credentials change.
