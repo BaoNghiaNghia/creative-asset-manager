@@ -216,3 +216,40 @@ historical two-cut contracts. For this cohort, use one uninterrupted full-print 
 require visible continuity of hands and props instead of checking two cuts. No ordinary
 start before the new pilot passes its own 90-frame check and verified Drive readback.
 Disable the grant before rollback. Previous versions cannot reconcile nested retakes.
+
+### Wallet-funded automation, December 23
+
+An independent service-only consent file cam-vertical-auto-v1.json selects the ongoing
+front C1717 queue. The finite campaign and both historic pilot receipts remain intact.
+Keep its existing grant for the supervisor and historic collection. The new grant binds
+tenant, model, natural motion, private Drive review, a mandatory new pilot, all eligible
+listings and available wallet only. Enabling this mode permits spending the **whole
+available balance**, including future credits, without a daily, campaign or fixed
+per-video ceiling. It never tops up. The existing paid switch, exact model, enabled
+configuration, operator identity, lease, circuit, current design and listing holds apply.
+A live quote is checked again before reference upload. A price rise at that stage stops
+the attempt before reservation and triggers a fresh check. The supplier controls billing.
+
+Check the private batch status alongside the read-only MCP monitor. waiting_for_credit
+means no paid intent. Its nextCheck is UTC epoch seconds, normally 600 seconds from
+the last insufficient balance, including after service restarts. A longer provider
+Retry-After wins. The worker stores timing, reason and quote only. Credentials, balance,
+response bodies and signed links stay out of the status. A pending receipt always takes
+priority. An explicit 402 without job evidence is archived on the command. Any ambiguous POST requires reconciliation and
+cannot be retried by a refill. Do not clear either journal. Run the console with
+--status as the CAM service account to inspect the last step.
+
+The first new reservation is the only pilot. Use the original slot 4 and independently
+verify slot 1 in the same active pack. The natural take keeps both hands empty, the
+torso facing the phone and the full ink visible through a head turn and a nod. No
+product text enters the prompt. Compare both references at opening review and again
+over 90 video samples. Keep native audio, duration, dimensions and verified Drive bytes.
+The pilot must pass every check before another start. Other rejected clips remain
+private candidates, never published or attached automatically. Sampling can miss
+transient defects. Review any visual hold before using a clip.
+
+No schema, new dependencies, secrets, public endpoint or separate systemd timer.
+For rollback, stop new admission, keep the matching collector to drain accepted IDs,
+archive the auto grant and revert through the immutable release process. Keep historical
+grants inactive when reverting if those batches must remain paused. Check service health
+and preserve all existing command and job receipts.

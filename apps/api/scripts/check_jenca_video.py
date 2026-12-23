@@ -69,6 +69,20 @@ def status(env):
     print("Profile:", data.get("profile", "legacy"))
     if age > 180:
         raise SystemExit("Monitor heartbeat stale. Check the CAM API service.")
+    from app.operations import jenca_batch as batch, jenca_auto as auto
+    folder = control.directory(env)
+    if folder.joinpath(auto.APPROVAL).exists():
+        print("Automation grant: present | scope validated by the worker")
+    try:
+        result = control.read_private(folder.joinpath(batch.STATUS))
+    except FileNotFoundError:
+        return
+    print("Batch:", result.get("state"), "| age:", int(time.time()) - result["at"], "s")
+    for k in ("listing", "job", "starts", "issues", "quote", "error", "phase", "candidates"):
+        if result.get(k) is not None:
+            print(k, result[k])
+    if "nextCheck" in result:
+        print("Next check:", datetime.fromtimestamp(result["nextCheck"], timezone.utc).isoformat())
 
 
 def check():

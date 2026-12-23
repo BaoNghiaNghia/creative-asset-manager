@@ -54,7 +54,7 @@ def _edit(settings, profile, source, instruction):
             input=raw, timeout=25)
 
 
-async def generate(db, settings, authorization, listing, artwork, *, reviewed_scene=None):
+async def generate(db, settings, authorization, listing, artwork, *, reviewed_scene=None, automatic=False):
     """Run locally outside the API on an operator session. This never creates video."""
     tenant = bridge._operator(authorization)
     _check(settings.CODEX_IMAGE_GENERATION_ENABLED and settings.IMAGE_GENERATION_ENABLED)
@@ -66,6 +66,10 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     plan = v.story.plan(job, candidate["storyTheme"], reviewed_scene=reviewed_scene)
+    if automatic:
+        from . import jenca_auto as auto
+        auto.grant(tenant)
+        plan = auto.plan(job, candidate["storyTheme"])
     photos = db.scalars(select(Photo).where(
         Photo.tenant_id == tenant, Photo.listing_key == listing, Photo.slot.in_((1, 4)),
         Photo.design_sha256 == artwork, Photo.placement == "front",

@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-from . import jenca_single as single
+from . import jenca_single as single, jenca_auto as auto
 from .jenca_opening import acquire_worker_profile, _isolated_job_codex_home
 
 STILL = ("adult", "design", "collar", "limbs", "solo", "scene")
@@ -58,12 +58,18 @@ def frames(data):
     return sheets
 
 
-def inspect(db, settings, tenant, original, candidate, plan, *, video=False):
+def inspect(db, settings, tenant, original, candidate, plan, *, video=False, main=None):
     from app.modules.muse_bridge import jenca_story
     scene = jenca_story.SCENES[plan["scene"]]
     keys = MOVIE if video else STILL
     explanation = " Expected scene: " + scene.frame
     images = [("reference.png", original)]
+    natural = plan.get("motion") == auto.MOTION
+    if natural:
+        if not main:
+            raise ValueError("missing_main")
+        images.append(("print-reference.png", main))
+        explanation = " Second photo is the Main product. Confirm exact artwork against BOTH references. " + auto.FRAME
     if video:
         explanation += (
             " Six sheets follow in time order, left to right, top to bottom, 6 fps over 15 seconds. "
@@ -82,6 +88,16 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False):
                 "completePrint: entire ink visible in every tile. handheld: natural phone shot, gentle sway. "
                 "scene: location and props. Check action and payoff against actual movements. "
                 + scene.frame + " Action: " + action + " Payoff: " + payoff)
+        if natural:
+            keys = CONTINUOUS
+            explanation = (
+                " Image two is the Main artwork reference. Six contact sheets follow at 6 fps, "
+                "left to right, top to bottom. Inspect ALL 90 frames. Check design against both "
+                "references, especially individual letters. unbroken: no edits or double exposure. "
+                "sameHand: both empty hands stay on their original sides and never cross the ink. "
+                "completePrint: every ink edge always visible. handheld: visible natural phone drift "
+                "with continuous perspective, no locked shots or digital zoom. Check actual scene, "
+                "action and payoff. " + auto.FRAME + " Action: " + auto.ACTION + " Payoff: " + auto.PAYOFF)
         images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(frames(candidate))]
     else:
         images.append(("opening.png", candidate))
@@ -111,4 +127,5 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False):
                 raise ValueError("inspection_unavailable")
             issues = check(json.loads(out.read_text()), keys)
             return {"sha256": sha256(candidate).hexdigest(), "issues": issues,
-                    "samples": 90 if video else 1, "method": "cam_visual_v2"}
+                    "samples": 90 if video else 1, "method": "cam_visual_v2",
+                    **({"main": sha256(main).hexdigest()} if natural else {})}

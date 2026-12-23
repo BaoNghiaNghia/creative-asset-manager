@@ -33,6 +33,21 @@ class Rejected(Exception):
         self.delay = min(86400, max(1, delay)) if type(delay) is int else 60
 
 
+class PreflightHold(Rejected):
+    """No accepted render. Unknown outcomes must never produce this signal."""
+
+    def __init__(self, reason, *, cost=None, delay=60, status=None):
+        super().__init__(delay, status)
+        self.reason = reason
+        self.cost = cost
+
+    @classmethod
+    def provider(cls, error):
+        reason = {401: "authentication_failed", 402: "waiting_for_credit",
+                  429: "provider_rate_limit"}.get(error.status, "provider_wait")
+        return cls(reason, delay=error.delay, status=error.status)
+
+
 class Refusal(Exception):
     """An unclassified tool error is not permission to switch providers."""
 
@@ -211,7 +226,10 @@ class Jenca:
             status = result["status"]
             if status in (401, 402, 429):
                 data = result.get("data")
-                if isinstance(data, dict) and any(k in data for k in ("id", "job", "jobId")):
+                identifiers = ("id", "job", "jobId", "job_id", "taskId", "task_id", "outputs")
+                if (any(k in result for k in identifiers)
+                        or (data is not None and not isinstance(data, dict))
+                        or isinstance(data, dict) and any(k in data for k in identifiers)):
                     raise Refusal()
                 raise Rejected(result.get("retryAfterSeconds", 60), status)
             if not 200 <= status < 300 or result.get("error"):
@@ -242,13 +260,28 @@ class Jenca:
         quote = self.call(TOOLS[0], args)
         return params, _amount(quote.get("quote", quote))
 
-    def prepare(self, model, ratio, cap, image, mime, prompt):
-        if ratio != ASPECT:
+    def funded_quote(self, model, ratio, cap):
+        if ratio != ASPECT or (cap is not None and (type(cap) is not int or cap <= 0)):
             raise Refusal()
-        self.connect()
-        params, cost = self.quote(model, ratio)
-        if cost > cap or self.balance() < cost:
-            raise Rejected()
+        try:
+            self.connect()
+            params, cost = self.quote(model, ratio)
+            if type(cost) is not int or cost <= 0:
+                raise Refusal()
+            if cap is not None and cost > cap:
+                raise PreflightHold("price_above_cap", cost=cost)
+            if self.balance() < cost:
+                raise PreflightHold("waiting_for_credit", cost=cost)
+        except PreflightHold:
+            raise
+        except Rejected as exc:
+            raise PreflightHold.provider(exc) from None
+        return params, cost
+
+    def prepare(self, model, ratio, cap, image, mime, prompt):
+        if cap is None:
+            raise Refusal()
+        params, cost = self.funded_quote(model, ratio, cap)
         if not 0 < len(image) <= MAX_REFERENCE or mime not in ("image/png", "image/jpeg"):
             raise Refusal()
         # Reject incompatible tool schemas before any customer image leaves CAM.
@@ -261,9 +294,12 @@ class Jenca:
         prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
                   f'filename="reference.{ext}"\r\nContent-Type: {mime}\r\n\r\n').encode()
         body = prefix + image + f"\r\n--{boundary}--\r\n".encode()
-        _, raw = self._http("POST", "/v1/media/upload",
-                            {**self._auth, "Content-Type": "multipart/form-data; boundary=" + boundary},
-                            body, 65536)
+        try:
+            _, raw = self._http("POST", "/v1/media/upload",
+                                {**self._auth, "Content-Type": "multipart/form-data; boundary=" + boundary},
+                                body, 65536)
+        except Rejected as exc:
+            raise PreflightHold.provider(exc) from None
         ref = BASE + media_path(json.loads(raw)["url"])
         args["referenceImages"] = [ref]
         return args, cost

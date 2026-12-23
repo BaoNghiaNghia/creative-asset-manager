@@ -37,6 +37,7 @@ class Approval:
     scene_matches: bool = False
     collar_clear: bool = False
     limbs_natural: bool = False
+    main: str = ""
 
 
 def _check(ok):
@@ -109,6 +110,14 @@ def _candidate(db, tenant, a, quote):
     _photo(db, tenant, a)
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
+    from . import jenca_auto as auto
+    if a.campaign == auto.CAMPAIGN:
+        auto.grant(tenant)
+        _check(re.fullmatch("[0-9a-f]{64}", a.main) and auto.main_photo(db, tenant, job)[2] == a.main)
+        direction = auto.plan(job, candidate["storyTheme"])
+        prompt = direction.pop("prompt")
+        direction.pop("referenceImagePrompt")
+        return cmd, job, prompt, direction
     ledger = db.scalars(select(Command.details).where(
         Command.tenant_id == tenant,
         Command.details[MARK]["campaign"].as_string() == a.campaign).limit(MAX_JOBS)).all()
@@ -121,7 +130,7 @@ def _candidate(db, tenant, a, quote):
     return cmd, job, script, direction
 
 
-def submit(db, authorization, approval, image, *, execute=False):
+def submit(db, authorization, approval, image, *, execute=False, live_quote=None):
     a = approval
     tenant = _authorize(authorization, a)
     source = v.validate_hero_image(image, "vertical", "image/png")
@@ -135,6 +144,10 @@ def submit(db, authorization, approval, image, *, execute=False):
         return direction
     api = v.mcp.Jenca(v.render_key())
     cap = min(MAX_QUOTE, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
+    from . import jenca_auto as auto
+    if a.campaign == auto.CAMPAIGN:
+        _check(type(live_quote) is int and live_quote > 0)
+        cap = live_quote  # Hold a price rise during image review until the next live check.
     args, quote = api.prepare(v.MODEL, RATIO, cap, image, "image/png", script)
     cmd, job, current, _ = _candidate(db, tenant, a, quote)
     _check(command_id == cmd.command_id and current == script and quote <= cap)
@@ -143,13 +156,21 @@ def submit(db, authorization, approval, image, *, execute=False):
         authorize_start(db, tenant, a, quote)
     mark = dict(campaign=a.campaign, listing=a.listing, artwork=a.artwork,
                 hero=a.hero, reserved=MAX_QUOTE)
+    if a.campaign == auto.CAMPAIGN:
+        mark.update(auto.authorize(db, tenant, a, quote, job))
     cmd.details = {**cmd.details, MARK: mark}
     intent = {**mark, "command": command_id, "source": a.source, "direction": direction,
               "model": v.MODEL, "profile": v.story.VERSION, "quotedCredits": quote,
               "openingReview": {"collar": True, "limbs": True, "sha256": a.hero},
               "at": bridge._utc().isoformat(), "state": "operator_submitting"}
     v._save(db, job, RATIO, intent)  # commit both records before the sole paid call
-    job_id = api.create(args)  # even a timeout permanently consumes this reservation
+    try:
+        job_id = api.create(args)
+    except v.mcp.Rejected as exc:
+        if a.campaign != auto.CAMPAIGN or exc.status != 402:
+            raise
+        auto.record_decline(db, tenant, a, intent, mark, exc.delay)
+        raise v.mcp.PreflightHold.provider(exc) from None
     _attach(db, tenant, a, intent, state="operator_accepted", id=job_id)
     return direction
 

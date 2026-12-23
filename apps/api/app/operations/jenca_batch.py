@@ -15,7 +15,7 @@ from app.core.database import SessionLocal
 from app.modules.etsy_spy import picked_fleet
 from app.modules.muse_bridge import jenca_control as control
 from . import jenca_delivery as drive, jenca_inspection as vision, jenca_opening, jenca_portrait as op
-from . import jenca_single as single
+from . import jenca_single as single, jenca_auto as auto
 from .jenca_portrait import Job, Command, Photo, _check, bridge, v
 
 APPROVAL = op.BATCH + ".json"
@@ -51,8 +51,11 @@ def item(job):
     return ((job.output_receipts or {}).get(v.JOURNAL) or {}).get(op.RATIO) or {}
 
 
-def report(state, listing=None, **extra):
-    control.write_private(folder().joinpath(STATUS), dict(state=state, at=int(time.time()), listing=listing, **extra))
+def report(state, listing=None, *, wait=0, **extra):
+    now = int(time.time())
+    if wait:
+        extra["nextCheck"] = now + wait
+    control.write_private(folder().joinpath(STATUS), dict(state=state, at=now, listing=listing, **extra))
 
 
 def cleared(receipt):
@@ -109,19 +112,21 @@ def eligible(db, tenant, job):
                 == "create_video" and source(db, tenant, job))
 
 
-def plan_for(job):
+def plan_for(job, *, automatic=False):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
+    if automatic:
+        return auto.plan(job, candidate["storyTheme"])
     plan = v.story.plan(job, candidate["storyTheme"])
     prompt, direction = single.brief(job, candidate["storyTheme"])
     return {**plan, **direction, "prompt": prompt}
 
 
-def reviewed(listing, artwork, source_sha, hero_sha, opening_sha):
+def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main=""):
     # Used only after pixel review or to poll a previously approved recorded task.
-    return op.Approval(op.BATCH, listing, artwork, source_sha, hero_sha, adult=True,
+    return op.Approval(campaign, listing, artwork, source_sha, hero_sha, adult=True,
                        print_matches=True, opening_sha=opening_sha, scene_matches=True,
-                       collar_clear=True, limbs_natural=True)
+                       collar_clear=True, limbs_natural=True, main=main)
 
 
 def hold_name(l):
@@ -129,21 +134,63 @@ def hold_name(l):
     return folder().joinpath(op.BATCH + "-hold-" + l + ".json")
 
 
-async def start(db, tenant, auth, job):
+CREDIT_INTERVAL = auto.CREDIT_SECONDS
+PREFLIGHT_DELAYS = {"waiting_for_credit": CREDIT_INTERVAL, "price_above_cap": 600,
+                    "authentication_failed": 900, "provider_rate_limit": 300, "provider_wait": 300}
+
+
+def remaining(status, now):
+    # A restart cannot shorten Retry-After. The journal always takes priority over this hint.
+    if status.get("state") not in PREFLIGHT_DELAYS:
+        return 0
+    at, due = status.get("at"), status.get("nextCheck")
+    if type(at) is not int or type(due) is not int or not at <= now or not at < due <= at + 86400:
+        return 0
+    return max(0, due - now)
+
+
+def previous():
+    try:
+        return control.read_private(folder().joinpath(STATUS))
+    except FileNotFoundError:
+        return {}
+
+
+def defer_start(listing, exc):
+    seconds = max(PREFLIGHT_DELAYS[exc.reason], exc.delay)
+    report(exc.reason, listing, wait=seconds, quote=exc.cost)
+
+
+async def start(db, tenant, auth, job, *, automatic=False):
+    if remaining(previous(), int(time.time())):
+        return
+    listing = job.listing_key
+    try:
+        await _start(db, tenant, auth, job, automatic=automatic)
+    except v.mcp.PreflightHold as exc:
+        # Covers both the initial free check and a balance change while preparing the opening.
+        defer_start(listing, exc)
+
+
+async def _start(db, tenant, auth, job, *, automatic=False):
     listing, art = job.listing_key, job.artwork_sha256
     pack, remote, digest = source(db, tenant, job)
-    plan = plan_for(job)
+    plan = plan_for(job, automatic=automatic)
+    main_ref = auto.main_photo(db, tenant, job) if automatic else None
     db.rollback()
+    if automatic:
+        auto.grant(tenant)
+        _check(listing != PILOT)
+        report("preflight", listing)
+    cap = None if automatic else min(RESERVATION, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
+    _, cost = v.mcp.Jenca(v.render_key()).funded_quote(v.MODEL, op.RATIO, cap)
     if listing == PILOT:
         _check(single.allowed(item(job)))
     elif not await drive.available(tenant, listing):
         control.write_private(hold_name(listing), {"reason": "already_on_drive"})
         return report("already_on_drive", listing)
-    client = v.mcp.Jenca(v.render_key())
-    client.connect()
-    _, cost = client.quote(v.MODEL, op.RATIO)
-    if not (0 < cost <= RESERVATION and client.balance() >= cost):
-        return report("wallet_or_price_hold", listing)
+    report("reading_sources", listing)
+    main = await auto.main_bytes(tenant, main_ref) if automatic else None
     data = await drive.original(tenant, pack, remote, digest)
     settings = get_settings()
     report("opening", listing)
@@ -155,32 +202,38 @@ async def start(db, tenant, auth, job):
         opening = prechecked.read_bytes()
         _check(sha256(opening).hexdigest() == meta["sha256"])
     else:
-        generated = await jenca_opening.generate(db, settings, auth, listing, art)
+        generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png
     report("opening_qa", listing)
-    evidence = vision.inspect(db, settings, tenant, data, opening, plan)
+    evidence = vision.inspect(db, settings, tenant, data, opening, plan, main=main)
     if evidence["issues"]:
         control.write_private(hold_name(listing), evidence)
         return report("opening_rejected", listing, issues=evidence["issues"])
-    approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"])
+    approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"],
+                        campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""))
     submit = single.submit if listing == PILOT else op.submit
     direction = submit(db, auth, approval, opening)
     _check(direction["promptSha"] == plan["promptSha"])
     if listing != PILOT:
         _check(await drive.available(tenant, listing))
     report("reserving", listing)
-    submit(db, auth, approval, opening, execute=True)
+    submit(db, auth, approval, opening, execute=True, **({"live_quote": cost} if automatic else {}))
     report("accepted", listing)
+
 
 async def finish(db, tenant, auth, job):
     it = item(job)
     listing = job.listing_key
     if it["state"] not in ("operator_accepted", "operator_review") or not it.get("id"):
         return report("reconciliation_required", listing)
-    a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"])
+    automatic = it["campaign"] == auto.CAMPAIGN
+    a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
+                 campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""))
     pack, remote, digest = source(db, tenant, job)
-    _check(digest == a.source and it["direction"]["motion"] == single.MOTION)
+    main_ref = auto.main_photo(db, tenant, job) if automatic else None
+    _check(not automatic or main_ref[2] == a.main)
+    _check(digest == a.source and it["direction"]["motion"] == (auto.MOTION if automatic else single.MOTION))
     report("poll", listing, job=it["id"])
     mp4 = op.collect(db, auth, a)
     if mp4 is None:
@@ -191,9 +244,10 @@ async def finish(db, tenant, auth, job):
            and current["height"] == 1280 and v.story.BOUNDS[0] <= current["durationSeconds"] <= v.story.BOUNDS[1])
     original = await drive.original(tenant, pack, remote, digest)
     report("visual_review", listing, job=it["id"])
-    evidence = vision.inspect(db, get_settings(), tenant, original, mp4, current["direction"], video=True)
+    main = await auto.main_bytes(tenant, main_ref) if automatic else None
+    evidence = vision.inspect(db, get_settings(), tenant, original, mp4, current["direction"], video=True, main=main)
     _check(evidence["sha256"] == current["sha256"])
-    grant(tenant)
+    (auto.grant if automatic else grant)(tenant)
     report("drive_transfer", listing, job=it["id"])
     saved = await drive.save(tenant, a, mp4)
     op._attach(db, tenant, a, current, visual=evidence, reviewDrive=saved)
@@ -256,6 +310,9 @@ async def step():
         retake = parent[single.KEY]
         if not retake.get("reviewDrive"):
             return await finish_retake(db, tenant, token, pilot, parent, retake)
+        if folder().joinpath(auto.APPROVAL).exists():
+            # Never run both campaigns. Drain any existing historical submissions first.
+            return await auto.advance(db, tenant, token)
         if not cleared(retake):
             return report("pilot_hold", PILOT, issues=(retake.get("visual") or {}).get("issues", []))
         if len(marks) + 1 >= BATCH_LIMIT:
@@ -288,18 +345,28 @@ def once():
             tag = type(exc).__name__
             if isinstance(exc, HTTPException) and exc.detail == "portrait_review_required":
                 tag = "approval_or_source_changed"
-            report("safe_wait", error=tag)
+            last = previous()
+            report("safe_wait", last.get("listing"), error=tag, phase=last.get("state"))
     finally:
         os.close(lock)
 
 
+def state_is_legacy_hold(status):
+    return (status.get("state") == "pilot_hold" and status.get("listing") == PILOT
+            and not folder().joinpath(auto.APPROVAL).exists())
+
+
 def delay():
-    try:
-        state = control.read_private(folder().joinpath(STATUS))["state"]
-    except FileNotFoundError:
+    status = previous()
+    if not status:
         return 10
+    if state_is_legacy_hold(status):
+        return 30
+    state = status["state"]
+    if state in PREFLIGHT_DELAYS:
+        return max(1, remaining(status, int(time.time())))
     return {"safe_wait": 300, "budget_reached": 3600, "pilot_hold": 1800, "pilot_blocked": 900,
-            "waiting_for_sources": 600, "wallet_or_price_hold": 900, "reconciliation_required": 900,
+            "waiting_for_sources": 600, "wallet_or_price_hold": 600, "reconciliation_required": 900,
             "poll": 25}.get(state, 15)
 
 
