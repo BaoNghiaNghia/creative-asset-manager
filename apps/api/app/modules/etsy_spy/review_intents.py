@@ -21,7 +21,7 @@ from .model import (
     EtsySpyWinKeyword as WinKeyword, EtsySpyReviewReceipt as Receipt,
     utcnow,
 )
-from .later_queue import refresh_later_matches, seed_analysis
+from .later_queue import refresh_later_matches, release_seed_for_pick, seed_analysis
 from .extraction import create_extraction_on_pick
 from .tiktok_skill import queue_on_pick as queue_tiktok_skill_on_pick
 
@@ -118,13 +118,17 @@ def apply_review_intent(
     ).limit(1)) is not None
     outcome = "created"
     if action == "pick":
-        if existing_later is not None or is_auto_later:
-            raise HTTPException(409, "Listing is already classified Later")
+        # Same rule as the CAM web UI: Pick supersedes a manual Later seed;
+        # only the seasonal automatic Later rule blocks Pick.
+        if is_auto_later:
+            raise HTTPException(409, "Listing is automatically classified Later")
         if existing_pick is None:
             picked = Picked(tenant_id=tenant, listing_key=listing_id, picked_at=utcnow())
             db.add(picked)
             create_extraction_on_pick(db, tenant, source, picked.picked_at)
             queue_tiktok_skill_on_pick(db, tenant, source, picked.picked_at, automatic=True)
+            if existing_later is not None:
+                release_seed_for_pick(db, tenant, [listing_id])
         else:
             outcome = "already"
     elif action == "later":

@@ -254,9 +254,12 @@ def test_agent_review_intents_confirm_only_after_real_tenant_scoped_action(scena
     assert later.status_code == 200, later.text
     assert later.json()["status"] == "cam_confirmed"
     assert db.query(EtsySpyLaterSeed).count() == 1
-    assert client.post(root, json={**command, "requestId":
-        "review-pick-after-later", "action": "pick"},
-        headers=headers).status_code == 409
+    # Same rule as the CAM web UI: Pick supersedes a manual Later seed.
+    picked_after_later = client.post(root, json={**command, "requestId":
+        "review-pick-after-later", "action": "pick"}, headers=headers)
+    assert picked_after_later.status_code == 200, picked_after_later.text
+    assert picked_after_later.json()["status"] == "cam_confirmed"
+    assert db.query(EtsySpyLaterSeed).count() == 0
 
 
 
@@ -1525,6 +1528,64 @@ def test_later_is_topic_seed_with_related_current_and_future_listing_ids(scenari
     principal.active_tenant_id = "another-tenant"
     assert client.get("/api/v1/etsy-spy/summary").json()["later"] == 0
     assert client.get(endpoint, params={"pick_state": "later"}).json()["total"] == 0
+
+
+def test_removed_or_picked_later_seed_releases_its_topic(scenario):
+    client, db, principal = scenario
+    agent, headers = pair(client, db)
+
+    def plant_batch(name):
+        data = batch(name)
+        data["records"]["listings"] = [
+            {**product(keyword="houseplant collection",
+                       title="Oops I Got Another Plant Shirt Gardening Sweatshirt"),
+             "listingKey": "1234510001"},
+            {**product(keyword="potted plant shirts",
+                       title="Botanical Succulent Lover Apparel Cute Tee"),
+             "listingKey": "1234510002"},
+            {**product(keyword="plant obsession",
+                       title="Gardener Houseplant Obsession Sweatshirt"),
+             "listingKey": "1234510003"},
+        ]
+        for item in data["records"]["listings"]:
+            item["url"] = "https://www.etsy.com/listing/" + item["listingKey"]
+        return data
+
+    assert sync(client, agent, headers, plant_batch("later-lifecycle-1")).status_code == 200
+    endpoint = "/api/v1/etsy-spy/listings"
+
+    def later():
+        result = client.get(endpoint, params={"pick_state": "later"})
+        assert result.status_code == 200, result.text
+        return {row["listingKey"] for row in result.json()["items"]}
+
+    assert client.put(endpoint + "/1234510001/later", json={"later": True}).status_code == 200
+    assert client.put(endpoint + "/1234510002/later", json={"later": True}).status_code == 200
+    assert later() == {"1234510001", "1234510002", "1234510003"}
+
+    # Removing a seed that still resembles another seed takes it out of Later.
+    assert client.put(endpoint + "/1234510002/later", json={"later": False}).status_code == 200
+    assert later() == {"1234510001", "1234510003"}
+    eligible = {row["listingKey"] for row in client.get(endpoint).json()["items"]}
+    assert "1234510002" in eligible
+    # A future Windows sync does not silently bring the removed seed back.
+    assert sync(client, agent, headers, plant_batch("later-lifecycle-2")).status_code == 200
+    assert later() == {"1234510001", "1234510003"}
+    # An explicit Later can always re-seed it.
+    assert client.put(endpoint + "/1234510002/later", json={"later": True}).status_code == 200
+    assert "1234510002" in later()
+    assert client.put(endpoint + "/1234510002/later", json={"later": False}).status_code == 200
+
+    # Picking a seed releases its topic, so its grouped products leave Later.
+    assert client.put(endpoint + "/1234510001/pick", json={"picked": True}).status_code == 200
+    assert later() == set()
+    assert db.query(EtsySpyLaterSeed).count() == 0
+    assert client.get(endpoint, params={"pick_state": "picked"}).json()["total"] == 1
+    # Unpick returns the product to Eligible instead of resurrecting Later.
+    assert client.put(endpoint + "/1234510001/pick", json={"picked": False}).status_code == 200
+    assert later() == set()
+    eligible = {row["listingKey"] for row in client.get(endpoint).json()["items"]}
+    assert {"1234510001", "1234510003"} <= eligible
 
 
 def test_later_rejects_invalid_scope_and_can_reseed_dismissed_product(scenario):

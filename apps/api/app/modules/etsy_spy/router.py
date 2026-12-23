@@ -42,7 +42,8 @@ from .model import (
     EtsySpyTrademark as Trademark, EtsySpyLog as Log,
     utcnow,
 )
-from .later_queue import refresh_later_matches, seed_analysis
+from .later_queue import (refresh_later_matches, release_seed_for_pick,
+                          seed_analysis, suppress_removed_seed)
 from .future_occasion import future_occasion_condition
 from .auto_later_keywords import (keywords_for_tenant, batch_auto_later_labels,
                                   title_occasion_sql, other_occasion_sql)
@@ -1520,6 +1521,10 @@ def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
         extraction_job = create_extraction_on_pick(db, tenant, eligible, target.picked_at)
         queue_tiktok_skill_on_pick(db, tenant, eligible, target.picked_at,
                                    automatic=True)
+        # Pick has priority over Later: a picked seed must stop grouping.
+        if db.get(LaterSeed, (tenant, listing_key)) is not None:
+            _lock_later_edits(db, tenant)
+            release_seed_for_pick(db, tenant, [listing_key])
     else:
         if target is not None:
             db.delete(target)
@@ -2684,6 +2689,9 @@ def _write_later(db: Session, tenant: str, listing_key: str, payload: dict):
         db.delete(seed)
         db.flush()
         refresh_later_matches(db, tenant)
+        # Explicit removal must take the listing out of Later even when it
+        # still resembles another seed; a new manual Later can re-seed it.
+        suppress_removed_seed(db, tenant, listing_key)
     elif match is not None and match.state != "dismissed":
         match.state = "dismissed"
         match.reason = "Đã ẩn khỏi Later"
@@ -2772,6 +2780,10 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
     if action == "later" and applied:
         db.flush()
         refresh_later_matches(db, tenant)
+    elif action == "pick" and seeds.intersection(applied):
+        _lock_later_edits(db, tenant)
+        db.flush()
+        release_seed_for_pick(db, tenant, seeds.intersection(applied))
     db.commit()
     return {"ok": True, "action": action, "requested": len(ids),
             "applied": len(applied), "appliedListingKeys": applied,

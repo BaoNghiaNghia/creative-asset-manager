@@ -25,6 +25,44 @@ def seed_analysis(title: str) -> dict:
             "terms": sorted(value.terms)[:80]}
 
 
+def release_seed_for_pick(db: Session, tenant: str, listing_keys: Iterable[str]) -> int:
+    """Picking supersedes Later: drop manual seeds so they stop grouping.
+
+    The caller must already hold the tenant Later edit serialization when
+    required. Related automatic matches are recomputed once.
+    """
+    keys = set(listing_keys)
+    if not keys:
+        return 0
+    seeds = list(db.scalars(select(LaterSeed).where(
+        LaterSeed.tenant_id == tenant, LaterSeed.listing_key.in_(keys))).all())
+    for seed in seeds:
+        db.delete(seed)
+    if seeds:
+        db.flush()
+        refresh_later_matches(db, tenant)
+    return len(seeds)
+
+
+def suppress_removed_seed(db: Session, tenant: str, listing_key: str) -> None:
+    """After a user removes a seed, keep that listing out of automatic Later.
+
+    Without this, the former seed may silently stay in Later as a related
+    match of another seed, contradicting the explicit removal.
+    """
+    match = db.get(LaterMatch, (tenant, listing_key))
+    if match is None:
+        db.add(LaterMatch(tenant_id=tenant, listing_key=listing_key,
+                          seed_listing_key=None, score=0, reason="Đã bỏ khỏi Later",
+                          state="dismissed", updated_at=utcnow()))
+    else:
+        match.state = "dismissed"
+        match.seed_listing_key = None
+        match.score = 0
+        match.reason = "Đã bỏ khỏi Later"
+        match.updated_at = utcnow()
+
+
 def refresh_later_matches(
     db: Session, tenant: str, listing_keys: Iterable[str] | None = None,
 ) -> dict[str, int]:
