@@ -1575,6 +1575,18 @@ def test_later_topic_matching_ignores_shirt_brand_marketing_noise():
     assert not analyze_title("Comfort Colors Gildan Shirt Gift Tee").terms
 
 
+def test_later_topic_matching_ignores_generic_identity_and_filler_words():
+    from app.modules.etsy_spy.later_matching import match_title
+    # Two generic slogan words are not evidence of the same artwork.
+    assert match_title("Dog Mom Era Vibes Shirt", "Teacher Era Vibes Sweatshirt") is None
+    assert match_title("Grandma Life Club Sweatshirt", "Nurse Life Club Tee") is None
+    assert match_title("Coffee Lover Crewneck", "Book Lover Crewneck Pullover") is None
+    assert match_title("Game Day Football Mom", "Game Day Basketball Mom") is None
+    # Specific shared design evidence still groups related designs.
+    assert match_title("Silly Goose Club Sweatshirt", "Silly Goose Crewneck") is not None
+    assert match_title("Moonlit Dachshund Snow Shirt", "Dachshund Snow Moonlit Mug") is not None
+
+
 @pytest.mark.parametrize("title,keyword,expected", [
     ("Halloween Shirt", "holiday tee", "Halloween"),
     ("Witchy Graphic Shirt", "fall outfits", None),

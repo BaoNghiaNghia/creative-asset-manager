@@ -30,6 +30,8 @@ def priority_occasion_title(title: str, *, at: datetime | None = None) -> bool:
 
 from .auto_later_keywords import title_occasion_scope
 
+# Includes generic identity/slogan filler (mom, era, vibes, club, lover...):
+# two such words alone are not evidence of the same artwork.
 STOPWORDS = frozenset("""
 a an the and or of for with from on in at to by my your our their his her
 you yours i im me we us they it is its this that these those are was be have has
@@ -45,6 +47,10 @@ mommy mama mother daddy father everyone family matching matchingfamily
 party parties perfect best favorite popular handmade custom personalized
 christmas xmas holiday holidays halloween valentines valentine
 black white pink blue red orange yellow beige gray grey green purple
+mom moms dad dads grandma grandmas grandpa grandpas nana papa aunt auntie
+uncle sister brother wife husband era eras vibe vibes life club squad crew
+team lover lovers day days season seasonal year years crewneck pullover
+longsleeve sleeve mug mugs tumbler sticker stickers
 """.split())
 
 # Broad season/occasion terms should not match on their own.
