@@ -290,3 +290,12 @@ and marks the affected non-pilot job operator_failed. Unresolved submits, unknow
 states, conflicting IDs and ambiguous outputs cannot take that path. Check the
 API journal for Jenca queue state and next_seconds. The event excludes listing
 copy, provider payloads, keys, wallet balance and media links.
+
+After three consecutive confirmed supplier failures allow the next eligible
+product ten minutes after the most recent failure. For older receipts use
+the recorded start as the reference time. If an accepted job later explicitly
+reports insufficient credit, apply the ten-minute wait immediately. Each
+subsequent admission uses a fresh quote and wallet check. Pending work comes
+first. A status-only check can classify the most recent historic failure.
+Only bounded categories reach the journal. Provider messages stay private.
+This is a cooldown on new products, never a retry of the failed render.

@@ -56,6 +56,32 @@ class FailedJob(Refusal):
     """The requested job ID and model have a final failure without output."""
 
 
+    def __init__(self, kind="unknown"):
+        super().__init__()
+        self.kind = kind
+
+
+def failure_kind(job):
+    # Never persist provider text, prompts, URLs or other untrusted response data.
+    fields = ("error", "error_code", "error_message", "errorMessage", "failure_reason",
+              "failureReason", "message", "reason", "fail_reason", "failReason")
+    message = " ".join(str(job.get(key) or "")[:512] for key in fields).lower().replace("_", " ")
+    for kind, cues in (
+        ("content", ("moderation", "unsafe", "policy", "sensitive", "restricted", "nsfw", "safety", "filtered")),
+        ("credit", ("insufficient credit", "not enough credit", "insufficient balance", "insufficient funds")),
+        ("rate", ("rate limit", "too many", "429", "quota")),
+        ("capacity", ("busy", "capacity", "overload", "unavailable", "no available", "try again", "503")),
+        ("timeout", ("timeout", "timed out", "deadline")),
+        ("reference", ("reference image", "input image", "invalid image", "image url", "upload", "download image")),
+        ("settings", ("invalid input", "parameter", "aspect ratio", "duration", "resolution", "prompt length")),
+        ("upstream", ("upstream", "provider", "internal", "service error", "gateway", "server error")),
+        ("render", ("failed", "generation", "processing", "unable to generate")),
+    ):
+        if any(cue in message for cue in cues):
+            return kind
+    return "unknown"
+
+
 def media_path(url):
     if not isinstance(url, str) or not url or len(url) > 8192 or not url.isascii():
         raise Refusal()
@@ -327,17 +353,21 @@ class Jenca:
         return self.args(TOOLS[2], {key: str(job_id) if fields[key].get("type") == "string"
                                     else int(job_id)})
 
-    def poll(self, job_id, model):
+    def job_status(self, job_id, model):
         self.connect()
         result = self.call(TOOLS[2], self.lookup_args(job_id))
         job = result.get("job", result)
         if (str(job.get("id", job.get("jobId"))) != job_id
                 or job.get("model") != model):
             raise Refusal()
+        return job
+
+    def poll(self, job_id, model):
+        job = self.job_status(job_id, model)
         if job["status"] in ("running", "queued", "pending"):
             return None
         if job["status"] == "failed" and job.get("outputs") in (None, []):
-            raise FailedJob()
+            raise FailedJob(failure_kind(job))
         if job["status"] != "completed" or job.get("outputs_expired"):
             raise Refusal()
         outputs = job["outputs"]

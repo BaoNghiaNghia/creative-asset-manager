@@ -3634,3 +3634,8 @@ against the same 27 starts. No database schema, new dependencies or credential c
 Retain the reviewed 9403 defect and its receipt. Check archived identity before
 advancing any other listing. Keep camera style advisory and product integrity strict.
 Review checkpoints and rollback are in CAM_JENCA_VIDEO_FALLBACK.md.
+
+### 2026-12-23 | Jenca final failures
+Three confirmed failures before visual review justify slowing subsequent
+starts. Preserve reservations, restrict diagnostics to known categories
+and keep the existing wallet and authorization checks on each new request.

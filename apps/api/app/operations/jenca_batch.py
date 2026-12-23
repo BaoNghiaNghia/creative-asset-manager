@@ -151,7 +151,7 @@ def opening_blocked(listing):
 
 
 CREDIT_INTERVAL = auto.CREDIT_SECONDS
-PREFLIGHT_DELAYS = {"waiting_for_credit": CREDIT_INTERVAL, "price_above_cap": 600,
+PREFLIGHT_DELAYS = {"provider_backoff": 600, "waiting_for_credit": CREDIT_INTERVAL, "price_above_cap": 600,
                     "authentication_failed": 900, "provider_rate_limit": 300, "provider_wait": 300}
 
 
@@ -262,11 +262,11 @@ async def finish(db, tenant, auth, job):
     report("poll", listing, job=it["id"])
     try:
         mp4 = op.collect(db, auth, a)
-    except v.mcp.FailedJob:
+    except v.mcp.FailedJob as exc:
         _check(automatic and it.get("pilot") is False and it["state"] == "operator_accepted"
                and not it.get("sha256"))
-        op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed")
-        return report("provider_failed", listing, job=it["id"])
+        op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed", failureKind=exc.kind, failedAt=int(time.time()))
+        return report("provider_failed", listing, job=it["id"], reason=exc.kind)
     if mp4 is None:
         return
     _, current = op._locked(db, tenant, a)
@@ -420,7 +420,11 @@ async def supervise():
                 wait = delay() if code == 0 else 300
                 state = previous().get("state") if code == 0 else "batch_error"
                 if isinstance(state, str) and state.isascii() and state.replace("_", "").isalpha():
-                    control.LOG.info("Jenca queue state=%s next_seconds=%s", state[:40], wait)
+                    reason = previous().get("reason", "") if code == 0 else ""
+                    if reason not in ("content", "credit", "rate", "capacity", "timeout", "reference",
+                                      "settings", "upstream", "render", "unknown"):
+                        reason = "-"
+                    control.LOG.info("Jenca queue state=%s next_seconds=%s category=%s", state[:40], wait, reason)
         except Exception:
             wait = 300
         await asyncio.sleep(wait)

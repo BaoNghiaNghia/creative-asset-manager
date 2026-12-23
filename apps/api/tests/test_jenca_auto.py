@@ -349,7 +349,9 @@ def test_provider_failure_is_quarantined_and_never_reposted(state):
             return_value=("pack", "m", "main")), patch.object(op, "collect", side_effect=mcp.FailedJob),
             patch.object(op, "_attach") as attach, patch.object(op, "submit") as submit):
         asyncio.run(batch.finish(None, "t", None, job))
-        assert attach.call_args.kwargs == dict(state="operator_failed", failure="provider_failed")
+        record = attach.call_args.kwargs
+        assert record["state"] == "operator_failed" and record["failure"] == "provider_failed"
+        assert record["failureKind"] == "unknown" and record["failedAt"] > 0
         assert batch.previous()["state"] == "provider_failed"
         submit.assert_not_called()
         receipt["pilot"] = True
@@ -394,3 +396,34 @@ def test_review_uses_both_photos_and_preserves_warnings(tmp_path, video):
         assert reviewed["main"] == auto.sha256(b"main").hexdigest()
         with pytest.raises(ValueError, match="missing_main"):
             vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=video)
+
+
+@pytest.mark.parametrize("message,kind", [
+    ("provider content policy", "content"), ("not enough credits", "credit"),
+    ("image url invalid", "reference"), ("overloaded", "capacity"),
+    ("private opaque error", "unknown"), ("generation timed out", "timeout"),
+])
+def test_failure_codes_only(message, kind):
+    assert mcp.failure_kind({"error_message": message}) == kind
+
+
+def test_backoff_is_timed_and_does_not_replay(state):
+    db = Mock()
+    failed = dict(id="123", listing="123456", state="operator_failed", failedAt=1000)
+    recent = db.scalars.return_value.all
+    recent.return_value = [failed, failed, dict(state="operator_review")]
+    with patch.object(auto.v.mcp, "Jenca") as client:
+        assert not auto.backoff_after_failures(db, "t", {"123456"}, 1001)
+        recent.return_value = [failed]*3
+        client.return_value.job_status.return_value = dict(status="failed", error="provider overloaded")
+        with patch.object(batch.time, "time", return_value=1020):
+            assert auto.backoff_after_failures(db, "t", {"123456"}, 1020)
+            assert batch.delay() == 580 and batch.previous()["reason"] == "capacity"
+            assert batch.previous()["state"] == "provider_backoff"
+        client.return_value.job_status.assert_called_once_with("123", op.v.MODEL)
+        assert not auto.backoff_after_failures(db, "t", {"123456"}, 1600)
+        recent.return_value = [dict(failed, failureKind="credit")]
+        with patch.object(batch.time, "time", return_value=1000):
+            assert auto.backoff_after_failures(db, "t", {"123456"}, 1000)
+            assert batch.delay() == 600 and batch.previous()["state"] == "waiting_for_credit"
+        client.return_value.create.assert_not_called()

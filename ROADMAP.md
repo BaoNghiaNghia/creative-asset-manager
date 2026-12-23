@@ -928,3 +928,7 @@ Keep 9390 on hold and apply the no-cut variant only to this granted cohort after
 ### 2026-12-23 | Jenca occasion rollout
 Use occasion and motif cues for the front C1717 queue. Keep wallet-only admission,
 ten-minute credit waits, private Drive review and one paid reservation per product.
+
+### 2026-12-23 | Jenca provider availability
+Back off for ten minutes on repeated terminal failures. Resume on a fresh
+eligible item without modifying prior QA, billing or storage evidence.

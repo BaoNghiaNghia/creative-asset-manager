@@ -1,4 +1,5 @@
 """Wallet-funded single-take CAM video. Private Drive review, one reservation per product."""
+from datetime import datetime
 from hashlib import sha256
 import time
 
@@ -167,6 +168,40 @@ def authorize(db, tenant, a, quote, job):
     return {"pilot": pilot is None, "main": a.main, "reserved": quote}
 
 
+def backoff_after_failures(db, tenant, listings, now):
+    """Space new products after consecutive final failures. Never replay a prior job."""
+    from . import jenca_batch as batch
+    if not listings:
+        return False
+    journal = Job.output_receipts[v.JOURNAL][op.RATIO]
+    recent = db.scalars(select(journal).where(
+        Job.tenant_id == tenant, Job.listing_key.in_(listings),
+        journal["campaign"].as_string() == CAMPAIGN
+    ).order_by(journal["at"].as_string().desc()).limit(3)).all()
+    if not recent or recent[0].get("state") != "operator_failed":
+        return False
+    last = recent[0]
+    kind = last.get("failureKind")
+    consecutive = len(recent) == 3 and all(x.get("state") == "operator_failed" for x in recent)
+    if not consecutive and kind != "credit":
+        return False
+    failed = last.get("failedAt") or int(datetime.fromisoformat(last["at"]).timestamp())
+    wait = failed + CREDIT_SECONDS - now
+    if wait <= 0:
+        return False
+    db.rollback()
+    if kind is None:
+        # Pre-upgrade terminal records did not include the cause. Read status only.
+        try:
+            job = v.mcp.Jenca(v.render_key()).job_status(last["id"], v.MODEL)
+            kind = v.mcp.failure_kind(job) if job["status"] == "failed" else "unknown"
+        except (v.mcp.Unavailable, v.mcp.Rejected, v.mcp.Refusal, ValueError, KeyError, TypeError):
+            kind = "unknown"
+    batch.report("waiting_for_credit" if kind == "credit" else "provider_backoff",
+                 last["listing"], job=last["id"], reason=kind, wait=wait)
+    return True
+
+
 async def advance(db, tenant, auth):
     from . import jenca_batch as batch
     grant(tenant)
@@ -182,6 +217,8 @@ async def advance(db, tenant, auth):
     _check(not circuit["open"] and not circuit.get("probeRequired"))
     status = batch.previous()
     if batch.remaining(status, int(time.time())):
+        return
+    if backoff_after_failures(db, tenant, listings, int(time.time())):
         return
     # Skip previously attempted listings even if a later CAM reset replaced the job receipt.
     older = select(Command.listing_key).where(Command.tenant_id == tenant,
