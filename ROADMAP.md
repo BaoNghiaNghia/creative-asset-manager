@@ -921,3 +921,6 @@ Handheld scenes, separate CAM opening still, explicit audio/action checks and a 
 ### 2026-12-23 • Jenca vertical UGC v2
 Guard the front neckline and limb continuity at opening and delivery. Run a bounded,
 pilot-gated Drive-only backfill on the authorized snapshot of missing vertical listings.
+
+### Single-take trial
+Keep 9390 on hold and apply the no-cut variant only to this granted cohort after a clean retake.

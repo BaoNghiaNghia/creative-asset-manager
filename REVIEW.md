@@ -3625,3 +3625,7 @@ The isolated batch honors prior media, per-tenant current artwork, verified Driv
 existing control and operator locks and the fixed reservation cap. Negative paths cover
 unsafe anatomy, stale evidence, missing pilot verification and an exhausted budget.
 See CAM_JENCA_VIDEO_FALLBACK.md for sampling limitations and rollback.
+
+### Single-take amendment
+Preserve the first pilot and its charge, fence the explicit retake separately and count it
+against the same 27 starts. No database schema, new dependencies or credential changes.

@@ -15,11 +15,12 @@ from app.core.database import SessionLocal
 from app.modules.etsy_spy import picked_fleet
 from app.modules.muse_bridge import jenca_control as control
 from . import jenca_delivery as drive, jenca_inspection as vision, jenca_opening, jenca_portrait as op
+from . import jenca_single as single
 from .jenca_portrait import Job, Command, Photo, _check, bridge, v
 
 APPROVAL = op.BATCH + ".json"
 STATUS = op.BATCH + "-status.json"
-PILOT = "4634935374"
+PILOT = single.PILOT
 RESERVATION = op.MAX_QUOTE
 BATCH_LIMIT = op.BATCH_LIMIT
 
@@ -31,11 +32,12 @@ def folder():
 def grant(tenant):
     permit = control.read_private(folder().joinpath(APPROVAL))
     _check(permit.get("tenant") == tenant and permit.get("enabled") is True
-           and permit.get("model") == v.MODEL and permit.get("motion") == v.story.MOTION
+           and permit.get("model") == v.MODEL and permit.get("motion") == single.MOTION
            and permit.get("campaign") == op.BATCH and permit.get("maxStarts") == BATCH_LIMIT
            and permit.get("credits") == RESERVATION * BATCH_LIMIT and permit.get("pilot") == PILOT
            and isinstance(permit.get("listings"), list) and PILOT in permit["listings"]
            and all(bridge.LISTING_ID.fullmatch(x) for x in permit["listings"]))
+    _check(permit.get("pilotRetakeOf") == single.FIRST_ID and permit.get("take") == single.MOTION)
     return permit
 
 
@@ -57,16 +59,16 @@ def cleared(receipt):
     review = receipt.get("visual") or {}
     file = receipt.get("reviewDrive") or {}
     return (receipt.get("campaign") == op.BATCH and receipt.get("state") == "operator_review"
-            and receipt.get("direction", {}).get("motion") == v.story.MOTION
+            and receipt.get("direction", {}).get("motion") == single.MOTION
             and review.get("issues") == [] and review.get("samples") == 90
             and file.get("storageVerified") is True and file.get("drive_file_id")
             and bool(receipt.get("sha256")) and receipt["sha256"] == review.get("sha256") == file.get("sha256"))
 
 
 def within_limit(marks, listing, quote, pilot):
-    return bool(type(quote) is int and 0 < quote <= RESERVATION and len(marks) < BATCH_LIMIT
+    return bool(type(quote) is int and 0 < quote <= RESERVATION and len(marks) + 1 < BATCH_LIMIT
             and all(row.get("reserved") == RESERVATION and row.get("listing") != listing for row in marks)
-            and ((not marks and listing == PILOT) or (marks and listing != PILOT and cleared(pilot))))
+            and marks and listing != PILOT and cleared(pilot.get(single.KEY) or {}))
 
 
 def authorize_start(db, tenant, a, quote):
@@ -110,7 +112,9 @@ def eligible(db, tenant, job):
 def plan_for(job):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
-    return v.story.plan(job, candidate["storyTheme"])
+    plan = v.story.plan(job, candidate["storyTheme"])
+    prompt, direction = single.brief(job, candidate["storyTheme"])
+    return {**plan, **direction, "prompt": prompt}
 
 
 def reviewed(listing, artwork, source_sha, hero_sha, opening_sha):
@@ -130,7 +134,9 @@ async def start(db, tenant, auth, job):
     pack, remote, digest = source(db, tenant, job)
     plan = plan_for(job)
     db.rollback()
-    if not await drive.available(tenant, listing):
+    if listing == PILOT:
+        _check(single.allowed(item(job)))
+    elif not await drive.available(tenant, listing):
         control.write_private(hold_name(listing), {"reason": "already_on_drive"})
         return report("already_on_drive", listing)
     client = v.mcp.Jenca(v.render_key())
@@ -142,7 +148,7 @@ async def start(db, tenant, auth, job):
     settings = get_settings()
     report("opening", listing)
     prechecked = folder().joinpath(op.BATCH + "-pilot.png")
-    if listing == PILOT and prechecked.exists():
+    if listing == PILOT:
         meta = control.read_private(folder().joinpath(op.BATCH + "-pilot.json"))
         _check(meta["source"] == digest and meta["opening"] == plan["openingSha"]
                and not prechecked.is_symlink() and prechecked.stat().st_size <= 8388608)
@@ -158,11 +164,13 @@ async def start(db, tenant, auth, job):
         control.write_private(hold_name(listing), evidence)
         return report("opening_rejected", listing, issues=evidence["issues"])
     approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"])
-    direction = op.submit(db, auth, approval, opening)
+    submit = single.submit if listing == PILOT else op.submit
+    direction = submit(db, auth, approval, opening)
     _check(direction["promptSha"] == plan["promptSha"])
-    _check(await drive.available(tenant, listing))
+    if listing != PILOT:
+        _check(await drive.available(tenant, listing))
     report("reserving", listing)
-    op.submit(db, auth, approval, opening, execute=True)
+    submit(db, auth, approval, opening, execute=True)
     report("accepted", listing)
 
 async def finish(db, tenant, auth, job):
@@ -172,7 +180,7 @@ async def finish(db, tenant, auth, job):
         return report("reconciliation_required", listing)
     a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"])
     pack, remote, digest = source(db, tenant, job)
-    _check(digest == a.source and it["direction"]["motion"] == v.story.MOTION)
+    _check(digest == a.source and it["direction"]["motion"] == single.MOTION)
     report("poll", listing, job=it["id"])
     mp4 = op.collect(db, auth, a)
     if mp4 is None:
@@ -193,6 +201,35 @@ async def finish(db, tenant, auth, job):
            issues=evidence["issues"])
 
 
+async def finish_retake(db, tenant, auth, job, parent, it):
+    if it.get("state") != "operator_accepted" or not it.get("id"):
+        return report("reconciliation_required", PILOT)
+    a = reviewed(PILOT, parent["artwork"], parent["source"], parent["hero"], parent["direction"]["openingSha"])
+    _check(op._authorize(auth, a) == tenant and it.get("previous") == single.FIRST_ID
+           and it.get("model") == v.MODEL and it["direction"]["motion"] == single.MOTION)
+    pack, remote, digest = source(db, tenant, job)
+    _check(digest == a.source)
+    db.rollback()
+    report("poll", PILOT, job=it["id"])
+    video = v.mcp.Jenca(v.render_key()).poll(it["id"], v.MODEL)
+    if video is None:
+        return
+    meta = v.validate_mp4(video, "vertical")
+    _check((meta["width"], meta["height"]) == (720, 1280)
+           and v.story.BOUNDS[0] <= meta["durationSeconds"] <= v.story.BOUNDS[1])
+    original = await drive.original(tenant, pack, remote, digest)
+    report("visual_review", PILOT, job=it["id"])
+    verdict = vision.inspect(db, get_settings(), tenant, original, video, it["direction"], video=True)
+    _check(verdict["sha256"] == sha256(video).hexdigest())
+    grant(tenant)
+    saved = await drive.save(tenant, a, video)
+    result = dict(it, visual=verdict, reviewDrive=saved, sha256=verdict["sha256"],
+                  state="operator_review", durationSeconds=meta["durationSeconds"])
+    op._attach(db, tenant, a, parent, **{single.KEY: result})
+    return report("drive_verified" if cleared(result) else "pilot_hold", PILOT,
+                  job=it["id"], issues=verdict["issues"])
+
+
 async def step():
     token = "Bearer " + os.environ["CAM_MUSE_COMMAND_TOKEN"]
     tenant = bridge._operator(token)
@@ -208,24 +245,33 @@ async def step():
         _check(len(pending) <= 1)
         if pending:
             return await finish(db, tenant, token, pending[0])
-        if marks:
-            pilot = db.get(Job, (tenant, PILOT))
-            if not pilot or not cleared(item(pilot)):
-                return report("pilot_hold", PILOT, issues=(item(pilot).get("visual") or {}).get("issues", []) if pilot else [])
-        if len(marks) >= BATCH_LIMIT:
-            return report("budget_reached", starts=len(marks))
+        pilot = db.get(Job, (tenant, PILOT))
+        _check(marks and pilot and item(pilot).get("id") == single.FIRST_ID)
+        parent = item(pilot)
+        if single.KEY not in parent:
+            _check(single.allowed(parent) and len(marks) == 1)
+            if hold_name(PILOT).exists():
+                return report("pilot_blocked", PILOT)
+            return await start(db, tenant, token, pilot)
+        retake = parent[single.KEY]
+        if not retake.get("reviewDrive"):
+            return await finish_retake(db, tenant, token, pilot, parent, retake)
+        if not cleared(retake):
+            return report("pilot_hold", PILOT, issues=(retake.get("visual") or {}).get("issues", []))
+        if len(marks) + 1 >= BATCH_LIMIT:
+            return report("budget_reached", starts=len(marks) + 1)
         _check(v.configured() and v.mode() == v.FIRST and bridge._continuous_gen_enabled()
                and bridge._video_aspect_phase() == "vertical_only")
         circuit = bridge.renderer_circuit(db, tenant)
         _check(not circuit["open"] and not circuit.get("probeRequired"))
-        scope = config["listings"] if marks else [PILOT]
+        scope = [key for key in config["listings"] if key != PILOT]
         rows = db.scalars(select(Job).where(Job.tenant_id == tenant, Job.listing_key.in_(scope),
             Job.status == "pending", Job.source_state == "ready_for_muse", Job.attempts == 0)
             .order_by(Job.picked_at, Job.listing_key)).all()
         for row in rows:
             if not hold_name(row.listing_key).exists() and eligible(db, tenant, row):
                 return await start(db, tenant, token, row)
-        report("waiting_for_sources" if marks else "pilot_blocked", starts=len(marks))
+        report("waiting_for_sources", starts=len(marks) + 1)
 
 
 def once():

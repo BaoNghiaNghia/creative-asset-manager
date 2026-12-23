@@ -115,6 +115,9 @@ def _candidate(db, tenant, a, quote):
     _check_budget([row[MARK] for row in ledger], a, quote)
     script, direction = v.story.brief(candidate["storyTheme"], title=job.title,
         keyword=job.keyword, identity=f"{a.listing}:{a.artwork}")
+    if a.campaign == BATCH:
+        from .jenca_single import brief
+        script, direction = brief(job, candidate["storyTheme"])
     return cmd, job, script, direction
 
 

@@ -1,7 +1,7 @@
 """Small offline regression suite for collar/anatomy and finite batch admission."""
 from dataclasses import replace
 from unittest import TestCase
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch
 import hashlib
 
 from fastapi import HTTPException
@@ -24,7 +24,7 @@ class BodyTests(TestCase):
         self.assertIn("below neckline", story.prompt("books"))
 
     def test_negative_or_missing_pixels(self):
-        for fields in (visual.STILL, visual.MOVIE):
+        for fields in (visual.STILL, visual.MOVIE, visual.CONTINUOUS):
             ok = dict.fromkeys(fields, True)
             self.assertEqual(visual.check(ok, fields), [])
             for key in fields:
@@ -62,19 +62,22 @@ class BodyTests(TestCase):
 
 class BatchTests(TestCase):
     def test_ceiling_and_first_result(self):
-        ok = dict(campaign=batch.op.BATCH, direction={"motion":story.MOTION}, state="operator_review",
+        ok = dict(campaign=batch.op.BATCH, direction={"motion":batch.single.MOTION}, state="operator_review",
             sha256="d", visual=dict(issues=[],samples=90,sha256="d"),
             reviewDrive=dict(storageVerified=True,drive_file_id="x",sha256="d"))
         row = dict(reserved=480, listing=batch.PILOT)
-        self.assertTrue(batch.within_limit([],batch.PILOT,480,{}))
+        self.assertFalse(batch.within_limit([],batch.PILOT,480,{}))
         self.assertFalse(batch.within_limit([],"other",480,ok))
         self.assertFalse(batch.within_limit([row],batch.PILOT,480,ok))
         for result in ({}, {**ok,"visual":{"issues":["limbs"]}}, {**ok,"sha256":"changed"},
                        {**ok,"reviewDrive":{}}, {**ok,"state":"operator_accepted"}):
-            self.assertFalse(batch.within_limit([row],"second",480,result))
-        self.assertTrue(batch.within_limit([row]*26,"next",480,ok))
+            self.assertFalse(batch.within_limit([row],"second",480,{batch.single.KEY: result}))
+        self.assertFalse(batch.within_limit([row],"next",480,ok))
+        pilot = {batch.single.KEY: ok}
+        self.assertTrue(batch.within_limit([row]*25,"next",480,pilot))
+        self.assertFalse(batch.within_limit([row]*26,"next",480,pilot))
         self.assertFalse(batch.within_limit([row]*27,"next",480,ok))
-        self.assertFalse(batch.within_limit([row],"second",481,ok))
+        self.assertFalse(batch.within_limit([row],"second",481,pilot))
 
     def test_authorization_required_at_commit(self):
         base = regular.OperatorTests()
@@ -87,3 +90,27 @@ class BatchTests(TestCase):
         base.client.create.assert_not_called()
         with self.assertRaises(HTTPException):
             batch.op._check_budget([dict(reserved=480, listing="other", hero="alt", artwork="other")]*27, a, 480)
+
+    def test_one_retake_only(self):
+        s = batch.single
+        old = dict(id=s.FIRST_ID,campaign=batch.op.BATCH,listing=s.PILOT,state="operator_review",
+                   hero=s.HERO,sha256=s.FIRST_SHA,reviewDrive=dict(sha256=s.FIRST_SHA,storageVerified=True),
+                   visual={"issues":["limbs"]})
+        self.assertTrue(s.allowed(old))
+        for change in ({"id":"123"}, {"hero":"wrong"}, {"visual":{"issues":[]}}, {s.KEY:{}},
+                       {s.KEY:{"state":"operator_submitting"}}, {s.KEY:{"id":"new"}}):
+            self.assertFalse(s.allowed({**old,**change}))
+
+    def test_continuous_shot(self):
+        from types import SimpleNamespace
+        job = SimpleNamespace(title="Pharmacy Valentine", keyword="", listing_key=batch.PILOT,artwork_sha256="a"*64)
+        prompt, plan = batch.single.brief(job,"romance")
+        self.assertIn("ONE UNBROKEN TAKE",prompt)
+        self.assertIn("RIGHT hand",prompt)
+        self.assertNotIn("HARD CUT",prompt)
+        self.assertEqual(plan["plannedCutsSeconds"],[])
+        self.assertEqual(plan["openingSha"],hashlib.sha256(story.opening("romance").encode()).hexdigest())
+        self.assertEqual(plan["motion"],batch.single.MOTION)
+        self.assertNotIn("cutIn",visual.CONTINUOUS)
+        self.assertIn("sameHand",visual.CONTINUOUS)
+        self.assertIn("completePrint",visual.CONTINUOUS)

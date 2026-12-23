@@ -204,3 +204,15 @@ a held review is a delivered listing video.
 Roll back by disabling the private campaign grant and waiting for in-flight work before
 switching back through the normal backend release. Keep the command ledger and reconcile
 every accepted ID with its own collector. No schema, dependency or credential change.
+
+### Single-take amendment for the December 23 backfill
+
+The original Pharmacy Valentine result 9390 was held for visual defects. Only a second
+explicit operator grant naming that result and the single-take motion version can unlock
+one retake. It is scoped to the original reviewed hero and failed Drive digest. A separate
+reservation on the command and the original journal precedes creation. Do not delete it
+even after a timeout. The 27-start ceiling includes both pilots. No change to worker or
+historical two-cut contracts. For this cohort, use one uninterrupted full-print view and
+require visible continuity of hands and props instead of checking two cuts. No ordinary
+start before the new pilot passes its own 90-frame check and verified Drive readback.
+Disable the grant before rollback. Previous versions cannot reconcile nested retakes.
