@@ -5108,6 +5108,7 @@ async def quote_scout_extract_hat_quote(
         return QuoteScoutAnalyzeResponse(
             quotes=result.quotes,
             is_target_cap=result.is_target_cap,
+            is_pod_saying_cap=bool(getattr(result, "is_pod_saying_cap", bool(result.is_target_cap and result.quotes))),
             confidence=result.confidence,
             provider=result.provider,
             model=result.model,

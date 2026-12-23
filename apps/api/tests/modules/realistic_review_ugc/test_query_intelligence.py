@@ -220,3 +220,94 @@ def test_transient_gemini_backpressure_releases_without_penalizing_quality():
             assert remaining.query == task["query"]
     finally:
         engine.dispose()
+
+
+def test_expanded_seed_pool_and_diverse_style_queries_avoid_six_bucket_collapse():
+    phrases = [
+        "iced coffee club",
+        "golf bogey king",
+        "bass fishing weekend",
+        "put my book down",
+        "tired dog mom",
+        "out of office",
+        "dirty martini please",
+        "pickleball legend",
+        "introvert social battery",
+        "western rodeo cowboy",
+        "barbecue grill dad",
+        "faith over fear",
+    ]
+    distinct_styles = {normalized(style_query(p)) for p in phrases}
+    assert len(distinct_styles) >= 10
+    assert all("hat" in q or "cap" in q for q in distinct_styles)
+
+    engine = create_db()
+    try:
+        with Session(engine) as s:
+            s.add_all([
+                RrugcScoutFeedbackModel(
+                    tenant_id="tenant-a", target_type="keyword",
+                    target_key="what a friend we have in jesus in every season i will praise him",
+                    display_value="WHAT A FRIEND WE HAVE IN JESUS IN EVERY SEASON I WILL PRAISE HIM",
+                    keyword="WHAT A FRIEND WE HAVE IN JESUS IN EVERY SEASON I WILL PRAISE HIM",
+                    status="suggested", updated_by_user_id="u",
+                ),
+                RrugcKeywordVolumeModel(
+                    tenant_id="tenant-a", keyword="Iced Coffee Club",
+                    keyword_normalized="iced coffee club", search_volume=480,
+                    picked=False, favorite=False, trademark_status="safe",
+                ),
+                RrugcKeywordVolumeModel(
+                    tenant_id="tenant-a", keyword="Los Angeles Dodgers",
+                    keyword_normalized="los angeles dodgers", search_volume=22200,
+                    picked=False, favorite=False, trademark_status="danger",
+                ),
+            ])
+            s.commit()
+            seed_pool(s, "tenant-a")
+            pool = s.scalars(select(RrugcScoutQueryModel).where(
+                RrugcScoutQueryModel.tenant_id == "tenant-a",
+            )).all()
+            assert len(pool) >= 100
+            queries_norm = {r.query_normalized for r in pool}
+            assert any("coffee" in q for q in queries_norm)
+            assert all("dodgers" not in q for q in queries_norm)
+            suggested_rows = [r for r in pool if "jesus" in r.query_normalized or "praise" in r.query_normalized]
+            assert any(len(r.query.split()) <= 8 for r in suggested_rows)
+    finally:
+        engine.dispose()
+
+
+def test_marginal_yield_scoring_and_low_yield_duplicate_heavy_cooldown():
+    from app.modules.realistic_review_ugc.query_intelligence import _score, query_readiness
+
+    now = utcnow()
+    fresh = RrugcScoutQueryModel(
+        tenant_id="tenant-a", query="fresh pod niche embroidered cap",
+        query_normalized="fresh pod niche embroidered cap", lane="product",
+        completed_cycles=0, scanned_pins=0, new_keywords=0, duplicate_pins=0,
+        empty_cycles=0,
+    )
+    saturated = RrugcScoutQueryModel(
+        tenant_id="tenant-a", query="exhausted old saying trucker hat",
+        query_normalized="exhausted old saying trucker hat", lane="product",
+        completed_cycles=4, scanned_pins=120, new_keywords=30, duplicate_pins=260,
+        empty_cycles=1, last_searched_at=now - timedelta(hours=4),
+    )
+    assert _score(fresh, now) > _score(saturated, now)
+
+    engine = create_db()
+    try:
+        with Session(engine) as s:
+            task = claim_query(s, "tenant-a", "agent-1")
+            assert task is not None
+            assert finish_query(
+                s, "tenant-a", "agent-1", task["id"], task["lease_token"],
+                success=True, scanned_pins=30, found_quotes=2,
+                new_keywords=1, duplicate_pins=90,
+            )
+            row = s.get(RrugcScoutQueryModel, task["id"])
+            assert row.empty_cycles == 1
+            assert query_readiness(row, utcnow() + timedelta(minutes=95), set()) == "cooldown"
+    finally:
+        engine.dispose()

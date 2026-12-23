@@ -19,14 +19,123 @@ from app.domain.providers.contracts import (
 QUOTE_SCOUT_PROFILE_VERSION = "rrugc-quote-scout-v7"
 QUOTE_SCOUT_MAX_IMAGE_BYTES = 12 * 1024 * 1024
 QUOTE_SCOUT_MIN_WORDS = 2
+QUOTE_SCOUT_MAX_WORDS = 12
+QUOTE_SCOUT_MAX_CHARS = 95
 QUOTE_SCOUT_MAX_QUOTES_PER_IMAGE = 50
 QUOTE_SCOUT_ALLOWED_IMAGE_HOST = re.compile(r"(^|\.)pinimg\.com$", re.IGNORECASE)
 _QUOTE_WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
 _LOGGER = logging.getLogger("cam.rrugc.quote_scout")
 
+NON_SAYING_CAP_KINDS = frozenset({
+    "brand_or_team",
+    "place_or_club_patch",
+    "monogram_or_initials",
+    "blank_hat_spec_or_mockup",
+})
+_KIND_ALIASES = {
+    "saying": "saying",
+    "quote": "saying",
+    "slogan": "saying",
+    "phrase": "saying",
+    "humor": "saying",
+    "brand_or_team": "brand_or_team",
+    "brand": "brand_or_team",
+    "team": "brand_or_team",
+    "sports_team": "brand_or_team",
+    "logo": "brand_or_team",
+    "place_or_club_patch": "place_or_club_patch",
+    "patch": "place_or_club_patch",
+    "souvenir_patch": "place_or_club_patch",
+    "monogram_or_initials": "monogram_or_initials",
+    "monogram": "monogram_or_initials",
+    "initials": "monogram_or_initials",
+    "blank_hat_spec_or_mockup": "blank_hat_spec_or_mockup",
+    "blank_spec": "blank_hat_spec_or_mockup",
+    "sticker": "blank_hat_spec_or_mockup",
+    "mockup": "blank_hat_spec_or_mockup",
+}
+_BLANK_CAP_SPEC_LINE_RE = re.compile(
+    r"(?:\brichardson\s*112\b|\byupoong\b|\bflexfit\b|\b9fifty\b|\b59fifty\b|\b39thirty\b"
+    r"|\botto\s+world\s+famous\b|\bfoam\s+front\b|\bosfm\b|\bpremium\s+foam\s+fabric\b"
+    r"|\bterry\s+cloth\s+sweatband\b|\bsweatband\b|\bdurable\s+snap\s+closure\b"
+    r"|\bsnap\s+closure\b|\bvalucap\s*8869\b|\bmockup\s+shop\b"
+    r"|^your\s+(?:name|text|logo|design)(?:\s+here)?$"
+    r"|^custom\s+(?:text|name|logo)(?:\s+here)?$"
+    r"|^(?:insert|sample|add\s+your)\s+text$)",
+    re.IGNORECASE,
+)
+_PATCH_OR_CORPORATE_BOILERPLATE_RE = re.compile(
+    r"(?:\best\.?\s*(?:17|18|19|20)?\d{2}\b|\bestablished\s+\d{2,4}\b"
+    r"|\best\.?\s+[ivxlcdm]{3,}\b|\btrd\.?\s*mrk\b|\bsupply\s+co\.?\b"
+    r"|\bprovisions\s+company\b|\boutfitters\s+co\.?\b|\bnational\s+park\b"
+    r"|\bangling\s+association\b|\bhorse\s+association\b)",
+    re.IGNORECASE,
+)
+_MOJIBAKE_RE = re.compile(r"(?:[\u00c2\u00c3][\u0080-\u00bf\u0152-\u02dc]|\u00e2\u20ac)")
+_ALLOWED_CONSONANT_ACRONYMS = frozenset({
+    "NYC", "USA", "BBQ", "CEO", "VIP", "NFL", "MLB", "NHL", "NBA",
+    "ADHD", "PTSD", "LGBT", "LGBTQ", "TGIF", "DGAF", "WWJD", "BRB", "WTF", "OMG",
+    "BFF", "WFH", "PHD", "DND", "CPR",
+})
+
 
 def _quote_word_count(value: str) -> int:
     return len(_QUOTE_WORD_RE.findall(value))
+
+
+def _normalize_quote_punctuation(value: str) -> str:
+    text = (
+        str(value or "")
+        .replace("’", "'")
+        .replace("‘", "'")
+        .replace("“", '"')
+        .replace("”", '"')
+    )
+    return re.sub(r"\s+", " ", text).strip(" \t\r\n\"'")
+
+
+def _is_blank_cap_spec_or_mockup_line(line: str) -> bool:
+    cleaned = _normalize_quote_punctuation(line)
+    if not cleaned:
+        return True
+    return bool(_BLANK_CAP_SPEC_LINE_RE.search(cleaned))
+
+
+def is_usable_pod_hat_quote(value: str) -> bool:
+    """Reject visor specs, mockups, monograms, corporate patches, and OCR gibberish."""
+    text = _normalize_quote_punctuation(value)
+    if not text or len(text) > QUOTE_SCOUT_MAX_CHARS:
+        return False
+    # Reject UTF-8 mojibake sequences such as "AthlÃƒÂ©te" without blocking valid accents.
+    if _MOJIBAKE_RE.search(text):
+        return False
+    if _BLANK_CAP_SPEC_LINE_RE.search(text):
+        return False
+    if _PATCH_OR_CORPORATE_BOILERPLATE_RE.search(text):
+        return False
+    words = _QUOTE_WORD_RE.findall(text)
+    if not (QUOTE_SCOUT_MIN_WORDS <= len(words) <= QUOTE_SCOUT_MAX_WORDS):
+        return False
+    alpha_tokens = [re.sub(r"[^A-Za-zÀ-ÖØ-öø-ÿ]", "", token) for token in words]
+    alpha_lengths = [len(token) for token in alpha_tokens if token]
+    if sum(alpha_lengths) < 5 or max(alpha_lengths, default=0) < 3:
+        return False
+    vowelless_3plus = 0
+    for token in alpha_tokens:
+        if not token or not token.isascii():
+            continue
+        upper = token.upper()
+        if upper in _ALLOWED_CONSONANT_ACRONYMS:
+            continue
+        has_vowel = bool(re.search(r"[AEIOUYaeiouy]", token))
+        if not has_vowel:
+            if len(token) >= 5:
+                return False
+            if len(token) >= 3:
+                vowelless_3plus += 1
+    if vowelless_3plus >= 2:
+        return False
+    return True
 
 
 class QuoteScoutError(RuntimeError):
@@ -40,6 +149,18 @@ class QuoteScoutError(RuntimeError):
 class HatCapText(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    kind: str = Field(
+        default="saying",
+        description=(
+            "Category of text on this cap: 'saying' for POD conversational quotes, "
+            "humor, sarcasm, puns, dad/mom/hobby/lifestyle slogans; 'brand_or_team' "
+            "for sports teams (MLB/NFL/NCAA) or clothing/fashion brands; "
+            "'place_or_club_patch' for souvenir national park or Est. Year corporate "
+            "badges; 'monogram_or_initials' for 1-2 letter initials; "
+            "'blank_hat_spec_or_mockup' for visor stickers, cap blank model names "
+            "(Richardson 112, Yupoong, 9FIFTY, Otto), or Your Name mockup watermarks."
+        ),
+    )
     lines: list[str] = Field(
         default_factory=list,
         max_length=20,
@@ -50,6 +171,12 @@ class HatCapText(BaseModel):
         ),
     )
 
+    @field_validator("kind", mode="before")
+    @classmethod
+    def normalize_kind(cls, value) -> str:
+        raw = re.sub(r"[^a-z_]+", "_", str(value or "saying").strip().lower()).strip("_")
+        return _KIND_ALIASES.get(raw, "saying")
+
     @field_validator("lines", mode="before")
     @classmethod
     def normalize_lines(cls, value):
@@ -59,8 +186,10 @@ class HatCapText(BaseModel):
             return []
         result: list[str] = []
         for raw in value:
-            text = re.sub(r"\s+", " ", str(raw or "")).strip(" \t\r\n\"'“”")
+            text = _normalize_quote_punctuation(str(raw or ""))
             if not text or len(text) > 120:
+                continue
+            if _is_blank_cap_spec_or_mockup_line(text):
                 continue
             result.append(text)
             if len(result) >= 20:
@@ -69,8 +198,6 @@ class HatCapText(BaseModel):
 
 
 class HatQuoteDocument(BaseModel):
-    # Gemini can occasionally add harmless descriptive fields or use native
-    # aliases. Ignore unknown metadata here; consumed fields remain validated.
     model_config = ConfigDict(extra="ignore")
 
     is_hat: bool = Field(
@@ -99,9 +226,6 @@ class HatQuoteDocument(BaseModel):
             return value
         data = dict(value)
 
-        # Gemini metadata adapters may return a native shape instead of the
-        # supplied schema. All recognized boolean aliases map to the same
-        # target-cap gate defined by the prompt.
         if "is_hat" not in data:
             for alias in (
                 "is_target_cap",
@@ -132,10 +256,12 @@ class HatQuoteDocument(BaseModel):
                     raw_groups = candidate
                     break
 
-        cap_texts: list[dict[str, list[str]]] = []
+        cap_texts: list[dict[str, object]] = []
         if isinstance(raw_groups, list):
             for group in raw_groups:
+                kind = "saying"
                 if isinstance(group, dict):
+                    kind = str(group.get("kind") or group.get("category") or "saying")
                     confidence = group.get("confidence")
                     if isinstance(confidence, (int, float)):
                         phrase_confidences.append(float(confidence))
@@ -156,10 +282,11 @@ class HatQuoteDocument(BaseModel):
                         lines = [text] if text is not None else []
                 else:
                     lines = [group]
-                cap_texts.append({"lines": [str(line) for line in lines if line is not None]})
+                cap_texts.append({
+                    "kind": kind,
+                    "lines": [str(line) for line in lines if line is not None],
+                })
         else:
-            # Backward compatibility for older provider/native payloads that
-            # returned one flat quote per list item.
             raw_quotes = data.get("quotes")
             if not isinstance(raw_quotes, list):
                 for alias in ("sayings", "phrases", "texts"):
@@ -175,7 +302,9 @@ class HatQuoteDocument(BaseModel):
                         break
             if isinstance(raw_quotes, list):
                 for phrase in raw_quotes:
+                    kind = "saying"
                     if isinstance(phrase, dict):
+                        kind = str(phrase.get("kind") or phrase.get("category") or "saying")
                         text = (
                             phrase.get("text")
                             or phrase.get("phrase")
@@ -188,7 +317,7 @@ class HatQuoteDocument(BaseModel):
                     else:
                         text = phrase
                     if text is not None:
-                        cap_texts.append({"lines": [str(text)]})
+                        cap_texts.append({"kind": kind, "lines": [str(text)]})
 
         data["cap_texts"] = cap_texts
         for alias in (
@@ -220,13 +349,10 @@ class HatQuoteDocument(BaseModel):
         result: list[str] = []
         seen: set[str] = set()
         for cap_text in self.cap_texts:
-            text = re.sub(r"\s+", " ", " ".join(cap_text.lines)).strip(
-                " \t\r\n\"'“”"
-            )
-            if (
-                _quote_word_count(text) < QUOTE_SCOUT_MIN_WORDS
-                or len(text) > 180
-            ):
+            if cap_text.kind in NON_SAYING_CAP_KINDS:
+                continue
+            text = _normalize_quote_punctuation(" ".join(cap_text.lines))
+            if not is_usable_pod_hat_quote(text):
                 continue
             key = text.casefold()
             if key in seen:
@@ -245,6 +371,7 @@ class QuoteScoutAnalysisResult:
     confidence: float
     provider: str
     model: str | None
+    is_pod_saying_cap: bool = False
 
 
 def validate_pinterest_image_url(value: str) -> str:
@@ -272,7 +399,7 @@ def _prompt(*, alt_text: str | None) -> str:
     return f"""
 You are reading text on a product photo discovered from Pinterest search results.
 
-Goal: extract exact sayings/quotes only from TARGET CAPS.
+Goal: extract exact POD-style sayings/quotes only from TARGET CAPS.
 
 A TARGET CAP is a baseball-style cap with a crown and a front bill/visor. Allowed:
 - trucker cap / mesh-back trucker hat
@@ -309,6 +436,13 @@ Rules:
   ["GIRLS CAN GOLF TOO", "golf club", "SPORTY & RICH"].
   The server will concatenate those lines into ONE keyword:
   "GIRLS CAN GOLF TOO golf club SPORTY & RICH".
+- Set kind on each cap_texts item accurately:
+  * "saying": conversational quote, humor, sarcasm, pun, dad/mom/work/hobby/mood slogan (preferred POD target).
+  * "brand_or_team": professional/college sports team (Dodgers, Padres, Yankees, 49ers, Crimson Tide) or clothing/outdoor brand logo (North Face, Loro Piana, Carhartt, Bass Pro Shops, Brixton, Howler Brothers).
+  * "place_or_club_patch": geographic souvenir or corporate establishment badge (e.g., National Park Est. 1910, Supply Co. Est. 2013).
+  * "monogram_or_initials": 1-2 letter initials or monogram letters (e.g., J H, NY, LA).
+  * "blank_hat_spec_or_mockup": cap blank model names, visor stickers, or mockup placeholders.
+- NEVER transcribe visor stickers, hangtags, size labels, e-commerce callout overlays, or blank-hat manufacturer specs (such as Richardson 112, Yupoong, Flexfit, Otto, 9FIFTY, OSFM, Foam Front, Sweatband, Snap Closure) or mockup placeholders (Your Name, Your Text Here, Mockup Shop).
 - If several target caps have different sayings, create one cap_texts item for each cap and keep
   the lines of each cap separate from the lines of every other cap.
 - If target caps and other products appear together, read ONLY text physically on target caps.
@@ -532,9 +666,11 @@ async def analyze_hat_quote(
             status_code=502,
         ) from exc
     quotes = document.quotes if document.is_hat else []
+    is_target = bool(document.is_hat)
     return QuoteScoutAnalysisResult(
         quotes=quotes,
-        is_target_cap=bool(document.is_hat),
+        is_target_cap=is_target,
+        is_pod_saying_cap=bool(is_target and len(quotes) > 0),
         confidence=float(document.confidence),
         provider=result.provider,
         model=result.model,

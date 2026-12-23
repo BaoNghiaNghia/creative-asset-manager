@@ -336,3 +336,123 @@ def test_analyze_hat_quote_does_not_fail_over_nonretryable_provider_error():
         assert provider.credentials == ["gemini"]
 
     asyncio.run(scenario())
+
+
+def test_hat_quote_document_filters_non_saying_kinds_blank_specs_monograms_and_gibberish():
+    document = HatQuoteDocument.model_validate(
+        {
+            "is_hat": True,
+            "cap_texts": [
+                {"kind": "saying", "lines": ["IT'S TRASH CAN", "NOT TRASH CAN'T"]},
+                {"lines": ["i put my book down to be here"]},
+                {"lines": ["Athl\u00c3\u0192\u00c2\u00a9te Club"]},
+                {"lines": ["Iced Caf\u00e9 Club"]},
+                {"kind": "brand_or_team", "lines": ["Los Angeles Dodgers"]},
+                {"kind": "place_or_club_patch", "lines": ["Yosemite National Park"]},
+                {"kind": "monogram_or_initials", "lines": ["J H"]},
+                {"kind": "blank_hat_spec_or_mockup", "lines": ["RICHARDSON 112 TRUCKER"]},
+                {"lines": ["RICHARDSON 112 TRUCKER"]},
+                {"lines": ["9FIFTY SNAPBACK"]},
+                {"lines": ["THE AUTHENTIC YUPOONG SNAPBACK YUPOONG SINCE 1974"]},
+                {"lines": ["Your Name"]},
+                {"lines": ["YOUR DESIGN FORWARD NOTION MOCKUP SHOP"]},
+                {"lines": ["PINNACLES NATIONAL PARK CALIFORNIA EST. 2013"]},
+                {"lines": ["ENCINO SUPPLY CO."]},
+                {"lines": ["J H"]},
+                {"lines": ["49 ERS"]},
+                {"lines": ["CRYPTIC EST MMXXI MORS PRCPNP NPL ESMAD"]},
+                {
+                    "lines": [
+                        "I sure do hope this thing that has made me upset every single time doesn't make me upset this time"
+                    ]
+                },
+                {
+                    "lines": [
+                        "Poke-Joe's",
+                        "Wow, I know the owner too",
+                        "OTTO WORLD FAMOUS FOAM FRONT",
+                        "OSFM TRUCKER PREMIUM FOAM FABRIC",
+                        "TERRY CLOTH SWEATBAND",
+                    ]
+                },
+            ],
+            "confidence": 0.93,
+        }
+    )
+
+    assert document.is_hat is True
+    assert document.quotes == [
+        "IT'S TRASH CAN NOT TRASH CAN'T",
+        "i put my book down to be here",
+        "Iced Caf\u00e9 Club",
+        "Poke-Joe's Wow, I know the owner too",
+    ]
+
+
+def test_analyze_hat_quote_distinguishes_blank_or_brand_cap_from_pod_saying_cap():
+    class ConfigurableProvider(FakeQuoteProvider):
+        def __init__(self, payload: dict) -> None:
+            super().__init__()
+            self.payload = payload
+
+        async def analyze_single(self, input):
+            self.inputs.append(input)
+            return AiMetadataAnalysisResult(
+                metadata=self.payload,
+                provider="gemini",
+                model="gemini-test",
+            )
+
+    async def scenario() -> None:
+        blank_result = await analyze_hat_quote(
+            provider=ConfigurableProvider({"is_hat": True, "cap_texts": [], "confidence": 0.95}),
+            tenant_id="tenant-a",
+            image_url="https://i.pinimg.com/originals/blank.jpg",
+            pin_url="https://www.pinterest.com/pin/1/",
+            alt_text="plain cap",
+            supplied_image_bytes=b"jpeg-bytes",
+            supplied_image_mime_type="image/jpeg",
+        )
+        assert blank_result.is_target_cap is True
+        assert blank_result.quotes == []
+        assert blank_result.is_pod_saying_cap is False
+
+        brand_result = await analyze_hat_quote(
+            provider=ConfigurableProvider(
+                {
+                    "is_hat": True,
+                    "cap_texts": [{"kind": "brand_or_team", "lines": ["Los Angeles Dodgers"]}],
+                    "confidence": 0.96,
+                }
+            ),
+            tenant_id="tenant-a",
+            image_url="https://i.pinimg.com/originals/dodgers.jpg",
+            pin_url="https://www.pinterest.com/pin/2/",
+            alt_text="dodgers cap",
+            supplied_image_bytes=b"jpeg-bytes",
+            supplied_image_mime_type="image/jpeg",
+        )
+        assert brand_result.is_target_cap is True
+        assert brand_result.quotes == []
+        assert brand_result.is_pod_saying_cap is False
+
+        saying_result = await analyze_hat_quote(
+            provider=ConfigurableProvider(
+                {
+                    "is_hat": True,
+                    "cap_texts": [{"kind": "saying", "lines": ["Bad Day To Be A Hotdog"]}],
+                    "confidence": 0.94,
+                }
+            ),
+            tenant_id="tenant-a",
+            image_url="https://i.pinimg.com/originals/hotdog.jpg",
+            pin_url="https://www.pinterest.com/pin/3/",
+            alt_text="hotdog cap",
+            supplied_image_bytes=b"jpeg-bytes",
+            supplied_image_mime_type="image/jpeg",
+        )
+        assert saying_result.is_target_cap is True
+        assert saying_result.quotes == ["Bad Day To Be A Hotdog"]
+        assert saying_result.is_pod_saying_cap is True
+
+    asyncio.run(scenario())
