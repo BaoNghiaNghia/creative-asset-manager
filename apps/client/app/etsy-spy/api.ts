@@ -218,6 +218,8 @@ export type Listing = {
     candidate_ready?: boolean; candidate_method?: string | null; };
   later?: boolean; laterManual?: boolean; laterReason?: string | null;
   laterScore?: number | null; laterSeedKey?: string | null;
+  // Seasonal server rule (e.g. Halloween); cannot be dismissed or picked.
+  laterAutoKeyword?: string | null;
   pageTitle: string; url: string | null; badge: string | null;
   thumbnailUrl?: string | null; fullImageUrl?: string | null;
   thumbnailOverrideUrl?: string | null;

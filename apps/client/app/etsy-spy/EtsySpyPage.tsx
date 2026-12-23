@@ -605,7 +605,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
           {item.galleryLater && <small className="etsy-later-match-reason" title="Sản phẩm đang ở Later; ảnh vẫn được giữ">Later · ảnh đã lưu</small>}
           {item.later && <small className="etsy-later-match-reason"
             title={item.laterReason || "Grouped by Later keyword theme"}>
-            {item.laterManual ? "Later mẫu" : "Tự gom"} · {item.laterReason || "Chủ đề thiết kế liên quan"}
+            {item.laterManual ? "Later mẫu" : item.laterAutoKeyword ? "Theo mùa" : "Tự gom"} · {item.laterReason || "Chủ đề thiết kế liên quan"}
           </small>}
         </div>
       </div>
@@ -682,16 +682,21 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
         </button>
         <button type="button"
           className={"etsy-later-button" + (item.later ? " is-later" : "")}
-          aria-label={(item.later
+          aria-label={(item.laterAutoKeyword ? "Automatic Later "
+            : item.later
             ? (item.laterManual ? "Remove Later seed " : "Dismiss Later suggestion ")
             : "Later ") + item.pageTitle}
           title={!canPick ? "Manage permission required"
+            // Seasonal routing is a server rule; PUT later=false always returns 409.
+            : item.laterAutoKeyword
+              ? "Tự động Later theo mùa (" + item.laterAutoKeyword + ") · không thể ẩn hoặc bỏ"
             : item.picked ? "Unpick first to move to Later"
             : item.later ? (item.laterManual
                 ? "Remove this Later topic and recompute related products"
                 : "Hide this suggestion; future sync will not bring it back")
               : "Later · save as design theme and group related future products"}
-          aria-pressed={Boolean(item.later)} disabled={!canPick || busy || item.picked}
+          aria-pressed={Boolean(item.later)}
+          disabled={!canPick || busy || item.picked || Boolean(item.laterAutoKeyword)}
           aria-busy={pending === "later"} onClick={() => onLater(item)}>
           <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -1394,7 +1399,7 @@ export function EtsySpyPage() {
   const decide = useCallback(async (item: Listing, action: "pick" | "later") => {
     const key = item.listingKey;
     if (!canManage || bulkBusy || tiktokSelectedBusy || inFlight.current.has(key) ||
-        (action === "later" && item.picked)) return;
+        (action === "later" && (item.picked || item.laterAutoKeyword))) return;
     inFlight.current.set(key, action);
     setPending(new Map(inFlight.current));
     const report = action === "pick" ? setPickError : setLaterError;

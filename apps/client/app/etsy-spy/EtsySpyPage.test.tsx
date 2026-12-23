@@ -40,6 +40,7 @@ let extractionProjection: { job_id: string; status: string; review_flags?: strin
   upscale_factor?: number | null; rights_status: string; print_ready: boolean;
   candidate_ready?: boolean; candidate_method?: string | null } | null = null;
 let laterSeedKeys = new Set<string>();
+let autoLaterKeys = new Set<string>();
 let newSpyListingSynced = false;
 let occasionFacetsUnavailable = false;
 let simulatedListingPages = 1;
@@ -109,7 +110,7 @@ function json(value: unknown) {
 function installFetch() {
   observed.length = 0; blockedTerms = []; savedWinKeywords = [];
   registeredImageAgents = [];
-  pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>();
+  pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>(); autoLaterKeys = new Set<string>();
   smsProjection = null; listingIdeaFixtures = null; extractionProjection = null; designProjection = [];
   newSpyListingSynced = false; occasionFacetsUnavailable = false; simulatedListingPages = 1; extractionPilotOn = false;
   tiktokFeatureOn = false; tiktokStatuses = {}; tiktokJobs = [];
@@ -308,8 +309,10 @@ function installFetch() {
         ...(newSpyListingSynced ? [newlySynced] : []),
       ].filter(x =>
         pickState === "picked" ? pickedKeys.has(x.listingKey)
-        : pickState === "later" ? laterSeedKeys.has(x.listingKey) && !pickedKeys.has(x.listingKey)
-        : !pickedKeys.has(x.listingKey) && !laterSeedKeys.has(x.listingKey)).map(x =>
+        : pickState === "later" ? autoLaterKeys.has(x.listingKey) ||
+          (laterSeedKeys.has(x.listingKey) && !pickedKeys.has(x.listingKey))
+        : !pickedKeys.has(x.listingKey) && !laterSeedKeys.has(x.listingKey) &&
+          !autoLaterKeys.has(x.listingKey)).map(x =>
           ({ ...x, picked: pickedKeys.has(x.listingKey),
              smsPush: pickedKeys.has(x.listingKey) ? smsProjection : null,
              smsListingIdeas: pickedKeys.has(x.listingKey) ? (listingIdeaFixtures?.[x.listingKey] ?? [
@@ -319,8 +322,11 @@ function installFetch() {
              extraction: pickedKeys.has(x.listingKey) ? extractionProjection : null,
              designs: pickedKeys.has(x.listingKey) ? designProjection : [],
              tiktokListing: pickedKeys.has(x.listingKey) ? {status:tiktokStatuses[x.listingKey] || "not_queued",draft_only:true} : undefined,
-             later: laterSeedKeys.has(x.listingKey), laterManual: laterSeedKeys.has(x.listingKey),
-             laterReason: laterSeedKeys.has(x.listingKey) ? "Được chọn Later" : null }));
+             later: laterSeedKeys.has(x.listingKey) || autoLaterKeys.has(x.listingKey),
+             laterManual: laterSeedKeys.has(x.listingKey) && !autoLaterKeys.has(x.listingKey),
+             laterAutoKeyword: autoLaterKeys.has(x.listingKey) ? "Halloween" : null,
+             laterReason: autoLaterKeys.has(x.listingKey) ? "Tự động Later theo keyword: Halloween"
+               : laterSeedKeys.has(x.listingKey) ? "Được chọn Later" : null }));
       const ideaFilter = params.get("listing_ideas");
       const filtered = visible.filter(item => {
         if (!ideaFilter || ideaFilter === "all") return true;
@@ -1976,6 +1982,30 @@ describe("Etsy Spy native CAM dashboard", () => {
       await new Promise(resolve => setTimeout(resolve, 55));
     });
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(3);
+  });
+
+  it("locks seasonal automatic Later instead of offering a Dismiss that always fails", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start();
+    // start() reinstalls the fetch fixture and resets its key sets.
+    autoLaterKeys.add(listing.listingKey);
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>(".etsy-stat-later")?.click();
+      await new Promise(resolve => setTimeout(resolve, 70));
+    });
+    expect(new URLSearchParams(window.location.search).get("pick_state")).toBe("later");
+    const row = Array.from(container?.querySelectorAll(".etsy-product-row") || [])
+      .find(item => item.textContent?.includes("Rudolph Shirt")) as HTMLTableRowElement;
+    expect(row).toBeTruthy();
+    expect(row.querySelector(".etsy-later-match-reason")?.textContent).toContain("Theo mùa");
+    expect(row.querySelector('button[aria-label^="Dismiss Later suggestion"]')).toBeNull();
+    const locked = row.querySelector<HTMLButtonElement>('button[aria-label="Automatic Later Rudolph Shirt"]');
+    expect(locked?.disabled).toBe(true);
+    expect(locked?.title).toContain("Halloween");
+    await act(async () => { locked?.click(); await new Promise(resolve => setTimeout(resolve, 40)); });
+    expect(observed.some(url => url.includes("/listings/" + listing.listingKey + "/later"))).toBe(false);
   });
 
   it("selects multiple Eligible listings and submits one bulk Pick request", async () => {
