@@ -45,11 +45,12 @@ def shot_qa_headers(mp4, *, full_shirt_ms, hard_cut_ms, close_up_ms, print_match
     return {"X-CAM-Jenca-Shot-QA": value}
 
 
-def story_qa_headers(mp4, *, action, handheld, audio, payoff, **shot):
+def story_qa_headers(mp4, *, action, handheld, audio, payoff, clear_collar=False, natural_limbs=False, **shot):
     """Only observed action, camera work, audio and a resolution can release a new clip."""
-    if any(flag is not True for flag in (action, handheld, audio, payoff)):
+    if any(flag is not True for flag in (action, handheld, audio, payoff, clear_collar, natural_limbs)):
         raise Reconcile("jenca_story_review_failed")
     return {**shot_qa_headers(mp4, **shot),
+            "X-CAM-Jenca-Body-QA": sha256(mp4).hexdigest() + ":collar:limbs",
             "X-CAM-Jenca-Story-QA": sha256(mp4).hexdigest() + ":action:camera:audio:payoff"}
 
 
@@ -78,7 +79,8 @@ def claim_headers(config):
 
 def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
                 command_lease, job_lease, artwork_sha, hero_id, reference, mime,
-                source_qa, age_qa, phase, backup_claim=False, reviewed_opening_sha=None):
+                source_qa, age_qa, phase, backup_claim=False, reviewed_opening_sha=None,
+                opening_collar_clear=False, opening_limbs_natural=False):
     """post must use CAM-only auth, no redirects/retries and a 40 MiB response cap.
     muse_once must use the existing durable Muse submission journal.
     """
@@ -115,9 +117,11 @@ def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
         headers["X-CAM-Video-Provider"] = "jenca_on_cooldown"
     if phase != "poll":
         _, required_sha = opening_request(config)
-        if reviewed_opening_sha != required_sha:
+        if (reviewed_opening_sha != required_sha or opening_collar_clear is not True
+                or opening_limbs_natural is not True):
             raise Reconcile("jenca_opening_review_required")
         headers["X-CAM-Jenca-Opening"] = required_sha
+        headers["X-CAM-Jenca-Body-QA"] = sha256(reference).hexdigest() + ":collar:limbs"
         state = "not_started" if phase == "new" else phase
         headers.update({"Content-Type": mime, "X-CAM-Render-State": state,
                         "X-CAM-Hero-Sha256": sha256(reference).hexdigest()})

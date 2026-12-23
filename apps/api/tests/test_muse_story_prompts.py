@@ -26,6 +26,8 @@ from app.modules.muse_bridge.story_prompts import (
 # These tests exercise the historical strict/two-take contract, not
 # current Story Lite production defaults. Explicit, isolated fixture flags.
 STRICT_ENV = {
+    # A staged legacy fixture must never discover a live dual-worker registry in an ancestor.
+    "CAM_MUSE_WORKER_REGISTRATION_FILE": "tests/fixtures/legacy-story-no-registry.json",
     "CAM_MUSE_CONTINUOUS_GEN_ENABLED": "false",
     "CAM_MUSE_STORY_V33_ENABLED": "false",
     "CAM_MUSE_STORY_V33_BULK_ENABLED": "true",

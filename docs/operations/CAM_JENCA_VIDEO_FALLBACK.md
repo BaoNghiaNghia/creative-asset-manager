@@ -173,3 +173,34 @@ or new starts on other listings. Preserve original operator reviews.
 Rollback through the previous immutable release with no migration. Stop new
 work first. Keep the matching collector available to reconcile outstanding
 IDs. Never discard journals or resubmit. No new credentials or dependencies.
+
+## Handheld UGC v2, bounded vertical backfill
+
+New prompts require a single adult, plain front neckline, hidden back label, continuous paired
+limbs and no handoffs to the camera. Check both actual reference bytes and actual clips for
+these properties. In addition to the story and shot proofs, a current worker must attest
+X-CAM-Jenca-Body-QA bound to each SHA. Previously submitted v1 clips retain their original
+requirements. Never manufacture the header from a prompt or an approval ID.
+
+The API lifespan supervises a separate service-account batch process only when the owner
+activates the single dated campaign via a private JSON grant in the Jenca state directory.
+This is separate from the read-only connection monitor. The grant binds the configured
+tenant, exact listings, pilot, profile, model, 27 starts and 12,960 quoted credits. No top-up,
+fallback charge, synthetic Muse identity, task reset, queue takeover or second attempt.
+Hold past trials, rejections, material changes, missing sources, missing commands and leases.
+Check managed Drive before the opening and before the paid request. Both checks include
+earlier designs. Unknown portrait dimensions block a new request. Service file lock and
+PostgreSQL operator reservations serialize starts. Never clear the reservation for timeouts.
+
+Use only a verified C1717 on-body original. A rejected opening incurs no video charge.
+Sample 90 frames over the full 15 seconds, check audio presence and decode, compare
+against the original and store the result as a separate pending-review revision on Drive.
+No local MP4 or R2 copy. Sampling cannot prove every frame or the spoken words.
+Require a clean pilot review plus verified matching Drive digest before other starts.
+Only the review receipt enters the existing operator journal. No public route, publication,
+automated listing attachment or removal of existing files. The monitor does not claim that
+a held review is a delivered listing video.
+
+Roll back by disabling the private campaign grant and waiting for in-flight work before
+switching back through the normal backend release. Keep the command ledger and reconcile
+every accepted ID with its own collector. No schema, dependency or credential change.

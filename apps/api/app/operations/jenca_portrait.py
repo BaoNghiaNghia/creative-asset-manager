@@ -20,6 +20,8 @@ MARK = "jencaOperatorReservationV1"
 MAX_JOBS = 37
 MAX_QUOTE = 480
 MAX_CREDITS = 17760
+BATCH = "cam-vertical-20261223-v2"
+BATCH_LIMIT = 27
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class Approval:
     print_matches: bool
     opening_sha: str = ""
     scene_matches: bool = False
+    collar_clear: bool = False
+    limbs_natural: bool = False
 
 
 def _check(ok):
@@ -51,6 +55,8 @@ def _authorize(authorization, a):
 
 def _check_budget(rows, approval, quote):
     _check(type(quote) is int and 0 < quote <= MAX_QUOTE and len(rows) < MAX_JOBS)
+    if approval.campaign == BATCH:
+        _check(len(rows) < BATCH_LIMIT)
     spent = 0
     for row in rows:
         _check(row["listing"] != approval.listing and row["artwork"] != approval.artwork
@@ -118,7 +124,8 @@ def submit(db, authorization, approval, image, *, execute=False):
     source = v.validate_hero_image(image, "vertical", "image/png")
     _check(source["sha256"] == a.hero and (source["width"], source["height"]) == (720, 1280))
     cmd, _, script, direction = _candidate(db, tenant, a, MAX_QUOTE)
-    _check(a.scene_matches is True and a.opening_sha == direction["openingSha"])
+    _check(a.scene_matches is True and a.opening_sha == direction["openingSha"]
+           and a.collar_clear is True and a.limbs_natural is True)
     command_id = cmd.command_id
     db.rollback()
     if execute is not True:
@@ -128,11 +135,15 @@ def submit(db, authorization, approval, image, *, execute=False):
     args, quote = api.prepare(v.MODEL, RATIO, cap, image, "image/png", script)
     cmd, job, current, _ = _candidate(db, tenant, a, quote)
     _check(command_id == cmd.command_id and current == script and quote <= cap)
+    if a.campaign == BATCH:
+        from .jenca_batch import authorize_start
+        authorize_start(db, tenant, a, quote)
     mark = dict(campaign=a.campaign, listing=a.listing, artwork=a.artwork,
                 hero=a.hero, reserved=MAX_QUOTE)
     cmd.details = {**cmd.details, MARK: mark}
     intent = {**mark, "command": command_id, "source": a.source, "direction": direction,
               "model": v.MODEL, "profile": v.story.VERSION, "quotedCredits": quote,
+              "openingReview": {"collar": True, "limbs": True, "sha256": a.hero},
               "at": bridge._utc().isoformat(), "state": "operator_submitting"}
     v._save(db, job, RATIO, intent)  # commit both records before the sole paid call
     job_id = api.create(args)  # even a timeout permanently consumes this reservation

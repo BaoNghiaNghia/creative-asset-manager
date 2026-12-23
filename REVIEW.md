@@ -3619,3 +3619,9 @@ The updated suite passed 120 tests in staging with one warning, including a seco
 
 ### 2026-12-23 | Handheld Jenca comparison
 Checked product identity, private CAM source, preservation of prior attempts, duration, price limits, missing evidence and unknown outcomes. See docs/operations/CAM_JENCA_VIDEO_FALLBACK.md for deployment and rollback. No schema or credential change. Visual review is independent of provider completion.
+
+### 2026-12-23 • Handheld v2 review
+The isolated batch honors prior media, per-tenant current artwork, verified Drive folders,
+existing control and operator locks and the fixed reservation cap. Negative paths cover
+unsafe anatomy, stale evidence, missing pilot verification and an exhausted budget.
+See CAM_JENCA_VIDEO_FALLBACK.md for sampling limitations and rollback.

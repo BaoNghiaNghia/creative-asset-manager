@@ -112,7 +112,12 @@ def guard_upload(receipts, ratio, digest, headers):
             report = parse_shot_qa(headers.get(story.QA_HEADER, ""), digest)
             require(ratio == story.ASPECT and report, "jenca_shot_qa_required")
             require(report["closeUpMs"] < item.get("durationSeconds", 0) * 1000, "jenca_shot_qa_required")
-            if (item.get("direction") or {}).get("motion") == story.MOTION:
+            motion = (item.get("direction") or {}).get("motion")
+            if motion == story.MOTION:
+                require(headers.get(story.BODY_HEADER) == digest + ":collar:limbs",
+                        "jenca_body_qa_required")
+                report["collarAndLimbs"] = "worker_reviewed"
+            if motion in (story.MOTION, story.LEGACY_MOTION):
                 require(headers.get(story.REVIEW_HEADER) == digest + ":action:camera:audio:payoff",
                         "jenca_story_qa_required")
                 report["storytelling"] = "worker_reviewed"
@@ -211,6 +216,8 @@ def advance(db, request, tenant, listing, aspect, image):
                 and headers.get("x-cam-jenca-opening") == direction["openingSha"],
                 "jenca_opening_review_required")
         reference = validate_hero_image(image, aspect, mime)
+        require(headers.get(story.BODY_HEADER) == reference["sha256"] + ":collar:limbs",
+                "jenca_opening_body_qa_required")
         hero = (job.output_receipts.get("hero_sources") or {}).get(ratio)
         require(not hero or (hero.get("storageVerified") is True
                              and hero.get("sha256") == reference["sha256"]

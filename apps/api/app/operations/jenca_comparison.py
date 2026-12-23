@@ -104,6 +104,7 @@ def _attach(db, tenant, a, expected, **changes):
 def submit(db, authorization, a, image, *, execute=False):
     tenant = _authorize(authorization, a)
     _case(a)
+    _check(a.collar_clear is True and a.limbs_natural is True)
     source = v.validate_hero_image(image, "vertical", "image/png")
     _check(source["sha256"] == a.hero and (source["width"], source["height"]) == (720, 1280))
     cmd, _, plan = _candidate(db, tenant, a, CAP)

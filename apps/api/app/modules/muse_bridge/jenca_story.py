@@ -7,7 +7,15 @@ from .adult_subject import RULE
 
 # Keep the runner/MP4 protocol stable for previously accepted jobs.
 VERSION = "CAM_JENCA_VERTICAL_15_V2"
-MOTION = "CAM_JENCA_HANDHELD_UGC_1"
+LEGACY_MOTION = "CAM_JENCA_HANDHELD_UGC_1"
+MOTION = "CAM_JENCA_HANDHELD_UGC_2"
+BODY_HEADER = "X-CAM-Jenca-Body-QA"
+BODY = (
+    "One adult alone throughout. Exactly two arms and two hands, each connected to its own shoulder "
+    "and sleeve. Keep left and right distinct. No extra limbs, hands entering frame, contact, "
+    "reflections or merged bodies. Plain ribbed front neckline against bare skin. "
+    "Back-neck label stays hidden behind neck. Never show a front tag, label, tab or text at collar. "
+)
 ASPECT = "9:16"
 SECONDS = 15
 DURATION = f"{SECONDS}s"
@@ -27,17 +35,17 @@ class Scene(NamedTuple):
 
 SCENES = {
     "books": Scene(
-        "Halfway out of a neighborhood bookshop, mid-stride, balancing a wobbly stack of three plain novels against the outside of one hip. Open door behind, free hand reaching to steady the stack.",
-        "Backpedal as the top book slides. The reader catches it at the hip, then glances from the stack down to the shirt.",
-        "Tilt back up as the reader lifts all three together like one purchase, then strides past. Pivot to keep up.",
-        "Door chime, covers sliding. Friend behind phone: \"You said one book!\" Reader after the cut: \"One series.\"",
+        'Leaving a bookshop, two plain novels tucked securely under the left arm at the hip. Right arm relaxed.',
+        'Backpedal as the reader steps into the sun and glances from the books to the tee.',
+        'The reader tilts the pair outward slightly with the left arm, grins and walks on. Pivot to follow.',
+        'Door chime, pages rustling. Offscreen voice: "You said one book!" Reader: "One series."',
         5,
     ),
     "romance": Scene(
-        "The wearer steps through a partly open front door onto a stoop. One red rose on a long stem enters the lower left corner from the unseen partner behind the phone. Her gaze has just found it.",
-        "Walk closer as she hurries across the stoop, reaches low and takes the single rose. Follow the red petals to the matching ink.",
-        "She lifts the rose beside her cheek and takes the last step in for a hug. The phone dips naturally at contact.",
-        "Door latch, quick steps, fabric rustle. Only she speaks, softly on taking the flower: \"You remembered?\"",
+        'Alone on a sunlit stoop, looking down at ONE red rose held upright to the side. Right elbow slightly bent. Right fingers visibly curled around the green stem beside her right hip, red bloom ABOVE that fist outside her right elbow. Left arm relaxed at her left side. Both hands fully in frame.',
+        'Move closer as she looks down at the petals and smiles. The rose stays in that hand beside her hip.',
+        'She raises the same rose outside her right shoulder, smells it and smiles at the lens. Left hand stays down. Keep a little distance.',
+        'Birds, quiet steps. She says softly: "You remembered?"',
         6,
     ),
     "faith": Scene(
@@ -50,14 +58,14 @@ SCENES = {
     "game": Scene(
         "At a kitchen table, leaning forward in the middle of a game, pencil already touching paper. One sheet with a small hand-drawn unfinished tic-tac-toe grid in the lower foreground, her whole shirt clear above it.",
         "Dip to the pencil as she draws an X. Follow her amused look down to the matching game on her shirt.",
-        "Tilt back to the table. She slides the pencil toward the friend filming and leans in to watch their next move.",
+        'She sets the pencil beside the paper, leaning back to wait for the next move.',
         "Pencil scratching, paper sliding. Friend behind phone: \"Is that your strategy?\" She replies: \"Your move.\"",
         4,
     ),
     "memorial": Scene(
         "Walking along a quiet zoo path beside a hippo viewing window, holding one small old photo of a hippo low by her side, halfway to a stop near the glass. Only the hippo is in the photo.",
         "Walk alongside as she slows beside the window and lifts the photo next to the printed tribute. Frame both briefly, then she lowers the photo.",
-        "Follow her hand as she offers the photo toward us. She turns back to the glass with a small affectionate smile, and we move alongside her.",
+        'She rests the photo beside her hip, smiling softly at the glass. Follow alongside.',
         "Quiet steps, leaves and distant water only. No speech, sighs, sobbing or exaggerated grief.",
         6,
     ),
@@ -71,7 +79,7 @@ SCENES = {
     "wildlife": Scene(
         "Mid-step on a wildlife trail, holding binoculars low at the hip.",
         "Follow the wearer as they spot movement, stop at a rail and turn back to share the discovery.",
-        "They offer the binoculars to the filmer and make room at the rail. Pan to follow.",
+        'They rest the binoculars on the rail and glance toward the lens.',
         "Bird calls and footsteps. Wearer: \"Here, you look.\"",
         4,
     ),
@@ -84,29 +92,29 @@ SCENES = {
     ),
     "birthday": Scene(
         "At a birthday kitchen table, already sliding an open gift box aside, wearing the gift tee.",
-        "Friend backs up to catch the first look in a mirror. The wearer realizes the gift is personalized and turns back.",
-        "The wearer comes around the table to hug the giver. Dip with the embrace.",
+        'Step back slightly as the wearer notices the ribbon matches their new tee.',
+        'They set the ribbon down and beam at the lens.',
         "Box sliding, footsteps. Wearer: \"You remembered!\"",
         6,
     ),
     "holiday": Scene(
         "Kneeling by a pile of paper gift bags, lifting one with a bright ribbon.",
         "Track the bag as the wearer spots the unexpected one and steps toward us.",
-        "They hand the bag toward the phone and start carrying the others out.",
+        'They place the bag on the low bench and nod with a grin.',
         "Paper crinkle. Friend: \"For me?\" Wearer: \"Open it!\"",
         4,
     ),
     "outdoors": Scene(
         "Halfway up a wooded trail, stepping over a root near a clearing.",
         "Walk backwards as the hiker reaches level ground and turns to take in the view.",
-        "Hiker extends a hand to help the friend up and leads us across the clearing.",
+        'The hiker smiles and turns slightly toward the clearing.',
         "Crunching steps and birds. Hiker: \"Worth it, right?\"",
         6,
     ),
     "coffee": Scene(
         "Reaching for two takeaway cups on a cafe counter, sleeves plain.",
         "Track sideways as the wearer collects both drinks and checks which one belongs to us.",
-        "They pass one cup toward us, pivot and walk for the door. Follow beside them.",
+        'They set one cup on the counter and smile at us.',
         "Cafe hum, cup tap. Wearer: \"Oat milk, right?\"",
         4,
     ),
@@ -127,7 +135,7 @@ SCENES = {
     "gaming": Scene(
         "At home on a couch, leaning forward over a controller held low, a second controller beside them.",
         "Pan as they finish a round and slide over to make space.",
-        "They pass the spare controller to the filmer and start the rematch together.",
+        'They glance at the spare controller and start the rematch.',
         "Game sounds, button clicks. Friend: \"Rematch?\" Wearer: \"Best of three.\"",
         6,
     ),
@@ -141,14 +149,14 @@ SCENES = {
     "family": Scene(
         "Walking into a kitchen carrying a plate with two cookies low by the hip.",
         "Move aside as the wearer sets the plate down and splits the larger cookie.",
-        "They offer the bigger half to us, then sit down beside us.",
+        'They set the bigger half on a napkin and grin.',
         "Plate clink, cookie snap. Wearer: \"That one’s yours.\"",
         5,
     ),
     "retro": Scene(
         "Pulling a plain vinyl sleeve out of a crate by a record player.",
         "Tilt up as they recognize a favorite and hurry to the turntable.",
-        "They set the record spinning then reach for the friend to dance. Follow with one step.",
+        'They set the record spinning and sway in place.',
         "Sleeve rustle and record crackle. Friend: \"You found it!\"",
         6,
     ),
@@ -245,7 +253,7 @@ def direction(theme, *, title="", keyword="", identity=""):
 def opening(scene):
     return (
         "Candid vertical 9:16 iPhone rear-camera still for the first frame of a real-time video. Re-stage the SAME adult in the supplied CAM on-body image. Keep face, hair, skin, body, tee fit, shirt color, and exact original printed artwork from that on-body reference. No art redrawing or mirroring. "
-        + SCENES[scene].frame
+        + BODY + SCENES[scene].frame
         + " Capture an action already underway, gaze on the event, never posing. Handheld 1x phone perspective from a close friend, ordinary daylight, lived-in surroundings. Show the whole head, natural shoulders and full tee through hem with margin. Unobstructed legible ink at its original size and position. Keep hands and props at the side or below the print. No other visible people, extra writing, brand marks, captions, filters, synthetic blur or collage. " + RULE
     )
 
@@ -263,13 +271,13 @@ def brief(theme, *, reviewed_scene=None, **labels):
         f"9:16 15s candid iPhone rear camera, handheld by a friend, 1x speed. "
         "Open mid-action with the supplied image. Casual daylight, normal depth, slight step bob, "
         "small delayed wrist corrections. No slow motion, gimbal, digital zoom, posing or sales pitch. "
-        f"0-{start}s FULL SHIRT. {event} "
+        f"{BODY}0-{start}s FULL SHIRT. {event} "
         f"HARD CUT at {start}s. {start}-{end}s DESIGN CLOSE-UP on moving fabric. "
-        "Already close, entire crisp print in frame with fabric margins. Hands clear. "
+        "Instant cut. Frame below neckline through bottom of print, all ink and fabric margins visible. Hands clear. "
         f"HARD CUT at {end}s. {end}-15s pick up the action in a wider view. {payoff} "
         f"Location sound only. {audio} No other dialogue, narration, music or sighs. "
         "Same adult, face, anatomy, wardrobe, props and place. Match every printed letter, illustration, "
-        "color, size and placement. No extra people, captions, dissolves, freeze or morph. " + RULE
+        "color, size and placement. No captions, dissolves, double exposure, freeze or morph. " + RULE
     )
     return script, {"motion": MOTION, "topic": topic, "occasion": occasion,
                     "scene": scene, "plannedCutsSeconds": [start, end],
@@ -297,9 +305,10 @@ def policy():
         "acceptedDurationSeconds": list(BOUNDS), "motion": MOTION,
         "minimumShots": 2, "mandatoryCut": True, "timing": "per_scene",
         "requiredShots": ["full_shirt", "design_close_up_on_shirt"],
-        "shotQaHeader": QA_HEADER, "storyQaHeader": REVIEW_HEADER,
+        "bodyQaHeader": BODY_HEADER, "shotQaHeader": QA_HEADER, "storyQaHeader": REVIEW_HEADER,
         "instructions": (
             "Prepare the approved CAM on-body image as a separate video-only opening using jencaOpening. "
+            "Check opening, cuts and ending for exposed front tags and extra or disconnected limbs. "
             "Watch and listen at normal speed. Hold static posing, monologues, invented lines, "
             "missing action or payoff, wrong props, zoom-only, blended cuts, cropped or drifting ink. "
             "Require a motivated handheld camera, natural sound and a legible entire print. "

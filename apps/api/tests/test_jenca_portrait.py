@@ -39,7 +39,7 @@ class OperatorTests(TestCase):
         self.png = output.getvalue()
         self.a = op.Approval("test-run", fixture.LID, fixture.SHA, "c"*64,
                              sha256(self.png).hexdigest(), True, True,
-                             op.v.story.brief("outdoors")[1]["openingSha"], True)
+                             op.v.story.brief("outdoors")[1]["openingSha"], True, collar_clear=True, limbs_natural=True)
         cmd = self.db.get(fixture.C, (fixture.TENANT, fixture.CID))
         cmd.details = {"requiredVideoAspectRatios": ["9:16"]}
         self.db.commit()
@@ -84,7 +84,8 @@ class OperatorTests(TestCase):
         self.client.create.assert_not_called()
 
     def test_bad_input_or_credentials(self):
-        for a in (replace(self.a, scene_matches=False), replace(self.a, opening_sha=""),
+        for a in (replace(self.a, collar_clear=False), replace(self.a, limbs_natural=False),
+                  replace(self.a, scene_matches=False), replace(self.a, opening_sha=""),
                   replace(self.a, adult=False), replace(self.a, print_matches=False),
                   replace(self.a, hero="d"*64), replace(self.a, artwork="e"*64)):
             with self.assertRaises(HTTPException):

@@ -917,3 +917,7 @@ Enable bounded automatic handoff after two matching reports of explicit provider
 
 ### 2026-12-23 | Jenca portrait stories
 Handheld scenes, separate CAM opening still, explicit audio/action checks and a bounded five-item comparison. Worker scheduling and listing publication remain separate.
+
+### 2026-12-23 • Jenca vertical UGC v2
+Guard the front neckline and limb continuity at opening and delivery. Run a bounded,
+pilot-gated Drive-only backfill on the authorized snapshot of missing vertical listings.

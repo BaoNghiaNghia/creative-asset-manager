@@ -143,7 +143,8 @@ class RouteTests(TestCase):
                        command_lease=grant["lease"], job_lease=reply.json()["lease"], artwork_sha=SHA,
                        hero_id=plan["heroRequestId"], reference=out.getvalue(), mime="image/png",
                        source_qa="approved", age_qa="adult_confirmed", phase="new",
-                       reviewed_opening_sha=runner.opening_request(config)[1])
+                       reviewed_opening_sha=runner.opening_request(config)[1],
+                       opening_collar_clear=True, opening_limbs_natural=True)
         self.worker = "muse-01"
 
     def post(self, path, headers, body):
@@ -259,7 +260,7 @@ class RouteTests(TestCase):
             qa = runner.shot_qa_headers(step.mp4, **evidence)
             self.assertEqual(self.upload(step.mp4, qa).status_code, 409)
             qa = runner.story_qa_headers(step.mp4, action=True, handheld=True, audio=True,
-                                         payoff=True, **evidence)
+                                         payoff=True, clear_collar=True, natural_limbs=True, **evidence)
             response = self.upload(step.mp4, qa)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["videoContentQa"], "pending_review")
