@@ -45,6 +45,25 @@ def shot_qa_headers(mp4, *, full_shirt_ms, hard_cut_ms, close_up_ms, print_match
     return {"X-CAM-Jenca-Shot-QA": value}
 
 
+def story_qa_headers(mp4, *, action, handheld, audio, payoff, **shot):
+    """Only observed action, camera work, audio and a resolution can release a new clip."""
+    if any(flag is not True for flag in (action, handheld, audio, payoff)):
+        raise Reconcile("jenca_story_review_failed")
+    return {**shot_qa_headers(mp4, **shot),
+            "X-CAM-Jenca-Story-QA": sha256(mp4).hexdigest() + ":action:camera:audio:payoff"}
+
+
+def opening_request(config):
+    """Return a video-only edit request for the verified on-body image from CAM."""
+    plan = (config.get("videoProvider") or {}).get("jencaOpening") or {}
+    instruction = plan.get("referenceImagePrompt")
+    if (not isinstance(instruction, str) or not instruction or plan.get("listingSlot") is not None
+            or plan.get("source") != "approved_cam_on_body_only"
+            or sha256(instruction.encode()).hexdigest() != plan.get("openingSha")):
+        raise Reconcile("missing_jenca_opening_plan")
+    return instruction, plan["openingSha"]
+
+
 def claim_headers(config):
     """Merge into discovery and BOTH claims. Never override Muse readiness."""
     policy = config.get("videoProvider") or {}
@@ -59,7 +78,7 @@ def claim_headers(config):
 
 def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
                 command_lease, job_lease, artwork_sha, hero_id, reference, mime,
-                source_qa, age_qa, phase, backup_claim=False):
+                source_qa, age_qa, phase, backup_claim=False, reviewed_opening_sha=None):
     """post must use CAM-only auth, no redirects/retries and a 40 MiB response cap.
     muse_once must use the existing durable Muse submission journal.
     """
@@ -95,6 +114,10 @@ def render_step(post, muse_once, *, config, listing_id, aspect, command_id,
     if jenca_only or muse_first:
         headers["X-CAM-Video-Provider"] = "jenca_on_cooldown"
     if phase != "poll":
+        _, required_sha = opening_request(config)
+        if reviewed_opening_sha != required_sha:
+            raise Reconcile("jenca_opening_review_required")
+        headers["X-CAM-Jenca-Opening"] = required_sha
         state = "not_started" if phase == "new" else phase
         headers.update({"Content-Type": mime, "X-CAM-Render-State": state,
                         "X-CAM-Hero-Sha256": sha256(reference).hexdigest()})
@@ -159,5 +182,7 @@ def dispatch(post, muse_once, refresh_config, **work):
     if not claim_headers(current):
         # The existing runner can now use the normal CAM yield path.
         return result
+    current = {**current, "videoProvider": {**current["videoProvider"],
+               "jencaOpening": config["videoProvider"].get("jencaOpening")}}
     return render_step(post, muse_once, **{**work, "config": current,
                                            "phase": "rejected_before_render"})

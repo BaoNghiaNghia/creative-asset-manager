@@ -490,7 +490,8 @@ class MuseStoryClaimTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.engine = create_engine("sqlite+pysqlite:///:memory:")
-        for model in (EtsySpyPicked,ProcessingJobModel,CamMuseJob,CamMuseCommand):
+        from app.modules.etsy_spy.model import EtsySpyListingIdeaLifecycle
+        for model in (EtsySpyListingIdeaLifecycle, EtsySpyPicked, ProcessingJobModel, CamMuseJob, CamMuseCommand):
             model.__table__.create(self.engine)
         with Session(self.engine) as db:
             db.add(EtsySpyPicked(tenant_id="boostgame",listing_key=LID))

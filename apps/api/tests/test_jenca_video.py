@@ -142,7 +142,8 @@ class RouteTests(TestCase):
         self.kw = dict(config=config, listing_id=LID, aspect="vertical", command_id=CID,
                        command_lease=grant["lease"], job_lease=reply.json()["lease"], artwork_sha=SHA,
                        hero_id=plan["heroRequestId"], reference=out.getvalue(), mime="image/png",
-                       source_qa="approved", age_qa="adult_confirmed", phase="new")
+                       source_qa="approved", age_qa="adult_confirmed", phase="new",
+                       reviewed_opening_sha=runner.opening_request(config)[1])
         self.worker = "muse-01"
 
     def post(self, path, headers, body):
@@ -175,6 +176,19 @@ class RouteTests(TestCase):
         self.assertEqual(self.reply.status_code, 409)
         self.assertFalse(self.sim.calls)
         self.assertFalse(self.sim.ref)
+
+    def test_story_opening_is_pinned_and_reviewed(self):
+        plan = self.saved()["videoWorkScope"]["jencaOpening"]
+        self.assertEqual(plan, self.kw["config"]["videoProvider"]["jencaOpening"])
+        self.assertIn("iPhone", plan["referenceImagePrompt"])
+        with self.assertRaises(runner.Reconcile):
+            self.step(reviewed_opening_sha="0"*64)
+        def stripped(path, headers, body):
+            headers.pop("X-CAM-Jenca-Opening")
+            return self.post(path, headers, body)
+        with self.assertRaises(runner.Reconcile):
+            runner.render_step(stripped, self.muse, **self.kw)
+        self.assertFalse(self.sim.calls)
 
     def test_legacy_accepted_result_is_only_polled(self):
         self.step()
@@ -243,6 +257,9 @@ class RouteTests(TestCase):
             self.assertEqual(self.upload(step.mp4, {v.story.QA_HEADER: digest + ":400:700:600"}).status_code, 409)
             storage.assert_not_called()
             qa = runner.shot_qa_headers(step.mp4, **evidence)
+            self.assertEqual(self.upload(step.mp4, qa).status_code, 409)
+            qa = runner.story_qa_headers(step.mp4, action=True, handheld=True, audio=True,
+                                         payoff=True, **evidence)
             response = self.upload(step.mp4, qa)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["videoContentQa"], "pending_review")
