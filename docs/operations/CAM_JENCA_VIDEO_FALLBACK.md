@@ -317,3 +317,20 @@ Keep existing grant checks, existing model for manual and old campaigns and
 native MP4 validation. No new secrets, dependencies, public API or migration.
 Drain any pending secondary job using the current collector before rollback.
 Never run a primary-only collector on a secondary job.
+
+### Refunded server errors only
+
+The only exception to the failed-item hold above is a final Jenca server
+failure with an explicit wallet refund and no output. Wait at least ten
+minutes and allow one replacement per eligible product. Match the exact
+job, model, amount and known refund message twice. Reject ambiguous
+submissions, generic errors, policy refusals, changed references, active
+leases and any prior output. A changed supplier message defaults to hold.
+Repeat current source, image QA, Drive, wallet, price and model checks.
+Archive the original command mark and original job receipt together with
+the replacement intent under the existing claim lock. Rolling back before
+commit leaves the old failure intact. Preserve both histories even after a
+timeout. A second failure stays held. After recovery monitor both Jenca
+job IDs, the live model, the individual QA result and Drive readback.
+Pause new admissions and drain accepted jobs before reverting the backend.
+No new dependencies, credentials, schema or direct data updates.

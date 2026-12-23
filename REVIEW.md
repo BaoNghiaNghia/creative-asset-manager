@@ -3644,3 +3644,9 @@ and keep the existing wallet and authorization checks on each new request.
 The owner allowed the standard Grok Imagine Video model for new automatic
 portraits after repeated Lite failures. Recheck route and quote at reservation,
 preserve failed jobs and match the original model at collection.
+
+### 2026-12-23 | Reconcile refunded server failures
+Jenca confirmed six server errors and 3456 credits released. Check exact
+refund evidence twice and strictly limit each product to one replacement.
+Tests cover mismatched model, cost, ID, output, unconfirmed errors, stale
+receipts, dry runs and duplicate rejection.

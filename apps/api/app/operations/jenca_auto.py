@@ -129,12 +129,96 @@ def pick_model(db, tenant, listings, pilot):
     if not pilot or pilot.get("id") != HELD_PILOT[1] or len(listings) < 4:
         return v.MODEL
     journal = Job.output_receipts[v.JOURNAL][op.RATIO]
-    history = db.scalars(select(journal).where(
+    # Keep refunded primary failures visible when a backup supersedes their active mark.
+    archived = Job.output_receipts[REFUND]
+    history = list(db.scalars(select(journal).where(
         Job.tenant_id == tenant, Job.listing_key.in_(listings),
         journal["campaign"].as_string() == CAMPAIGN,
         journal["model"].as_string() == v.MODEL
-    ).order_by(journal["at"].as_string().desc()).limit(3)).all()
-    return choose_model(pilot, history, int(time.time()))
+    ).order_by(journal["at"].as_string().desc()).limit(3)).all())
+    history.extend(db.scalars(select(archived).where(
+        Job.tenant_id == tenant, Job.listing_key.in_(listings),
+        archived["campaign"].as_string() == CAMPAIGN,
+        archived["model"].as_string() == v.MODEL
+    ).order_by(archived["at"].as_string().desc()).limit(3)).all())
+    history.sort(key=lambda it: it["at"], reverse=True)
+    return choose_model(pilot, history[:3], int(time.time()))
+
+
+REFUND = "jencaRefundedAttemptV1"
+
+
+def refund_matches(it, remote):
+    return (it.get("state") == "operator_failed" and it.get("pilot") is False
+            and it.get("campaign") == CAMPAIGN and it.get("model") in (v.MODEL, BACKUP)
+            and it.get("failure") == "provider_failed" and not it.get("sha256") and not it.get("reviewDrive")
+            and it.get("failureKind") in (None, "unknown", "refunded")
+            and it.get("id") and str(remote.get("id", remote.get("jobId"))) == it["id"]
+            and remote.get("model") == it["model"] and v.mcp.confirmed_refund(remote)
+            and type(remote.get("cost_credits")) is int and remote["cost_credits"] > 0
+            and remote["cost_credits"] == it.get("quotedCredits"))
+
+
+def archive_refund(job, cmd, original):
+    """Replace only inside the new claim transaction. No intermediate commit."""
+    from . import jenca_batch as batch
+    old = batch.item(job)
+    receipts, details = job.output_receipts, cmd.details
+    mark = details.get(op.MARK) or {}
+    _check(original and old.get("id") == original and old.get("state") == "operator_failed"
+           and old.get("failure") == "provider_failed" and old.get("pilot") is False
+           and old.get("campaign") == CAMPAIGN and old.get("model") in (v.MODEL, BACKUP)
+           and old.get("failureKind") in (None, "unknown", "refunded")
+           and old.get("command") == cmd.command_id and old.get("listing") == job.listing_key
+           and old.get("artwork") == job.artwork_sha256 and not old.get("sha256")
+           and not old.get("reviewDrive") and set(receipts[v.JOURNAL]) == {op.RATIO}
+           and mark.get("campaign") == CAMPAIGN and all(old.get(k) == val for k,val in mark.items())
+           and REFUND not in receipts and REFUND not in details)
+    job.output_receipts = {**{k:val for k,val in receipts.items() if k != v.JOURNAL},
+                           REFUND: dict(old, failureKind="refunded")}
+    cmd.details = {**{k:val for k,val in details.items() if k != op.MARK},
+                   REFUND: dict(mark, id=original, failureKind="refunded")}
+
+
+def preview_refund(db, tenant, job, old):
+    from . import jenca_batch as batch
+    cmd = db.get(Command, (tenant, old["command"]))
+    if not cmd or cmd.listing_key != job.listing_key or REFUND in cmd.details:
+        return False
+    receipts, details = job.output_receipts, cmd.details
+    with db.no_autoflush:
+        try:
+            archive_refund(job, cmd, old["id"])
+            return batch.eligible(db, tenant, job)
+        finally:
+            job.output_receipts, cmd.details = receipts, details
+
+
+def refunded_candidate(db, tenant, listings):
+    from . import jenca_batch as batch
+    journal = Job.output_receipts[v.JOURNAL][op.RATIO]
+    rows = db.scalars(select(Job).where(Job.tenant_id == tenant, Job.listing_key.in_(listings),
+        Job.status == "pending", Job.source_state == "ready_for_muse", Job.attempts == 0,
+        journal["campaign"].as_string() == CAMPAIGN, journal["state"].as_string() == "operator_failed"
+        ).order_by(journal["at"].as_string())).all()
+    for job in rows:
+        old = batch.item(job)
+        if (REFUND in job.output_receipts or old.get("failureKind") not in (None,"unknown","refunded")
+                or batch.opening_blocked(job.listing_key) or not preview_refund(db,tenant,job,old)):
+            continue
+        when = old.get("failedAt") or int(datetime.fromisoformat(old["at"]).timestamp())
+        if time.time() - when < CREDIT_SECONDS:
+            continue
+        db.rollback()
+        try:
+            remote = v.mcp.Jenca(v.render_key()).job_status(old["id"], old["model"])
+        except (v.mcp.Refusal, ValueError, KeyError, TypeError):
+            continue  # Inconclusive history never authorizes a replacement.
+        except (v.mcp.Unavailable, v.mcp.Rejected):
+            return None
+        if refund_matches(old, remote):
+            return job, old["id"]
+    return None
 
 
 def snapshot(db, tenant):
@@ -199,7 +283,13 @@ def authorize(db, tenant, a, quote, job):
     _check(a.campaign == CAMPAIGN and a.listing != single.PILOT and a.listing not in listings
            and a.artwork not in artwork and pending is None and (pilot is None or rollout_ready(pilot))
            and type(quote) is int and quote > 0 and main_photo(db, tenant, job)[2] == a.main)
-    model = pick_model(db, tenant, listings, pilot)
+    # A replacement already checked the model against the intact history while
+    # holding the ordinary claim lock. The original mark is now archived.
+    if getattr(a, "retry_of", ""):
+        _check(job.output_receipts[REFUND]["id"] == a.retry_of)
+        model = a.model
+    else:
+        model = pick_model(db, tenant, listings, pilot)
     _check(getattr(a, "model", v.MODEL) == model)
     return {"pilot": pilot is None, "main": a.main, "reserved": quote,
             **({"model": BACKUP} if model == BACKUP else {})}
@@ -260,6 +350,11 @@ async def advance(db, tenant, auth):
     model = pick_model(db, tenant, listings, pilot)
     if backoff_after_failures(db, tenant, listings, int(time.time()), model):
         return
+    if listings and pilot and pilot.get("id") == HELD_PILOT[1]:
+        choice = refunded_candidate(db, tenant, listings)
+        if choice:
+            job, original = choice
+            return await batch.start(db, tenant, auth, job, automatic=True, model=model, retry_of=original)
     # Skip previously attempted listings even if a later CAM reset replaced the job receipt.
     older = select(Command.listing_key).where(Command.tenant_id == tenant,
         Command.listing_key.is_not(None), Command.details[op.MARK]["campaign"].as_string().is_not(None))

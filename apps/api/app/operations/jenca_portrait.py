@@ -39,6 +39,7 @@ class Approval:
     limbs_natural: bool = False
     main: str = ""
     model: str = v.MODEL
+    retry_of: str = ""
 
 
 def _check(ok):
@@ -97,6 +98,15 @@ def _candidate(db, tenant, a, quote):
            and not any((cmd.lease_hash, cmd.lease_expires_at, job.lease_hash, job.lease_expires_at))
            and v.configured() and v.mode() == v.FIRST
            and bridge._continuous_gen_enabled() and bridge._video_aspect_phase() == "vertical_only")
+    if a.retry_of:
+        from . import jenca_auto as auto
+        _check(a.campaign == auto.CAMPAIGN)
+        auto.grant(tenant)
+        listings, _, pilot, pending = auto.snapshot(db, tenant)
+        _check(pilot and pilot.get("id") == auto.HELD_PILOT[1] and pending is None
+               and auto.rollout_ready(pilot) and a.model == auto.pick_model(db, tenant, listings, pilot))
+        auto.archive_refund(job, cmd, a.retry_of)
+        db.flush()  # Same transaction as the new intent. A failed check restores the old mark.
     receipts, details = job.output_receipts or {}, cmd.details or {}
     _check(not any(receipts.get(k) for k in (
         v.JOURNAL, "videos", "drive_uploads", "hero_sources", "story_action_v1",
@@ -138,13 +148,19 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
     tenant = _authorize(authorization, a)
     source = v.validate_hero_image(image, "vertical", "image/png")
     _check(source["sha256"] == a.hero and (source["width"], source["height"]) == (720, 1280))
-    cmd, _, script, direction = _candidate(db, tenant, a, MAX_QUOTE)
+    cmd, checked_job, script, direction = _candidate(db, tenant, a, MAX_QUOTE)
+    if a.retry_of:
+        from . import jenca_auto as auto
+        original = checked_job.output_receipts[auto.REFUND]
     _check(a.scene_matches is True and a.opening_sha == direction["openingSha"]
            and a.collar_clear is True and a.limbs_natural is True)
     command_id = cmd.command_id
     db.rollback()
     if execute is not True:
         return direction
+    if a.retry_of:
+        remote = v.mcp.Jenca(v.render_key()).job_status(a.retry_of, original["model"])
+        _check(auto.refund_matches(original, remote))
     api = v.mcp.Jenca(v.render_key())
     cap = min(MAX_QUOTE, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
     from . import jenca_auto as auto
@@ -156,6 +172,8 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
         _check(args.get("model") == a.model)
     cmd, job, current, _ = _candidate(db, tenant, a, quote)
     _check(command_id == cmd.command_id and current == script and quote <= cap)
+    if a.retry_of:
+        _check(job.output_receipts[auto.REFUND] == original)
     if a.campaign == BATCH:
         from .jenca_batch import authorize_start
         authorize_start(db, tenant, a, quote)

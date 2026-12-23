@@ -477,3 +477,63 @@ def test_no_model_substitution_or_manual_backup(setup):
     db = Mock()
     db.scalars.return_value.all.return_value=[dict(state="operator_failed",model=op.v.MODEL)]*3
     assert not auto.backoff_after_failures(db,"t",{"123"},10,auto.BACKUP)
+
+
+def remote_refund():
+    return dict(id="9422",model=op.v.MODEL,status="failed",outputs=[],cost_credits=480,
+                error="Máy chủ AI gặp lỗi khi tạo, tiền đã được hoàn lại vào ví, bạn có thể tạo lại ngay.")
+
+
+def test_never_recover_generic_failure_unmatched_or_ambiguous_output():
+    old=dict(id="9422",model=op.v.MODEL,state="operator_failed",campaign=auto.CAMPAIGN,
+             pilot=False,failure="provider_failed",quotedCredits=480)
+    remote=remote_refund()
+    assert auto.refund_matches(old,remote)
+    assert mcp.failure_kind(remote)=="refunded"
+    for change in (dict(status="running"),dict(error="failed"),dict(error="content policy"),
+                   dict(cost_credits=100),dict(outputs=["unknown"]),dict(id="other"),dict(model=auto.BACKUP)):
+        assert not auto.refund_matches(old,dict(remote,**change))
+    for change in (dict(sha256="d"),dict(pilot=True),dict(failureKind="content"),dict(state="operator_submitting")):
+        assert not auto.refund_matches(dict(old,**change),remote)
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_verified_refund_replaced_atomically_only_once(setup,confirmed):
+    base=setup
+    db=base.db
+    tenant=regular.fixture.TENANT
+    job=db.get(op.Job,(tenant,base.a.listing))
+    cmd=db.get(op.Command,(tenant,regular.fixture.CID))
+    a=replace(base.a,campaign=auto.CAMPAIGN,model=auto.BACKUP,main="d"*64,retry_of="9422",
+              opening_sha=batch.plan_for(job,automatic=True)["openingSha"])
+    mark=dict(campaign=auto.CAMPAIGN,listing=a.listing,artwork=a.artwork,hero="old",
+              reserved=480,main=a.main,pilot=False)
+    receipt=dict(mark,id=a.retry_of,command=cmd.command_id,state="operator_failed",failure="provider_failed",
+                 model=op.v.MODEL,quotedCredits=480,at="2026-12-23T01:00:00+00:00")
+    cmd.details={**cmd.details,op.MARK:mark}
+    job.output_receipts={**(job.output_receipts or {}),op.v.JOURNAL:{op.RATIO:receipt}}
+    db.commit()
+    pilot=dict(proof(),id=auto.HELD_PILOT[1])
+    base.client.prepare.return_value=({"model":auto.BACKUP},1056)
+    base.client.job_status.return_value=remote_refund() if confirmed else dict(remote_refund(),error="failed")
+    with (patch.object(auto,"grant"),patch.object(auto,"main_photo",return_value=("p","m",a.main)),
+          patch.object(auto,"pick_model",return_value=auto.BACKUP),
+          patch.object(auto,"snapshot",return_value=({"other"},{"old"},pilot,None)),
+          patch.object(batch,"source",return_value=("p","m","hash"))):
+        assert auto.preview_refund(db,tenant,job,receipt)
+        assert batch.item(job)==receipt and auto.REFUND not in cmd.details
+        op.submit(db,base.auth,a,base.png)
+        assert batch.item(job)==receipt and auto.REFUND not in cmd.details
+        if not confirmed:
+            with pytest.raises(HTTPException):
+                op.submit(db,base.auth,a,base.png,execute=True,live_quote=1056)
+            base.client.create.assert_not_called()
+            assert batch.item(job)==receipt and auto.REFUND not in cmd.details
+            return
+        op.submit(db,base.auth,a,base.png,execute=True,live_quote=1056)
+        assert cmd.details[auto.REFUND]["id"]=="9422"
+        assert job.output_receipts[auto.REFUND]["id"]=="9422"
+        assert batch.item(job)["id"]=="123" and batch.item(job)["model"]==auto.BACKUP
+        with pytest.raises(HTTPException):
+            op.submit(db,base.auth,a,base.png,execute=True,live_quote=1056)
+        base.client.create.assert_called_once()

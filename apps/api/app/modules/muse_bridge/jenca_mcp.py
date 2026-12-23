@@ -61,7 +61,15 @@ class FailedJob(Refusal):
         self.kind = kind
 
 
+def confirmed_refund(job):
+    # Only Jenca's explicit final, refunded server error. Never infer from HTTP status.
+    return (job.get("status") == "failed" and job.get("outputs") in (None, [])
+            and job.get("error") == "Máy chủ AI gặp lỗi khi tạo, tiền đã được hoàn lại vào ví, bạn có thể tạo lại ngay.")
+
+
 def failure_kind(job):
+    if confirmed_refund(job):
+        return "refunded"
     # Never persist provider text, prompts, URLs or other untrusted response data.
     fields = ("error", "error_code", "error_message", "errorMessage", "failure_reason",
               "failureReason", "message", "reason", "fail_reason", "failReason")

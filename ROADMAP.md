@@ -936,3 +936,7 @@ eligible item without modifying prior QA, billing or storage evidence.
 ### 2026-12-23 | Jenca secondary model
 Route new 15-second vertical starts to the approved Grok backup during a Lite
 outage, then probe the primary after one hour.
+
+### 2026-12-23 | Refunded server interruptions
+Resume eligible refunded jobs once with fresh source and spending checks.
+Keep both receipts and leave all ambiguous submissions held.
