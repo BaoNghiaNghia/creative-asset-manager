@@ -5,6 +5,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import sys
+import subprocess
 import time
 
 from sqlalchemy import select
@@ -134,6 +135,21 @@ def hold_name(l):
     return folder().joinpath(op.BATCH + "-hold-" + l + ".json")
 
 
+def opening_blocked(listing):
+    path = hold_name(listing)
+    if not path.exists():
+        return False
+    record = control.read_private(path)
+    # Only a failed still under the previous method can try the new dual-reference edit.
+    # A new hold or an earlier video is never retryable through this path.
+    if (record.get("method") == "cam_visual_v2" and record.get("samples") == 1
+            and record.get("issues") == ["design"] and not record.get("reason")):
+        return False
+    if record.get("reason") == "opening_unavailable" and type(record.get("retryAt")) is int:
+        return time.time() < record["retryAt"]
+    return True
+
+
 CREDIT_INTERVAL = auto.CREDIT_SECONDS
 PREFLIGHT_DELAYS = {"waiting_for_credit": CREDIT_INTERVAL, "price_above_cap": 600,
                     "authentication_failed": 900, "provider_rate_limit": 300, "provider_wait": 300}
@@ -170,6 +186,15 @@ async def start(db, tenant, auth, job, *, automatic=False):
     except v.mcp.PreflightHold as exc:
         # Covers both the initial free check and a balance change while preparing the opening.
         defer_start(listing, exc)
+    except (ValueError, TimeoutError, HTTPException, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        last = previous()
+        if not automatic or last.get("listing") != listing or last.get("state") not in (
+                "reading_sources", "opening", "opening_qa"):
+            raise
+        db.rollback()
+        # No paid request yet. Give other listings a turn without clearing any receipt.
+        control.write_private(hold_name(listing), {"reason": "opening_unavailable", "retryAt": int(time.time()) + 1800})
+        report("opening_deferred", listing)
 
 
 async def _start(db, tenant, auth, job, *, automatic=False):
@@ -202,7 +227,7 @@ async def _start(db, tenant, auth, job, *, automatic=False):
         opening = prechecked.read_bytes()
         _check(sha256(opening).hexdigest() == meta["sha256"])
     else:
-        generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic)
+        generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png
     report("opening_qa", listing)
@@ -235,7 +260,13 @@ async def finish(db, tenant, auth, job):
     _check(not automatic or main_ref[2] == a.main)
     _check(digest == a.source and it["direction"]["motion"] == (auto.MOTION if automatic else single.MOTION))
     report("poll", listing, job=it["id"])
-    mp4 = op.collect(db, auth, a)
+    try:
+        mp4 = op.collect(db, auth, a)
+    except v.mcp.FailedJob:
+        _check(automatic and it.get("pilot") is False and it["state"] == "operator_accepted"
+               and not it.get("sha256"))
+        op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed")
+        return report("provider_failed", listing, job=it["id"])
     if mp4 is None:
         return
     _, current = op._locked(db, tenant, a)
@@ -252,7 +283,7 @@ async def finish(db, tenant, auth, job):
     saved = await drive.save(tenant, a, mp4)
     op._attach(db, tenant, a, current, visual=evidence, reviewDrive=saved)
     report("visual_hold" if evidence["issues"] else "drive_verified", listing, job=it["id"],
-           issues=evidence["issues"])
+           issues=evidence["issues"], warnings=evidence.get("warnings", []))
 
 
 async def finish_retake(db, tenant, auth, job, parent, it):
@@ -387,6 +418,9 @@ async def supervise():
                         proc.terminate()
                     raise
                 wait = delay() if code == 0 else 300
+                state = previous().get("state") if code == 0 else "batch_error"
+                if isinstance(state, str) and state.isascii() and state.replace("_", "").isalpha():
+                    control.LOG.info("Jenca queue state=%s next_seconds=%s", state[:40], wait)
         except Exception:
             wait = 300
         await asyncio.sleep(wait)

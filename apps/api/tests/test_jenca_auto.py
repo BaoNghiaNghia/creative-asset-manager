@@ -146,7 +146,7 @@ def setup():
 def test_first_reservation_survives_ambiguous_post(setup, lost):
     base = setup
     a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64,
-                opening_sha=auto.sha256(auto.OPENING.encode()).hexdigest())
+                opening_sha=batch.plan_for(base.db.get(op.Job, (regular.fixture.TENANT, base.a.listing)), automatic=True)["openingSha"])
     tenant = regular.fixture.TENANT
     with patch.object(auto, "grant"), patch.object(auto,"main_photo",return_value=("p","f",a.main)):
         if lost:
@@ -186,7 +186,7 @@ def test_no_retry_when_402_contains_job_evidence():
 def test_confirmed_rejection_archived_without_replaying_ambiguous_job(setup, state):
     base = setup
     a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64,
-                opening_sha=auto.sha256(auto.OPENING.encode()).hexdigest())
+                opening_sha=batch.plan_for(base.db.get(op.Job, (regular.fixture.TENANT, base.a.listing)), automatic=True)["openingSha"])
     base.client.create.side_effect = mcp.Rejected(status=402)
     with patch.object(auto, "grant"), patch.object(auto, "main_photo",return_value=("p","f",a.main)):
         with pytest.raises(mcp.PreflightHold) as exc:
@@ -209,7 +209,7 @@ def test_insufficient_then_full_cycle_without_replay(state, setup, monkeypatch):
     main = b"main"
     digest = auto.sha256(main).hexdigest()
     opening = SimpleNamespace(png=base.png, source_sha=a.source,
-                              opening_sha=auto.sha256(auto.OPENING.encode()).hexdigest())
+                              opening_sha=batch.plan_for(base.db.get(op.Job, (regular.fixture.TENANT, base.a.listing)), automatic=True)["openingSha"])
     monkeypatch.setattr(auto, "grant", Mock())
     monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack","m",digest)))
     monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main))
@@ -238,3 +238,159 @@ def test_insufficient_then_full_cycle_without_replay(state, setup, monkeypatch):
     base.client.create.assert_called_once()
     base.client.poll.assert_called_once()
     assert auto.verified(auto.snapshot(db,tenant)[2])
+
+
+@pytest.mark.parametrize("title,theme,expected", [
+    ("Grandma Mother's Day Birthday", "family", "mothers_day"),
+    ("Dad birthday father's day", "everyday", "fathers_day"),
+    ("Daddy and me", "everyday", "family"),
+    ("Funny Dockfather", "humor", "marina"),
+    ("Valentine dachshund", "pets", "valentine"),
+    ("Christmas Cat", "pets", "christmas"),
+    ("Teacher graduation", "school", "graduation"),
+    ("Valentine tribute in memory", "family", "remembrance"),
+    ("No golf today", "humor", "golf"),
+    ("Retro Dog howling at the moon", "retro", "moon"),
+    ("Science goose", "humor", "science"),
+    ("Artist brushes", "school", "art"),
+    ("Unrelated", "outdoors", "outdoors"),
+])
+def test_scene_is_part_of_both_prompts(title, theme, expected):
+    job = SimpleNamespace(title=title, keyword="PRIVATE", listing_key="12345", artwork_sha256="h")
+    p = auto.plan(job, theme)
+    assert p["cue"] == expected and p == auto.plan(job, theme)
+    setting, sound, reaction = auto.occasions.CUES[expected]
+    assert setting in p["prompt"] and setting in p["referenceImagePrompt"]
+    assert sound in p["prompt"] and reaction in p["prompt"]
+    assert "PRIVATE" not in str(p)
+    assert auto.sha256(p["referenceImagePrompt"].encode()).hexdigest() == p["openingSha"]
+
+
+def test_only_style_is_advisory():
+    vision = batch.vision
+    for keys in (vision.PRODUCT, vision.CLIP):
+        good = dict.fromkeys(keys, True)
+        for key in keys:
+            verdict = vision.findings({**good, key: False}, keys)
+            style = key in {"scene", "action", "payoff", "unbroken", "handheld"}
+            assert verdict == dict(warnings=[key] if style else [], issues=[] if style else [key])
+        for invalid in ({}, {**good, "design": 1}, {**good, "unknown": True}):
+            with pytest.raises(ValueError):
+                vision.findings(invalid, keys)
+
+
+def test_closed_pilot_remains_failed_and_cannot_authorize_another_copy():
+    listing, job, digest = auto.HELD_PILOT
+    p = proof()
+    p.update(listing=listing, id=job, sha256=digest, pilot=True)
+    p["visual"].update(sha256=digest, method="cam_visual_v2", issues=["design", "unbroken", "handheld"])
+    p["reviewDrive"]["sha256"] = digest
+    assert not auto.verified(p) and auto.rollout_ready(p)
+    for changed in (dict(listing="12345"), dict(id="123"), dict(sha256="d"), dict(pilot=False),
+                    dict(visual=dict(p["visual"], issues=["limbs"])),
+                    dict(reviewDrive=dict(p["reviewDrive"], storageVerified=False)),
+                    dict(visual=dict(p["visual"], samples=89))):
+        assert not auto.rollout_ready({**p, **changed})
+    with patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p", "f", "a")), \
+            patch.object(auto, "snapshot", return_value=({listing}, {"old"}, p, None)):
+        a = SimpleNamespace(campaign=auto.CAMPAIGN, listing="12345", artwork="new", main="a")
+        assert auto.authorize(None, "t", a, 555, None)["pilot"] is False
+        for duplicate in ({"listing": listing}, {"artwork": "old"}):
+            with pytest.raises(HTTPException):
+                auto.authorize(None, "t", SimpleNamespace(**{**vars(a), **duplicate}), 555, None)
+
+
+def test_only_retry_old_design_still(state):
+    path = batch.hold_name("123456789")
+    old = dict(method="cam_visual_v2", issues=["design"], samples=1)
+    for record in (dict(reason="already_on_drive"), dict(old, samples=90),
+                   dict(old, method="cam_product_v3"), dict(old, issues=["adult"])):
+        batch.control.write_private(path, record)
+        assert batch.opening_blocked("123456789")
+    batch.control.write_private(path, old)
+    assert not batch.opening_blocked("123456789")
+
+
+def test_defer_unavailable_still_but_never_release_payment(state):
+    job = SimpleNamespace(listing_key="123456")
+    db = Mock()
+    with patch.object(batch, "_start", new_callable=AsyncMock, side_effect=TimeoutError):
+        batch.report("opening_qa", job.listing_key)
+        asyncio.run(batch.start(db, "t", None, job, automatic=True))
+        assert batch.opening_blocked(job.listing_key)
+        assert batch.previous()["state"] == "opening_deferred"
+        batch.report("reserving", job.listing_key)
+        with pytest.raises(TimeoutError):
+            asyncio.run(batch.start(db, "t", None, job, automatic=True))
+        assert batch.previous()["state"] == "reserving"
+
+
+def test_only_matched_terminal_failure_can_move_on():
+    api = client(480)
+    api.lookup_args = Mock(return_value={})
+    failed = dict(id="123", model=op.v.MODEL, status="failed", outputs=[])
+    api.call = Mock(return_value=failed)
+    with pytest.raises(mcp.FailedJob):
+        api.poll("123", op.v.MODEL)
+    for changed in (dict(id="456"), dict(model="other"), dict(status="unknown"), dict(outputs=["x"])):
+        api.call.return_value = {**failed, **changed}
+        with pytest.raises(mcp.Refusal) as caught:
+            api.poll("123", op.v.MODEL)
+        assert not isinstance(caught.value, mcp.FailedJob)
+
+
+def test_provider_failure_is_quarantined_and_never_reposted(state):
+    receipt = dict(campaign=auto.CAMPAIGN, listing="123456", state="operator_accepted", id="789",
+                   source="source", artwork="art", hero="hero", main="main", pilot=False,
+                   direction=dict(motion=auto.MOTION, openingSha="start"))
+    job = SimpleNamespace(listing_key="123456")
+    with (patch.object(batch, "item", return_value=receipt), patch.object(batch, "source",
+            return_value=("pack", "file", "source")), patch.object(auto, "main_photo",
+            return_value=("pack", "m", "main")), patch.object(op, "collect", side_effect=mcp.FailedJob),
+            patch.object(op, "_attach") as attach, patch.object(op, "submit") as submit):
+        asyncio.run(batch.finish(None, "t", None, job))
+        assert attach.call_args.kwargs == dict(state="operator_failed", failure="provider_failed")
+        assert batch.previous()["state"] == "provider_failed"
+        submit.assert_not_called()
+        receipt["pilot"] = True
+        with pytest.raises(HTTPException):
+            asyncio.run(batch.finish(None, "t", None, job))
+        attach.assert_called_once()
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_review_uses_both_photos_and_preserves_warnings(tmp_path, video):
+    import json
+    from contextlib import nullcontext
+    from pathlib import Path
+    vision = batch.vision
+    settings = SimpleNamespace(CODEX_IMAGE_HOME=tmp_path, CODEX_IMAGE_BINARY="fixture",
+                               IMAGE_GENERATION_STAGING_ROOT=tmp_path)
+    j = SimpleNamespace(listing_key="123456", title="Christmas cat", keyword="", artwork_sha256="d")
+    plan = auto.plan(j, "pets")
+
+    def run(cmd, **kwargs):
+        photos = [Path(cmd[n+1]).read_bytes() for n, flag in enumerate(cmd) if flag == "-i"]
+        assert photos[:2] == [b"worn", b"main"]
+        assert len(photos) == (9 if video else 3)
+        assert auto.occasions.CUES["christmas"][0] in cmd[-1]
+        schema = json.loads(Path(cmd[cmd.index("--output-schema")+1]).read_text())
+        result = dict.fromkeys(schema["required"], True)
+        result.update(scene=False, design=False)
+        if video:
+            result.update(handheld=False)
+        Path(cmd[cmd.index("-o")+1]).write_text(json.dumps(result))
+        return SimpleNamespace(returncode=0)
+
+    with (patch.object(vision, "acquire_worker_profile", return_value=nullcontext((None, tmp_path))),
+          patch.object(vision, "_isolated_job_codex_home", return_value=tmp_path),
+          patch.object(vision, "frames", return_value=[b"sheet"]*6),
+          patch.object(vision, "details", return_value=bytes.fromhex("ffd8ffd9")),
+          patch.object(vision.subprocess, "run", side_effect=run)):
+        reviewed = vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=video, main=b"main")
+        assert reviewed["issues"] == ["design"] and reviewed["samples"] == (90 if video else 1)
+        assert reviewed["warnings"] == (["scene", "handheld"] if video else ["scene"])
+        assert reviewed["sha256"] == auto.sha256(b"candidate").hexdigest()
+        assert reviewed["main"] == auto.sha256(b"main").hexdigest()
+        with pytest.raises(ValueError, match="missing_main"):
+            vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=video)

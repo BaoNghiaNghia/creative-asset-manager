@@ -924,3 +924,7 @@ pilot-gated Drive-only backfill on the authorized snapshot of missing vertical l
 
 ### Single-take trial
 Keep 9390 on hold and apply the no-cut variant only to this granted cohort after a clean retake.
+
+### 2026-12-23 | Jenca occasion rollout
+Use occasion and motif cues for the front C1717 queue. Keep wallet-only admission,
+ten-minute credit waits, private Drive review and one paid reservation per product.

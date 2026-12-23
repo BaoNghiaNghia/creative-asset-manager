@@ -253,3 +253,40 @@ For rollback, stop new admission, keep the matching collector to drain accepted 
 archive the auto grant and revert through the immutable release process. Keep historical
 grants inactive when reverting if those batches must remain paused. Check service health
 and preserve all existing command and job receipts.
+
+### December 23 owner rollout for occasion-based portrait videos
+
+The owner requested all eligible C1717 front listings on the existing wallet.
+Release the queue independently of the reviewed, quarantined 9403 result.
+Keep that original hold unchanged. Only its matching archived SHA, listing,
+complete pilot evidence and private verified Drive copy allow this transition.
+No other failed pilot, missing proof or uncertain job can authorize another start.
+The existing private grant, paid flag, tenant, operator, model and wallet checks
+are still mandatory. Never recharge. When funds are insufficient persist the
+next check for 600 seconds later, respecting a longer supplier delay.
+
+For new automatic reservations, occasion_v1 uses controlled background,
+ambient sound and reactions. Reference 4 sets garment color and fit, reference
+1 assists with the print. Jenca still receives one reviewed portrait.
+An old design-only still hold may be evaluated once using the new editing
+method. Unavailable opening steps defer that listing for 30 minutes. Never
+retry a charged job this way. Other holds, in-flight work and older reviews
+stay intact. Keep all output private and in pending_review, including failures.
+
+Inspect 90 ordered samples and three native-size frames for material product
+errors. Camera drift, action, expression, an uninterrupted take and exact
+background are notes. Preserve adult, anatomy, front collar, legibility,
+product identity, real motion, visual continuity, media and storage checks.
+Sampling can miss transient defects. Inspect old reviews under their original
+policy. No new credential, package, migration or separate scheduler.
+
+To roll back, pause new admission via the private grant after outstanding jobs
+are collected, retain all journals, and switch to the previous immutable
+backend. Check the historical batch is still held before removing any grant.
+Never clear reservations, repost a paid create or relabel historic results.
+
+A matched final provider failure with no output keeps the operator reservation
+and marks the affected non-pilot job operator_failed. Unresolved submits, unknown
+states, conflicting IDs and ambiguous outputs cannot take that path. Check the
+API journal for Jenca queue state and next_seconds. The event excludes listing
+copy, provider payloads, keys, wallet balance and media links.

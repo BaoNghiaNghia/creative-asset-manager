@@ -52,6 +52,10 @@ class Refusal(Exception):
     """An unclassified tool error is not permission to switch providers."""
 
 
+class FailedJob(Refusal):
+    """The requested job ID and model have a final failure without output."""
+
+
 def media_path(url):
     if not isinstance(url, str) or not url or len(url) > 8192 or not url.isascii():
         raise Refusal()
@@ -332,6 +336,8 @@ class Jenca:
             raise Refusal()
         if job["status"] in ("running", "queued", "pending"):
             return None
+        if job["status"] == "failed" and job.get("outputs") in (None, []):
+            raise FailedJob()
         if job["status"] != "completed" or job.get("outputs_expired"):
             raise Refusal()
         outputs = job["outputs"]

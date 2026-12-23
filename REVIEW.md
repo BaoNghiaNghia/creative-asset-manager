@@ -3629,3 +3629,8 @@ See CAM_JENCA_VIDEO_FALLBACK.md for sampling limitations and rollback.
 ### Single-take amendment
 Preserve the first pilot and its charge, fence the explicit retake separately and count it
 against the same 27 starts. No database schema, new dependencies or credential changes.
+
+### 2026-12-23 | Per-product Jenca review
+Retain the reviewed 9403 defect and its receipt. Check archived identity before
+advancing any other listing. Keep camera style advisory and product integrity strict.
+Review checkpoints and rollback are in CAM_JENCA_VIDEO_FALLBACK.md.

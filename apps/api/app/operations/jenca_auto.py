@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.modules.etsy_spy import picked_fleet
 from app.modules.etsy_spy.imagegen_drive import read_design_from_drive
 from app.modules.muse_bridge import jenca_control as control
-from . import jenca_portrait as op, jenca_single as single
+from . import jenca_occasion as occasions, jenca_portrait as op, jenca_single as single
 from .jenca_portrait import Job, Command, Photo, v, _check
 
 CAMPAIGN = "cam-vertical-auto-v1"
@@ -15,35 +15,36 @@ APPROVAL = CAMPAIGN + ".json"
 MOTION = "CAM_JENCA_NATURAL_1"
 CREDIT_SECONDS = 600
 FRAME = (
-    "One clearly adult wearer, front-facing, in the original setting. Both hands empty and "
-    "resting at the sides below the ink. The entire print is clearly visible with fabric margins."
+    "One clearly adult wearer, shoulders square to the camera. Arms relaxed at the sides. "
+    "Empty hands below the print. Entire design clearly visible with fabric margins."
 )
-ACTION = "The wearer looks briefly to one side with just the eyes and head, keeping the chest facing us."
-PAYOFF = "Looking back into the phone lens, the wearer gives one clear small nod."
+ACTION = "One small glance to the side, shoulders still."
+PAYOFF = "Eyes return to the lens."
 OPENING = (
-    "Extend this on-body photograph vertically into a native 9:16 first frame. Retain the original "
-    "pixels of the shirt, lettering and graphic, including precise size, spelling and placement. "
-    "Preserve identity, lighting and setting. " + FRAME + " Show the head, collar, full shirt and "
-    "both hands to upper thighs. Frame the torso large and centered. Sharp detail in the ink, soft "
-    "daylight, relaxed expression, gaze near the camera. " + v.story.BODY + v.story.RULE
+    "Extend the first on-body photo vertically into a native 9:16 still. Use its wearer and shirt "
+    "unchanged. Keep the ink pixels, text, placement and scale intact. The second image is a close "
+    "reference for ink detail only. Never copy its garment color or pose. Keep the head through hem "
+    "in frame, torso large, print sharply in focus. No extra text, labels or objects in front. "
+    + FRAME + " " + v.story.BODY + v.story.RULE
 )
 
 
 def plan(job, theme):
-    topic, occasion, scene = v.story.direction(theme, title=job.title, keyword=job.keyword,
-                                              identity=f"{job.listing_key}:{job.artwork_sha256}")
-    mood = "A quiet, reflective expression." if topic == "memorial" else "A small warm smile follows."
+    topic, occasion, scene, cue = occasions.cue_for(job, theme)
+    setting, sound, reaction = occasions.CUES[cue]
+    opening = OPENING + f" Only in the distant background, suggest {setting}. Keep it unobtrusive."
     prompt = (
-        "One continuous 15-second real-time phone clip. A friend films at chest height. "
-        "Natural small handheld drift left and gently back, constant distance and framing. "
-        "0-6s: " + ACTION + " 6-12s: " + PAYOFF + " 12-15s: " + mood +
-        " Arms stay relaxed down at the sides. Keep the entire shirt front centered, still and sharp. "
-        "The original print stays identical, including every letter and ink edge. "
-        "Soft audible ambience from the same location throughout. " + v.story.RULE
+        "Animate the supplied photograph in a single continuous 15-second real-time phone shot. "
+        "Steady camera at constant distance. Fixed framing from head to hem. "
+        "The shirt stays front-facing, perfectly legible and identical to frame one throughout. "
+        "Keep all lettering, ink, placement, neckline and garment color unchanged. "
+        "Hands remain relaxed below the artwork. Natural blinking and quiet breathing. "
+        f"Keep {setting} in the background. We hear {sound}. {ACTION} {PAYOFF} "
+        f"Finish with {reaction}. No cuts, zoom, captions, other people or dialogue. " + v.story.RULE
     )
     return dict(motion=MOTION, topic=topic, occasion=occasion, scene=scene, plannedCutsSeconds=[],
-                openingSha=sha256(OPENING.encode()).hexdigest(), promptSha=sha256(prompt.encode()).hexdigest(),
-                referenceImagePrompt=OPENING, prompt=prompt)
+                treatment=occasions.PROFILE, cue=cue, openingSha=sha256(opening.encode()).hexdigest(),
+                promptSha=sha256(prompt.encode()).hexdigest(), referenceImagePrompt=opening, prompt=prompt)
 
 
 def grant(tenant):
@@ -74,7 +75,7 @@ async def main_bytes(tenant, ref):
     return data
 
 
-def verified(it):
+def reviewed_copy(it):
     video = it.get("sha256")
     file = it.get("reviewDrive") or {}
     visual = it.get("visual") or {}
@@ -82,8 +83,26 @@ def verified(it):
                 and it.get("direction", {}).get("motion") == MOTION and it.get("model") == v.MODEL
                 and file.get("storageVerified") is True and file.get("drive_file_id")
                 and file.get("qaStatus") == "pending_review" and visual.get("samples") == 90
-                and visual.get("issues") == [] and video and video == file.get("sha256") == visual.get("sha256")
+                and video and video == file.get("sha256") == visual.get("sha256")
                 and it.get("main") and it["main"] == visual.get("main"))
+
+
+def verified(it):
+    return reviewed_copy(it) and it["visual"].get("issues") == []
+
+
+# Owner rollout on 23 December. Keep this completed pilot quarantined, with its
+# original QA result. It cannot be published, relabelled as passed or rendered again.
+HELD_PILOT = ("1664806389", "9403", "d253954f126e81d94fdbf4b0f4773a3503841e470f12f69922cb80d32690b7e6")
+
+
+def rollout_ready(pilot):
+    if verified(pilot):
+        return True
+    return (reviewed_copy(pilot) and pilot.get("pilot") is True
+            and (pilot["listing"], pilot["id"], pilot["sha256"]) == HELD_PILOT
+            and pilot["visual"].get("method") == "cam_visual_v2"
+            and pilot["visual"].get("issues") == ["design", "unbroken", "handheld"])
 
 
 def snapshot(db, tenant):
@@ -103,6 +122,10 @@ def snapshot(db, tenant):
         artwork.add(mark["artwork"])
         if mark["pilot"] is True:
             pilots.append(it)
+        if it.get("state") == "operator_failed":
+            _check(it.get("id") and it.get("pilot") is False and not it.get("sha256")
+                   and it.get("model") == v.MODEL and it.get("failure") == "provider_failed")
+            continue  # Retain both reservations, never repeat or release this product.
         if not it.get("reviewDrive"):
             pending.append(job)
     _check(len(pending) <= 1 and len(pilots) == int(bool(rows)))
@@ -139,7 +162,7 @@ def authorize(db, tenant, a, quote, job):
     grant(tenant)
     listings, artwork, pilot, pending = snapshot(db, tenant)
     _check(a.campaign == CAMPAIGN and a.listing != single.PILOT and a.listing not in listings
-           and a.artwork not in artwork and pending is None and (pilot is None or verified(pilot))
+           and a.artwork not in artwork and pending is None and (pilot is None or rollout_ready(pilot))
            and type(quote) is int and quote > 0 and main_photo(db, tenant, job)[2] == a.main)
     return {"pilot": pilot is None, "main": a.main, "reserved": quote}
 
@@ -150,7 +173,7 @@ async def advance(db, tenant, auth):
     listings, artwork, pilot, pending = snapshot(db, tenant)
     if pending is not None:
         return await batch.finish(db, tenant, auth, pending)
-    if pilot is not None and not verified(pilot):
+    if pilot is not None and not rollout_ready(pilot):
         return batch.report("pilot_hold", pilot["listing"], job=pilot.get("id"), starts=len(listings),
                             issues=(pilot.get("visual") or {}).get("issues", []))
     _check(v.configured() and v.mode() == v.FIRST and op.bridge._continuous_gen_enabled()
@@ -169,7 +192,7 @@ async def advance(db, tenant, auth):
         .order_by(Job.picked_at, Job.listing_key)).all()
     for row in rows:
         if (row.listing_key in listings or row.artwork_sha256 in artwork or
-                batch.hold_name(row.listing_key).exists() or not batch.eligible(db, tenant, row)):
+                batch.opening_blocked(row.listing_key) or not batch.eligible(db, tenant, row)):
             continue
         return await batch.start(db, tenant, auth, row, automatic=True)
     batch.report("waiting_for_sources", starts=len(listings), candidates=len(rows))
