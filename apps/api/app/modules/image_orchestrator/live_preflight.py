@@ -2,6 +2,8 @@
 claim or approval. Run with the dedicated image bearer or CAM operator."""
 from __future__ import annotations
 
+from app.common.utils.ink_bounds import visible_ink_bounds
+
 import hashlib
 import io
 import logging
@@ -100,7 +102,7 @@ def source_board(png,sha):
             and 256<=im.width<=4096 and 256<=im.height<=4096
             and im.width*im.height<=12_000_000,"native_master_invalid")
         alpha=im.getchannel("A")
-        bbox=alpha.getbbox()
+        bbox=visible_ink_bounds(alpha)
         p.require(bbox is not None and alpha.getextrema()[0]==0,
                   "native_master_alpha_required")
         ink=im.crop(bbox)

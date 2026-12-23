@@ -6,6 +6,8 @@ The lossless comparison board is temporary memory-only, not listing output.
 """
 from __future__ import annotations
 
+from app.common.utils.ink_bounds import visible_ink_bounds
+
 from dataclasses import dataclass
 import hashlib
 import io
@@ -95,7 +97,7 @@ def comparison_board(source: bytes,output: bytes,ctx: ReviewContext,references=(
                       "review_original_alpha_required")
             rgba=im.convert("RGBA")
             alpha=rgba.getchannel("A")
-            box=alpha.getbbox()
+            box=visible_ink_bounds(alpha)
             p.require(box is not None and alpha.getextrema()[0]==0,"review_original_alpha_required")
             ink=rgba.crop(box)
         with Image.open(io.BytesIO(output)) as im:

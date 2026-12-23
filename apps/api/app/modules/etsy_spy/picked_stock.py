@@ -11,6 +11,8 @@ from fastapi import HTTPException
 from . import picked_neck as neck
 
 VERSION = "C1717_STOCK_INK_1"
+FIT_VERSION = "C1717_STOCK_INK_2"
+RENDERERS = (VERSION, FIT_VERSION)
 REQUIRED = "creative-assets-prod"
 PINS = {
     "Moss": "0f77af113ae0baaa2d82841e85a61238e27183cd8e7e3a0582c03b8658ef3a00",
@@ -71,10 +73,13 @@ def parse(listing, item, data):
         raise HTTPException(422, "Invalid stock identity")
     shade = p["shade"]
     stock = PINS[shade]
-    child = "sg-" + fingerprint(VERSION, listing, item["pack_id"], item["source_sha256"],
+    renderer = p.get("renderer")
+    if renderer not in RENDERERS:
+        raise HTTPException(422, "Invalid stock renderer")
+    child = "sg-" + fingerprint(renderer, listing, item["pack_id"], item["source_sha256"],
         item["design_sha256"], item["placement"], shade, stock, item["output_sha256"])[:40]
     if (child != item["source_job_id"] or
-            p != dict(renderer=VERSION, shade=shade, stock=stock, dispatch=p["dispatch"])):
+            p != dict(renderer=renderer, shade=shade, stock=stock, dispatch=p["dispatch"])):
         raise HTTPException(422, "Invalid stock binding")
     item["stock_main"] = p
 
@@ -160,7 +165,17 @@ def verify(listing, item, data, png):
         cols = np.flatnonzero(alpha.any(axis=0))
         if min(len(rows), len(cols)) < 2 or alpha.min() != 0:
             raise ValueError
-        ink = ink[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+        if p["renderer"] == FIT_VERSION:
+            from app.common.utils.ink_bounds import visible_ink_bounds
+            bounds = visible_ink_bounds(Image.fromarray(alpha))
+            if not bounds:
+                raise ValueError
+            left, top, right, bottom = bounds
+            ink = ink[top:bottom, left:right]
+        elif p["renderer"] == VERSION:
+            ink = ink[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+        else:
+            raise ValueError
         h, w = ink.shape[:2]
         x, y, W, H = geometry(w, h, ivory, item["placement"])
         weight = areas(ink[:, :, 3], W, H)
@@ -185,7 +200,7 @@ def verify(listing, item, data, png):
             changed += int(np.count_nonzero(ground != expected))
         if changed < 250:
             raise ValueError
-        item["neck_review"] = dict(policy=VERSION, id=item["source_job_id"], listing=listing,
+        item["neck_review"] = dict(policy=p["renderer"], id=item["source_job_id"], listing=listing,
             pack=item["pack_id"], slot=1, placement=item["placement"], design=item["design_sha256"],
             output=item["output_sha256"], stock=p["stock"], neck=digest(out[:400].tobytes()),
             box=[x, y, W, H], differences=0, brand="COMFORT COLORS", passed=True)

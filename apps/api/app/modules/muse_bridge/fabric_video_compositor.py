@@ -12,6 +12,8 @@ occlusion/UV tracking in difficult poses. In those cases HOLD, never PASS.
 """
 from __future__ import annotations
 
+from app.common.utils.ink_bounds import visible_ink_bounds
+
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
@@ -91,7 +93,7 @@ def _native_rgba(master_png: bytes) -> tuple[np.ndarray, str]:
             if im.width * im.height > 24_000_000 or max(im.width, im.height) > 8192:
                 raise ValueError("too large")
             art = im.convert("RGBA")
-            bbox = art.getchannel("A").getbbox()
+            bbox = visible_ink_bounds(art.getchannel("A"))
             if bbox is None:
                 raise ValueError("empty alpha")
             alpha_extrema = art.getchannel("A").getextrema()

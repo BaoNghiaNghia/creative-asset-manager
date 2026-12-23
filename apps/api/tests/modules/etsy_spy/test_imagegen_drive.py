@@ -163,12 +163,15 @@ def test_native_master_is_lossless_and_preview_is_separate(tmp_path):
         assert len(provider.uploads) == 2
         assert result["artwork_kind"] == "native_master_v2"
         assert result["native_width"] == result["native_height"] == 512
+        assert result["ink_fit"] == dict(version=1, source_sha256=digest,
+                                          box=[150, 150, 350, 350], width=200, height=200)
         assert result["storage_size_bytes"] == len(png)
         assert provider.data[result["drive_file_id"]] == png
         assert result["drive_file_id"] != result["drive_thumbnail_id"]
         assert not list(tmp_path.iterdir())
         with Image.open(io.BytesIO(provider.data[result["drive_thumbnail_id"]])) as thumb:
             assert max(thumb.size) == 192
+            assert thumb.getchannel("A").getextrema() == (255, 255)
 
     with (patch.object(module, "provider_and_folder", return_value=(provider, FOLDER)),
           patch.object(module, "verify_private_drive_destination", new_callable=AsyncMock)):

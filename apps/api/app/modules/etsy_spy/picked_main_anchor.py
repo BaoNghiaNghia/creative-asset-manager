@@ -21,7 +21,12 @@ def grant(d):
     names = palette(d)
     if names is not None and not valid(names):
         raise ValueError("template_palette_changed")
-    return dict(choices=list(AVAILABLE), shades=names, stock=d.get("stock_main", {}).get("shade"))
+    from .picked_stock import FIT_VERSION
+    stock = d.get("stock_main", {})
+    result = dict(choices=list(AVAILABLE), shades=names, stock=stock.get("shade"))
+    if stock.get("renderer") == FIT_VERSION:
+        result["stock_renderer"] = FIT_VERSION
+    return result
 
 
 def bind(d):

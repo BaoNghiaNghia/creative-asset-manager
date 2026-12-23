@@ -35,7 +35,7 @@ def test_pixel_guard_checks_whole_asset():
     out.paste((0, 0, 0, 255), (990, 780, 1010, 800))
     photo, ink = encoded(bg), encoded(design)
     data = dict(stock_base64=base64.b64encode(photo).decode(), master_base64=base64.b64encode(ink).decode())
-    item = dict(stock_main=dict(shade="Ivory", stock=st.digest(photo)), placement="front",
+    item = dict(stock_main=dict(shade="Ivory", stock=st.digest(photo), renderer=st.VERSION), placement="front",
         design_sha256=st.digest(ink), output_sha256=st.digest(encoded(out)), pack_id="p", source_job_id="j")
     st.verify("12345", item, dict(data), encoded(out))
     assert item["neck_review"]["box"] == [990, 780, 20, 20]

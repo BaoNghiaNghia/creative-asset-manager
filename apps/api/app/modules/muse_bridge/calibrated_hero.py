@@ -6,6 +6,8 @@ control. A claimed physical measurement is NOT independent QA.
 """
 from __future__ import annotations
 
+from app.common.utils.ink_bounds import visible_ink_bounds
+
 import hashlib
 from io import BytesIO
 import math
@@ -110,13 +112,13 @@ def composite_native_master_on_plain_hero(*, plain_bytes: bytes, content_type: s
             if src.width > 8192 or src.height > 8192 or src.width * src.height > 24_000_000:
                 raise ValueError("Oversized Native Master")
             art = src.convert("RGBA")
-        alpha_bbox = art.getchannel("A").getbbox()
+        alpha_bbox = visible_ink_bounds(art.getchannel("A"))
         if alpha_bbox is None:
             raise ValueError("Native Master has no visible ink")
         alpha_min, alpha_max = art.getchannel("A").getextrema()
         if alpha_max == 0 or alpha_min == 255:
             raise ValueError("Native Master must retain transparent pixels")
-        # The ink bounding box excludes only *fully transparent* margins.
+        # The measured box includes all retained RGBA values at native scale.
         # No font replacement, color substitution, or AI redraw.
         art = art.crop(alpha_bbox)
         with Image.open(BytesIO(plain_bytes)) as src:

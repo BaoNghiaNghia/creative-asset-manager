@@ -63,10 +63,10 @@ def verified(listing, item):
     if "stock_main" in item:
         from . import picked_stock as stock
         s = item["stock_main"]
-        return (isinstance(p, dict) and s.get("renderer") == stock.VERSION
+        return (isinstance(p, dict) and s.get("renderer") in stock.RENDERERS
                 and s["stock"] == stock.PINS.get(s["shade"])
                 and p.get("passed") is True and p.get("brand") == "COMFORT COLORS"
-                and p.get("policy") == stock.VERSION and p.get("id") == item["source_job_id"]
+                and p.get("policy") == s["renderer"] and p.get("id") == item["source_job_id"]
                 and p.get("listing") == listing and p.get("pack") == item["pack_id"]
                 and p.get("slot") == item["slot"] == 1 and p.get("placement") == item["placement"]
                 and p.get("stock") == s["stock"] and p.get("design") == item["design_sha256"]

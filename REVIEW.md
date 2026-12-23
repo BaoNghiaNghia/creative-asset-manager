@@ -1,3 +1,7 @@
+## 2026-12-23 — Fit native artwork at extraction
+
+Store visible bounds with the source SHA at ingestion. Use a fitted preview and derived ink for the C1717 gallery and direct video overlays. Keep the untouched original, the 80% print rule, existing approvals and legacy receipts. Windows native intake uses a strict long edge above 600 px. See docs/operations/CAM_VISIBLE_INK_FIT.md.
+
 ## 2026-12-22 — Complete each Picked gallery before taking another
 
 The production skill-only queue now persists each assignment in its existing worker roster. It also recognizes an in-flight dispatch from the previous version. A review, retry delay or ambiguous result keeps the assignment even after five minutes. No new dispatch is permitted for an unresolved Send. When a worker is unavailable, another eligible worker may continue a safely released slot. A busy worker retains its turn. Removing a listing from scope or retiring its pack releases the assignment.

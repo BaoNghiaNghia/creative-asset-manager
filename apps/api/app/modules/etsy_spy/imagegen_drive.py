@@ -230,7 +230,7 @@ async def _body(payload: bytes) -> AsyncIterator[bytes]:
 
 
 def _thumbnail(png: bytes, *, native_master: bool = False,
-               with_analysis: bool = False):
+               with_analysis: bool = False, ink_fit: dict | None = None):
     """Validate a master before creating its small, alpha-preserving preview.
 
     Native master pixels are never resized or re-encoded for storage. Only the
@@ -254,12 +254,22 @@ def _thumbnail(png: bytes, *, native_master: bool = False,
                 extrema = reduced.getchannel("A").getextrema()
                 if extrema is None or extrema[0] != 0 or extrema[1] == 0:
                     raise ValueError("native master lacks genuine transparency")
+                if ink_fit is not None and not image.is_animated:
+                    from app.common.utils.ink_bounds import visible_ink_bounds
+                    box = visible_ink_bounds(reduced.getchannel("A"))
+                    if box:
+                        ink_fit.update(version=1, box=list(box), width=box[2] - box[0],
+                                       height=box[3] - box[1])
             analysis_png = None
             if with_analysis:
                 reduced.thumbnail((512, 512), Image.Resampling.LANCZOS)
                 medium = io.BytesIO()
                 reduced.save(medium, "PNG", optimize=True)
                 analysis_png = medium.getvalue()
+            # Preserve the original analysis input. Only the separate UI preview
+            # follows the native ink rectangle used for print and video.
+            if ink_fit:
+                reduced = image.crop(tuple(ink_fit["box"]))
             reduced.thumbnail((192, 192), Image.Resampling.LANCZOS)
             buffer = io.BytesIO()
             reduced.save(buffer, "PNG", optimize=True)
@@ -270,12 +280,13 @@ def _thumbnail(png: bytes, *, native_master: bool = False,
         raise HTTPException(422, "ImageGen design thumbnail cannot be decoded") from exc
 
 
-def _thumbnail_with_colormatch(png: bytes, *, digest: str, native_master: bool):
+def _thumbnail_with_colormatch(png: bytes, *, digest: str, native_master: bool,
+                               ink_fit: dict | None = None):
     """Generate the pre-existing small preview and metadata off the API loop."""
     from .color_match import recommend_garment_colors
     with _COLORMATCH_SLOTS:
         preview, dimensions, analysis_png = _thumbnail(
-            png, native_master=native_master, with_analysis=True)
+            png, native_master=native_master, with_analysis=True, ink_fit=ink_fit)
         try:
             colors = recommend_garment_colors(preview, digest, analysis_png=analysis_png)
         except Exception:
@@ -302,9 +313,10 @@ async def store_design_to_drive(
                           png[24:26] != b"\x08\x06"):
         raise HTTPException(422, "Native master requires 8-bit RGBA PNG")
     # Validate before any external write, including for malformed PNGs.
+    ink_fit: dict = {}
     preview, (width, height), color_match = await asyncio.to_thread(
         _thumbnail_with_colormatch, png, digest=digest,
-        native_master=native_master,
+        native_master=native_master, ink_fit=ink_fit,
     )
     provider, folder = provider_and_folder()
     await verify_private_drive_destination(provider, folder)
@@ -333,6 +345,7 @@ async def store_design_to_drive(
         "artwork_kind": "native_master_v2" if native_master else "print_png_v1",
         "native_width": width if native_master else None,
         "native_height": height if native_master else None,
+        **({"ink_fit": {**ink_fit, "source_sha256": digest}} if ink_fit else {}),
         "color_match": color_match,
     }
 

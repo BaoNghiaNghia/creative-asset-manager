@@ -1,3 +1,7 @@
+## 2026-12-23 — Fit native artwork at extraction
+
+Store visible bounds with the source SHA at ingestion. Use a fitted preview and derived ink for the C1717 gallery and direct video overlays. Keep the untouched original, the 80% print rule, existing approvals and legacy receipts. Windows native intake uses a strict long edge above 600 px. See docs/operations/CAM_VISIBLE_INK_FIT.md.
+
 ## 2026-12-22 — Prioritize the 42 unfinished Picked galleries
 
 The production queue keeps a worker on its assigned gallery until completion. Idle workers prefer the exact 39 one-image and three two-image sets checked at 22:26 ICT. That left 375 missing roles at the start. The preceding five-minute preference remains available for other tenants.

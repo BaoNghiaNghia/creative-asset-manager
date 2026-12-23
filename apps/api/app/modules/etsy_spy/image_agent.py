@@ -1922,6 +1922,7 @@ def _private_drive_design(job_id: str, asset_id: str, tenant: str, db: Session):
 async def view_design_original(
     job_id: str, asset_id: str, principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
+    fit: Literal["ink"] | None = None,
 ):
     remote = _private_drive_design(job_id, asset_id, principal.active_tenant_id, db)
     if remote:
@@ -1934,6 +1935,9 @@ async def view_design_original(
             remote_id=str(remote.get("drive_file_id") or ""),
             sha256=str(remote.get("output_sha256") or ""), max_bytes=80*1024*1024,
         )
+        if fit == "ink" and remote.get("artwork_kind") == "native_master_v2":
+            from app.common.utils.ink_bounds import native_fit
+            _, png = await asyncio.to_thread(native_fit, png, preview=True)
         return Response(png, media_type="image/png",
             headers={"Cache-Control":"private, no-store",
                      "X-Content-Type-Options":"nosniff",

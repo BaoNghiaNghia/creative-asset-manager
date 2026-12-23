@@ -6,6 +6,8 @@ The physical panel still needs independent geometry/QA; nominal supplier
 length is never a measured hem or height limit.
 """
 from __future__ import annotations
+
+from app.common.utils.ink_bounds import visible_ink_bounds
 import hashlib,io,math
 from PIL import Image
 from . import policy as p,print_box,garment_geometry as g,creative_v7 as creative,admission,v7_output as v7
@@ -56,7 +58,7 @@ def prepare(tenant,proof,original,*,profile,profile_evidence,size="M"):
     with Image.open(io.BytesIO(original)) as im:
         p.require(im.format=="PNG" and im.mode=="RGBA" and im.width*im.height<=12000000,
                   "v7_source_png_invalid")
-        alpha=im.getchannel("A");bounds=alpha.getbbox()
+        alpha=im.getchannel("A");bounds=visible_ink_bounds(alpha)
         p.require(bounds and alpha.getextrema()[0]==0 and list(bounds)==proof["inkBounds"],
                   "v7_source_alpha_bounds_changed")
     colors=proof.get("eligibleColorIds")
