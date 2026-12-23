@@ -1,4 +1,5 @@
 """Look up prior vertical renders across designs and save only on managed Drive."""
+import asyncio
 from hashlib import sha256
 import re
 
@@ -64,3 +65,14 @@ async def save(tenant, approval, mp4):
     _check(saved["storageVerified"] is True and saved["sha256"] == digest
            and saved["bytes"] == len(mp4) and saved["qaStatus"] == "pending_review")
     return saved
+
+
+async def stage_cache(tenant, digest, mp4):
+    try:
+        from app.modules.muse_bridge.ugc_media_cache import config_for_tenant, stage_uploaded
+        await asyncio.wait_for(
+            stage_uploaded(config_for_tenant(tenant), tenant=tenant, sha=digest, mp4=mp4),
+            timeout=45,
+        )
+    except Exception:
+        pass

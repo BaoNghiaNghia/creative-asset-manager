@@ -94,13 +94,16 @@ def source(db, tenant, job):
         return row.pack_id, row.drive_file_id, row.output_sha256
 
 
-def eligible(db, tenant, job):
+def eligible(db, tenant, job, *, automatic=False):
     r = job.output_receipts or {}
+    forbidden = (
+        v.JOURNAL, "videos", "drive_uploads", "hero_sources", "story_action_v1", "videoWorkScope",
+        "videoCapabilityHold", "gatewayProviderSubmissions",
+        *(() if automatic else ("artworkVersionHistory",)),
+    )
     if (job.status != "pending" or job.source_state != "ready_for_muse" or job.attempts
             or not job.artwork_sha256 or job.lease_hash or job.lease_expires_at
-            or bridge._verified_video_ratios(job) or any(r.get(k) for k in (
-                v.JOURNAL, "videos", "drive_uploads", "hero_sources", "story_action_v1", "videoWorkScope",
-                "artworkVersionHistory", "videoCapabilityHold", "gatewayProviderSubmissions"))
+            or bridge._verified_video_ratios(job) or any(r.get(k) for k in forbidden)
             or bridge._gateway_record(r) or bridge._render_retry_wait_seconds(r)
             or bridge._fresh_action_story_v1(job) or bridge._job_required_aspects(job) != [op.RATIO]):
         return False
@@ -274,41 +277,172 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     report("accepted", listing, model=model, reusedOpening=reused)
 
 
+def _started_at(it):
+    stamp = it.get("at")
+    if isinstance(stamp, str) and stamp:
+        try:
+            from datetime import datetime
+            return int(datetime.fromisoformat(stamp).timestamp())
+        except ValueError:
+            return None
+    return None
+
+
 async def finish(db, tenant, auth, job):
     it = item(job)
     listing = job.listing_key
-    if it["state"] not in ("operator_accepted", "operator_review") or not it.get("id"):
+    automatic = it.get("campaign") == auto.CAMPAIGN
+    now = int(time.time())
+    started = _started_at(it)
+    if it.get("state") not in ("operator_accepted", "operator_review") or not it.get("id"):
+        if (automatic and it.get("pilot") is False and it.get("state") == "operator_submitting"
+                and not it.get("id") and not it.get("sha256") and not it.get("reviewDrive")
+                and started is not None and now - started >= auto.AMBIGUOUS_SUBMIT_SECONDS):
+            a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
+                         campaign=auto.CAMPAIGN, main=it.get("main", ""), model=it.get("model", v.MODEL))
+            _check(op._authorize(auth, a) == tenant)
+            op._attach_listing(db, tenant, listing, a, it, state="operator_ambiguous",
+                               failure="ambiguous_submit", failedAt=now)
+            return report("ambiguous_submit_quarantined", listing)
         return report("reconciliation_required", listing)
-    automatic = it["campaign"] == auto.CAMPAIGN
     a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
                  campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""), model=it.get("model", v.MODEL))
-    pack, remote, digest = source(db, tenant, job)
-    main_ref = auto.main_photo(db, tenant, job) if automatic else None
-    _check(not automatic or main_ref[2] == a.main)
-    _check(digest == a.source and it["direction"]["motion"] == (auto.MOTION if automatic else single.MOTION))
+    _check(it["direction"]["motion"] == (auto.MOTION if automatic else single.MOTION))
+    non_pilot_auto = automatic and it.get("pilot") is False
+    stale = non_pilot_auto and started is not None and now - started >= auto.STALE_RENDER_SECONDS
+    superseded = False
+    pack = remote = digest = main_ref = None
+    if non_pilot_auto:
+        if getattr(job, "artwork_sha256", a.artwork) != a.artwork:
+            superseded = True
+        else:
+            src = source(db, tenant, job)
+            if not src or src[2] != a.source:
+                superseded = True
+            else:
+                pack, remote, digest = src
+                try:
+                    main_ref = auto.main_photo(db, tenant, job)
+                except Exception:
+                    main_ref = None
+                if not main_ref or main_ref[2] != a.main:
+                    superseded = True
+    else:
+        pack, remote, digest = source(db, tenant, job)
+        main_ref = auto.main_photo(db, tenant, job) if automatic else None
+        _check(not automatic or main_ref[2] == a.main)
+        _check(digest == a.source)
+
+    if superseded:
+        _check(op._authorize(auth, a) == tenant)
+        db.rollback()
+        report("poll", listing, job=it["id"])
+        try:
+            mp4 = v.mcp.Jenca(v.render_key()).poll(it["id"], a.model)
+        except v.mcp.FailedJob as exc:
+            _check(it["state"] == "operator_accepted" and not it.get("sha256"))
+            op._attach_listing(db, tenant, listing, a, it, state="operator_failed",
+                               failure="provider_failed", failureKind=exc.kind, failedAt=now)
+            return report("provider_failed", listing, job=it["id"], reason=exc.kind)
+        except v.mcp.Refusal:
+            if stale and it["state"] == "operator_accepted" and not it.get("sha256"):
+                op._attach_listing(db, tenant, listing, a, it, state="operator_failed",
+                                   failure="provider_failed", failureKind="timeout", failedAt=now)
+                return report("provider_failed", listing, job=it["id"], reason="timeout")
+            raise
+        if mp4 is None:
+            if stale and it["state"] == "operator_accepted" and not it.get("sha256"):
+                op._attach_listing(db, tenant, listing, a, it, state="operator_failed",
+                                   failure="provider_failed", failureKind="timeout", failedAt=now)
+                return report("provider_failed", listing, job=it["id"], reason="timeout")
+            return
+        try:
+            meta = v.validate_mp4(mp4, "vertical")
+        except HTTPException as exc:
+            if exc.status_code == 422:
+                op._attach_listing(db, tenant, listing, a, it, state="operator_quarantined",
+                                   failure="invalid_media", failureReason="mp4_container", failedAt=now)
+                return report("media_quarantined", listing, job=it["id"], reason="mp4_container")
+            raise
+        if ((meta.get("width"), meta.get("height")) != (720, 1280)
+                or not (v.story.BOUNDS[0] <= (meta.get("durationSeconds") or 0) <= v.story.BOUNDS[1])):
+            op._attach_listing(db, tenant, listing, a, it, state="operator_quarantined",
+                               failure="invalid_media", failureReason="mp4_bounds", failedAt=now)
+            return report("media_quarantined", listing, job=it["id"], reason="mp4_bounds")
+        digest_mp4 = sha256(mp4).hexdigest()
+        _check(it.get("sha256", digest_mp4) == digest_mp4)
+        auto.grant(tenant)
+        report("drive_transfer", listing, job=it["id"])
+        saved = await drive.save(tenant, a, mp4)
+        evidence = {"sha256": digest_mp4, "main": a.main, "samples": 0,
+                    "issues": ["source_superseded"], "warnings": [], "method": "source_superseded_hold"}
+        op._attach_listing(db, tenant, listing, a, it, state="operator_review", sha256=digest_mp4,
+                           width=meta.get("width"), height=meta.get("height"),
+                           durationSeconds=meta.get("durationSeconds"),
+                           visual=evidence, reviewDrive=saved)
+        return report("visual_hold", listing, job=it["id"], issues=evidence["issues"], warnings=[])
+
     report("poll", listing, job=it["id"])
     try:
         mp4 = op.collect(db, auth, a)
     except v.mcp.FailedJob as exc:
         _check(automatic and it.get("pilot") is False and it["state"] == "operator_accepted"
                and not it.get("sha256"))
-        op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed", failureKind=exc.kind, failedAt=int(time.time()))
+        op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed", failureKind=exc.kind, failedAt=now)
         return report("provider_failed", listing, job=it["id"], reason=exc.kind)
+    except v.mcp.Refusal:
+        if stale and it["state"] == "operator_accepted" and not it.get("sha256"):
+            op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed", failureKind="timeout", failedAt=now)
+            return report("provider_failed", listing, job=it["id"], reason="timeout")
+        raise
+    except HTTPException as exc:
+        if non_pilot_auto and exc.status_code == 422:
+            op._attach(db, tenant, a, it, state="operator_quarantined",
+                       failure="invalid_media", failureReason="mp4_container", failedAt=now)
+            return report("media_quarantined", listing, job=it["id"], reason="mp4_container")
+        raise
     if mp4 is None:
+        if stale and it["state"] == "operator_accepted" and not it.get("sha256"):
+            op._attach(db, tenant, a, it, state="operator_failed", failure="provider_failed", failureKind="timeout", failedAt=now)
+            return report("provider_failed", listing, job=it["id"], reason="timeout")
         return
     _, current = op._locked(db, tenant, a)
     db.rollback()
-    _check(current["sha256"] == sha256(mp4).hexdigest() and current["width"] == 720
-           and current["height"] == 1280 and v.story.BOUNDS[0] <= current["durationSeconds"] <= v.story.BOUNDS[1])
+    _check(current["sha256"] == sha256(mp4).hexdigest())
+    valid_bounds = (current.get("width") == 720 and current.get("height") == 1280
+                    and v.story.BOUNDS[0] <= (current.get("durationSeconds") or 0) <= v.story.BOUNDS[1])
+    if not valid_bounds:
+        if non_pilot_auto:
+            op._attach(db, tenant, a, current, state="operator_quarantined",
+                       failure="invalid_media", failureReason="mp4_bounds", failedAt=now)
+            return report("media_quarantined", listing, job=it["id"], reason="mp4_bounds")
+        _check(False)
     original = await drive.original(tenant, pack, remote, digest)
     report("visual_review", listing, job=it["id"])
     main = await auto.main_bytes(tenant, main_ref) if automatic else None
-    evidence = vision.inspect(db, get_settings(), tenant, original, mp4, current["direction"], video=True, main=main)
+    try:
+        evidence = vision.inspect(db, get_settings(), tenant, original, mp4, current["direction"], video=True, main=main)
+    except subprocess.CalledProcessError:
+        if non_pilot_auto:
+            op._attach(db, tenant, a, current, state="operator_quarantined",
+                       failure="invalid_media", failureReason="video_decode", failedAt=now)
+            return report("media_quarantined", listing, job=it["id"], reason="video_decode")
+        raise
+    except ValueError as exc:
+        if non_pilot_auto and str(exc) in ("incomplete_sampling", "missing_detail"):
+            op._attach(db, tenant, a, current, state="operator_quarantined",
+                       failure="invalid_media", failureReason=str(exc), failedAt=now)
+            return report("media_quarantined", listing, job=it["id"], reason=str(exc))
+        raise
     _check(evidence["sha256"] == current["sha256"])
     (auto.grant if automatic else grant)(tenant)
     report("drive_transfer", listing, job=it["id"])
     saved = await drive.save(tenant, a, mp4)
-    op._attach(db, tenant, a, current, visual=evidence, reviewDrive=saved)
+    if automatic and not evidence["issues"]:
+        await drive.stage_cache(tenant, saved["sha256"], mp4)
+        auto.attach_finished(db, tenant, a, current, visual=evidence, review_drive=saved)
+    else:
+        op._attach(db, tenant, a, current, visual=evidence, reviewDrive=saved)
     report("visual_hold" if evidence["issues"] else "drive_verified", listing, job=it["id"],
            issues=evidence["issues"], warnings=evidence.get("warnings", []))
 
@@ -449,7 +583,8 @@ async def supervise():
                 if isinstance(state, str) and state.isascii() and state.replace("_", "").isalpha():
                     reason = previous().get("reason", "") if code == 0 else ""
                     if reason not in ("content", "credit", "rate", "capacity", "timeout", "reference", "refunded",
-                                      "settings", "upstream", "render", "unknown", "both_servers", "model_cooldown"):
+                                      "settings", "upstream", "render", "unknown", "both_servers", "model_cooldown",
+                                      "mp4_container", "mp4_bounds", "video_decode", "incomplete_sampling", "missing_detail"):
                         reason = "-"
                     control.LOG.info("Jenca queue state=%s next_seconds=%s category=%s", state[:40], wait, reason)
         except Exception:

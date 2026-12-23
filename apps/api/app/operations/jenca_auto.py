@@ -22,6 +22,8 @@ BACKUP = v.mcp.SERVER2
 MODELS = (v.MODEL, BACKUP, LEGACY_BACKUP)
 MODEL_SECONDS = 1800
 BOTH_SECONDS = 3600
+AMBIGUOUS_SUBMIT_SECONDS = 900
+STALE_RENDER_SECONDS = 4 * 3600
 FRAME = (
     "One clearly adult wearer, shoulders square to the camera. Arms relaxed at the sides. "
     "Empty hands below the print. Entire design clearly visible with fabric margins."
@@ -97,6 +99,116 @@ def reviewed_copy(it):
 
 def verified(it):
     return reviewed_copy(it) and it["visual"].get("issues") == []
+
+
+def publishable(entry, job):
+    if not job or not getattr(job, "artwork_sha256", None):
+        return False
+    video = entry.get("sha256")
+    file = entry.get("reviewDrive") or {}
+    visual = entry.get("visual") or {}
+    expected_folder = f"listing_{job.listing_key}/design_{job.artwork_sha256[:16]}_front/video_ugc"
+    return bool(
+        entry.get("campaign") == CAMPAIGN
+        and entry.get("state") == "operator_review"
+        and entry.get("id")
+        and (entry.get("listing"), entry.get("id"), video) != HELD_PILOT
+        and entry.get("listing") == job.listing_key
+        and entry.get("artwork") == job.artwork_sha256
+        and entry.get("model") in (v.MODEL, BACKUP)
+        and (entry.get("direction") or {}).get("motion") == MOTION
+        and visual.get("issues") == []
+        and visual.get("samples") == 90
+        and video and video == file.get("sha256") == visual.get("sha256")
+        and entry.get("main") and entry["main"] == visual.get("main")
+        and file.get("storageVerified") is True
+        and file.get("storage_provider") == "google_drive_managed"
+        and file.get("drive_file_id")
+        and file.get("drive_folder_id")
+        and file.get("relativeFolder") == expected_folder
+    )
+
+
+def stored_upload_entry(saved):
+    return {
+        **saved,
+        "storyVersion": op.bridge.STORY_VERSION,
+        "storyOutputContract": op.bridge.LITE_OUTPUT,
+        "storySourceContract": op.bridge.LITE_SOURCE,
+        "creativePolicy": op.bridge.LITE_POLICY,
+        "storyQaStatus": "pending_review",
+        "characterQaStatus": "pending_review",
+        "sourcePlacementQa": "not_required",
+        "sourceVisualContentIndependentlyVerified": True,
+        "garmentSkuContract": op.bridge.GARMENT_SKU,
+        "garmentPolicyVersion": op.bridge.GARMENT_POLICY_VERSION,
+        "garmentQaStatus": "pending_independent_visual_review",
+        "motionPromptVersion": MOTION,
+        "motionVersionSource": CAMPAIGN,
+    }
+
+
+def _apply_verified_upload(receipts, entry):
+    uploads = dict(receipts.get("drive_uploads") or {})
+    existing = uploads.get(op.RATIO)
+    if isinstance(existing, dict) and existing.get("storageVerified") is True:
+        return False
+    uploads[op.RATIO] = stored_upload_entry(entry["reviewDrive"])
+    receipts["drive_uploads"] = uploads
+    receipts.setdefault("videoContentQa", "pending_review")
+    receipts.setdefault("videoGarmentQa", "pending_independent_visual_review")
+    receipts.setdefault("camLinked", False)
+    receipts["videoLastStoredAtUtc"] = op.bridge._utc().isoformat()
+    receipts.setdefault("videoStoryQa", "pending_review")
+    receipts.setdefault("videoCharacterQa", "pending_review")
+    receipts.setdefault("video150mmPlacementQa", "not_required")
+    return True
+
+
+def attach_finished(db, tenant, a, expected, *, visual, review_drive):
+    job, item = op._locked(db, tenant, a)
+    _check(item == expected)
+    updated = {**item, "visual": visual, "reviewDrive": review_drive}
+    receipts = dict(job.output_receipts or {})
+    receipts[v.JOURNAL] = {**receipts.get(v.JOURNAL, {}), op.RATIO: updated}
+    if publishable(updated, job) and _apply_verified_upload(receipts, updated):
+        job.updated_at = op.bridge._utc()
+    job.output_receipts = receipts
+    db.commit()
+
+
+def promote_existing_verified(db, tenant):
+    from . import jenca_batch as batch
+    promoted = []
+    rows = db.scalars(select(Job).where(
+        Job.tenant_id == tenant,
+        Job.output_receipts[v.JOURNAL][op.RATIO]["campaign"].as_string() == CAMPAIGN,
+        Job.output_receipts[v.JOURNAL][op.RATIO]["state"].as_string() == "operator_review",
+    ).order_by(Job.picked_at, Job.listing_key)).all()
+    for candidate in rows:
+        entry = batch.item(candidate)
+        if not publishable(entry, candidate):
+            continue
+        if ((candidate.output_receipts or {}).get("drive_uploads") or {}).get(op.RATIO, {}).get("storageVerified") is True:
+            continue
+        locked = db.scalar(select(Job).where(
+            Job.tenant_id == tenant, Job.listing_key == candidate.listing_key,
+            Job.artwork_sha256 == candidate.artwork_sha256,
+        ).with_for_update().execution_options(populate_existing=True))
+        if not locked:
+            continue
+        live_entry = batch.item(locked)
+        if not publishable(live_entry, locked):
+            continue
+        receipts = dict(locked.output_receipts or {})
+        if _apply_verified_upload(receipts, live_entry):
+            locked.output_receipts = receipts
+            locked.updated_at = op.bridge._utc()
+            db.commit()
+            promoted.append(locked.listing_key)
+        else:
+            db.rollback()
+    return promoted
 
 
 # Owner rollout on 23 December. Keep this completed pilot quarantined, with its
@@ -175,13 +287,15 @@ def route(pilot, history, now):
 def history_for(db, tenant, listings):
     if not listings:
         return []
+    allowed = set(listings)
     history = []
     for entry in (Job.output_receipts[v.JOURNAL][op.RATIO], Job.output_receipts[REFUND]):
-        history.extend(db.scalars(select(entry).where(
-            Job.tenant_id == tenant, Job.listing_key.in_(listings),
+        rows = db.execute(select(Job.listing_key, entry).where(
+            Job.tenant_id == tenant,
             entry["campaign"].as_string() == CAMPAIGN,
-            entry["model"].as_string().in_(MODELS)
-        )).all())
+            entry["model"].as_string().in_(MODELS),
+        )).all()
+        history.extend(item for key, item in rows if key in allowed and isinstance(item, dict))
     return history
 
 
@@ -233,19 +347,24 @@ def preview_refund(db, tenant, job, old):
     with db.no_autoflush:
         try:
             archive_refund(job, cmd, old["id"])
-            return batch.eligible(db, tenant, job)
+            return batch.eligible(db, tenant, job, automatic=True)
         finally:
             job.output_receipts, cmd.details = receipts, details
 
 
 def refunded_candidate(db, tenant, listings):
+    if not listings:
+        return None
+    allowed = set(listings)
     from . import jenca_batch as batch
     journal = Job.output_receipts[v.JOURNAL][op.RATIO]
-    rows = db.scalars(select(Job).where(Job.tenant_id == tenant, Job.listing_key.in_(listings),
+    rows = db.scalars(select(Job).where(Job.tenant_id == tenant,
         Job.status == "pending", Job.source_state == "ready_for_muse", Job.attempts == 0,
         journal["campaign"].as_string() == CAMPAIGN, journal["state"].as_string() == "operator_failed"
         ).order_by(journal["at"].as_string())).all()
     for job in rows:
+        if job.listing_key not in allowed:
+            continue
         old = batch.item(job)
         if (REFUND in job.output_receipts or old.get("failureKind") not in (None,"unknown","refunded")
                 or batch.opening_blocked(job.listing_key) or not preview_refund(db,tenant,job,old)):
@@ -285,10 +404,19 @@ def snapshot(db, tenant):
         artwork.add(mark["artwork"])
         if mark["pilot"] is True:
             pilots.append(it)
-        if it.get("state") == "operator_failed":
+        state = it.get("state")
+        if state == "operator_failed":
             _check(it.get("id") and it.get("pilot") is False and not it.get("sha256")
                    and it.get("failure") == "provider_failed")
             continue  # Retain both reservations, never repeat or release this product.
+        if state == "operator_quarantined":
+            _check(it.get("id") and it.get("pilot") is False and not it.get("reviewDrive")
+                   and it.get("failure") == "invalid_media")
+            continue
+        if state == "operator_ambiguous":
+            _check(not it.get("id") and it.get("pilot") is False and not it.get("sha256")
+                   and not it.get("reviewDrive") and it.get("failure") == "ambiguous_submit")
+            continue
         if not it.get("reviewDrive"):
             pending.append(job)
     _check(len(pending) <= 1 and len(pilots) == int(bool(rows)))
@@ -379,7 +507,7 @@ async def advance(db, tenant, auth):
         .order_by(Job.picked_at, Job.listing_key)).all()
     for row in rows:
         if (row.listing_key in listings or row.artwork_sha256 in artwork or
-                batch.opening_blocked(row.listing_key) or not batch.eligible(db, tenant, row)):
+                batch.opening_blocked(row.listing_key) or not batch.eligible(db, tenant, row, automatic=True)):
             continue
         return await batch.start(db, tenant, auth, row, automatic=True, model=model)
     batch.report("waiting_for_sources", starts=len(listings), candidates=len(rows))

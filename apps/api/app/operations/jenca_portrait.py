@@ -109,10 +109,14 @@ def _candidate(db, tenant, a, quote):
                and auto.rollout_ready(pilot) and a.model == auto.pick_model(db, tenant, listings, pilot))
         auto.archive_refund(job, cmd, a.retry_of)
         db.flush()  # Same transaction as the new intent. A failed check restores the old mark.
+    from . import jenca_auto as auto
     receipts, details = job.output_receipts or {}, cmd.details or {}
-    _check(not any(receipts.get(k) for k in (
+    forbidden = (
         v.JOURNAL, "videos", "drive_uploads", "hero_sources", "story_action_v1",
-        "videoWorkScope", "videoCapabilityHold", "artworkVersionHistory", "gatewayProviderSubmissions"))
+        "videoWorkScope", "videoCapabilityHold", "gatewayProviderSubmissions",
+        *(() if a.campaign == auto.CAMPAIGN else ("artworkVersionHistory",)),
+    )
+    _check(not any(receipts.get(k) for k in forbidden)
         and not bridge._gateway_record(receipts) and not bridge._gateway_record(details)
         and not details.get("gatewayProviderSubmissions") and not details.get(MARK)
         and details.get("requiredVideoAspectRatios") == [RATIO]
@@ -213,8 +217,26 @@ def _locked(db, tenant, a):
     return job, item
 
 
+def _locked_listing(db, tenant, listing, a):
+    job = db.scalar(select(Job).where(
+        Job.tenant_id == tenant, Job.listing_key == listing
+    ).with_for_update().execution_options(populate_existing=True))
+    _check(job)
+    item = ((job.output_receipts or {}).get(v.JOURNAL) or {}).get(RATIO) or {}
+    _check(item.get("campaign") == a.campaign and item.get("hero") == a.hero
+           and item.get("source") == a.source and item.get("model") == a.model
+           and item.get("artwork") == a.artwork and item.get("listing") == a.listing)
+    return job, item
+
+
 def _attach(db, tenant, a, expected, **changes):
     job, item = _locked(db, tenant, a)
+    _check(item == expected)
+    v._save(db, job, RATIO, {**item, **changes})
+
+
+def _attach_listing(db, tenant, listing, a, expected, **changes):
+    job, item = _locked_listing(db, tenant, listing, a)
     _check(item == expected)
     v._save(db, job, RATIO, {**item, **changes})
 

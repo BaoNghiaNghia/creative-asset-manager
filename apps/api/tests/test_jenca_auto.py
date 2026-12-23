@@ -596,3 +596,242 @@ def test_silent_or_missing_audio_becomes_visual_hold_instead_of_crashing_queue(t
         reviewed = vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=True, main=b"main")
         assert reviewed["issues"] == ["silent"]
         assert reviewed["samples"] == 90
+
+
+
+def _full_drive_receipt(listing, artwork, mp4):
+    digest = auto.sha256(mp4).hexdigest()
+    return {
+        "aspectRatio": "9:16",
+        "sha256": digest,
+        "bytes": len(mp4),
+        "contentType": "video/mp4",
+        "storage_provider": "google_drive_managed",
+        "drive_file_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz012345",
+        "drive_folder_id": "1FoLdErIdAbCdEfGhIjKlMnOpQrStUvWx",
+        "listingFolderId": "1LiStInGfOlDeRiDaBcDeFgHiJkLmNoPq",
+        "relativeFolder": f"listing_{listing}/design_{artwork[:16]}_front/video_ugc",
+        "storageVerified": True,
+        "qaStatus": "pending_review",
+        "mediaProcessing": "none",
+        "nativeBytesPreserved": True,
+        "storageRevision": digest[:32],
+        "width": 720,
+        "height": 1280,
+        "durationSeconds": 15.0,
+    }
+
+
+def test_verified_auto_video_promotes_to_ui_r2_and_sms(state, setup, monkeypatch):
+    from app.modules.muse_bridge.ui import video_ugc_view
+    from app.modules.etsy_spy.sms_video_share import select_proof
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    main = b"main-reference"
+    main_sha = auto.sha256(main).hexdigest()
+    job = db.get(op.Job, (tenant, a.listing))
+    opening = SimpleNamespace(
+        png=base.png,
+        source_sha=a.source,
+        opening_sha=batch.plan_for(job, automatic=True)["openingSha"],
+    )
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", a.source)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"original"))
+    monkeypatch.setattr(batch.jenca_opening, "generate", AsyncMock(return_value=opening))
+    staged = AsyncMock()
+    monkeypatch.setattr(batch.drive, "stage_cache", staged)
+
+    issues_for_video = []
+
+    def visual(*args, video=False, main=None):
+        return dict(
+            sha256=auto.sha256(args[4]).hexdigest(),
+            main=main_sha,
+            samples=90 if video else 1,
+            issues=list(issues_for_video) if video else [],
+        )
+
+    monkeypatch.setattr(batch.vision, "inspect", visual)
+
+    async def save(t, approval, mp4):
+        return _full_drive_receipt(approval.listing, approval.artwork, mp4)
+
+    monkeypatch.setattr(batch.drive, "save", save)
+    base.client.funded_quote.return_value = ({}, 480)
+
+    # 1. Start + finish with clean QA (issues == []) -> promoted to drive_uploads['9:16'] & R2 staged
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "drive_verified"
+    staged.assert_awaited_once()
+    refreshed = db.get(op.Job, (tenant, a.listing))
+    assert op.bridge._verified_video_ratios(refreshed) == {"9:16"}
+    assert not op.v.pending(refreshed.output_receipts)
+    view = video_ugc_view(refreshed)
+    assert view["count"] == 1 and view["status"] == "partial"
+    assert view["videos"][0]["aspectRatio"] == "9:16"
+    from app.modules.etsy_spy.listing_idea_preflight import table_video_links
+    uploaded = refreshed.output_receipts["drive_uploads"]["9:16"]
+    proof_item = select_proof(refreshed, tenant, a.listing, {
+        "action": "prepare", "platform": "TiktokShop", "aspect": "9:16",
+        "expected_sha256": uploaded["sha256"], "expected_file_id": uploaded["drive_file_id"],
+        "confirm": True,
+    })
+    assert proof_item.aspect == "9:16" and proof_item.storage_revision == uploaded["storageRevision"]
+    links = table_video_links(refreshed, view, a.listing)
+    assert len(links) == 1 and links[0]["aspect"] == "9:16"
+
+    # 2. Backfill helper promotes clean unlinked receipts and ignores visual_hold / HELD_PILOT
+    rec = dict(refreshed.output_receipts)
+    rec.pop("drive_uploads")
+    refreshed.output_receipts = rec
+    db.commit()
+    assert op.v.pending(refreshed.output_receipts)
+    assert auto.promote_existing_verified(db, tenant) == [a.listing]
+    assert op.bridge._verified_video_ratios(db.get(op.Job, (tenant, a.listing))) == {"9:16"}
+    assert auto.promote_existing_verified(db, tenant) == []
+
+    # 3. Held defects never qualify as publishable
+    entry = batch.item(db.get(op.Job, (tenant, a.listing)))
+    held_entry = {**entry, "visual": {**entry["visual"], "issues": ["silent"]}}
+    assert not auto.publishable(held_entry, refreshed)
+    pilot_entry = {
+        **entry,
+        "listing": auto.HELD_PILOT[0],
+        "id": auto.HELD_PILOT[1],
+        "sha256": auto.HELD_PILOT[2],
+    }
+    assert not auto.publishable(pilot_entry, refreshed)
+
+
+def test_mid_render_source_regeneration_saves_superseded_hold_and_unblocks_queue(state, setup, monkeypatch):
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    job = db.get(op.Job, (tenant, base.a.listing))
+    main_sha = "d" * 64
+    a = replace(
+        base.a,
+        campaign=auto.CAMPAIGN,
+        main=main_sha,
+        opening_sha=batch.plan_for(job, automatic=True)["openingSha"],
+    )
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("p", "f", main_sha)))
+    monkeypatch.setattr(auto, "snapshot", Mock(return_value=({"pilot_l"}, {"pilot_a"}, sealed_pilot(), None)))
+    monkeypatch.setattr(auto, "pick_model", Mock(return_value=op.v.MODEL))
+    op.submit(db, base.auth, a, base.png, execute=True, live_quote=480)
+    monkeypatch.undo()
+
+    # Operator regenerates Native Master artwork while Jenca job 123 is rendering
+    monkeypatch.setenv("STATE_DIRECTORY", str(state))
+    monkeypatch.setattr(auto, "grant", Mock())
+    job = db.get(op.Job, (tenant, a.listing))
+    job.artwork_sha256 = "f" * 64
+    db.commit()
+
+    async def save(t, approval, mp4):
+        return _full_drive_receipt(approval.listing, approval.artwork, mp4)
+
+    monkeypatch.setattr(batch.drive, "save", save)
+    asyncio.run(batch.finish(db, tenant, base.auth, job))
+    assert batch.previous()["state"] == "visual_hold"
+    assert batch.previous()["issues"] == ["source_superseded"]
+    updated = db.get(op.Job, (tenant, a.listing))
+    assert "drive_uploads" not in (updated.output_receipts or {})
+    assert batch.item(updated)["reviewDrive"]["storageVerified"] is True
+
+
+def test_corrupt_bounds_and_stale_ambiguous_submit_quarantine_without_blocking(state, setup, monkeypatch):
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    job = db.get(op.Job, (tenant, base.a.listing))
+    cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    main_sha = "d" * 64
+    opening_sha = batch.plan_for(job, automatic=True)["openingSha"]
+
+    # Seed sealed pilot on a separate command/job so non-pilot snapshot invariants hold
+    pilot_entry = sealed_pilot()
+    p_lid = pilot_entry["listing"]
+    p_art = "9" * 64
+    pilot_entry.update(artwork=p_art, hero="8" * 64, reserved=480)
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=p_lid, picked_at=job.picked_at, status="pending",
+        source_state="ready_for_muse", attempts=0, artwork_sha256=p_art,
+        title="Pilot", keyword="k",
+        output_receipts={op.v.JOURNAL: {op.RATIO: pilot_entry}},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="pilot-cmd", listing_key=p_lid,
+        action="create_video", request_id="req-pilot", artwork_sha256=p_art,
+        status="pending", phase="create_video", attempts=0,
+        details={op.MARK: {
+            "campaign": auto.CAMPAIGN, "listing": p_lid, "artwork": p_art,
+            "hero": "8" * 64, "pilot": True, "main": pilot_entry["main"], "reserved": 480,
+        }},
+    ))
+
+    # Case A: Non-pilot ambiguous submit (<900s stays pending, >=900s seals as operator_ambiguous)
+    mark = {
+        "campaign": auto.CAMPAIGN, "listing": base.a.listing, "artwork": base.a.artwork,
+        "hero": base.a.hero, "pilot": False, "main": main_sha, "reserved": 480,
+    }
+    intent = {
+        **mark, "command": cmd.command_id, "source": base.a.source,
+        "direction": {"motion": auto.MOTION, "openingSha": opening_sha},
+        "model": op.v.MODEL, "quotedCredits": 480,
+        "at": "2026-12-23T00:00:00+00:00", "state": "operator_submitting",
+    }
+    cmd.details = {**cmd.details, op.MARK: mark}
+    job.output_receipts = {**(job.output_receipts or {}), op.v.JOURNAL: {op.RATIO: intent}}
+    db.commit()
+
+    start_ts = batch._started_at(intent)
+    with patch.object(batch.time, "time", return_value=start_ts + 300):
+        asyncio.run(batch.finish(db, tenant, base.auth, job))
+        assert batch.previous()["state"] == "reconciliation_required"
+        assert auto.snapshot(db, tenant)[3] is not None
+
+    with patch.object(batch.time, "time", return_value=start_ts + auto.AMBIGUOUS_SUBMIT_SECONDS):
+        asyncio.run(batch.finish(db, tenant, base.auth, job))
+        assert batch.previous()["state"] == "ambiguous_submit_quarantined"
+        listings, artwork, _, pending = auto.snapshot(db, tenant)
+        assert base.a.listing in listings and base.a.artwork in artwork and pending is None
+
+    # Case B: Non-pilot invalid MP4 container (422) seals as operator_quarantined and clears pending
+    accepted = {**intent, "state": "operator_accepted", "id": "777"}
+    job.output_receipts = {**(job.output_receipts or {}), op.v.JOURNAL: {op.RATIO: accepted}}
+    db.commit()
+    assert auto.snapshot(db, tenant)[3] is not None
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", base.a.source)))
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    base.client.poll.return_value = b"not-a-valid-mp4"
+    with patch.object(batch.time, "time", return_value=start_ts + 60):
+        asyncio.run(batch.finish(db, tenant, base.auth, job))
+    assert batch.previous()["state"] == "media_quarantined"
+    assert batch.item(db.get(op.Job, (tenant, base.a.listing)))["state"] == "operator_quarantined"
+    listings, _, _, pending = auto.snapshot(db, tenant)
+    assert base.a.listing in listings and pending is None
+
+
+def test_automatic_admits_prior_artwork_revision_and_history_scales(setup):
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    job = db.get(op.Job, (tenant, base.a.listing))
+    job.output_receipts = {**(job.output_receipts or {}), "artworkVersionHistory": [{"artworkSha256": "0" * 64}]}
+    db.commit()
+    assert not batch.eligible(db, tenant, job, automatic=False)
+    assert batch.eligible(db, tenant, job, automatic=True)
+
+    # 40,000 listings exceeds PostgreSQL 32,767 bind-parameter limit if IN (...) were used
+    huge_listings = {str(1000000 + i) for i in range(40000)} | {base.a.listing}
+    assert auto.history_for(db, tenant, huge_listings) == []

@@ -75,7 +75,7 @@ def pending(receipts):
         if entry.get("state") == "muse_reserved":
             continue
         saved = uploads.get(ratio) or {}
-        if (entry.get("state") != "downloaded" or not entry.get("sha256")
+        if (entry.get("state") not in ("downloaded", "operator_review") or not entry.get("sha256")
                 or saved.get("storageVerified") is not True
                 or saved.get("sha256") != entry["sha256"]):
             return True
