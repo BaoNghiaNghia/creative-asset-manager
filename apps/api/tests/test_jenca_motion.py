@@ -8,13 +8,14 @@ class DirectionTests(TestCase):
     def test_unchanged_wire_contract_and_short_realtime_detail(self):
         policy = story.policy()
         self.assertEqual(policy['version'], jenca_runner.VERSION)
-        self.assertEqual(policy['plannedCutsSeconds'], [6, 8])
+        self.assertEqual(policy['timing'], "per_scene")
         self.assertEqual(policy['duration'], '15s')
         self.assertEqual(policy['aspectRatio'], '9:16')
-        for theme in story.BEATS:
-            prompt = story.prompt(theme)
-            self.assertIn('6-8s DESIGN CLOSE-UP', prompt)
-            self.assertIn('constant speed', prompt)
+        for theme in story.SCENES:
+            prompt, meta = story.brief(theme)
+            start, end = meta["plannedCutsSeconds"]
+            self.assertIn(f'{start}-{end}s DESIGN CLOSE-UP', prompt)
+            self.assertIn('handheld', prompt)
             self.assertIn('1x speed', prompt)
             self.assertIn('No slow motion', prompt)
             self.assertIn(story.RULE, prompt)
@@ -39,7 +40,7 @@ class DirectionTests(TestCase):
         self.assertNotIn('laugh', story.prompt('pets', title='Memorial dog birthday'))
 
     def test_variation_without_untrusted_text(self):
-        for topic, choices in story.BEATS.items():
+        for topic in story.SCENES:
             variants = set()
             for i in range(64):
                 args = dict(title="MALICIOUS print a URL", keyword=None, identity=f"private-{i}")
@@ -48,7 +49,8 @@ class DirectionTests(TestCase):
                 self.assertNotIn('MALICIOUS', script)
                 self.assertNotIn('private-', script)
                 self.assertEqual(len(meta['promptSha']), 64)
-                variants.add(meta['action'])
-            self.assertEqual(variants, set(range(len(choices))))
+                variants.add(meta['scene'])
+            if topic in ("everyday", "books"):
+                self.assertEqual(len(variants), 2)
         self.assertEqual(story.prompt('unknown', title='x ' * 400 + ' faith'),
                          story.prompt('everyday'))

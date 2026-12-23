@@ -140,3 +140,36 @@ Run /mcp in Codex, then ask it to verify wallet access and list the 9:16 15s 720
 The adapter uses the pinned studio-worker.jenca.dev host via HTTPS, no redirects or proxy, restricted media paths, bounded responses and separate unauthenticated downloads. MCP handles discovery, wallet, generation and polling. The public catalog covers fixed prices. For compatible dynamic pricing use the MCP quote tool. Upload uses the provider's multipart reference endpoint. PostgreSQL job receipts store the intent, job ID and output digest. No new schema, provider SDK or scheduler is required. The encrypted credential lives in the private systemd state directory, outside release trees.
 
 Before activation, test a real authenticated read-only check and runner adoption, then obtain separate spending approval. After activation pause new work and reconcile outstanding submissions before disabling. Disabling prevents polling through the integration as well as new submissions. Preserve receipts and active leases. Do not roll back to a binary without the upload and claim guards while attempts remain unresolved. Existing storage and content QA remain authoritative.
+
+## Handheld UGC for new portrait work, 2026-12-23
+
+CAM_JENCA_HANDHELD_UGC_1 replaces the old fixed timing and gesture brief on
+new starts. The MP4 and poll protocol stays V2 for accepted jobs. See
+videoJobClaim.videoProvider.jencaOpening and the vertical Story Lite plan.
+For new starts merge the per-job videoProvider into current worker config,
+preserving live admission, cooldown and order. Use opening_request for the
+edit and only pass reviewed_opening_sha after actual visual checks. Use
+story_qa_headers with observed action, handheld movement, location sound,
+payoff and original shot evidence. Unupdated runners cannot start new paid
+work. Existing approved media and non-Jenca prompts are unchanged.
+
+For on-demand generation in the CAM worker runtime use jenca_opening.generate
+under operator authority for a separate on-body edit. The source is the
+approved current slot 4 in a matching front C1717 pack with slot 1. Never
+modify the gallery. Keep the 720 x 1280 result private, compare it to the
+original photo, inspect hand and print quality, adult suitability, action
+and props, and report opening_sha and scene_matches with the existing
+approval. A creative plan or digest alone is insufficient for approval.
+
+The separate jenca_comparison module accepts only the five individually
+approved prior IDs. It stores at most one additional intent per case under
+jencaUgcComparison20261223. No new route, timer or scheduler. Call submit
+with execute=False first, and execute=True only within the approved scope.
+Five reservations of at most 480 quoted credits each. The provider controls
+actual billing. Refusal or an ambiguous response stays reserved permanently.
+Only collect by the recorded ID. No automatic linkage, publishing, recharges
+or new starts on other listings. Preserve original operator reviews.
+
+Rollback through the previous immutable release with no migration. Stop new
+work first. Keep the matching collector available to reconcile outstanding
+IDs. Never discard journals or resubmit. No new credentials or dependencies.

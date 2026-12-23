@@ -31,6 +31,8 @@ class Approval:
     hero: str
     adult: bool
     print_matches: bool
+    opening_sha: str = ""
+    scene_matches: bool = False
 
 
 def _check(ok):
@@ -116,6 +118,7 @@ def submit(db, authorization, approval, image, *, execute=False):
     source = v.validate_hero_image(image, "vertical", "image/png")
     _check(source["sha256"] == a.hero and (source["width"], source["height"]) == (720, 1280))
     cmd, _, script, direction = _candidate(db, tenant, a, MAX_QUOTE)
+    _check(a.scene_matches is True and a.opening_sha == direction["openingSha"])
     command_id = cmd.command_id
     db.rollback()
     if execute is not True:

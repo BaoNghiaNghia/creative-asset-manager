@@ -777,6 +777,14 @@ def _story_candidate_v33(job) -> dict | None:
             if receipts.get("heroRepairByAspect"):
                 from .regeneration import apply_hero_repairs
                 story = apply_hero_repairs(story, job)
+        # A separate Jenca-only opening. Do not alter the Muse fallback prompt or old pins.
+        if (reference_first and not receipts.get("hero_sources") and not receipts.get("drive_uploads")
+                and not receipts.get("videos") and not receipts.get(jenca_video.JOURNAL)):
+            opening = (scope.get("jencaOpening") if active else None)
+            if not active and jenca_video.configured() and "9:16" in _job_required_aspects(job):
+                opening = jenca_video.story.plan(job, story["storyTheme"])
+            if opening:
+                story["aspectPlans"]["9:16"]["jencaOpening"] = opening
         return adult_subject.apply_story(story,snapshot)
     except ValueError:
         return None
@@ -995,7 +1003,8 @@ def _video_job_claim_contract(job, *, required_aspects=None) -> dict:
         "workflowVersion": workflow,
         "creativePolicy": LITE_POLICY if lite else None,
         "renderPolicy": lite_worker_policy() if lite else None,
-        **({"videoProvider": jenca_video.contract()}
+        **({"videoProvider": {**jenca_video.contract(),
+                               "jencaOpening": story_spec["aspectPlans"]["9:16"].get("jencaOpening")}}
            if lite and scope["missingVideoAspectRatios"] == ["9:16"] and jenca_video.configured() else {}),
         "requiredVideoUploadHeaders": (
             ["X-Muse-Lease", "X-CAM-Motion-Version", "X-CAM-Story-Output-Contract"]
@@ -3564,6 +3573,12 @@ def claim(listing_id: str, payload: ClaimRequest, request: Request,
         receipts[account_resources.ACCOUNT_LEASE_KEY] = account_pin
     if _story_lite_pin(_pinned_story_v33(row)):
         receipts["videoWorkScope"]["referenceFirst"] = True
+        if ("9:16" in required and _muse_identity(request) in ("muse-01", "muse-02")
+                and not any(receipts.get(key) for key in ("hero_sources", "drive_uploads",
+                                                         "videos", jenca_video.JOURNAL))
+                and jenca_video.configured()):
+            receipts["videoWorkScope"]["jencaOpening"] = jenca_video.story.plan(
+                row, _build_job_story_spec(row)["storyTheme"])
         receipts["videoWorkScope"]["heroPrintScalePolicyVersion"] = PRINT_SCALE_POLICY
         receipts["videoWorkScope"]["heroPrintScaleAspects"] = [
             ratio for ratio in required if ratio not in _verified_video_ratios(row)]

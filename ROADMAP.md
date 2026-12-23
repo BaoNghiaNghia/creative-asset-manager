@@ -914,3 +914,6 @@ Route paired 07 and 08 to Listing Images with the same quota and receipt safegua
 ### 2026-12-22 • Codex 01 through 06
 
 Enable bounded automatic handoff after two matching reports of explicit provider denial without any output. Check held profiles on their five-minute schedules and retain the separate per-profile cooldown. Leave 07 and 08 unpaired until interactive login is completed.
+
+### 2026-12-23 | Jenca portrait stories
+Handheld scenes, separate CAM opening still, explicit audio/action checks and a bounded five-item comparison. Worker scheduling and listing publication remain separate.
