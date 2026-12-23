@@ -744,6 +744,34 @@ def assigned_gallery(worker, plans):
     return row.entity_id
 
 
+def can_yield_review(db, device, worker, row, images, now):
+    """Let an idle executor work elsewhere. Never close or retry a held Send."""
+    from . import internal_review as ir
+    from .simple_v3 import capacity
+
+    d, t, key = row.payload_json, device.tenant_id, row.entity_id
+    retry = d.get("retry_at")
+    if (not codex_slot(device) or capacity(worker, now).get("state") != "ready"
+            or row.tenant_id != t or row.claimed_by != device.id or row.lease_expires_at
+            or d.get("state") != "review" or d.get("reason") != "unconfirmed"
+            or not d.get("child") or d.get("neck_revision") or d.get("quota_observation")
+            or not row.claimed_at or not isinstance(retry, (int, float))
+            or not when(row.claimed_at).timestamp() + 1800 <= retry <= now.timestamp()
+            or not receipts_match(images, d) or choose_slot(images) != d["slot"]):
+        return False
+    dispatch = db.scalar(rows(t, SEND).where(Job.entity_id == d["child"]))
+    if (not dispatch or dispatch.cancellation_requested or dispatch.claimed_by != device.id
+            or dispatch.claimed_at != row.claimed_at or dispatch.payload_json.get("plan") != row.id
+            or dispatch.payload_json.get("listing") != key or dispatch.payload_json.get("slot") != d["slot"]):
+        return False
+    # An uploaded private preview can still be awaiting native approval.
+    preview = ir._query(t).with_only_columns(Job.id).where(
+        Job.entity_id == key, Job.payload_json["kind"].as_string() == "picked_preview",
+        Job.payload_json["pack_id"].as_string() == d["pack"],
+        Job.payload_json["slot"].as_integer() == d["slot"])
+    return db.scalar(preview.limit(1)) is None
+
+
 def legacy_exclusions(db, tenant, device):
     """Only the volunteering device relinquishes legacy scheduling scope.
     Full membership remains on CAM, including the v2 inventory and review UI.
@@ -1285,14 +1313,18 @@ def command(db, device, body):
     preferred = None
     peer_turns = set()
     if finish_ten:
-        # Restrict candidates before ranking. A hold, backoff or failed check
-        # must never fall through to a different listing on this worker.
+        # Keep the pack pinned through normal review, backoff and failed checks.
         if assigned in picked and assigned not in deleted:
             if body.listing and body.listing != assigned:
                 return {"task": None, "reason": "gallery_in_progress", "listing": assigned}
             if plans[assigned].payload_json["state"] == "review":
-                return {"task": None, "reason": "awaiting_gallery_approval", "listing": assigned}
-            candidates = {assigned}
+                if body.listing or not can_yield_review(db, device, worker, plans[assigned], gallery[assigned], now):
+                    return {"task": None, "reason": "awaiting_gallery_approval", "listing": assigned}
+                # Keep the original grant intact for late delivery. Only a successful
+                # reservation below may change this worker's gallery preference.
+                candidates = set(candidates) - {assigned}
+            else:
+                candidates = {assigned}
         for peer in workers.values():
             if peer.entity_id == device.id:
                 continue

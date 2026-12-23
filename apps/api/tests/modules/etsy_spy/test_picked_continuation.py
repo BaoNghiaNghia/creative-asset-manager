@@ -282,3 +282,69 @@ def test_no_fallback_on_conflicting_receipt(scenario, monkeypatch, tmp_path):
     assert blocked["task"] is None and blocked["reason"] == "gallery_blocked"
     assert blocked["counts"] == {"receipt_conflict": 1}
     assert not pf.tracked(db, job.tenant_id, OTHER)
+
+
+def test_idle_codex_takes_other_pack_while_unconfirmed_send_stays_fenced(scenario, monkeypatch, tmp_path):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    finish_mode(monkeypatch, job.tenant_id)
+    monkeypatch.setattr(pf, "codex_slot", lambda device: "06")
+    first = post("claim", **MODE)["task"]
+    child = send_to_review(post, first)
+    old = pf.tracked(db, job.tenant_id, first["listing"])
+    saved = dict(old.payload_json)
+    moment = pf.utcnow()
+    monkeypatch.setattr(pf, "utcnow", lambda: moment)
+    post("capacity", availability="ready")
+    assert post("claim", **MODE)["reason"] == "awaiting_gallery_approval"
+    moment += timedelta(minutes=31)
+    post("scan", **MODE)
+    # Stale capacity, an explicit target, or a busy CLI cannot redirect a claim.
+    assert post("claim", **MODE)["reason"] == "awaiting_gallery_approval"
+    for status in ("busy", "paused", "quota"):
+        post("capacity", availability=status)
+        assert post("claim", **MODE)["reason"] == "worker_" + status
+    post("capacity", availability="ready")
+    for target in (first["listing"], OTHER):
+        assert post("claim", listing=target, **MODE)["task"] is None
+    follow = post("claim", **MODE)["task"]
+    assert (follow["listing"], follow["slot"]) == (OTHER, 1)
+    assert post("claim", **MODE)["reason"] == "owned_outstanding"
+    db.expire_all()
+    assert old.payload_json == saved and old.claimed_by == owner.id
+    assert len(list(db.scalars(pf.rows(job.tenant_id, pf.SEND)))) == 1
+    assert db.query(pf.Image).count() == 0
+    # A late original receipt must still work, without stealing the ongoing gallery.
+    assert approve(db, owner, first, child) == "available"
+    approve(db, owner, follow, send_to_review(post, follow))
+    next_role = post("claim", **MODE)["task"]
+    assert (next_role["listing"], next_role["slot"]) == (OTHER, 2)
+    assert len(list(db.scalars(pf.rows(job.tenant_id, pf.SEND)))) == 2
+
+
+@pytest.mark.parametrize("blocker", ["preview", "wrong_child", "qa_hold", "missing_send", "not_codex", "no_retry"])
+def test_review_yield_fails_closed(scenario, monkeypatch, tmp_path, blocker):
+    post, db, owner, job = competing(scenario, monkeypatch, tmp_path)
+    finish_mode(monkeypatch, job.tenant_id)
+    monkeypatch.setattr(pf, "codex_slot", lambda device: None if blocker == "not_codex" else "03")
+    task = post("claim", **MODE)["task"]
+    child = send_to_review(post, task)
+    row = pf.tracked(db, job.tenant_id, task["listing"])
+    if blocker == "preview":
+        monkeypatch.setattr(auto, "publish", lambda *args: None)
+        approve(db, owner, task, child)
+    elif blocker == "wrong_child":
+        row.payload_json = {**row.payload_json, "child": "sg-" + "a"*40}
+    elif blocker == "qa_hold":
+        row.payload_json = {**row.payload_json, "reason": "qa_hold"}
+    elif blocker == "missing_send":
+        db.delete(db.scalar(pf.rows(job.tenant_id, pf.SEND)))
+    elif blocker == "no_retry":
+        row.payload_json = {**row.payload_json, "retry_at": 0}
+    db.commit()
+    later = pf.utcnow() + timedelta(hours=2)
+    monkeypatch.setattr(pf, "utcnow", lambda: later)
+    post("scan", **MODE)
+    post("capacity", availability="ready")
+    assert post("claim", **MODE)["reason"] == "awaiting_gallery_approval"
+    assert not pf.tracked(db, job.tenant_id, OTHER)
+    assert row.payload_json["state"] == "review"

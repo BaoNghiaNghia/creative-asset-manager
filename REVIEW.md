@@ -1,3 +1,11 @@
+## 2026-12-23 — Continue Picked dispatch while a result awaits reconciliation
+
+A Codex CLI had a fresh ready signal and 19% weekly capacity, but its previous gallery had an unconfirmed Send without any CAM receipt for more than 18 hours. A normal automatic claim now considers other galleries after the existing 30-minute review delay. Only the matched Codex owner with fresh ready capacity can yield. A current preview, receipt mismatch, revision, quota observation, active lease, manual QA hold, or targeted claim prevents this fallback. The held Send and its ticket remain on the original worker for late delivery. No retry or fabricated approval occurs. The newly reserved gallery still runs to ten. An unresolved gallery can still require operator review.
+
+The Windows sampler can report a fresh 1% reserve veto to CAM for at most 90 seconds per sample. This short recheck is not a provider reset. Stop controls, active work, cooldowns, account binding and actual dispatch admission take precedence. The installer verifies the known file digest and retains a rollback copy.
+
+Reproduced the stall before the change. All 137 focused backend checks passed, including late receipt, target isolation, missing Send, QA hold, stale capacity and gallery continuity. The Windows candidate passed 37 capacity checks and 33 routing and quota tests. No database migration, dependency, new flag, permission, credential, provider, or asset changes. Use the reviewed backend release with --no-migrate. In CAM-Codex-CLI run node align-listing-reserve-1223.mjs check then install. Verify the fresh roster and real Send and gallery receipts. To undo the sampler change use the same installer with rollback. After outstanding work settles use scripts/cam-rebuild-backend.sh --rollback --no-migrate if this is still the active release and the previous revision is verified. Preserve all journals.
+
 ## 2026-12-23 — Fit native artwork at extraction
 
 Store visible bounds with the source SHA at ingestion. Use a fitted preview and derived ink for the C1717 gallery and direct video overlays. Keep the untouched original, the 80% print rule, existing approvals and legacy receipts. Windows native intake uses a strict long edge above 600 px. See docs/operations/CAM_VISIBLE_INK_FIT.md.
