@@ -558,3 +558,41 @@ def test_verified_refund_replaced_atomically_only_once(setup,confirmed):
         with pytest.raises(HTTPException):
             op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
         base.client.create.assert_called_once()
+
+
+def test_silent_or_missing_audio_becomes_visual_hold_instead_of_crashing_queue(tmp_path):
+    import json
+    from contextlib import nullcontext
+    from pathlib import Path
+    vision = batch.vision
+    valid_raw = b"".join(b"\xff\xd8frame\xff\xd9" for _ in range(6))
+    with (patch.object(vision.subprocess, "check_output", return_value=valid_raw),
+          patch.object(vision.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr=b"max_volume: -71.2 dB\n"))):
+        sheets, audio_issues = vision.frames(b"mp4")
+        assert len(sheets) == 6 and audio_issues == ["silent"]
+    with (patch.object(vision.subprocess, "check_output", return_value=valid_raw),
+          patch.object(vision.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr=b""))):
+        sheets, audio_issues = vision.frames(b"mp4")
+        assert len(sheets) == 6 and audio_issues == ["decode_or_audio"]
+    with patch.object(vision.subprocess, "check_output", return_value=b"\xff\xd8onlyone\xff\xd9"):
+        with pytest.raises(ValueError, match="incomplete_sampling"):
+            vision.frames(b"mp4")
+
+    settings = SimpleNamespace(CODEX_IMAGE_HOME=tmp_path, CODEX_IMAGE_BINARY="fixture",
+                               IMAGE_GENERATION_STAGING_ROOT=tmp_path)
+    j = SimpleNamespace(listing_key="4530019217", title="Science shirt", keyword="", artwork_sha256="d")
+    plan = auto.plan(j, "school")
+
+    def run_codex(cmd, **kwargs):
+        schema = json.loads(Path(cmd[cmd.index("--output-schema")+1]).read_text())
+        Path(cmd[cmd.index("-o")+1]).write_text(json.dumps(dict.fromkeys(schema["required"], True)))
+        return SimpleNamespace(returncode=0)
+
+    with (patch.object(vision, "acquire_worker_profile", return_value=nullcontext((None, tmp_path))),
+          patch.object(vision, "_isolated_job_codex_home", return_value=tmp_path),
+          patch.object(vision, "frames", return_value=([b"sheet"]*6, ["silent"])),
+          patch.object(vision, "details", return_value=bytes.fromhex("ffd8ffd9")),
+          patch.object(vision.subprocess, "run", side_effect=run_codex)):
+        reviewed = vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=True, main=b"main")
+        assert reviewed["issues"] == ["silent"]
+        assert reviewed["samples"] == 90

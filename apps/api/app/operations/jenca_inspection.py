@@ -69,27 +69,35 @@ def check(result, keys):
     return [key for key in keys if not result[key]]
 
 
+def _unpack_frames(sampled):
+    if isinstance(sampled, tuple):
+        return sampled
+    return sampled, []
+
+
 def frames(data):
-    """Six ordered sheets, six samples per second across all three shots."""
-    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-xerror", "-threads", "2",
-           "-i", "pipe:0", "-map", "0:V:0", "-map", "0:a:0", "-af", "volumedetect",
-           "-f", "null", "-"]
-    result = subprocess.run(cmd, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=55)
-    if result.returncode or b"max_volume:" not in result.stderr:
-        raise ValueError("decode_or_audio")
-    level = re.search(rb"max_volume: (-?\d+(?:\.\d+)?) dB", result.stderr)
-    if not level or float(level[1]) <= -70:
-        raise ValueError("silent")
+    """Six ordered sheets, six samples per second across all three shots, plus audio QA issues."""
     # Decode through stdin, never persist an MP4. No crop or transcode of the delivered asset.
     raw = subprocess.check_output(
-        ["ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-i", "pipe:0",
+        ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-threads", "2", "-i", "pipe:0",
          "-map", "0:V:0", "-vf", "fps=6,scale=270:480,tile=5x3",
          "-frames:v", "6", "-threads", "2", "-c:v", "mjpeg", "-q:v", "2",
          "-f", "image2pipe", "pipe:1"], input=data, timeout=45)
     sheets = [b"\xff\xd8" + part for part in raw.split(b"\xff\xd8")[1:]]
     if len(sheets) != 6 or any(not part.endswith(b"\xff\xd9") for part in sheets):
         raise ValueError("incomplete_sampling")
-    return sheets
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-xerror", "-threads", "2",
+           "-i", "pipe:0", "-map", "0:V:0", "-map", "0:a:0", "-af", "volumedetect",
+           "-f", "null", "-"]
+    result = subprocess.run(cmd, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=55)
+    audio_issues = []
+    if result.returncode or b"max_volume:" not in result.stderr:
+        audio_issues.append("decode_or_audio")
+    else:
+        level = re.search(rb"max_volume: (-?\d+(?:\.\d+)?) dB", result.stderr)
+        if not level or float(level[1]) <= -70:
+            audio_issues.append("silent")
+    return sheets, audio_issues
 
 
 def inspect(db, settings, tenant, original, candidate, plan, *, video=False, main=None):
@@ -98,6 +106,7 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
     keys = MOVIE if video else STILL
     explanation = " Expected scene: " + scene.frame
     images = [("reference.png", original)]
+    audio_issues = []
     natural = plan.get("motion") == auto.MOTION
     if natural:
         if not main:
@@ -120,7 +129,8 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
                 "A steady camera, clean reframing or a clean cut is acceptable for continuity. "
                 "Report separately: unbroken means no cuts, handheld means phone-like drift. "
                 f"action means a small glance aside, payoff means a look back with {reaction}.")
-            images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(frames(candidate))]
+            sheets, audio_issues = _unpack_frames(frames(candidate))
+            images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(sheets)]
             strip = details(candidate)
             if not strip.startswith(b"\xff\xd8") or not strip.endswith(b"\xff\xd9"):
                 raise ValueError("missing_detail")
@@ -155,7 +165,8 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
                 "completePrint: every ink edge always visible. handheld: visible natural phone drift "
                 "with continuous perspective, no locked shots or digital zoom. Check actual scene, "
                 "action and payoff. " + auto.FRAME + " Action: " + auto.ACTION + " Payoff: " + auto.PAYOFF)
-        images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(frames(candidate))]
+        sheets, audio_issues = _unpack_frames(frames(candidate))
+        images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(sheets)]
     else:
         images.append(("opening.png", candidate))
     schema = {"type": "object", "additionalProperties": False, "required": list(keys),
@@ -184,6 +195,8 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
                 raise ValueError("inspection_unavailable")
             result = json.loads(out.read_text())
             verdict = findings(result, keys) if themed else {"issues": check(result, keys)}
+            if audio_issues:
+                verdict["issues"] = [*verdict["issues"], *[x for x in audio_issues if x not in verdict["issues"]]]
             return {"sha256": sha256(candidate).hexdigest(), **verdict,
                     "samples": 90 if video else 1, "method": "cam_product_v3" if themed else "cam_visual_v2",
                     **({"main": sha256(main).hexdigest()} if natural else {})}
