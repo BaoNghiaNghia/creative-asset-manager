@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.modules.etsy_spy import picked_fleet
+from app.modules.muse_bridge import jenca_pack
 from app.modules.muse_bridge import jenca_control as control
 from . import jenca_delivery as drive, jenca_inspection as vision, jenca_opening, jenca_portrait as op
 from . import jenca_single as single, jenca_auto as auto
@@ -110,7 +111,8 @@ def eligible(db, tenant, job):
     return bool(c.action == c.phase == "create_video" and c.status == "pending" and not c.attempts
                 and not c.lease_hash and not c.lease_expires_at and not (c.details or {}).get(op.MARK)
                 and not bridge._gateway_record(c.details or {}) and bridge._eligible_phase(db, tenant, job, c)
-                == "create_video" and source(db, tenant, job))
+                == "create_video" and source(db, tenant, job)
+                and jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256))
 
 
 def plan_for(job, *, automatic=False):
@@ -199,6 +201,8 @@ async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_
 
 async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
     listing, art = job.listing_key, job.artwork_sha256
+    if not jenca_pack.complete(db, tenant, listing, art):
+        return report("waiting_for_ten_images", listing)
     pack, remote, digest = source(db, tenant, job)
     plan = plan_for(job, automatic=automatic)
     main_ref = auto.main_photo(db, tenant, job) if automatic else None

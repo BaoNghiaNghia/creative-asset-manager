@@ -29,7 +29,8 @@ class OperatorTests(TestCase):
             "CAM_JENCA_MODE": "jenca_first", "CAM_JENCA_MAX_CREDITS": "480"}))
         self.enterContext(patch.object(op.v, "configured", return_value=True))
         self.enterContext(patch.object(op.v, "render_key", return_value="fixture"))
-        self.enterContext(patch.object(op, "_photo"))
+        from tests.test_jenca_pack import seed
+        seed(case.engine)
         self.client = self.enterContext(patch.object(op.v.mcp, "Jenca")).return_value
         self.client.prepare.return_value = ({}, 480)
         self.client.create.return_value = "123"

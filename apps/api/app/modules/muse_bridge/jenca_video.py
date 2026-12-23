@@ -191,6 +191,8 @@ def advance(db, request, tenant, listing, aspect, image):
                                            jenca_only=jenca_only)
 
     if item is None:
+        from . import jenca_pack
+        require(jenca_pack.complete(db, tenant, listing, job.artwork_sha256), "jenca_ten_images_required")
         # Only a runner that understands the shot review may initiate a paid task.
         require(ratio == story.ASPECT and headers.get("x-cam-jenca-contract") == story.VERSION,
                 "jenca_vertical_story_required")
@@ -241,6 +243,8 @@ def advance(db, request, tenant, listing, aspect, image):
         require(existing is None and not pending(job.output_receipts), "render_already_reserved")
         check_route()
         if args is not None:
+            require(jenca_pack.complete(db, tenant, listing, job.artwork_sha256, lock=True),
+                    "jenca_ten_images_required")
             item = {**base, "state": "submitting", "quotedCredits": cost,
                     "profile": story.VERSION, "targetDurationSeconds": story.SECONDS,
                     "direction": direction}

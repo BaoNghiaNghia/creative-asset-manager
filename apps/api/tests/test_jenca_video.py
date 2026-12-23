@@ -115,6 +115,8 @@ class RouteTests(TestCase):
         case = existing.AtomicClaimTests()
         self.addCleanup(case.doCleanups)
         case.setUp()
+        from tests.test_jenca_pack import seed
+        seed(case.engine)
         self.case = case
         self.client = case.client
         self.client._transport.raise_server_exceptions = True
@@ -163,6 +165,16 @@ class RouteTests(TestCase):
                    "X-Muse-Lease": self.kw["job_lease"], "X-CAM-Motion-Version": m.STORY_VERSION,
                    "X-CAM-Story-Output-Contract": m.LITE_OUTPUT, "X-CAM-Story-Source-Contract": m.LITE_SOURCE}
         return self.client.post(PREFIX + "/jobs/" + LID + "/videos/vertical", headers=headers, content=content)
+
+    def test_no_jenca_post_if_gallery_shrinks_after_claim(self):
+        from tests.test_jenca_pack import photo
+        with Session(self.case.engine) as db:
+            db.delete(photo(db, 3))
+            db.commit()
+        with self.assertRaises(runner.Reconcile):
+            self.step()
+        self.assertEqual(self.reply.status_code, 409)
+        self.assertFalse(self.sim.calls)
 
     def test_vertical_profile_and_legacy_runner_cannot_spend(self):
         contract = self.kw["config"]["videoProvider"]
@@ -650,6 +662,8 @@ class FallbackAdmission(TestCase):
         case = existing.AtomicClaimTests()
         self.addCleanup(case.doCleanups)
         case.setUp()
+        from tests.test_jenca_pack import seed
+        seed(case.engine)
         case.client._transport.raise_server_exceptions = True
         self.enterContext(patch.dict("os.environ", {
             "CAM_JENCA_MODE": mode, "CAM_JENCA_PAID_ENABLED": "true",
@@ -671,6 +685,15 @@ class FallbackAdmission(TestCase):
         route.update(eligibleWorkers=[])
         self.assertEqual(case.client.get(discover, headers=case.headers()).json()["count"], 0)
         self.assertEqual(case.command_claim().status_code, 429)
+        from tests.test_jenca_pack import photo, f
+        with Session(case.engine) as db:
+            photo(db, 3).pack_id = "prior"
+            db.commit()
+        self.assertEqual(case.client.get(discover, headers=h).json()["count"], 0)
+        self.assertEqual(case.client.post(claim, headers=h).status_code, 409)
+        with Session(case.engine) as db:
+            db.get(f.Image, (TENANT, LID, "prior", 3)).pack_id = "active"
+            db.commit()
         response = case.client.get(discover, headers=h)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["items"][0]["commandId"], CID)

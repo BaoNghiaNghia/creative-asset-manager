@@ -11,6 +11,7 @@ import re
 from sqlalchemy import select
 
 from app.modules.etsy_spy import picked_fleet
+from app.modules.muse_bridge import jenca_pack
 from app.modules.etsy_spy.model import EtsySpyListingImage as Photo
 from app.modules.muse_bridge import jenca_video as v, router as bridge
 from app.modules.muse_bridge.model import CamMuseCommand as Command, CamMuseJob as Job
@@ -72,6 +73,7 @@ def _check_budget(rows, approval, quote):
 
 
 def _photo(db, tenant, a):
+    _check(jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True))
     rows = db.scalars(select(Photo).where(
         Photo.tenant_id == tenant, Photo.listing_key == a.listing, Photo.slot.in_((1, 4)),
         Photo.design_sha256 == a.artwork, Photo.placement == "front",

@@ -8,6 +8,7 @@ import tempfile
 from sqlalchemy import select
 
 from app.modules.etsy_spy import picked_fleet
+from app.modules.muse_bridge import jenca_pack
 from app.modules.etsy_spy.imagegen_drive import read_design_from_drive
 from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
 from app.modules.realistic_review_ugc.codex_account_manager import acquire_worker_profile
@@ -68,6 +69,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     _check(job and job.artwork_sha256 == artwork and job.source_state == "ready_for_muse"
            and job.status == "pending" and not bridge.skips.active(job)
            and not bridge.skips.park_active(job) and bridge.latest_artwork.current(db, tenant, job))
+    _check(jenca_pack.complete(db, tenant, listing, artwork))
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     plan = v.story.plan(job, candidate["storyTheme"], reviewed_scene=reviewed_scene)

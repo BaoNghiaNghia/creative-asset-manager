@@ -5842,7 +5842,8 @@ def _fair_muse_discovery_order(items: list[dict], tenant: str, db: Session) -> l
     return result + other
 
 
-def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only=False, gateway_only=False):
+def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only=False, gateway_only=False,
+                               jenca_only=False):
     """Read-only tenant-scoped command discovery; never claims a command."""
     # VIDEO-FIRST for the CAM Auto Video scheduler. A stale execute_task
     # command must not starve all video production when clients poll limit=1.
@@ -5862,6 +5863,9 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
         else_=3,
     )
     query = claimable_commands_query(tenant, _utc())
+    if jenca_only:
+        from . import jenca_pack
+        query = query.where(CamMuseCommand.listing_key.in_(jenca_pack.completed_listings(tenant)))
     if gateway_only:
         # These are necessary conditions of video_offer_id and the
         # Gateway command contract, not a replacement for eligibility.
@@ -5921,6 +5925,8 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
                 continue
             gateway_claim = _video_job_claim_contract(job)
             if not direct_video_offer_supported(gateway_claim):
+                continue
+            if jenca_only and not jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256):
                 continue
         context = render_context(title=job.title, artwork_sha256=job.artwork_sha256)
         story_active = bool(
@@ -6237,8 +6243,9 @@ def list_muse_commands(
     if denied is not None:
         return _gateway_video_offer_view(denied,binding)
     review_only = getattr(request.state, "muse_review_only", False)
-    if (gatewayOffers or getattr(request.state, "jenca_only", False)) and not review_only:
-        payload = _muse_command_list_payload(limit, tenant, db, gateway_only=True)
+    jenca_only = getattr(request.state, "jenca_only", False)
+    if (gatewayOffers or jenca_only) and not review_only:
+        payload = _muse_command_list_payload(limit, tenant, db, gateway_only=True, jenca_only=jenca_only)
     else:
         payload = (_muse_command_list_payload(limit, tenant, db, review_only=True)
                    if review_only else _muse_command_list_payload(limit, tenant, db))
@@ -6246,13 +6253,14 @@ def list_muse_commands(
     return _gateway_video_offer_view(_bind_muse_claim_worker(payload, request),binding)
 
 
-def _read_muse_commands_for_long_poll(tenant: str, limit: int, review_only=False, gateway_only=False):
+def _read_muse_commands_for_long_poll(tenant: str, limit: int, review_only=False, gateway_only=False,
+                                      jenca_only=False):
     """Use a fresh short-lived DB session per probe, not a held transaction."""
     with SessionLocal() as session:
         if review_only:
             return _muse_command_list_payload(limit, tenant, session, review_only=True)
         if gateway_only:
-            return _muse_command_list_payload(limit, tenant, session, gateway_only=True)
+            return _muse_command_list_payload(limit, tenant, session, gateway_only=True, jenca_only=jenca_only)
         return _muse_command_list_payload(limit, tenant, session)
 
 
@@ -6285,8 +6293,8 @@ async def wait_muse_commands(
                     "waitedSeconds": round(loop.time() - started, 3)}
         review_only = getattr(request.state, "muse_review_only", False)
         args = ((tenant, limit, True) if review_only else
-                (tenant, limit, False, True) if (gatewayOffers or getattr(request.state, "jenca_only", False))
-                else (tenant, limit))
+                (tenant, limit, False, True, True) if getattr(request.state, "jenca_only", False) else
+                (tenant, limit, False, True) if gatewayOffers else (tenant, limit))
         result = await run_in_threadpool(_read_muse_commands_for_long_poll, *args)
         if result["items"] or loop.time() >= deadline:
             _record_discovery_progress(request, result["items"])
@@ -6581,6 +6589,9 @@ def claim_muse_command(command_id: str, request: Request,
                             and _job_required_aspects(job) == ["9:16"]
                             and direct_video_offer_supported(_video_job_claim_contract(job)),
                             "jenca_story_lite_only")
+        from . import jenca_pack
+        jenca_video.require(jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256),
+                            "jenca_ten_images_required")
     _assert_muse_executor_ready(request, review_only=phase == "review_artwork", jenca_only=backup)
     account_pin = _reserve_gateway_command(db, tenant, request, cmd, job, _utc())
     if backup and account_pin is not None:

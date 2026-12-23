@@ -334,3 +334,23 @@ timeout. A second failure stays held. After recovery monitor both Jenca
 job IDs, the live model, the individual QA result and Drive readback.
 Pause new admissions and drain accepted jobs before reverting the backend.
 No new dependencies, credentials, schema or direct data updates.
+
+### December 23 · Require ten current listing images before a Jenca render
+
+New Jenca jobs require one complete Picked generation for the same tenant,
+listing, Picked timestamp and artwork. Require ten distinct original files
+and hashes in slots 1 through 10, matching saved records and QA. Historical
+packs and discarded Ideas cannot supply missing slots. The two reference
+photos used for the opening remain slots 1 and 4.
+
+Automatic selection, refunded replacements, operator starts and Jenca worker
+submissions use this rule. The last check refreshes and locks the source
+through the local reservation, before the paid request. Incomplete sets
+remain pending for the normal scan. Keep collecting previously accepted IDs
+with their original review rules. Preserve wallet checks and existing limits.
+
+Use the immutable backend workflow with --no-migrate. Verify the active
+revision, health and queue logs. This change adds no credentials, schema,
+libraries or external calls. A rollback restores the two-photo admission
+rule, so pause new starts and drain accepted jobs before reverting. Keep
+all reservations and receipts.
