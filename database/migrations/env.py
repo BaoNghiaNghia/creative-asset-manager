@@ -25,6 +25,7 @@ from app.modules.inventory import model as inventory_models  # noqa: F401
 from app.modules.branding_dna import model as branding_dna_models  # noqa: F401
 from app.modules.branding_dna import access_declaration_model as branding_dna_access_declaration_models  # noqa: F401
 from app.modules.branding_dna import access_review_model as branding_dna_access_review_models  # noqa: F401
+from app.modules.branding_dna import evidence_model as branding_dna_evidence_models  # noqa: F401
 from app.modules.branding_dna import evidence_assessment_model as branding_dna_evidence_assessment_models  # noqa: F401
 from app.modules.branding_dna import dna_version_model as branding_dna_version_models  # noqa: F401
 from app.modules.branding_dna import scout_session_model as branding_dna_scout_session_models  # noqa: F401
@@ -39,6 +40,7 @@ from app.modules.visual_search import backfill_model as visual_search_backfill_m
 from app.modules.creative_pipeline import model as creative_pipeline_models  # noqa: F401
 from app.modules.public_review import model as public_review_models  # noqa: F401
 from app.modules.video_cache import model as video_cache_models  # noqa: F401
+from app.modules.mcp import model as mcp_models  # noqa: F401
 
 config = context.config
 if (
