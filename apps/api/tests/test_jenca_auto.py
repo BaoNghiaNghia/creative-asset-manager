@@ -168,7 +168,7 @@ def test_wallet_only_no_daily_or_legacy_ceiling(setup):
     a = replace(setup.a, campaign=auto.CAMPAIGN, main="d"*64)
     many = {str(i) for i in range(140)}
     with patch.object(auto, "grant"), patch.object(auto, "main_photo",return_value=("p","f",a.main)), \
-            patch.object(auto, "snapshot",return_value=(many, set(), proof(), None)):
+            patch.object(auto, "history_for", return_value=[]), patch.object(auto, "snapshot",return_value=(many, set(), proof(), None)):
         assert auto.authorize(None, "tenant", a, 650, None) == dict(pilot=False, main=a.main, reserved=650)
         with pytest.raises(HTTPException):
             auto.authorize(None, "tenant", replace(a, listing="8"), 480, None)
@@ -292,7 +292,7 @@ def test_closed_pilot_remains_failed_and_cannot_authorize_another_copy():
                     dict(visual=dict(p["visual"], samples=89))):
         assert not auto.rollout_ready({**p, **changed})
     with patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p", "f", "a")), \
-            patch.object(auto, "snapshot", return_value=({listing}, {"old"}, p, None)):
+            patch.object(auto, "history_for", return_value=[]), patch.object(auto, "snapshot", return_value=({listing}, {"old"}, p, None)):
         a = SimpleNamespace(campaign=auto.CAMPAIGN, listing="12345", artwork="new", main="a")
         assert auto.authorize(None, "t", a, 555, None)["pilot"] is False
         for duplicate in ({"listing": listing}, {"artwork": "old"}):
@@ -407,43 +407,66 @@ def test_failure_codes_only(message, kind):
     assert mcp.failure_kind({"error_message": message}) == kind
 
 
-def test_backoff_is_timed_and_does_not_replay(state):
-    db = Mock()
-    failed = dict(id="123", listing="123456", state="operator_failed", failedAt=1000)
-    recent = db.scalars.return_value.all
-    recent.return_value = [failed, failed, dict(state="operator_review")]
-    with patch.object(auto.v.mcp, "Jenca") as client:
-        assert not auto.backoff_after_failures(db, "t", {"123456"}, 1001)
-        recent.return_value = [failed]*3
-        client.return_value.job_status.return_value = dict(status="failed", error="provider overloaded")
-        with patch.object(batch.time, "time", return_value=1020):
-            assert auto.backoff_after_failures(db, "t", {"123456"}, 1020)
-            assert batch.delay() == 580 and batch.previous()["reason"] == "capacity"
-            assert batch.previous()["state"] == "provider_backoff"
-        client.return_value.job_status.assert_called_once_with("123", op.v.MODEL)
-        assert not auto.backoff_after_failures(db, "t", {"123456"}, 1600)
-        recent.return_value = [dict(failed, failureKind="credit")]
-        with patch.object(batch.time, "time", return_value=1000):
-            assert auto.backoff_after_failures(db, "t", {"123456"}, 1000)
-            assert batch.delay() == 600 and batch.previous()["state"] == "waiting_for_credit"
-        client.return_value.create.assert_not_called()
-
-
-def test_owner_backup_needs_exact_review_and_consecutive_primary_failures():
+def sealed_pilot():
     listing, job, digest = auto.HELD_PILOT
     p = proof()
     p.update(listing=listing, id=job, sha256=digest, pilot=True)
     p["visual"].update(sha256=digest, method="cam_visual_v2", issues=["design", "unbroken", "handheld"])
     p["reviewDrive"]["sha256"] = digest
-    failed = dict(model=op.v.MODEL, state="operator_failed", failure="provider_failed", id="123", failedAt=100)
-    rows = [dict(failed, id=str(n)) for n in (3,2,1)]
-    assert auto.choose_model(p, rows, 150) == "xai/grok-imagine-video"
-    assert auto.choose_model(p, rows, 3700) == op.v.MODEL
-    assert auto.choose_model(proof(), rows, 150) == op.v.MODEL
-    assert auto.choose_model(p, rows[:2], 150) == op.v.MODEL
+    return p
+
+
+def failure(n, model=op.v.MODEL, **kw):
+    return dict(dict(model=model, state="operator_failed", failure="provider_failed", listing="123456",
+                     id=str(n), failedAt=n, failureKind="refunded"), **kw)
+
+
+def test_backoff_is_timed_and_does_not_replay(state):
+    db = Mock()
+    p = sealed_pilot()
+    rows = [failure(900), failure(910), failure(1000, auto.BACKUP)]
+    with (patch.object(auto, "grant"), patch.object(auto, "snapshot", return_value=({"123456"}, set(), p, None)),
+          patch.object(auto, "history_for", return_value=rows), patch.object(op.v, "configured", return_value=True),
+          patch.object(op.v, "mode", return_value=op.v.FIRST), patch.object(op.bridge, "_continuous_gen_enabled", return_value=True),
+          patch.object(op.bridge, "_video_aspect_phase", return_value="vertical_only"),
+          patch.object(op.bridge, "renderer_circuit", return_value=dict(open=False)),
+          patch.object(auto.v.mcp, "Jenca") as client, patch.object(batch.time, "time", return_value=1020)):
+        asyncio.run(auto.advance(db, "t", "auth"))
+        assert batch.delay() == 3580 and batch.previous()["reason"] == "both_servers"
+        assert batch.previous()["state"] == "provider_backoff"
+        assert auto.route(p, rows, 4600) == (op.v.MODEL, 0, "probe")
+        batch.report("provider_failed")
+        rows[:] = [failure(1020, failureKind="credit")]
+        asyncio.run(auto.advance(db, "t", "auth"))
+        assert batch.delay() == 600 and batch.previous()["state"] == "waiting_for_credit"
+        client.assert_not_called()
+
+
+def test_owner_backup_needs_exact_review_and_consecutive_primary_failures():
+    p = sealed_pilot()
+    rows = [failure(99), failure(100)]
+    assert auto.route(p, rows, 150)[0] == auto.BACKUP == mcp.SERVER2
+    assert auto.route(p, rows, 1900)[0] == op.v.MODEL
+    assert auto.route(proof(), rows, 150)[0] is None
+    assert auto.route(p, rows[:1], 150)[0] == op.v.MODEL
     for change in (dict(state="operator_submitting"), dict(state="operator_review"), dict(failureKind="content"),
-                   dict(failureKind="credit"), dict(id=None), dict(model=auto.BACKUP)):
-        assert auto.choose_model(p, [dict(failed, **change)] + rows[1:], 150) == op.v.MODEL
+                   dict(failureKind="settings"), dict(failureKind="reference"), dict(id=None), dict(id="99")):
+        assert auto.route(p, [rows[0], dict(rows[1], **change)], 150)[0] == op.v.MODEL
+
+
+def test_recovery_survives_restart_and_reopens_only_on_one_completed_job():
+    p = sealed_pilot()
+    rows = [failure(1), failure(2), failure(2000, auto.LEGACY_BACKUP)]
+    assert auto.route(p, rows, 2100)[0] == auto.BACKUP
+    rows.append(failure(2120, auto.BACKUP))
+    assert auto.route(p, rows[::-1], 5719) == (None, 1, "both_servers")
+    assert auto.route(p, rows, 5720) == (op.v.MODEL, 0, "probe")
+    rows.append(failure(5800))
+    assert auto.route(p, rows, 5801) == (None, 3599, "both_servers")
+    done = dict(failure(9401), state="operator_review", reviewDrive={"storageVerified": True})
+    assert auto.route(p, rows + [done], 9402) == (op.v.MODEL, 0, "primary")
+    done.update(model=auto.BACKUP, failedAt=2110)
+    assert auto.route(p, rows[:3] + [done], 2111)[0] == auto.BACKUP
 
 
 def test_backup_quote_is_live_and_model_is_pinned_through_poll(setup):
@@ -451,12 +474,12 @@ def test_backup_quote_is_live_and_model_is_pinned_through_poll(setup):
     tenant = regular.fixture.TENANT
     a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64, model=auto.BACKUP,
                 opening_sha=batch.plan_for(base.db.get(op.Job, (tenant, base.a.listing)), automatic=True)["openingSha"])
-    base.client.prepare.return_value = ({"model":auto.BACKUP}, 1056)
+    base.client.prepare.return_value = ({"model":auto.BACKUP}, 598)
     with (patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p","f",a.main)),
           patch.object(auto, "snapshot", return_value=({"previous"}, {"old"}, proof(), None)),
           patch.object(auto,"pick_model", return_value=auto.BACKUP)):
-        op.submit(base.db, base.auth, a, base.png, execute=True, live_quote=1056)
-        assert base.client.prepare.call_args.args[:3] == (auto.BACKUP,"9:16",1056)
+        op.submit(base.db, base.auth, a, base.png, execute=True, live_quote=598)
+        assert base.client.prepare.call_args.args[:3] == (auto.BACKUP,"9:16",598)
         base.client.create.assert_called_once()
         with pytest.raises(HTTPException):
             op.collect(base.db, base.auth, replace(a,model=op.v.MODEL))
@@ -464,7 +487,7 @@ def test_backup_quote_is_live_and_model_is_pinned_through_poll(setup):
         op.collect(base.db, base.auth, a)
         base.client.poll.assert_called_once_with("123",auto.BACKUP)
         it=batch.item(base.db.get(op.Job,(tenant,a.listing)))
-        assert it["model"]==auto.BACKUP and it["reserved"]==1056
+        assert it["model"]==auto.BACKUP and it["reserved"]==598
         assert base.db.get(op.Command,(tenant,regular.fixture.CID)).details[op.MARK]["model"]==auto.BACKUP
 
 
@@ -474,9 +497,7 @@ def test_no_model_substitution_or_manual_backup(setup):
         with pytest.raises(HTTPException):
             op.submit(base.db, base.auth, replace(base.a, model=name), base.png, execute=True)
     base.client.create.assert_not_called()
-    db = Mock()
-    db.scalars.return_value.all.return_value=[dict(state="operator_failed",model=op.v.MODEL)]*3
-    assert not auto.backoff_after_failures(db,"t",{"123"},10,auto.BACKUP)
+    assert auto.route(sealed_pilot(), [failure(1), failure(2)], 10) == (auto.BACKUP, 0, "primary_cooldown")
 
 
 def remote_refund():
@@ -514,7 +535,7 @@ def test_verified_refund_replaced_atomically_only_once(setup,confirmed):
     job.output_receipts={**(job.output_receipts or {}),op.v.JOURNAL:{op.RATIO:receipt}}
     db.commit()
     pilot=dict(proof(),id=auto.HELD_PILOT[1])
-    base.client.prepare.return_value=({"model":auto.BACKUP},1056)
+    base.client.prepare.return_value=({"model":auto.BACKUP},598)
     base.client.job_status.return_value=remote_refund() if confirmed else dict(remote_refund(),error="failed")
     with (patch.object(auto,"grant"),patch.object(auto,"main_photo",return_value=("p","m",a.main)),
           patch.object(auto,"pick_model",return_value=auto.BACKUP),
@@ -526,14 +547,14 @@ def test_verified_refund_replaced_atomically_only_once(setup,confirmed):
         assert batch.item(job)==receipt and auto.REFUND not in cmd.details
         if not confirmed:
             with pytest.raises(HTTPException):
-                op.submit(db,base.auth,a,base.png,execute=True,live_quote=1056)
+                op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
             base.client.create.assert_not_called()
             assert batch.item(job)==receipt and auto.REFUND not in cmd.details
             return
-        op.submit(db,base.auth,a,base.png,execute=True,live_quote=1056)
+        op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
         assert cmd.details[auto.REFUND]["id"]=="9422"
         assert job.output_receipts[auto.REFUND]["id"]=="9422"
         assert batch.item(job)["id"]=="123" and batch.item(job)["model"]==auto.BACKUP
         with pytest.raises(HTTPException):
-            op.submit(db,base.auth,a,base.png,execute=True,live_quote=1056)
+            op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
         base.client.create.assert_called_once()

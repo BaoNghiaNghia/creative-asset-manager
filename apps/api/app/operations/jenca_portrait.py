@@ -50,7 +50,7 @@ def _check(ok):
 def _authorize(authorization, a):
     from . import jenca_auto as auto
     tenant = bridge._operator(authorization)
-    _check(a.model == v.MODEL or (a.campaign == auto.CAMPAIGN and a.model == auto.BACKUP))
+    _check(a.model == v.MODEL or (a.campaign == auto.CAMPAIGN and a.model in (auto.BACKUP, auto.LEGACY_BACKUP)))
     _check(re.fullmatch(r"[a-z0-9-]{8,64}", a.campaign)
            and bridge.LISTING_ID.fullmatch(a.listing)
            and a.adult is True and a.print_matches is True
@@ -167,6 +167,7 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
     cap = min(MAX_QUOTE, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
     from . import jenca_auto as auto
     if a.campaign == auto.CAMPAIGN:
+        _check(a.model in (v.MODEL, auto.BACKUP))
         _check(type(live_quote) is int and live_quote > 0)
         cap = live_quote  # Hold a price rise during image review until the next live check.
     args, quote = api.prepare(a.model, RATIO, cap, image, "image/png", script)

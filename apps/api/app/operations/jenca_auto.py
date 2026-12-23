@@ -17,8 +17,11 @@ MOTION = "CAM_JENCA_NATURAL_1"
 CREDIT_SECONDS = 600
 # December 23 owner amendment. Only this existing approved wallet and reviewed
 # pilot can use this Jenca model. A new tenant or campaign retains its primary.
-BACKUP = "xai/grok-imagine-video"
-BACKUP_SECONDS = 3600
+LEGACY_BACKUP = "xai/grok-imagine-video"  # collect/refund only
+BACKUP = v.mcp.SERVER2
+MODELS = (v.MODEL, BACKUP, LEGACY_BACKUP)
+MODEL_SECONDS = 1800
+BOTH_SECONDS = 3600
 FRAME = (
     "One clearly adult wearer, shoulders square to the camera. Arms relaxed at the sides. "
     "Empty hands below the print. Entire design clearly visible with fabric margins."
@@ -110,39 +113,80 @@ def rollout_ready(pilot):
             and pilot["visual"].get("issues") == ["design", "unbroken", "handheld"])
 
 
-def choose_model(pilot, history, now):
-    if (not pilot or not rollout_ready(pilot) or
-            (pilot.get("listing"), pilot.get("id"), pilot.get("sha256")) != HELD_PILOT):
-        return v.MODEL
-    if len(history) != 3 or not all(
-            row.get("model") == v.MODEL and row.get("state") == "operator_failed"
-            and row.get("failure") == "provider_failed" and row.get("id")
-            and row.get("failureKind") not in ("credit", "content", "reference", "settings")
-            for row in history):
-        return v.MODEL
-    last = history[0]
-    stamp = last.get("failedAt") or int(datetime.fromisoformat(last["at"]).timestamp())
-    return BACKUP if 0 <= now - stamp < BACKUP_SECONDS else v.MODEL
+def _terminal_time(it):
+    return it.get("failedAt") or int(datetime.fromisoformat(it["at"]).timestamp())
+
+
+def route(pilot, history, now):
+    """Replay durable results, including replaced attempts. Return model, wait and reason."""
+    primary = v.MODEL
+    enabled = bool(pilot and rollout_ready(pilot) and
+                   (pilot.get("listing"), pilot.get("id"), pilot.get("sha256")) == HELD_PILOT)
+    strikes = {primary: 0, BACKUP: 0}
+    until = {primary: 0, BACKUP: 0}
+    down = set()
+    blocked = credit = 0
+    seen = set()
+    for it in sorted(history, key=_terminal_time):
+        model = it.get("model")
+        if model not in MODELS or not it.get("id") or it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        if it.get("state") == "operator_review" and (it.get("reviewDrive") or {}).get("storageVerified") is True:
+            # A finished render can still be quarantined by visual QA. Never publish it here.
+            down.clear()
+            blocked = credit = 0
+            strikes[model] = until[model] = 0
+            continue
+        if it.get("state") != "operator_failed" or it.get("failure") != "provider_failed":
+            continue
+        stamp, kind = _terminal_time(it), it.get("failureKind")
+        if kind == "credit":
+            credit = stamp + CREDIT_SECONDS
+            continue
+        if kind in ("content", "reference", "settings"):
+            continue
+        if model == LEGACY_BACKUP:
+            # This was a different endpoint. Carry a recent outage forward for
+            # the first Server 2 probe, without counting it as a Server 2 failure.
+            if primary in down and strikes[primary] >= 2 and BACKUP not in down:
+                until[primary] = stamp + MODEL_SECONDS
+            continue
+        strikes[model] += 1
+        down.add(model)
+        if strikes[model] >= 2:
+            until[model] = stamp + MODEL_SECONDS
+        if len(down) == 2:
+            # A failed probe extends the pause. Only a completed job clears it.
+            blocked = stamp + BOTH_SECONDS
+    if credit > max(now, blocked):
+        return None, credit - now, "credit"
+    if blocked > now:
+        return None, blocked - now, "both_servers"
+    if blocked:
+        return primary, 0, "probe"
+    if until[primary] > now:
+        if enabled and until[BACKUP] <= now:
+            return BACKUP, 0, "primary_cooldown"
+        return None, until[primary] - now, "model_cooldown"
+    return primary, 0, "primary"
+
+
+def history_for(db, tenant, listings):
+    if not listings:
+        return []
+    history = []
+    for entry in (Job.output_receipts[v.JOURNAL][op.RATIO], Job.output_receipts[REFUND]):
+        history.extend(db.scalars(select(entry).where(
+            Job.tenant_id == tenant, Job.listing_key.in_(listings),
+            entry["campaign"].as_string() == CAMPAIGN,
+            entry["model"].as_string().in_(MODELS)
+        )).all())
+    return history
 
 
 def pick_model(db, tenant, listings, pilot):
-    if not pilot or pilot.get("id") != HELD_PILOT[1] or len(listings) < 4:
-        return v.MODEL
-    journal = Job.output_receipts[v.JOURNAL][op.RATIO]
-    # Keep refunded primary failures visible when a backup supersedes their active mark.
-    archived = Job.output_receipts[REFUND]
-    history = list(db.scalars(select(journal).where(
-        Job.tenant_id == tenant, Job.listing_key.in_(listings),
-        journal["campaign"].as_string() == CAMPAIGN,
-        journal["model"].as_string() == v.MODEL
-    ).order_by(journal["at"].as_string().desc()).limit(3)).all())
-    history.extend(db.scalars(select(archived).where(
-        Job.tenant_id == tenant, Job.listing_key.in_(listings),
-        archived["campaign"].as_string() == CAMPAIGN,
-        archived["model"].as_string() == v.MODEL
-    ).order_by(archived["at"].as_string().desc()).limit(3)).all())
-    history.sort(key=lambda it: it["at"], reverse=True)
-    return choose_model(pilot, history[:3], int(time.time()))
+    return route(pilot, history_for(db, tenant, listings), int(time.time()))[0]
 
 
 REFUND = "jencaRefundedAttemptV1"
@@ -150,7 +194,7 @@ REFUND = "jencaRefundedAttemptV1"
 
 def refund_matches(it, remote):
     return (it.get("state") == "operator_failed" and it.get("pilot") is False
-            and it.get("campaign") == CAMPAIGN and it.get("model") in (v.MODEL, BACKUP)
+            and it.get("campaign") == CAMPAIGN and it.get("model") in MODELS
             and it.get("failure") == "provider_failed" and not it.get("sha256") and not it.get("reviewDrive")
             and it.get("failureKind") in (None, "unknown", "refunded")
             and it.get("id") and str(remote.get("id", remote.get("jobId"))) == it["id"]
@@ -167,7 +211,7 @@ def archive_refund(job, cmd, original):
     mark = details.get(op.MARK) or {}
     _check(original and old.get("id") == original and old.get("state") == "operator_failed"
            and old.get("failure") == "provider_failed" and old.get("pilot") is False
-           and old.get("campaign") == CAMPAIGN and old.get("model") in (v.MODEL, BACKUP)
+           and old.get("campaign") == CAMPAIGN and old.get("model") in MODELS
            and old.get("failureKind") in (None, "unknown", "refunded")
            and old.get("command") == cmd.command_id and old.get("listing") == job.listing_key
            and old.get("artwork") == job.artwork_sha256 and not old.get("sha256")
@@ -235,7 +279,7 @@ def snapshot(db, tenant):
         _check(it.get("campaign") == CAMPAIGN and all(it.get(k) == mark[k] for k in
                ("listing", "artwork", "hero", "pilot", "main", "reserved")))
         _check(it.get("model") == mark.get("model", v.MODEL)
-               and it.get("model") in (v.MODEL, BACKUP)
+               and it.get("model") in MODELS
                and (not mark["pilot"] or it["model"] == v.MODEL))
         listings.add(mark["listing"])
         artwork.add(mark["artwork"])
@@ -290,45 +334,10 @@ def authorize(db, tenant, a, quote, job):
         model = a.model
     else:
         model = pick_model(db, tenant, listings, pilot)
-    _check(getattr(a, "model", v.MODEL) == model)
+    _check(model in (v.MODEL, BACKUP) and getattr(a, "model", v.MODEL) == model
+           and (model != BACKUP or quote <= v.mcp.SERVER2_CAP))
     return {"pilot": pilot is None, "main": a.main, "reserved": quote,
             **({"model": BACKUP} if model == BACKUP else {})}
-
-
-def backoff_after_failures(db, tenant, listings, now, model=v.MODEL):
-    """Space new products after consecutive final failures. Never replay a prior job."""
-    from . import jenca_batch as batch
-    if not listings:
-        return False
-    journal = Job.output_receipts[v.JOURNAL][op.RATIO]
-    recent = db.scalars(select(journal).where(
-        Job.tenant_id == tenant, Job.listing_key.in_(listings),
-        journal["campaign"].as_string() == CAMPAIGN
-    ).order_by(journal["at"].as_string().desc()).limit(3)).all()
-    if not recent or recent[0].get("state") != "operator_failed":
-        return False
-    last = recent[0]
-    kind = last.get("failureKind")
-    if last.get("model", v.MODEL) != model and kind != "credit":
-        return False  # An outage on Lite need not delay the first approved backup.
-    consecutive = len(recent) == 3 and all(x.get("state") == "operator_failed" for x in recent)
-    if not consecutive and kind != "credit":
-        return False
-    failed = last.get("failedAt") or int(datetime.fromisoformat(last["at"]).timestamp())
-    wait = failed + CREDIT_SECONDS - now
-    if wait <= 0:
-        return False
-    db.rollback()
-    if kind is None:
-        # Pre-upgrade terminal records did not include the cause. Read status only.
-        try:
-            job = v.mcp.Jenca(v.render_key()).job_status(last["id"], model)
-            kind = v.mcp.failure_kind(job) if job["status"] == "failed" else "unknown"
-        except (v.mcp.Unavailable, v.mcp.Rejected, v.mcp.Refusal, ValueError, KeyError, TypeError):
-            kind = "unknown"
-    batch.report("waiting_for_credit" if kind == "credit" else "provider_backoff",
-                 last["listing"], job=last["id"], reason=kind, wait=wait)
-    return True
 
 
 async def advance(db, tenant, auth):
@@ -347,9 +356,15 @@ async def advance(db, tenant, auth):
     status = batch.previous()
     if batch.remaining(status, int(time.time())):
         return
-    model = pick_model(db, tenant, listings, pilot)
-    if backoff_after_failures(db, tenant, listings, int(time.time()), model):
-        return
+    history = history_for(db, tenant, listings)
+    model, wait, reason = route(pilot, history, int(time.time()))
+    if model is None:
+        last = max(history, key=_terminal_time)
+        db.rollback()
+        return batch.report("waiting_for_credit" if reason == "credit" else "provider_backoff",
+                            last["listing"], job=last["id"], reason=reason, wait=wait)
+    # One supervisor lock and one tenant reservation. No second probe while
+    # an accepted, ambiguous or uncollected request is present in snapshot().
     if listings and pilot and pilot.get("id") == HELD_PILOT[1]:
         choice = refunded_candidate(db, tenant, listings)
         if choice:

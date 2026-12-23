@@ -18,6 +18,10 @@ BASE = "https://" + HOST
 MAX_REFERENCE = 8 * 1024 * 1024
 VERSIONS = ("2025-06-18", "2025-03-26", "2025-11-25")
 TOOLS = ("quote_standard_media", "create_video_job", "get_job", "get_wallet")
+EXT_TOOLS = ("quote_extended_job", "create_extended_job")
+SERVER2 = "model-97c585a6-0649-4998-b932-71e39d40f831"
+SERVER2_CAP = 598
+SERVER2_INPUT = dict(mode="i2v", seconds=DURATION.removesuffix("s"), resolution=RESOLUTION, aspect_ratio=ASPECT)
 
 
 class Unavailable(Exception):
@@ -234,12 +238,12 @@ class Jenca:
         for _ in range(5):
             page = self.rpc("tools/list", params)
             for tool in page["tools"]:
-                if tool["name"] in TOOLS:
+                if tool["name"] in TOOLS + EXT_TOOLS:
                     self.schemas[tool["name"]] = tool["inputSchema"]
             if not page.get("nextCursor"):
                 break
             params = {"cursor": page["nextCursor"]}
-        if set(self.schemas) != set(TOOLS):
+        if not set(TOOLS).issubset(self.schemas):
             raise Unavailable()
         self.lookup_args("1")  # Verify polling is possible before a paid call.
 
@@ -303,7 +307,15 @@ class Jenca:
             raise Refusal()
         try:
             self.connect()
-            params, cost = self.quote(model, ratio)
+            if model == SERVER2:
+                # A real quote requires the reviewed image. First check the fixed
+                # ceiling and both schemas without uploading any product data.
+                for name, keys in zip(EXT_TOOLS, (("model", "inputs"), ("model", "inputs", "expectedCost"))):
+                    if name not in self.schemas or set(self.args(name, dict.fromkeys(keys))) != set(keys):
+                        raise PreflightHold("provider_wait")
+                params, cost = {"model": model}, SERVER2_CAP
+            else:
+                params, cost = self.quote(model, ratio)
             if type(cost) is not int or cost <= 0:
                 raise Refusal()
             if cap is not None and cost > cap:
@@ -323,10 +335,11 @@ class Jenca:
         if not 0 < len(image) <= MAX_REFERENCE or mime not in ("image/png", "image/jpeg"):
             raise Refusal()
         # Reject incompatible tool schemas before any customer image leaves CAM.
-        values = {**params, "prompt": prompt, "referenceImages": []}
-        args = self.args(TOOLS[1], values)
-        if not values.keys() <= args.keys():
-            raise Refusal()
+        if model != SERVER2:
+            values = {**params, "prompt": prompt, "referenceImages": []}
+            args = self.args(TOOLS[1], values)
+            if not values.keys() <= args.keys():
+                raise Refusal()
         boundary = secrets.token_hex(24)
         ext = "png" if mime == "image/png" else "jpg"
         prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
@@ -339,14 +352,44 @@ class Jenca:
         except Rejected as exc:
             raise PreflightHold.provider(exc) from None
         ref = BASE + media_path(json.loads(raw)["url"])
+        if model == SERVER2:
+            args = dict(model=model, inputs=dict(SERVER2_INPUT, prompt=prompt, image_url=ref))
+            try:
+                quote = self.call(EXT_TOOLS[0], args)
+                cost = quote.get("cost")
+                charge = quote.get("charge")
+                if type(cost) is not int or type(charge) is not int or not 0 < charge <= cost:
+                    raise Refusal()
+                if cost > min(cap, SERVER2_CAP):
+                    raise PreflightHold("price_above_cap", cost=cost)
+                if self.balance() < cost:
+                    raise PreflightHold("waiting_for_credit", cost=cost)
+            except PreflightHold:
+                raise
+            except Rejected as exc:
+                raise PreflightHold.provider(exc) from None
+            except (Unavailable, Refusal):
+                raise PreflightHold("provider_wait") from None
+            return dict(args, expectedCost=cost), cost
         args["referenceImages"] = [ref]
         return args, cost
 
     def create(self, args):
-        if (args.get("aspectRatio"), args.get("duration"), args.get("resolution")) != (
-                ASPECT, DURATION, RESOLUTION):
-            raise Refusal()
-        result = self.call(TOOLS[1], args)
+        if args.get("model") == SERVER2:
+            inputs, price = args.get("inputs"), args.get("expectedCost")
+            if (set(args) != {"model", "inputs", "expectedCost"} or type(price) is not int
+                    or not 0 < price <= SERVER2_CAP or not isinstance(inputs, dict)
+                    or set(inputs) != set(SERVER2_INPUT) | {"prompt", "image_url"}
+                    or any(inputs[k] != val for k, val in SERVER2_INPUT.items())
+                    or not isinstance(inputs["prompt"], str) or not inputs["prompt"].strip()
+                    or inputs["image_url"] != BASE + media_path(inputs["image_url"])):
+                raise Refusal()
+            result = self.call(EXT_TOOLS[1], args)
+        else:
+            if (args.get("aspectRatio"), args.get("duration"), args.get("resolution")) != (
+                    ASPECT, DURATION, RESOLUTION):
+                raise Refusal()
+            result = self.call(TOOLS[1], args)
         job = result.get("job", result)
         value = job.get("jobId", job.get("id"))
         if not re.fullmatch(r"[1-9][0-9]{0,18}", str(value)):

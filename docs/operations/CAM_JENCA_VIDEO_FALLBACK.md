@@ -354,3 +354,39 @@ revision, health and queue logs. This change adds no credentials, schema,
 libraries or external calls. A rollback restores the two-photo admission
 rule, so pause new starts and drain accepted jobs before reverting. Keep
 all reservations and receipts.
+
+### December 23 · Jenca recovery for the existing automatic campaign
+
+This replaces the previous three-failure fallback for the approved pilot only.
+The standard Grok 1.5 Lite path remains primary. After two distinct provider
+failures, suspend the model for 30 minutes. Use Grok 1.5 Lite Server 2 through
+the extended job API. Keep the old Grok endpoint for collection and checking
+refunds only. During upgrade, recent failures from that endpoint keep an
+existing primary outage open for the first Server 2 attempt.
+
+Use the tenant journal and archived refunds to restore timers on restart.
+After both active routes have failed, wait 60 minutes from the latest error.
+One primary probe may then run. Another provider failure renews the wait.
+Complete collection, visual inspection and private Drive verification before
+continuing. Preserve any visual hold. No automatic publication or SMS update.
+Credit, policy, input and settings issues are separate from provider outages.
+
+Require the existing wallet, current ten-image pack, portrait 720p at 15 seconds,
+and the same campaign grant. Check the Server 2 ceiling of 598 credits before
+opening preparation. Quote the exact reviewed upload again, verify wallet and
+bind expectedCost before making the single paid call. A lost create response
+keeps its reservation for reconciliation. A replacement requires a verified
+full refund, at least ten minutes and no prior replacement. Keep legacy IDs.
+
+Cache only approved PNGs under the private service state directory. Use up to
+32 entries of at most 8 MiB each. Ignore entries older than seven days and
+prune on save. Compare tenant, listing, artwork, pack, both source digests and
+opening instructions. Require the previous hero digest for retry reuse and
+repeat visual QA. A pre-upgrade reference can be read only from pinned Jenca
+media after refund verification. Regenerate if missing or stale.
+
+Use the immutable backend deploy with --no-migrate. Verify the release,
+readiness, worker status, receipts and queue delay. No grant or schema change.
+For rollback pause new starts, reconcile all reservations and collect outstanding
+IDs first. Older releases cannot interpret Server 2 receipts. Preserve journals
+and use a forward fix if any Server 2 reservation already exists.

@@ -16,6 +16,7 @@ from app.core.database import SessionLocal
 from app.modules.etsy_spy import picked_fleet
 from app.modules.muse_bridge import jenca_pack
 from app.modules.muse_bridge import jenca_control as control
+from . import jenca_frames
 from . import jenca_delivery as drive, jenca_inspection as vision, jenca_opening, jenca_portrait as op
 from . import jenca_single as single, jenca_auto as auto
 from .jenca_portrait import Job, Command, Photo, _check, bridge, v
@@ -224,6 +225,24 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     data = await drive.original(tenant, pack, remote, digest)
     settings = get_settings()
     report("opening", listing)
+    key = opening = None
+    reused = False
+    if automatic:
+        key = jenca_frames.identity(tenant, listing, art, pack, main_ref[2], digest, plan["openingSha"])
+        if retry_of:
+            old = item(job)
+            _check(old.get("id") == retry_of and old.get("campaign") == auto.CAMPAIGN)
+            db.rollback()
+            if (old.get("artwork") == art and old.get("source") == digest and old.get("main") == main_ref[2]
+                    and old.get("direction", {}).get("openingSha") == plan["openingSha"] and old.get("hero")):
+                opening = jenca_frames.load(folder(), key, old["hero"])
+                if opening is None:
+                    prior = v.mcp.Jenca(v.render_key()).job_status(retry_of, old["model"])
+                    _check(auto.refund_matches(old, prior))
+                    opening = jenca_frames.recover(old, prior)
+        else:
+            opening = jenca_frames.load(folder(), key)
+        reused = opening is not None
     prechecked = folder().joinpath(op.BATCH + "-pilot.png")
     if listing == PILOT:
         meta = control.read_private(folder().joinpath(op.BATCH + "-pilot.json"))
@@ -231,7 +250,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
                and not prechecked.is_symlink() and prechecked.stat().st_size <= 8388608)
         opening = prechecked.read_bytes()
         _check(sha256(opening).hexdigest() == meta["sha256"])
-    else:
+    elif opening is None:
         generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png
@@ -240,6 +259,9 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     if evidence["issues"]:
         control.write_private(hold_name(listing), evidence)
         return report("opening_rejected", listing, issues=evidence["issues"])
+    if automatic:
+        _check(evidence.get("main") == main_ref[2])
+        jenca_frames.save(folder(), key, evidence["sha256"], opening)
     approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"],
                         campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""), model=model, retry_of=retry_of)
     submit = single.submit if listing == PILOT else op.submit
@@ -249,7 +271,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         _check(await drive.available(tenant, listing))
     report("reserving", listing)
     submit(db, auth, approval, opening, execute=True, **({"live_quote": cost} if automatic else {}))
-    report("accepted", listing)
+    report("accepted", listing, model=model, reusedOpening=reused)
 
 
 async def finish(db, tenant, auth, job):
