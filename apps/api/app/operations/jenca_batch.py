@@ -123,11 +123,11 @@ def plan_for(job, *, automatic=False):
     return {**plan, **direction, "prompt": prompt}
 
 
-def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main=""):
+def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main="", model=v.MODEL):
     # Used only after pixel review or to poll a previously approved recorded task.
     return op.Approval(campaign, listing, artwork, source_sha, hero_sha, adult=True,
                        print_matches=True, opening_sha=opening_sha, scene_matches=True,
-                       collar_clear=True, limbs_natural=True, main=main)
+                       collar_clear=True, limbs_natural=True, main=main, model=model)
 
 
 def hold_name(l):
@@ -177,12 +177,12 @@ def defer_start(listing, exc):
     report(exc.reason, listing, wait=seconds, quote=exc.cost)
 
 
-async def start(db, tenant, auth, job, *, automatic=False):
+async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL):
     if remaining(previous(), int(time.time())):
         return
     listing = job.listing_key
     try:
-        await _start(db, tenant, auth, job, automatic=automatic)
+        await _start(db, tenant, auth, job, automatic=automatic, model=model)
     except v.mcp.PreflightHold as exc:
         # Covers both the initial free check and a balance change while preparing the opening.
         defer_start(listing, exc)
@@ -197,7 +197,7 @@ async def start(db, tenant, auth, job, *, automatic=False):
         report("opening_deferred", listing)
 
 
-async def _start(db, tenant, auth, job, *, automatic=False):
+async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL):
     listing, art = job.listing_key, job.artwork_sha256
     pack, remote, digest = source(db, tenant, job)
     plan = plan_for(job, automatic=automatic)
@@ -208,7 +208,8 @@ async def _start(db, tenant, auth, job, *, automatic=False):
         _check(listing != PILOT)
         report("preflight", listing)
     cap = None if automatic else min(RESERVATION, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
-    _, cost = v.mcp.Jenca(v.render_key()).funded_quote(v.MODEL, op.RATIO, cap)
+    _check(model == v.MODEL or (automatic and model == auto.BACKUP))
+    _, cost = v.mcp.Jenca(v.render_key()).funded_quote(model, op.RATIO, cap)
     if listing == PILOT:
         _check(single.allowed(item(job)))
     elif not await drive.available(tenant, listing):
@@ -236,7 +237,7 @@ async def _start(db, tenant, auth, job, *, automatic=False):
         control.write_private(hold_name(listing), evidence)
         return report("opening_rejected", listing, issues=evidence["issues"])
     approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"],
-                        campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""))
+                        campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""), model=model)
     submit = single.submit if listing == PILOT else op.submit
     direction = submit(db, auth, approval, opening)
     _check(direction["promptSha"] == plan["promptSha"])
@@ -254,7 +255,7 @@ async def finish(db, tenant, auth, job):
         return report("reconciliation_required", listing)
     automatic = it["campaign"] == auto.CAMPAIGN
     a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
-                 campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""))
+                 campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""), model=it.get("model", v.MODEL))
     pack, remote, digest = source(db, tenant, job)
     main_ref = auto.main_photo(db, tenant, job) if automatic else None
     _check(not automatic or main_ref[2] == a.main)

@@ -932,3 +932,7 @@ ten-minute credit waits, private Drive review and one paid reservation per produ
 ### 2026-12-23 | Jenca provider availability
 Back off for ten minutes on repeated terminal failures. Resume on a fresh
 eligible item without modifying prior QA, billing or storage evidence.
+
+### 2026-12-23 | Jenca secondary model
+Route new 15-second vertical starts to the approved Grok backup during a Lite
+outage, then probe the primary after one hour.

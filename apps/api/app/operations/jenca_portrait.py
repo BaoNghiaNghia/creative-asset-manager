@@ -38,6 +38,7 @@ class Approval:
     collar_clear: bool = False
     limbs_natural: bool = False
     main: str = ""
+    model: str = v.MODEL
 
 
 def _check(ok):
@@ -45,7 +46,9 @@ def _check(ok):
 
 
 def _authorize(authorization, a):
+    from . import jenca_auto as auto
     tenant = bridge._operator(authorization)
+    _check(a.model == v.MODEL or (a.campaign == auto.CAMPAIGN and a.model == auto.BACKUP))
     _check(re.fullmatch(r"[a-z0-9-]{8,64}", a.campaign)
            and bridge.LISTING_ID.fullmatch(a.listing)
            and a.adult is True and a.print_matches is True
@@ -148,7 +151,9 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
     if a.campaign == auto.CAMPAIGN:
         _check(type(live_quote) is int and live_quote > 0)
         cap = live_quote  # Hold a price rise during image review until the next live check.
-    args, quote = api.prepare(v.MODEL, RATIO, cap, image, "image/png", script)
+    args, quote = api.prepare(a.model, RATIO, cap, image, "image/png", script)
+    if a.model != v.MODEL:
+        _check(args.get("model") == a.model)
     cmd, job, current, _ = _candidate(db, tenant, a, quote)
     _check(command_id == cmd.command_id and current == script and quote <= cap)
     if a.campaign == BATCH:
@@ -160,7 +165,7 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
         mark.update(auto.authorize(db, tenant, a, quote, job))
     cmd.details = {**cmd.details, MARK: mark}
     intent = {**mark, "command": command_id, "source": a.source, "direction": direction,
-              "model": v.MODEL, "profile": v.story.VERSION, "quotedCredits": quote,
+              "model": a.model, "profile": v.story.VERSION, "quotedCredits": quote,
               "openingReview": {"collar": True, "limbs": True, "sha256": a.hero},
               "at": bridge._utc().isoformat(), "state": "operator_submitting"}
     v._save(db, job, RATIO, intent)  # commit both records before the sole paid call
@@ -182,7 +187,7 @@ def _locked(db, tenant, a):
     _check(job)
     item = ((job.output_receipts or {}).get(v.JOURNAL) or {}).get(RATIO) or {}
     _check(item.get("campaign") == a.campaign and item.get("hero") == a.hero
-           and item.get("source") == a.source and item.get("model") == v.MODEL
+           and item.get("source") == a.source and item.get("model") == a.model
            and item.get("artwork") == a.artwork and item.get("listing") == a.listing)
     return job, item
 
@@ -200,7 +205,7 @@ def collect(db, authorization, approval):
     _, item = _locked(db, tenant, a)
     _check(item["state"] in ("operator_accepted", "operator_review") and item.get("id"))
     db.rollback()
-    data = v.mcp.Jenca(v.render_key()).poll(item["id"], v.MODEL)
+    data = v.mcp.Jenca(v.render_key()).poll(item["id"], a.model)
     if data is None:
         return None
     digest = hashlib.sha256(data).hexdigest()

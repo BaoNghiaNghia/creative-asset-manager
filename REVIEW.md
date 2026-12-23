@@ -3639,3 +3639,8 @@ Review checkpoints and rollback are in CAM_JENCA_VIDEO_FALLBACK.md.
 Three confirmed failures before visual review justify slowing subsequent
 starts. Preserve reservations, restrict diagnostics to known categories
 and keep the existing wallet and authorization checks on each new request.
+
+### 2026-12-23 | Grok Imagine Video fallback
+The owner allowed the standard Grok Imagine Video model for new automatic
+portraits after repeated Lite failures. Recheck route and quote at reservation,
+preserve failed jobs and match the original model at collection.

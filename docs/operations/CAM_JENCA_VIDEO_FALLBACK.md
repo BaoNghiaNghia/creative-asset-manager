@@ -299,3 +299,21 @@ subsequent admission uses a fresh quote and wallet check. Pending work comes
 first. A status-only check can classify the most recent historic failure.
 Only bounded categories reach the journal. Provider messages stay private.
 This is a cooldown on new products, never a retry of the failed render.
+
+### December 23 owner amendment for the Jenca backup model
+
+For the wallet campaign with the exact archived pilot above, the owner authorized
+xai/grok-imagine-video as a backup to xai/grok-imagine-video-1.5-lite. The live
+catalog listed 1056 credits for 15 seconds in vertical 720p. This is an example
+quote. Recheck live price and wallet before each start and before reference upload.
+A run of three confirmed primary failures selects the backup for new items for
+one hour from the last failure. Leave content, billing, reference and settings
+holds out of this decision. A full queue of uncertain jobs cannot activate fallback.
+Retain one durable start per product. Never resubmit the original failed listing.
+A successful backup does not prevent the scheduled primary probe. Each accepted
+job pins its own model for polling, even after the routing window closes.
+
+Keep existing grant checks, existing model for manual and old campaigns and
+native MP4 validation. No new secrets, dependencies, public API or migration.
+Drain any pending secondary job using the current collector before rollback.
+Never run a primary-only collector on a secondary job.

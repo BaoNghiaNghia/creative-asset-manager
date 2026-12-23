@@ -15,6 +15,10 @@ CAMPAIGN = "cam-vertical-auto-v1"
 APPROVAL = CAMPAIGN + ".json"
 MOTION = "CAM_JENCA_NATURAL_1"
 CREDIT_SECONDS = 600
+# December 23 owner amendment. Only this existing approved wallet and reviewed
+# pilot can use this Jenca model. A new tenant or campaign retains its primary.
+BACKUP = "xai/grok-imagine-video"
+BACKUP_SECONDS = 3600
 FRAME = (
     "One clearly adult wearer, shoulders square to the camera. Arms relaxed at the sides. "
     "Empty hands below the print. Entire design clearly visible with fabric margins."
@@ -106,6 +110,33 @@ def rollout_ready(pilot):
             and pilot["visual"].get("issues") == ["design", "unbroken", "handheld"])
 
 
+def choose_model(pilot, history, now):
+    if (not pilot or not rollout_ready(pilot) or
+            (pilot.get("listing"), pilot.get("id"), pilot.get("sha256")) != HELD_PILOT):
+        return v.MODEL
+    if len(history) != 3 or not all(
+            row.get("model") == v.MODEL and row.get("state") == "operator_failed"
+            and row.get("failure") == "provider_failed" and row.get("id")
+            and row.get("failureKind") not in ("credit", "content", "reference", "settings")
+            for row in history):
+        return v.MODEL
+    last = history[0]
+    stamp = last.get("failedAt") or int(datetime.fromisoformat(last["at"]).timestamp())
+    return BACKUP if 0 <= now - stamp < BACKUP_SECONDS else v.MODEL
+
+
+def pick_model(db, tenant, listings, pilot):
+    if not pilot or pilot.get("id") != HELD_PILOT[1] or len(listings) < 4:
+        return v.MODEL
+    journal = Job.output_receipts[v.JOURNAL][op.RATIO]
+    history = db.scalars(select(journal).where(
+        Job.tenant_id == tenant, Job.listing_key.in_(listings),
+        journal["campaign"].as_string() == CAMPAIGN,
+        journal["model"].as_string() == v.MODEL
+    ).order_by(journal["at"].as_string().desc()).limit(3)).all()
+    return choose_model(pilot, history, int(time.time()))
+
+
 def snapshot(db, tenant):
     # Reservation and proof are read from the same tenant. Never infer success from a status file.
     from . import jenca_batch as batch
@@ -119,13 +150,16 @@ def snapshot(db, tenant):
         it = batch.item(job)
         _check(it.get("campaign") == CAMPAIGN and all(it.get(k) == mark[k] for k in
                ("listing", "artwork", "hero", "pilot", "main", "reserved")))
+        _check(it.get("model") == mark.get("model", v.MODEL)
+               and it.get("model") in (v.MODEL, BACKUP)
+               and (not mark["pilot"] or it["model"] == v.MODEL))
         listings.add(mark["listing"])
         artwork.add(mark["artwork"])
         if mark["pilot"] is True:
             pilots.append(it)
         if it.get("state") == "operator_failed":
             _check(it.get("id") and it.get("pilot") is False and not it.get("sha256")
-                   and it.get("model") == v.MODEL and it.get("failure") == "provider_failed")
+                   and it.get("failure") == "provider_failed")
             continue  # Retain both reservations, never repeat or release this product.
         if not it.get("reviewDrive"):
             pending.append(job)
@@ -165,10 +199,13 @@ def authorize(db, tenant, a, quote, job):
     _check(a.campaign == CAMPAIGN and a.listing != single.PILOT and a.listing not in listings
            and a.artwork not in artwork and pending is None and (pilot is None or rollout_ready(pilot))
            and type(quote) is int and quote > 0 and main_photo(db, tenant, job)[2] == a.main)
-    return {"pilot": pilot is None, "main": a.main, "reserved": quote}
+    model = pick_model(db, tenant, listings, pilot)
+    _check(getattr(a, "model", v.MODEL) == model)
+    return {"pilot": pilot is None, "main": a.main, "reserved": quote,
+            **({"model": BACKUP} if model == BACKUP else {})}
 
 
-def backoff_after_failures(db, tenant, listings, now):
+def backoff_after_failures(db, tenant, listings, now, model=v.MODEL):
     """Space new products after consecutive final failures. Never replay a prior job."""
     from . import jenca_batch as batch
     if not listings:
@@ -182,6 +219,8 @@ def backoff_after_failures(db, tenant, listings, now):
         return False
     last = recent[0]
     kind = last.get("failureKind")
+    if last.get("model", v.MODEL) != model and kind != "credit":
+        return False  # An outage on Lite need not delay the first approved backup.
     consecutive = len(recent) == 3 and all(x.get("state") == "operator_failed" for x in recent)
     if not consecutive and kind != "credit":
         return False
@@ -193,7 +232,7 @@ def backoff_after_failures(db, tenant, listings, now):
     if kind is None:
         # Pre-upgrade terminal records did not include the cause. Read status only.
         try:
-            job = v.mcp.Jenca(v.render_key()).job_status(last["id"], v.MODEL)
+            job = v.mcp.Jenca(v.render_key()).job_status(last["id"], model)
             kind = v.mcp.failure_kind(job) if job["status"] == "failed" else "unknown"
         except (v.mcp.Unavailable, v.mcp.Rejected, v.mcp.Refusal, ValueError, KeyError, TypeError):
             kind = "unknown"
@@ -218,7 +257,8 @@ async def advance(db, tenant, auth):
     status = batch.previous()
     if batch.remaining(status, int(time.time())):
         return
-    if backoff_after_failures(db, tenant, listings, int(time.time())):
+    model = pick_model(db, tenant, listings, pilot)
+    if backoff_after_failures(db, tenant, listings, int(time.time()), model):
         return
     # Skip previously attempted listings even if a later CAM reset replaced the job receipt.
     older = select(Command.listing_key).where(Command.tenant_id == tenant,
@@ -231,5 +271,5 @@ async def advance(db, tenant, auth):
         if (row.listing_key in listings or row.artwork_sha256 in artwork or
                 batch.opening_blocked(row.listing_key) or not batch.eligible(db, tenant, row)):
             continue
-        return await batch.start(db, tenant, auth, row, automatic=True)
+        return await batch.start(db, tenant, auth, row, automatic=True, model=model)
     batch.report("waiting_for_sources", starts=len(listings), candidates=len(rows))

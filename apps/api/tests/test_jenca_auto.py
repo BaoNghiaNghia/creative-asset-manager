@@ -427,3 +427,53 @@ def test_backoff_is_timed_and_does_not_replay(state):
             assert auto.backoff_after_failures(db, "t", {"123456"}, 1000)
             assert batch.delay() == 600 and batch.previous()["state"] == "waiting_for_credit"
         client.return_value.create.assert_not_called()
+
+
+def test_owner_backup_needs_exact_review_and_consecutive_primary_failures():
+    listing, job, digest = auto.HELD_PILOT
+    p = proof()
+    p.update(listing=listing, id=job, sha256=digest, pilot=True)
+    p["visual"].update(sha256=digest, method="cam_visual_v2", issues=["design", "unbroken", "handheld"])
+    p["reviewDrive"]["sha256"] = digest
+    failed = dict(model=op.v.MODEL, state="operator_failed", failure="provider_failed", id="123", failedAt=100)
+    rows = [dict(failed, id=str(n)) for n in (3,2,1)]
+    assert auto.choose_model(p, rows, 150) == "xai/grok-imagine-video"
+    assert auto.choose_model(p, rows, 3700) == op.v.MODEL
+    assert auto.choose_model(proof(), rows, 150) == op.v.MODEL
+    assert auto.choose_model(p, rows[:2], 150) == op.v.MODEL
+    for change in (dict(state="operator_submitting"), dict(state="operator_review"), dict(failureKind="content"),
+                   dict(failureKind="credit"), dict(id=None), dict(model=auto.BACKUP)):
+        assert auto.choose_model(p, [dict(failed, **change)] + rows[1:], 150) == op.v.MODEL
+
+
+def test_backup_quote_is_live_and_model_is_pinned_through_poll(setup):
+    base = setup
+    tenant = regular.fixture.TENANT
+    a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64, model=auto.BACKUP,
+                opening_sha=batch.plan_for(base.db.get(op.Job, (tenant, base.a.listing)), automatic=True)["openingSha"])
+    base.client.prepare.return_value = ({"model":auto.BACKUP}, 1056)
+    with (patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p","f",a.main)),
+          patch.object(auto, "snapshot", return_value=({"previous"}, {"old"}, proof(), None)),
+          patch.object(auto,"pick_model", return_value=auto.BACKUP)):
+        op.submit(base.db, base.auth, a, base.png, execute=True, live_quote=1056)
+        assert base.client.prepare.call_args.args[:3] == (auto.BACKUP,"9:16",1056)
+        base.client.create.assert_called_once()
+        with pytest.raises(HTTPException):
+            op.collect(base.db, base.auth, replace(a,model=op.v.MODEL))
+        base.db.rollback()
+        op.collect(base.db, base.auth, a)
+        base.client.poll.assert_called_once_with("123",auto.BACKUP)
+        it=batch.item(base.db.get(op.Job,(tenant,a.listing)))
+        assert it["model"]==auto.BACKUP and it["reserved"]==1056
+        assert base.db.get(op.Command,(tenant,regular.fixture.CID)).details[op.MARK]["model"]==auto.BACKUP
+
+
+def test_no_model_substitution_or_manual_backup(setup):
+    base = setup
+    for name in ("other", auto.BACKUP):
+        with pytest.raises(HTTPException):
+            op.submit(base.db, base.auth, replace(base.a, model=name), base.png, execute=True)
+    base.client.create.assert_not_called()
+    db = Mock()
+    db.scalars.return_value.all.return_value=[dict(state="operator_failed",model=op.v.MODEL)]*3
+    assert not auto.backoff_after_failures(db,"t",{"123"},10,auto.BACKUP)
