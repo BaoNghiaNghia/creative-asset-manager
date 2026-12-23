@@ -119,3 +119,23 @@ def test_legacy_recovery_requires_exact_approved_pixels():
         assert frames.recover(old, ref) == b"approved"
         fetch.assert_called_once_with("GET", "/media/one", {}, None, mcp.MAX_REFERENCE)
         assert frames.recover(dict(old, hero="changed"), ref) is None
+
+
+def test_preflight_reports_only_phase_and_not_provider_text():
+    api = server()
+    for error, phase in [(mcp.Unavailable("timeout"), "extended_quote_timeout"),
+                         (mcp.Refusal("private text"), "extended_quote_refused")]:
+        api.call.side_effect = error
+        with pytest.raises(mcp.PreflightHold) as err:
+            prepare(api)
+        assert err.value.phase == phase and err.value.reason == "provider_wait"
+
+
+def test_extended_requests_receive_more_time_but_no_extra_calls():
+    with patch.object(mcp, "request", side_effect=mcp.Unavailable) as http:
+        api = mcp.Jenca("fixture", transport=http)
+        for tool in ("quote_extended_job", "create_extended_job", "get_wallet"):
+            with pytest.raises(mcp.Unavailable):
+                api.rpc("tools/call", {"name": tool})
+            assert http.call_args.kwargs.get("timeout", 15) == (15 if tool == "get_wallet" else 60)
+        assert http.call_count == 3

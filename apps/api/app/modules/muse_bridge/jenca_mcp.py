@@ -40,8 +40,9 @@ class Rejected(Exception):
 class PreflightHold(Rejected):
     """No accepted render. Unknown outcomes must never produce this signal."""
 
-    def __init__(self, reason, *, cost=None, delay=60, status=None):
+    def __init__(self, reason, *, cost=None, delay=60, status=None, phase=None):
         super().__init__(delay, status)
+        self.phase = phase
         self.reason = reason
         self.cost = cost
 
@@ -121,8 +122,8 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
             self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=HOST)
 
 
-def request(method, path, headers, body, limit):
-    conn = _PinnedHTTPS(HOST, timeout=15)
+def request(method, path, headers, body, limit, *, timeout=15):
+    conn = _PinnedHTTPS(HOST, timeout=timeout)
     try:
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
@@ -137,6 +138,8 @@ def request(method, path, headers, body, limit):
         if len(raw) > limit:
             raise Refusal()
         return {k.lower(): v for k, v in response.getheaders()}, raw
+    except TimeoutError:
+        raise Unavailable("timeout") from None
     except (OSError, ValueError, http.client.HTTPException):
         raise Unavailable() from None
     finally:
@@ -213,8 +216,12 @@ class Jenca:
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         if not method.startswith("notifications/"):
             msg["id"] = self._id
+        # Extended jobs validate uploaded media synchronously. Allow the reply
+        # to finish, especially after a paid POST. Never replay that POST.
+        extended = method == "tools/call" and params.get("name") in EXT_TOOLS
+        options = {"timeout": 60} if extended and self._http is request else {}
         headers, raw = self._http("POST", "/mcp", self._headers,
-                                  json.dumps(msg).encode(), 2 * 1024 * 1024)
+                                  json.dumps(msg).encode(), 2 * 1024 * 1024, **options)
         if "id" not in msg:
             return None
         result = _reply(headers, raw, self._id)
@@ -354,22 +361,28 @@ class Jenca:
         ref = BASE + media_path(json.loads(raw)["url"])
         if model == SERVER2:
             args = dict(model=model, inputs=dict(SERVER2_INPUT, prompt=prompt, image_url=ref))
+            phase = "extended_quote"
             try:
                 quote = self.call(EXT_TOOLS[0], args)
+                phase = "quote_format"
                 cost = quote.get("cost")
                 charge = quote.get("charge")
                 if type(cost) is not int or type(charge) is not int or not 0 < charge <= cost:
                     raise Refusal()
                 if cost > min(cap, SERVER2_CAP):
                     raise PreflightHold("price_above_cap", cost=cost)
+                phase = "credit_recheck"
                 if self.balance() < cost:
                     raise PreflightHold("waiting_for_credit", cost=cost)
             except PreflightHold:
                 raise
             except Rejected as exc:
                 raise PreflightHold.provider(exc) from None
-            except (Unavailable, Refusal):
-                raise PreflightHold("provider_wait") from None
+            except (Unavailable, Refusal) as exc:
+                kind = "refused" if isinstance(exc, Refusal) else "unavailable"
+                if exc.args == ("timeout",):
+                    kind = "timeout"
+                raise PreflightHold("provider_wait", phase=phase + "_" + kind) from None
             return dict(args, expectedCost=cost), cost
         args["referenceImages"] = [ref]
         return args, cost

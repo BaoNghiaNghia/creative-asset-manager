@@ -390,3 +390,9 @@ readiness, worker status, receipts and queue delay. No grant or schema change.
 For rollback pause new starts, reconcile all reservations and collect outstanding
 IDs first. Older releases cannot interpret Server 2 receipts. Preserve journals
 and use a forward fix if any Server 2 reservation already exists.
+
+Allow up to 60 seconds for a Server 2 quote or create response. Do not retry
+an ambiguous create. For a preflight delay, check the private status phase
+for the quote, quote format or wallet recheck. Never log the provider body,
+image URL or prompt. Keep the five-minute preflight delay and any longer
+Retry-After across restarts.

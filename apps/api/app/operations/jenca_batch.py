@@ -177,7 +177,7 @@ def previous():
 
 def defer_start(listing, exc):
     seconds = max(PREFLIGHT_DELAYS[exc.reason], exc.delay)
-    report(exc.reason, listing, wait=seconds, quote=exc.cost)
+    report(exc.reason, listing, wait=seconds, quote=exc.cost, phase=exc.phase)
 
 
 async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
@@ -449,7 +449,7 @@ async def supervise():
                 if isinstance(state, str) and state.isascii() and state.replace("_", "").isalpha():
                     reason = previous().get("reason", "") if code == 0 else ""
                     if reason not in ("content", "credit", "rate", "capacity", "timeout", "reference", "refunded",
-                                      "settings", "upstream", "render", "unknown"):
+                                      "settings", "upstream", "render", "unknown", "both_servers", "model_cooldown"):
                         reason = "-"
                     control.LOG.info("Jenca queue state=%s next_seconds=%s category=%s", state[:40], wait, reason)
         except Exception:
