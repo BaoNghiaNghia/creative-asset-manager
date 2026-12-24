@@ -2,18 +2,23 @@
 from datetime import datetime
 from hashlib import sha256
 import time
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
 
 from app.modules.etsy_spy import picked_fleet
 from app.modules.etsy_spy.imagegen_drive import read_design_from_drive
 from app.modules.muse_bridge import jenca_control as control
-from . import jenca_occasion as occasions, jenca_portrait as op, jenca_single as single
+from . import jenca_design_story as design_story, jenca_occasion as occasions, jenca_portrait as op, jenca_single as single
 from .jenca_portrait import Job, Command, Photo, v, _check
 
 CAMPAIGN = "cam-vertical-auto-v1"
 APPROVAL = CAMPAIGN + ".json"
-MOTION = "CAM_JENCA_NATURAL_1"
+LEGACY_MOTION = design_story.LEGACY_MOTION
+MOTION = design_story.MOTION
+AUTO_MOTIONS = design_story.AUTO_MOTIONS
+STORY_PROFILE = design_story.TREATMENT
 CREDIT_SECONDS = 600
 # December 23 owner amendment. Only this existing approved wallet and reviewed
 # pilot can use this Jenca model. A new tenant or campaign retains its primary.
@@ -24,37 +29,17 @@ MODEL_SECONDS = 1800
 BOTH_SECONDS = 3600
 AMBIGUOUS_SUBMIT_SECONDS = 900
 STALE_RENDER_SECONDS = 4 * 3600
-FRAME = (
-    "One clearly adult wearer, shoulders square to the camera. Arms relaxed at the sides. "
-    "Empty hands below the print. Entire design clearly visible with fabric margins."
-)
-ACTION = "One small glance to the side, shoulders still."
-PAYOFF = "Eyes return to the lens."
-OPENING = (
-    "Extend the first on-body photo vertically into a native 9:16 still. Use its wearer and shirt "
-    "unchanged. Keep the ink pixels, text, placement and scale intact. The second image is a close "
-    "reference for ink detail only. Never copy its garment color or pose. Keep the head through hem "
-    "in frame, torso large, print sharply in focus. No extra text, labels or objects in front. "
-    + FRAME + " " + v.story.BODY + v.story.RULE
-)
+FRAME = design_story.DEFAULT_FRAME
 
 
-def plan(job, theme):
-    topic, occasion, scene, cue = occasions.cue_for(job, theme)
-    setting, sound, reaction = occasions.CUES[cue]
-    opening = OPENING + f" Only in the distant background, suggest {setting}. Keep it unobtrusive."
-    prompt = (
-        "Animate the supplied photograph in a single continuous 15-second real-time phone shot. "
-        "Steady camera at constant distance. Fixed framing from head to hem. "
-        "The shirt stays front-facing, perfectly legible and identical to frame one throughout. "
-        "Keep all lettering, ink, placement, neckline and garment color unchanged. "
-        "Hands remain relaxed below the artwork. Natural blinking and quiet breathing. "
-        f"Keep {setting} in the background. We hear {sound}. {ACTION} {PAYOFF} "
-        f"Finish with {reaction}. No cuts, zoom, captions, other people or dialogue. " + v.story.RULE
+def plan(job, theme, *, tenant="", main_sha="", placement="front"):
+    return design_story.plan_for_job(
+        job,
+        theme,
+        tenant=tenant,
+        main_sha=main_sha,
+        placement=placement,
     )
-    return dict(motion=MOTION, topic=topic, occasion=occasion, scene=scene, plannedCutsSeconds=[],
-                treatment=occasions.PROFILE, cue=cue, openingSha=sha256(opening.encode()).hexdigest(),
-                promptSha=sha256(prompt.encode()).hexdigest(), referenceImagePrompt=opening, prompt=prompt)
 
 
 def grant(tenant):
@@ -62,7 +47,7 @@ def grant(tenant):
     data = control.read_private(batch.folder().joinpath(APPROVAL))
     _check(bool(tenant) and data.get("enabled") is True and data.get("tenant") == tenant and data.get("campaign") == CAMPAIGN
            and data.get("scope") == "all_eligible_front_c1717" and data.get("model") == v.MODEL
-           and data.get("motion") == MOTION and data.get("budget") == "available_wallet"
+           and data.get("motion") in AUTO_MOTIONS and data.get("budget") == "available_wallet"
            and data.get("creditCheckSeconds") == CREDIT_SECONDS and data.get("pilotRequired") is True
            and data.get("delivery") == "private_drive_review" and data.get("recharge") is False)
     return data
@@ -70,11 +55,369 @@ def grant(tenant):
 
 def main_photo(db, tenant, job):
     from . import jenca_batch as batch
-    pack, _, _ = batch.source(db, tenant, job)
+    pack, _, _ = batch.source(db, tenant, job, automatic=True)
     photo = db.scalars(select(Photo).where(Photo.tenant_id == tenant, Photo.listing_key == job.listing_key,
-        Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == "C1717", Photo.placement == "front",
+        Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == "C1717", Photo.placement.in_(op.PLACEMENTS),
         Photo.slot == 1, Photo.pack_id == pack, picked_fleet.active_image(tenant))).one()
     return pack, photo.drive_file_id, photo.output_sha256
+
+
+def placement_for(db, tenant, job, pack=None):
+    if not isinstance(db, Session) or not tenant or not job:
+        return "front"
+    stmt = select(Photo.placement).where(
+        Photo.tenant_id == tenant,
+        Photo.listing_key == job.listing_key,
+        Photo.design_sha256 == job.artwork_sha256,
+        Photo.garment_code == "C1717",
+        Photo.placement.in_(op.PLACEMENTS),
+        Photo.slot == 4,
+        picked_fleet.active_image(tenant),
+    )
+    if pack is not None:
+        stmt = stmt.where(Photo.pack_id == pack)
+    found = db.scalar(stmt.limit(1))
+    return found if found in op.PLACEMENTS else "front"
+
+
+def ensure_story(db, settings, tenant, job, *, main_bytes, main_sha, source_bytes, placement="front"):
+    return design_story.ensure_design_story(
+        db,
+        settings,
+        tenant,
+        job,
+        main_bytes=main_bytes,
+        main_sha=main_sha,
+        source_bytes=source_bytes,
+        placement=placement,
+    )
+
+
+def auto_phase_ready(db, tenant, job, cmd):
+    from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
+    from app.modules.muse_bridge import jenca_pack
+    b = op.bridge
+    if not job or not cmd or render_blocked(db, tenant, job.listing_key):
+        return False
+    if (cmd.action != "create_video" or cmd.phase != "create_video"
+            or cmd.status != "pending" or cmd.attempts != 0
+            or job.status != "pending" or job.source_state != "ready_for_muse"
+            or job.attempts != 0 or not job.artwork_sha256
+            or job.artwork_sha256 != cmd.artwork_sha256):
+        return False
+    if b.skips.active(job) or b.skips.park_active(job):
+        return False
+    receipts = job.output_receipts if isinstance(job.output_receipts, dict) else {}
+    if (v.pending(receipts)
+            or receipts.get("videoCapabilityHold")
+            or b._automation_soft_hold_active(receipts)
+            or b._render_retry_wait_seconds(receipts) > 0):
+        return False
+    if op.RATIO not in (set(b._job_required_aspects(job)) - b._verified_video_ratios(job)):
+        return False
+    pinned_scope = (cmd.details or {}).get("requiredVideoAspectRatios")
+    if pinned_scope not in (None, [op.RATIO]):
+        return False
+    return jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256)
+
+
+def reconcile_muse_handoff(db, tenant):
+    """Release Muse image/video holds and hand off stuck Muse jobs with 10 verified C1717 photos to Jenca."""
+    from app.modules.image_orchestrator import worker_driven as wd
+    from app.modules.muse_bridge import jenca_pack
+    b = op.bridge
+    now = b._utc()
+    released_image_holds = set()
+    released_muse_leases = set()
+    handoff_listings = set()
+
+    # 1. Release dead/quarantined muse-image worker_driven holds blocking picked_fleet on empty galleries.
+    wd_rows = db.scalars(wd.jobs(tenant).where(
+        picked_fleet.Job.cancellation_requested.is_(False),
+        picked_fleet.Job.status.in_(("failed", "retry")),
+    )).all()
+    for m in wd_rows:
+        if m.lease_expires_at is not None and picked_fleet.when(m.lease_expires_at) > now:
+            continue
+        has_plan = db.scalar(picked_fleet.rows(tenant).with_only_columns(picked_fleet.Job.id).where(
+            picked_fleet.Job.entity_id == m.entity_id,
+        ).limit(1)) is not None
+        if has_plan:
+            continue
+        has_gallery = db.scalar(select(Photo.slot).where(
+            Photo.tenant_id == tenant,
+            Photo.listing_key == m.entity_id,
+            picked_fleet.active_image(tenant),
+        ).limit(1)) is not None
+        if has_gallery:
+            continue
+        m.cancellation_requested = True
+        m.updated_at = now
+        m.payload_json = {
+            **(m.payload_json or {}),
+            picked_fleet.FENCE: {"kind": "muse_handoff_cancelled_v1", "at": now.isoformat()},
+        }
+        released_image_holds.add(m.entity_id)
+
+    def _jenca_owned_or_has_media(listing_key, job_obj):
+        if listing_key == single.PILOT:
+            return True
+        if job_obj is not None:
+            rec = job_obj.output_receipts if isinstance(job_obj.output_receipts, dict) else {}
+            if (b._verified_video_ratios(job_obj) or rec.get("drive_uploads")
+                    or rec.get("videos") or rec.get(v.JOURNAL) or rec.get(REFUND)):
+                return True
+        jenca_cmd = db.scalar(select(Command.command_id).where(
+            Command.tenant_id == tenant,
+            Command.listing_key == listing_key,
+            or_(
+                Command.details[op.MARK]["campaign"].as_string().is_not(None),
+                Command.details[REFUND]["campaign"].as_string().is_not(None),
+            ),
+        ).limit(1))
+        return jenca_cmd is not None
+
+    # 2. Release active or expired external Muse command/job leases so Muse never holds any job.
+    claimed_cmds = db.scalars(select(Command).where(
+        Command.tenant_id == tenant,
+        Command.status == "claimed",
+    )).all()
+    for c in claimed_cmds:
+        if c.action == "execute_task" or not c.listing_key or (c.details or {}).get(op.MARK):
+            continue
+        j = db.get(Job, (tenant, c.listing_key))
+        if _jenca_owned_or_has_media(c.listing_key, j):
+            continue
+        if c.action == "review_artwork" or c.phase == "review_artwork":
+            c.status = "failed"
+            c.finished_at = now
+        else:
+            c.status = "pending"
+        c.lease_hash = None
+        c.lease_expires_at = None
+        c.updated_at = now
+        released_muse_leases.add(c.listing_key)
+
+    leased_jobs = db.scalars(select(Job).where(
+        Job.tenant_id == tenant,
+        or_(Job.status == "claimed", Job.lease_hash.is_not(None), Job.lease_expires_at.is_not(None)),
+    )).all()
+    for j in leased_jobs:
+        if _jenca_owned_or_has_media(j.listing_key, j):
+            continue
+        if j.status == "claimed":
+            j.status = "pending"
+        j.lease_hash = None
+        j.lease_expires_at = None
+        j.updated_at = now
+        released_muse_leases.add(j.listing_key)
+
+    # 3. Transfer all completed 10-photo picked_fleet listings stuck in Muse state over to Jenca.
+    clear_keys = (
+        "videoWorkScope",
+        "videoCapabilityHold",
+        "gatewayProviderSubmissions",
+        "hero_sources",
+        "story_action_v1",
+        "automationSoftHold",
+        "automationRenderRetry",
+        "museWorkerOwner",
+        "museSkipReconciliation",
+        b.account_resources.ACCOUNT_LEASE_KEY,
+    )
+    cmd_clear_keys = (
+        b.account_resources.ACCOUNT_LEASE_KEY,
+        "gatewayProviderSubmissions",
+        "museWorkerOwner",
+        "leaseOwner",
+        "museSkipReconciliation",
+    )
+    completed_plans = db.scalars(picked_fleet.rows(tenant).where(
+        picked_fleet.Job.payload_json["state"].as_string() == "complete",
+    )).all()
+    for plan_row in completed_plans:
+        listing = plan_row.entity_id
+        plan_data = plan_row.payload_json if isinstance(plan_row.payload_json, dict) else {}
+        art = str(plan_data.get("design") or "")
+        if (listing == single.PILOT
+                or not b.LISTING_ID.fullmatch(listing or "")
+                or not b.HEX64.fullmatch(art)
+                or not jenca_pack.complete(db, tenant, listing, art)):
+            continue
+        all_cmds = db.scalars(select(Command).where(
+            Command.tenant_id == tenant,
+            Command.listing_key == listing,
+        ).order_by(Command.created_at.desc(), Command.command_id.desc())).all()
+        if any((c.details or {}).get(op.MARK) or (c.details or {}).get(REFUND) for c in all_cmds):
+            continue
+        job = db.get(Job, (tenant, listing))
+        changed = False
+        if job is not None:
+            rec = dict(job.output_receipts or {})
+            if (b._verified_video_ratios(job) or rec.get("drive_uploads") or rec.get("videos")
+                    or rec.get(v.JOURNAL) or rec.get(REFUND) or b.skips.park_active(job)):
+                continue
+        else:
+            picked = db.get(picked_fleet.Picked, (tenant, listing))
+            if picked is None:
+                continue
+            raw_title = str(plan_data.get("title") or "").strip()
+            if len(raw_title) < 5:
+                raw_title = f"C1717 Listing {listing}"
+            job = Job(
+                tenant_id=tenant,
+                listing_key=listing,
+                picked_at=picked.picked_at,
+                title=raw_title[:700],
+                artwork_sha256=art,
+                source_state="ready_for_muse",
+                status="pending",
+                attempts=0,
+                output_receipts={},
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(job)
+            db.flush()
+            rec = {}
+            changed = True
+
+        src_job, src_asset = plan_data.get("job"), plan_data.get("asset")
+        candidate_path = (
+            f"/api/v1/etsy-spy/image-agents/designs/{src_job}/{src_asset}/original"
+            if isinstance(src_job, str) and isinstance(src_asset, str)
+            else ""
+        )
+        valid_path = candidate_path if b.ARTWORK_PATH.fullmatch(candidate_path) else (job.artwork_asset_path or "")
+        removed = {}
+        for k in clear_keys:
+            if rec.get(k) is not None:
+                removed[k] = rec.pop(k)
+        pin = rec.get("story_contract_v33")
+        if pin is not None and not (b._story_lite_pin(pin) and pin.get("artworkSha256") == art):
+            removed["story_contract_v33"] = rec.pop("story_contract_v33")
+        regen = rec.get("videoRegeneration")
+        if isinstance(regen, dict) and op.RATIO not in (regen.get("requiredVideoAspectRatios") or [op.RATIO]):
+            removed["videoRegeneration"] = rec.pop("videoRegeneration")
+
+        prior_art = job.artwork_sha256
+        needs_job_norm = bool(
+            removed
+            or prior_art != art
+            or job.source_state != "ready_for_muse"
+            or job.status != "pending"
+            or job.attempts != 0
+            or job.lease_hash is not None
+            or job.lease_expires_at is not None
+            or (valid_path and job.artwork_asset_path != valid_path)
+            or len((job.title or "").strip()) < 5
+        )
+        if needs_job_norm:
+            if prior_art and prior_art != art:
+                versions = list(rec.get("artworkVersionHistory") or [])[-19:]
+                versions.append({
+                    "artworkSha256": prior_art,
+                    "supersededAtUtc": now.isoformat(),
+                    "reason": "jenca_muse_handoff",
+                })
+                rec["artworkVersionHistory"] = versions
+            archive = list(rec.get("museHandoffArchiveV1") or [])[-9:]
+            archive.append({
+                "at": now.isoformat(),
+                "artwork": art,
+                "priorArtwork": prior_art,
+                "priorStatus": job.status,
+                "priorSourceState": job.source_state,
+                "priorAttempts": job.attempts,
+                "clearedKeys": sorted(removed),
+            })
+            rec["museHandoffArchiveV1"] = archive
+            job.artwork_sha256 = art
+            if valid_path:
+                job.artwork_asset_path = valid_path
+            if len((job.title or "").strip()) < 5:
+                job.title = f"C1717 Listing {listing}"
+            job.source_state = "ready_for_muse"
+            job.status = "pending"
+            job.attempts = 0
+            job.lease_hash = None
+            job.lease_expires_at = None
+            job.output_receipts = rec
+            job.updated_at = now
+            changed = True
+
+        open_cmds = [c for c in all_cmds if c.status in ("pending", "claimed")]
+        open_video = next(
+            (c for c in open_cmds if c.action == "create_video" and c.phase == "create_video"),
+            None,
+        )
+        for extra_cmd in open_cmds:
+            if extra_cmd is open_video:
+                continue
+            extra_cmd.status = "failed"
+            extra_cmd.lease_hash = None
+            extra_cmd.lease_expires_at = None
+            extra_cmd.finished_at = now
+            extra_cmd.updated_at = now
+            extra_cmd.details = {
+                **(extra_cmd.details or {}),
+                "museHandoffSupersededAtUtc": now.isoformat(),
+            }
+            changed = True
+
+        if open_video is not None:
+            d = dict(open_video.details or {})
+            cmd_dirty = (
+                open_video.status != "pending"
+                or open_video.attempts != 0
+                or open_video.artwork_sha256 != art
+                or open_video.lease_hash is not None
+                or open_video.lease_expires_at is not None
+                or open_video.finished_at is not None
+                or d.get("requiredVideoAspectRatios") != [op.RATIO]
+                or any(k in d for k in cmd_clear_keys)
+            )
+            if cmd_dirty:
+                for k in cmd_clear_keys:
+                    d.pop(k, None)
+                d["requiredVideoAspectRatios"] = [op.RATIO]
+                open_video.status = "pending"
+                open_video.attempts = 0
+                open_video.artwork_sha256 = art
+                open_video.lease_hash = None
+                open_video.lease_expires_at = None
+                open_video.finished_at = None
+                open_video.details = d
+                open_video.updated_at = now
+                changed = True
+        else:
+            cid = str(uuid4())
+            db.add(Command(
+                tenant_id=tenant,
+                command_id=cid,
+                listing_key=listing,
+                action="create_video",
+                phase="create_video",
+                request_id=f"jenca-handoff:{listing}:{art[:16]}:{cid[:8]}",
+                artwork_sha256=art,
+                status="pending",
+                attempts=0,
+                details={"requiredVideoAspectRatios": [op.RATIO], "museHandoffV1": True},
+                created_at=now,
+                updated_at=now,
+            ))
+            changed = True
+
+        if changed:
+            handoff_listings.add(listing)
+
+    if released_image_holds or released_muse_leases or handoff_listings:
+        db.commit()
+    return {
+        "handoff_listings": sorted(handoff_listings),
+        "released_image_holds": sorted(released_image_holds),
+        "released_muse_leases": sorted(released_muse_leases),
+    }
 
 
 async def main_bytes(tenant, ref):
@@ -104,7 +447,7 @@ def reviewed_copy(it):
         it.get("campaign") == CAMPAIGN
         and it.get("state") == "operator_review"
         and it.get("id")
-        and (it.get("direction") or {}).get("motion") == MOTION
+        and (it.get("direction") or {}).get("motion") in AUTO_MOTIONS
         and it.get("model") in MODELS
         and file.get("storageVerified") is True
         and file.get("drive_file_id")
@@ -137,7 +480,7 @@ def publishable(entry, job):
         and entry.get("listing") == job.listing_key
         and entry.get("artwork") == job.artwork_sha256
         and entry.get("model") in MODELS
-        and (entry.get("direction") or {}).get("motion") == MOTION
+        and (entry.get("direction") or {}).get("motion") in AUTO_MOTIONS
         and video
         and video == file.get("sha256")
         and (not visual.get("sha256") or visual.get("sha256") == video)
@@ -151,7 +494,7 @@ def publishable(entry, job):
     )
 
 
-def stored_upload_entry(saved):
+def stored_upload_entry(saved, *, motion=MOTION):
     return {
         **saved,
         "storyVersion": op.bridge.STORY_VERSION,
@@ -165,7 +508,7 @@ def stored_upload_entry(saved):
         "garmentSkuContract": op.bridge.GARMENT_SKU,
         "garmentPolicyVersion": op.bridge.GARMENT_POLICY_VERSION,
         "garmentQaStatus": "pending_independent_visual_review",
-        "motionPromptVersion": MOTION,
+        "motionPromptVersion": motion if motion in AUTO_MOTIONS else MOTION,
         "motionVersionSource": CAMPAIGN,
     }
 
@@ -175,7 +518,8 @@ def _apply_verified_upload(receipts, entry):
     existing = uploads.get(op.RATIO)
     if isinstance(existing, dict) and existing.get("storageVerified") is True:
         return False
-    uploads[op.RATIO] = stored_upload_entry(entry["reviewDrive"])
+    entry_motion = ((entry.get("direction") or {}).get("motion") or MOTION)
+    uploads[op.RATIO] = stored_upload_entry(entry["reviewDrive"], motion=entry_motion)
     receipts["drive_uploads"] = uploads
     receipts.setdefault("videoContentQa", "pending_review")
     receipts.setdefault("videoGarmentQa", "pending_independent_visual_review")
@@ -634,6 +978,8 @@ def authorize(db, tenant, a, quote, job):
 async def advance(db, tenant, auth):
     from . import jenca_batch as batch
     grant(tenant)
+    if isinstance(db, Session):
+        reconcile_muse_handoff(db, tenant)
     listings, artwork, pilot, pending = snapshot(db, tenant)
     if pending is not None:
         return await batch.finish(db, tenant, auth, pending)

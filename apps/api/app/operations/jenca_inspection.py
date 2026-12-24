@@ -123,18 +123,21 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
     explanation = " Expected scene: " + scene.frame
     images = [("reference.png", original)]
     audio_issues = []
-    natural = plan.get("motion") == auto.MOTION
+    natural = plan.get("motion") in auto.AUTO_MOTIONS
     if natural:
         if not main:
             raise ValueError("missing_main")
         images.append(("print-reference.png", main))
         explanation = " Second photo is the Main product. Confirm exact artwork against BOTH references. " + auto.FRAME
-    themed = natural and plan.get("treatment") == auto.occasions.PROFILE
+    themed = natural and plan.get("treatment") in (auto.occasions.PROFILE, auto.STORY_PROFILE)
     rules = RULES
     if themed:
         rules = PRODUCT_RULES
         keys = CLIP if video else PRODUCT
-        setting, _, reaction = auto.occasions.CUES[plan["cue"]]
+        cue_setting, _, cue_reaction = auto.occasions.CUES[plan["cue"]]
+        setting = plan.get("storySetting") or cue_setting
+        reaction = plan.get("storyReaction") or cue_reaction
+        action_beat = (plan.get("storyBeats") or {}).get("action") or "a coherent real-life story action"
         explanation = f" Suggested setting is {setting}. "
         if video:
             explanation += (
@@ -144,7 +147,7 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
                 "continuity: same person and product, no material glitches, warping or double images. "
                 "A steady camera, clean reframing or a clean cut is acceptable for continuity. "
                 "Report separately: unbroken means no cuts, handheld means phone-like drift. "
-                f"action means a small glance aside, payoff means a look back with {reaction}.")
+                f"action means {action_beat}, payoff means finishing naturally with {reaction}.")
             sheets, audio_issues = _unpack_frames(frames(candidate))
             images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(sheets)]
             strip = details(candidate)
@@ -180,7 +183,9 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
                 "sameHand: both empty hands stay on their original sides and never cross the ink. "
                 "completePrint: every ink edge always visible. handheld: visible natural phone drift "
                 "with continuous perspective, no locked shots or digital zoom. Check actual scene, "
-                "action and payoff. " + auto.FRAME + " Action: " + auto.ACTION + " Payoff: " + auto.PAYOFF)
+                "action and payoff. " + auto.FRAME
+                + " Action: " + (plan.get("storyBeats") or {}).get("action", "real story movement")
+                + " Payoff: " + (plan.get("storyBeats") or {}).get("payoff", "natural resolution"))
         sheets, audio_issues = _unpack_frames(frames(candidate))
         images += [(f"sheet-{index}.jpg", data) for index, data in enumerate(sheets)]
     else:

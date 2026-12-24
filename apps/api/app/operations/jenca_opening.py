@@ -13,7 +13,7 @@ from app.modules.etsy_spy.imagegen_drive import read_design_from_drive
 from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_blocked
 from app.modules.realistic_review_ugc.codex_account_manager import acquire_worker_profile
 from app.providers.ai.codex_image import _isolated_job_codex_home
-from .jenca_portrait import Job, Photo, _check, bridge, v
+from .jenca_portrait import Job, Photo, PLACEMENTS, _check, bridge, v
 
 
 @dataclass(frozen=True)
@@ -68,24 +68,34 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     job = db.get(Job, (tenant, listing))
     _check(job and job.artwork_sha256 == artwork and job.source_state == "ready_for_muse"
            and job.status == "pending" and not bridge.skips.active(job)
-           and not bridge.skips.park_active(job) and bridge.latest_artwork.current(db, tenant, job))
+           and not bridge.skips.park_active(job)
+           and (automatic or bridge.latest_artwork.current(db, tenant, job)))
     _check(jenca_pack.complete(db, tenant, listing, artwork))
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
+    placements = PLACEMENTS if automatic else ("front",)
+    photos = db.scalars(select(Photo).where(
+        Photo.tenant_id == tenant, Photo.listing_key == listing, Photo.slot.in_((1, 4)),
+        Photo.design_sha256 == artwork, Photo.placement.in_(placements),
+        Photo.garment_code == "C1717", picked_fleet.active_image(tenant))).all()
+    _check(len(photos) == 2 and {p.slot for p in photos} == {1, 4}
+           and photos[0].pack_id == photos[1].pack_id
+           and photos[0].placement == photos[1].placement)
     plan = v.story.plan(job, candidate["storyTheme"], reviewed_scene=reviewed_scene)
     if automatic:
         from . import jenca_auto as auto
         auto.grant(tenant)
-        _check(main and hashlib.sha256(main).hexdigest() == auto.main_photo(db, tenant, job)[2])
-        plan = auto.plan(job, candidate["storyTheme"])
+        main_sha = hashlib.sha256(main).hexdigest() if main else ""
+        _check(main and main_sha == auto.main_photo(db, tenant, job)[2])
+        plan = auto.plan(
+            job,
+            candidate["storyTheme"],
+            tenant=tenant,
+            main_sha=main_sha,
+            placement=photos[0].placement,
+        )
     else:
         _check(main is None)
-    photos = db.scalars(select(Photo).where(
-        Photo.tenant_id == tenant, Photo.listing_key == listing, Photo.slot.in_((1, 4)),
-        Photo.design_sha256 == artwork, Photo.placement == "front",
-        Photo.garment_code == "C1717", picked_fleet.active_image(tenant))).all()
-    _check(len(photos) == 2 and {p.slot for p in photos} == {1, 4}
-           and photos[0].pack_id == photos[1].pack_id)
     photo = next(p for p in photos if p.slot == 4)
     pack, remote, digest = photo.pack_id, photo.drive_file_id, photo.output_sha256
     db.rollback()
