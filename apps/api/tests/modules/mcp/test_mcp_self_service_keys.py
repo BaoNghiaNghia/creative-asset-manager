@@ -219,7 +219,11 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                 body["default_permissions"],
                 ["assets.read", "search.read", "realistic_review_ugc.read"],
             )
-            self.assertEqual(len(body["tools"]), 10)
+            self.assertEqual(
+                body["mutation_permissions"],
+                ["realistic_review_ugc.run", "realistic_review_ugc.configure"],
+            )
+            self.assertEqual(len(body["tools"]), 13)
             self.assertEqual(body["credentials"], [])
 
             created = client.post(
@@ -314,11 +318,27 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                     "assets.read",
                     "search.read",
                     "realistic_review_ugc.read",
+                    "realistic_review_ugc.run",
+                    "realistic_review_ugc.configure",
+                    "assets.generate",
                     "etsy_spy.read",
                     "typography_reference.read",
+                    "typography_generate.run",
+                    "typography_reference.upload",
+                    "typography_reference.manage",
                     "ai_operations.read",
                     "ai_budget.read",
                 },
+            )
+            admin_action_key = client.post(
+                "/api/v1/mcp/keys",
+                json={"name": "GatorHats Full Operator", "allow_mutations": True},
+            )
+            self.assertEqual(admin_action_key.status_code, 201)
+            self.assertTrue(admin_action_key.json()["credential"]["allow_mutations"])
+            self.assertIn(
+                "realistic_review_ugc.run",
+                admin_action_key.json()["credential"]["allowed_permissions"],
             )
 
             # 2. Member assigned ONLY navigation_modules=["etsy-spy"] lacks assets.read/search.read
@@ -354,14 +374,22 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertEqual(tt_info.status_code, 200)
             tt_grantable = {p["key"] for p in tt_info.json()["grantable_permissions"]}
             self.assertNotIn("realistic_review_ugc.read", tt_grantable)
+            self.assertNotIn("realistic_review_ugc.run", tt_grantable)
+            self.assertNotIn("realistic_review_ugc.configure", tt_grantable)
+            self.assertNotIn("assets.generate", tt_grantable)
             self.assertNotIn("typography_reference.read", tt_grantable)
             self.assertNotIn("etsy_spy.read", tt_grantable)
 
             tt_denied_default = client.post("/api/v1/mcp/keys", json={"name": "TikTok Default"})
             self.assertEqual(tt_denied_default.status_code, 403)
+            tt_denied_mut = client.post(
+                "/api/v1/mcp/keys",
+                json={"name": "TikTok Gator Mutate", "allow_mutations": True},
+            )
+            self.assertEqual(tt_denied_mut.status_code, 403)
             tt_denied_explicit = client.post(
                 "/api/v1/mcp/keys",
-                json={"name": "TikTok Gator Attempt", "allowed_permissions": ["realistic_review_ugc.read"]},
+                json={"name": "TikTok Gator Attempt", "allowed_permissions": ["realistic_review_ugc.run"]},
             )
             self.assertEqual(tt_denied_explicit.status_code, 403)
 

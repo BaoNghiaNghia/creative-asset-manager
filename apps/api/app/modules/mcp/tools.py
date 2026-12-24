@@ -42,6 +42,11 @@ from app.modules.mcp.etsy_spy_tools import (
     execute_etsy_spy_get_listing,
     execute_etsy_spy_query,
 )
+from app.modules.mcp.gatorhats_actions import (
+    GATORHATS_ACTION_TOOL_NAMES,
+    execute_gatorhats_action,
+    gatorhats_action_tool_definitions,
+)
 from app.modules.mcp.gatorhats_tools import (
     execute_gatorhats_get_item,
     execute_gatorhats_query,
@@ -312,6 +317,7 @@ def list_tool_definitions() -> list[dict[str, Any]]:
         },
         *etsy_spy_tool_definitions(read_only_annotations),
         *gatorhats_tool_definitions(read_only_annotations),
+        *gatorhats_action_tool_definitions(),
     ]
 
 
@@ -342,6 +348,12 @@ async def execute_mcp_tool(
         return execute_gatorhats_query(arguments, context.principal)
     if name == "cam_gatorhats_get_item":
         return execute_gatorhats_get_item(arguments, context.principal)
+    if name in GATORHATS_ACTION_TOOL_NAMES:
+        return await execute_gatorhats_action(
+            name=name,
+            arguments=arguments,
+            context=context,
+        )
     raise McpToolExecutionError("unknown_tool", f"Unknown MCP tool '{name}'.")
 
 

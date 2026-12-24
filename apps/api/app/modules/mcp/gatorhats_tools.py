@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+import io
 from typing import Any
 
 from fastapi import HTTPException
@@ -161,6 +163,45 @@ def _is_gatorhats_campaign(session, tenant_id: str, campaign_id: str) -> bool:
     return tik_plan is None
 
 
+def resolve_gatorhats_keyword(
+    session,
+    tenant_id: str,
+    keyword_id_or_text: str,
+) -> RrugcKeywordVolumeModel:
+    from app.modules.mcp.tools import McpToolExecutionError
+
+    raw = (keyword_id_or_text or "").strip()
+    if not raw:
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            "Provide 'keyword_id' or exact 'keyword' text.",
+        )
+    row = session.scalar(
+        select(RrugcKeywordVolumeModel).where(
+            RrugcKeywordVolumeModel.tenant_id == tenant_id,
+            RrugcKeywordVolumeModel.id == raw,
+        )
+    )
+    if row is not None:
+        return row
+    normalized = " ".join(raw.lower().split())
+    row = session.scalar(
+        select(RrugcKeywordVolumeModel)
+        .where(
+            RrugcKeywordVolumeModel.tenant_id == tenant_id,
+            or_(
+                RrugcKeywordVolumeModel.keyword_normalized == normalized,
+                func.lower(RrugcKeywordVolumeModel.keyword) == raw.lower(),
+            ),
+        )
+        .order_by(desc(RrugcKeywordVolumeModel.picked), desc(RrugcKeywordVolumeModel.updated_at))
+        .limit(1)
+    )
+    if row is None:
+        raise McpToolExecutionError("item_not_found", f"Keyword '{raw}' not found.")
+    return row
+
+
 def _translate_http_exc(exc: HTTPException):
     from app.modules.mcp.tools import McpToolExecutionError
 
@@ -176,6 +217,12 @@ def _translate_http_exc(exc: HTTPException):
 def _as_dict(value: Any) -> dict[str, Any]:
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")
+    if isinstance(value, (list, tuple)):
+        items = [
+            item.model_dump(mode="json") if hasattr(item, "model_dump") else item
+            for item in value
+        ]
+        return {"items": items, "total": len(items)}
     return dict(value)
 
 
@@ -209,11 +256,16 @@ def gatorhats_tool_definitions(read_only_annotations: dict[str, Any]) -> list[di
                         "type": "string",
                         "maxLength": 40,
                         "description": (
-                            "Sub-collection selector: for 'generation_and_delivery' use "
+                            "Sub-collection selector: for 'keywords' use 'list'|'suggestions'|'search_intelligence'; "
+                            "for 'ecommerce_jobs' use 'list'|'readiness'|'ugc_scout_gallery'; "
+                            "for 'colorways' use 'list'|'readiness'; "
+                            "for 'stage4_jobs' use 'list'|'active'|'completions'; "
+                            "for 'stage5_reviews' use 'list'|'loox_export'; "
+                            "for 'generation_and_delivery' use "
                             "'attempts'|'supervisor_results'|'review_tasks'|'exports'|'deliveries'; "
                             "for 'references_and_skills' use 'reference_assets'|'reference_sets'|"
                             "'skills'|'scout_agents'|'scout_runs'|'scout_queries'|'scout_metrics'|'codex_configs'; "
-                            "for 'typography' use 'references'|'pilot_shortlist'."
+                            "for 'typography' use 'references'|'pilot_shortlist'|'style_lab_options'|'style_preview'."
                         ),
                     },
                     "workflow": {
@@ -251,6 +303,16 @@ def gatorhats_tool_definitions(read_only_annotations: dict[str, Any]) -> list[di
                         "type": "string",
                         "maxLength": 36,
                         "description": "Filter by GatorHats source_plan_id.",
+                    },
+                    "keyword_id": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "Keyword UUID or exact keyword text (used for typography style_lab_options or style_preview).",
+                    },
+                    "reference_id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "Typography reference UUID (used for typography sub_type='style_preview').",
                     },
                     "color_key": {
                         "type": "string",
@@ -364,8 +426,8 @@ def gatorhats_tool_definitions(read_only_annotations: dict[str, Any]) -> list[di
                     },
                     "item_id": {
                         "type": "string",
-                        "maxLength": 64,
-                        "description": "UUID / primary identifier of the entity.",
+                        "maxLength": 200,
+                        "description": "UUID / primary identifier of the entity (for item_type='keyword', either UUID or exact keyword text such as 'dog mom hat' is accepted).",
                     },
                     "job_kind": {
                         "type": "string",
@@ -718,6 +780,19 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                     or 0
                 )
                 stage4_ctrl = session.get(RrugcStage4QueueControlModel, tenant)
+                health_info = None
+                media_storage_info = None
+                if include_extra:
+                    try:
+                        health_info = rrugc_router.rrugc_health(principal=principal)
+                    except Exception:
+                        health_info = None
+                    try:
+                        media_storage_info = rrugc_router.rrugc_media_storage_status(
+                            principal=principal
+                        )
+                    except Exception:
+                        media_storage_info = None
                 return bounded(
                     sanitize_mcp_payload(
                         {
@@ -753,11 +828,49 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                                     "typography_reference.read" in principal.effective_permissions
                                 ),
                             },
+                            "health": health_info,
+                            "media_storage_status": media_storage_info,
                         }
                     )
                 )
 
             if dataset == "keywords":
+                kw_sub = str(arguments.get("sub_type") or "list").strip().lower()
+                if kw_sub in {"suggestions", "suggest"}:
+                    res = rrugc_router.suggest_keyword_analysis(
+                        q=query,
+                        limit=min(page_size, 25),
+                        session=session,
+                        principal=principal,
+                    )
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "keywords",
+                                "sub_type": "suggestions",
+                                **_as_dict(res),
+                            }
+                        )
+                    )
+                if kw_sub == "search_intelligence":
+                    res = rrugc_router.get_keyword_search_intelligence(
+                        session=session,
+                        principal=principal,
+                    )
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "keywords",
+                                "sub_type": "search_intelligence",
+                                **_as_dict(res),
+                            }
+                        )
+                    )
+                if kw_sub != "list":
+                    raise McpToolExecutionError(
+                        "invalid_arguments",
+                        "sub_type for 'keywords' must be list, suggestions, or search_intelligence.",
+                    )
                 usage = str(arguments.get("usage") or "all").strip()
                 tail = str(arguments.get("tail") or "all").strip()
                 volume = str(arguments.get("volume") or "all").strip()
@@ -1061,8 +1174,85 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                 )
 
             if dataset == "ecommerce_jobs":
+                ec_sub = str(arguments.get("sub_type") or "list").strip().lower()
                 source_plan_id = str(arguments.get("source_plan_id") or "").strip()
                 color_key = str(arguments.get("color_key") or "").strip()
+                if ec_sub in {"readiness", "ugc_scout_gallery"}:
+                    if source_plan_id:
+                        gh_plan = session.scalar(
+                            select(RrugcSourcePlanModel.id).where(
+                                RrugcSourcePlanModel.tenant_id == tenant,
+                                RrugcSourcePlanModel.id == source_plan_id,
+                                source_root_sql_clause(RrugcSourcePlanModel.root_folder_id, "gatorhats"),
+                            )
+                        )
+                        if gh_plan is None:
+                            raise McpToolExecutionError(
+                                "item_not_found",
+                                f"GatorHats source plan '{source_plan_id}' not found.",
+                            )
+                    if ec_sub == "ugc_scout_gallery":
+                        if not source_plan_id:
+                            raise McpToolExecutionError(
+                                "invalid_arguments",
+                                "sub_type='ugc_scout_gallery' requires 'source_plan_id'.",
+                            )
+                        gallery = rrugc_router.ugc_scout_gallery(
+                            source_plan_id=source_plan_id,
+                            session=session,
+                            principal=principal,
+                        )
+                        return bounded(
+                            sanitize_mcp_payload(
+                                {
+                                    "dataset": "ecommerce_jobs",
+                                    "sub_type": "ugc_scout_gallery",
+                                    "workspace": "gatorhats",
+                                    **_as_dict(gallery),
+                                }
+                            )
+                        )
+                    eff_color = color_key or "natural-black"
+                    pipeline_ready = rrugc_router.product_photo_pipeline_readiness(
+                        session=session, principal=principal
+                    )
+                    input_ready = (
+                        rrugc_router.ecommerce_input_readiness(
+                            source_plan_id=source_plan_id,
+                            color_key=eff_color,
+                            session=session,
+                            principal=principal,
+                        )
+                        if source_plan_id
+                        else None
+                    )
+                    run_all_st = (
+                        rrugc_router.ecommerce_run_all_status(
+                            source_plan_id=source_plan_id,
+                            color_key=eff_color,
+                            session=session,
+                            principal=principal,
+                        )
+                        if source_plan_id
+                        else None
+                    )
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "ecommerce_jobs",
+                                "sub_type": "readiness",
+                                "workspace": "gatorhats",
+                                "pipeline_readiness": pipeline_ready,
+                                "input_readiness": input_ready,
+                                "run_all_status": run_all_st,
+                            }
+                        )
+                    )
+                if ec_sub != "list":
+                    raise McpToolExecutionError(
+                        "invalid_arguments",
+                        "sub_type for 'ecommerce_jobs' must be list, readiness, or ugc_scout_gallery.",
+                    )
                 conds = [
                     RrugcEcommerceJobModel.tenant_id == tenant,
                     source_root_sql_clause(RrugcSourcePlanModel.root_folder_id, "gatorhats"),
@@ -1141,7 +1331,29 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                 )
 
             if dataset == "colorways":
+                cw_sub = str(arguments.get("sub_type") or "list").strip().lower()
                 workflow = str(arguments.get("workflow") or "all").strip().lower()
+                if cw_sub == "readiness":
+                    ready = rrugc_router.colorway_readiness(
+                        workflow="products" if workflow == "products" else "reviews",
+                        session=session,
+                        principal=principal,
+                    )
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "colorways",
+                                "sub_type": "readiness",
+                                "workspace": "gatorhats",
+                                **_as_dict(ready),
+                            }
+                        )
+                    )
+                if cw_sub != "list":
+                    raise McpToolExecutionError(
+                        "invalid_arguments",
+                        "sub_type for 'colorways' must be list or readiness.",
+                    )
                 source_plan_id = str(arguments.get("source_plan_id") or "").strip()
                 color_key = str(arguments.get("color_key") or "").strip()
                 conds = [
@@ -1349,6 +1561,36 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                 )
 
             if dataset == "stage4_jobs":
+                s4_sub = str(arguments.get("sub_type") or "list").strip().lower()
+                if s4_sub in {"active", "completions"}:
+                    cursor = str(arguments.get("cursor") or "").strip() or None
+                    fn = (
+                        rrugc_router.list_stage4_active_jobs
+                        if s4_sub == "active"
+                        else rrugc_router.list_stage4_completions
+                    )
+                    res = fn(
+                        cursor=cursor,
+                        limit=page_size,
+                        workspace="gatorhats",
+                        session=session,
+                        principal=principal,
+                    )
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "stage4_jobs",
+                                "sub_type": s4_sub,
+                                "workspace": "gatorhats",
+                                **_as_dict(res),
+                            }
+                        )
+                    )
+                if s4_sub != "list":
+                    raise McpToolExecutionError(
+                        "invalid_arguments",
+                        "sub_type for 'stage4_jobs' must be list, active, or completions.",
+                    )
                 source_plan_id = str(arguments.get("source_plan_id") or "").strip()
                 campaign_id = str(arguments.get("campaign_id") or "").strip()
                 conds = [
@@ -1405,6 +1647,40 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                 )
 
             if dataset == "stage5_reviews":
+                s5_sub = str(arguments.get("sub_type") or "list").strip().lower()
+                if s5_sub == "loox_export":
+                    resp = rrugc_router.export_stage5_loox_review_concepts(
+                        format="csv",
+                        workspace="gatorhats",
+                        session=session,
+                        principal=principal,
+                    )
+                    raw_csv = (
+                        resp.body.decode("utf-8-sig")
+                        if isinstance(getattr(resp, "body", None), (bytes, bytearray))
+                        else str(getattr(resp, "body", "") or "")
+                    )
+                    reader = csv.DictReader(io.StringIO(raw_csv))
+                    all_rows = list(reader)
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "stage5_reviews",
+                                "sub_type": "loox_export",
+                                "workspace": "gatorhats",
+                                "total": len(all_rows),
+                                "page": page,
+                                "page_size": page_size,
+                                "columns": list(reader.fieldnames or []),
+                                "items": all_rows[offset : offset + page_size],
+                            }
+                        )
+                    )
+                if s5_sub != "list":
+                    raise McpToolExecutionError(
+                        "invalid_arguments",
+                        "sub_type for 'stage5_reviews' must be list or loox_export.",
+                    )
                 cursor = str(arguments.get("cursor") or "").strip() or None
                 folder_path = arguments.get("folder_path")
                 res = rrugc_router.list_stage3_review_groups(
@@ -2022,6 +2298,45 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
             if sub == "pilot_shortlist":
                 res = typography_router.list_g3_pilot_shortlist(session=session, principal=principal)
                 return bounded(sanitize_mcp_payload({"dataset": "typography", "sub_type": sub, **res}))
+            if sub == "style_lab_options":
+                kw_arg = str(arguments.get("keyword_id") or query or "").strip()
+                resolved_kw_id = (
+                    resolve_gatorhats_keyword(session, tenant, kw_arg).id if kw_arg else None
+                )
+                res = typography_router.typography_style_lab_options(
+                    selected_keyword_id=resolved_kw_id,
+                    session=session,
+                    principal=principal,
+                )
+                return bounded(
+                    sanitize_mcp_payload({"dataset": "typography", "sub_type": sub, **_as_dict(res)})
+                )
+            if sub == "style_preview":
+                kw_arg = str(arguments.get("keyword_id") or query or "").strip()
+                ref_arg = str(arguments.get("reference_id") or "").strip()
+                if not kw_arg or not ref_arg:
+                    raise McpToolExecutionError(
+                        "invalid_arguments",
+                        "sub_type='style_preview' requires 'keyword_id' (or 'query') and 'reference_id'.",
+                    )
+                kw_row = resolve_gatorhats_keyword(session, tenant, kw_arg)
+                preview_req = typography_router.TypographyPreviewRequest(
+                    reference_id=ref_arg,
+                    keyword_id=kw_row.id,
+                )
+                res = typography_router.preview_typography_style(
+                    request=preview_req,
+                    session=session,
+                    principal=principal,
+                )
+                return bounded(
+                    sanitize_mcp_payload({"dataset": "typography", "sub_type": sub, **_as_dict(res)})
+                )
+            if sub != "references":
+                raise McpToolExecutionError(
+                    "invalid_arguments",
+                    "sub_type for 'typography' must be references, pilot_shortlist, style_lab_options, or style_preview.",
+                )
             typo_status = (
                 status if status in {"candidate", "approved", "rejected", "archived"} else None
             )
@@ -2067,26 +2382,38 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
             repo = RrugcRepository(session)
 
             if item_type == "keyword":
-                row = session.scalar(
-                    select(RrugcKeywordVolumeModel).where(
-                        RrugcKeywordVolumeModel.tenant_id == tenant,
-                        RrugcKeywordVolumeModel.id == item_id,
-                    )
-                )
-                if row is None:
-                    raise McpToolExecutionError("item_not_found", f"Keyword '{item_id}' not found.")
+                row = resolve_gatorhats_keyword(session, tenant, item_id)
+                kw_id = row.id
                 detail = rrugc_router.get_keyword_analysis_detail(
-                    keyword_id=item_id, session=session, principal=principal
+                    keyword_id=kw_id, session=session, principal=principal
                 )
                 intelligence = rrugc_router.get_keyword_intelligence(
-                    keyword_id=item_id, session=session, principal=principal
+                    keyword_id=kw_id, session=session, principal=principal
                 )
                 brief = session.scalar(
                     select(RrugcKeywordCreativeBriefModel).where(
                         RrugcKeywordCreativeBriefModel.tenant_id == tenant,
-                        RrugcKeywordCreativeBriefModel.keyword_id == item_id,
+                        RrugcKeywordCreativeBriefModel.keyword_id == kw_id,
                     )
                 )
+                v3_preview = None
+                try:
+                    v3_preview = creative_brief_router.creative_engine_v3_preview(
+                        keyword_id=kw_id, session=session, principal=principal
+                    )
+                except HTTPException:
+                    v3_preview = None
+                typo_history = None
+                if (
+                    "typography_reference.read" in principal.effective_permissions
+                    and typography_router._tenant_can_use_v2(tenant)
+                ):
+                    try:
+                        typo_history = typography_router.typography_v2_saved_history(
+                            keyword_id=kw_id, session=session, principal=principal
+                        )
+                    except HTTPException:
+                        typo_history = None
                 origins = list(
                     session.scalars(
                         select(RrugcKeywordAgentOriginModel)
@@ -2102,7 +2429,7 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                         select(RrugcKeywordImageJobModel)
                         .where(
                             RrugcKeywordImageJobModel.tenant_id == tenant,
-                            RrugcKeywordImageJobModel.keyword_id == item_id,
+                            RrugcKeywordImageJobModel.keyword_id == kw_id,
                         )
                         .order_by(desc(RrugcKeywordImageJobModel.created_at))
                     )
@@ -2154,6 +2481,8 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                                 if brief
                                 else None
                             ),
+                            "creative_v3_preview": v3_preview,
+                            "typography_v2_saved_history": typo_history,
                             "agent_origins": [
                                 {
                                     "agent_key": o.agent_key,
