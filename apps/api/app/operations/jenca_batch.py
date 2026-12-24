@@ -95,6 +95,10 @@ def source(db, tenant, job, *, automatic=True):
             and images[0].placement == images[1].placement):
         row = next(i for i in images if i.slot == 4)
         return row.pack_id, row.drive_file_id, row.output_sha256
+    if automatic:
+        bundle = auto.resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256)
+        if bundle is not None:
+            return bundle.pack, bundle.source_remote, bundle.source_sha
 
 
 def eligible(db, tenant, job, *, automatic=False):
@@ -124,10 +128,20 @@ def eligible(db, tenant, job, *, automatic=False):
                 and not c.lease_hash and not c.lease_expires_at and not (c.details or {}).get(op.MARK)
                 and not bridge._gateway_record(c.details or {}) and phase_ok
                 and source(db, tenant, job, automatic=automatic)
-                and jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256))
+                and (auto.has_auto_source(db, tenant, job) if automatic
+                     else jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256)))
 
 
-def plan_for(job, *, automatic=False, tenant="", main_sha="", placement="front"):
+def plan_for(
+    job,
+    *,
+    automatic=False,
+    tenant="",
+    main_sha="",
+    placement="front",
+    source_kind="drive_slot4",
+    garment_color="",
+):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     if automatic:
@@ -137,6 +151,8 @@ def plan_for(job, *, automatic=False, tenant="", main_sha="", placement="front")
             tenant=tenant,
             main_sha=main_sha,
             placement=placement,
+            source_kind=source_kind,
+            garment_color=garment_color,
         )
     plan = v.story.plan(job, candidate["storyTheme"])
     prompt, direction = single.brief(job, candidate["storyTheme"])
@@ -217,10 +233,19 @@ async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_
 
 async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
     listing, art = job.listing_key, job.artwork_sha256
-    if not jenca_pack.complete(db, tenant, listing, art):
+    if automatic:
+        if not auto.has_auto_source(db, tenant, job):
+            return report("waiting_for_ten_images", listing)
+    elif not jenca_pack.complete(db, tenant, listing, art):
         return report("waiting_for_ten_images", listing)
     pack, remote, digest = source(db, tenant, job, automatic=automatic)
-    placement = auto.placement_for(db, tenant, job, pack) if automatic else "front"
+    bundle = auto.resolve_auto_source(db, tenant, listing, art) if automatic else None
+    placement = (
+        bundle.placement if bundle is not None
+        else (auto.placement_for(db, tenant, job, pack) if automatic else "front")
+    )
+    s_kind = bundle.source_kind if bundle is not None else "drive_slot4"
+    g_color = bundle.garment_color if bundle is not None else ""
     main_ref = auto.main_photo(db, tenant, job) if automatic else None
     plan = plan_for(
         job,
@@ -228,6 +253,8 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         tenant=tenant if automatic else "",
         main_sha=main_ref[2] if automatic else "",
         placement=placement,
+        source_kind=s_kind,
+        garment_color=g_color,
     )
     db.rollback()
     if automatic:
@@ -257,6 +284,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             main_sha=main_ref[2],
             source_bytes=data,
             placement=placement,
+            source_kind=s_kind,
         )
         plan = plan_for(
             job,
@@ -264,6 +292,8 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             tenant=tenant,
             main_sha=main_ref[2],
             placement=placement,
+            source_kind=s_kind,
+            garment_color=g_color,
         )
     report("opening", listing)
     key = opening = None
@@ -366,16 +396,17 @@ async def finish(db, tenant, auth, job):
             superseded = True
         else:
             src = source(db, tenant, job, automatic=automatic)
-            if not src or src[2] != a.source:
-                superseded = True
-            else:
+            try:
+                main_ref = auto.main_photo(db, tenant, job)
+            except Exception:
+                main_ref = None
+            if src and src[2] == a.source and main_ref and main_ref[2] == a.main:
                 pack, remote, digest = src
-                try:
-                    main_ref = auto.main_photo(db, tenant, job)
-                except Exception:
-                    main_ref = None
-                if not main_ref or main_ref[2] != a.main:
-                    superseded = True
+            elif auto.source_matches_intent(db, tenant, job, a):
+                pack, remote, digest = "intent", "", a.source
+                main_ref = ("intent", "", a.main)
+            else:
+                superseded = True
     else:
         pack, remote, digest = source(db, tenant, job, automatic=automatic)
         main_ref = auto.main_photo(db, tenant, job) if automatic else None
@@ -634,12 +665,14 @@ async def supervise():
                         proc.terminate()
                     raise
                 wait = delay() if code == 0 else 300
-                state = previous().get("state") if code == 0 else "batch_error"
+                prev = previous() if code == 0 else {}
+                state = prev.get("state") if code == 0 else "batch_error"
                 if isinstance(state, str) and state.isascii() and state.replace("_", "").isalpha():
-                    reason = previous().get("reason", "") if code == 0 else ""
+                    reason = (prev.get("reason") or prev.get("error") or "") if code == 0 else ""
                     if reason not in ("content", "credit", "rate", "capacity", "timeout", "reference", "refunded",
                                       "settings", "upstream", "render", "unknown", "both_servers", "model_cooldown",
-                                      "mp4_container", "mp4_bounds", "video_decode", "incomplete_sampling", "missing_detail"):
+                                      "mp4_container", "mp4_bounds", "video_decode", "incomplete_sampling", "missing_detail",
+                                      "approval_or_source_changed", "portrait_review_required", "HTTPException"):
                         reason = "-"
                     control.LOG.info("Jenca queue state=%s next_seconds=%s category=%s", state[:40], wait, reason)
         except Exception:

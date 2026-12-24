@@ -66,10 +66,16 @@ class FailedJob(Refusal):
         self.kind = kind
 
 
+REFUNDED_ERRORS = (
+    "Máy chủ AI gặp lỗi khi tạo, tiền đã được hoàn lại vào ví, bạn có thể tạo lại ngay.",
+    "Nội dung yêu cầu vi phạm chính sách của Grok nên không thể tạo video. Số dư đã được hoàn lại. Vui lòng chỉnh sửa prompt hoặc ảnh rồi thử lại.",
+)
+
+
 def confirmed_refund(job):
-    # Only Jenca's explicit final, refunded server error. Never infer from HTTP status.
+    # Only Jenca's explicit final, refunded server errors. Never infer from HTTP status.
     return (job.get("status") == "failed" and job.get("outputs") in (None, [])
-            and job.get("error") == "Máy chủ AI gặp lỗi khi tạo, tiền đã được hoàn lại vào ví, bạn có thể tạo lại ngay.")
+            and job.get("error") in REFUNDED_ERRORS)
 
 
 def failure_kind(job):

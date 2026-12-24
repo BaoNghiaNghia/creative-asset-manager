@@ -12,6 +12,23 @@ from .jenca_portrait import _check
 
 
 async def original(tenant, pack, remote, digest):
+    if isinstance(remote, str) and remote.startswith("https://"):
+        import io
+        from PIL import Image, ImageOps
+        from app.modules.etsy_spy.service import verified_image_url
+        url = verified_image_url(remote)
+        _check(bool(url))
+        max_bytes = 24 * 1024 * 1024
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
+            resp = await client.get(url)
+            _check(resp.status_code == 200)
+            raw = resp.content
+        _check(0 < len(raw) <= max_bytes and sha256(raw).hexdigest() == digest)
+        with Image.open(io.BytesIO(raw)) as img:
+            normalized = ImageOps.exif_transpose(img).convert("RGB")
+            out = io.BytesIO()
+            normalized.save(out, format="PNG")
+            return out.getvalue()
     data = await read_design_from_drive(tenant_id=tenant, asset_id=f"{pack}:listing-04:original",
         remote_id=remote, sha256=digest, max_bytes=24*1024*1024)
     _check(sha256(data).hexdigest() == digest)

@@ -88,6 +88,15 @@ def _photo(db, tenant, a):
     return rows[0].placement
 
 
+def _photo_source(db, tenant, a):
+    from . import jenca_auto as auto
+    if a.campaign != auto.CAMPAIGN or jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True):
+        return _photo(db, tenant, a), "drive_slot4", ""
+    bundle = auto.resolve_auto_source(db, tenant, a.listing, a.artwork, lock=True)
+    _check(bundle is not None and bundle.placement in PLACEMENTS and bundle.source_sha == a.source)
+    return bundle.placement, bundle.source_kind, bundle.garment_color
+
+
 def _candidate(db, tenant, a, quote):
     # Same transaction lock and row order as ordinary video command claims.
     bridge._serialize_video_command_claim(db, tenant)
@@ -133,7 +142,7 @@ def _candidate(db, tenant, a, quote):
         and not bridge._fresh_action_story_v1(job))
     circuit = bridge.renderer_circuit(db, tenant)
     _check(not circuit["open"] and not circuit.get("probeRequired"))
-    placement = _photo(db, tenant, a)
+    placement, source_kind, garment_color = _photo_source(db, tenant, a)
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     from . import jenca_auto as auto
@@ -146,6 +155,8 @@ def _candidate(db, tenant, a, quote):
             tenant=tenant,
             main_sha=a.main,
             placement=placement,
+            source_kind=source_kind,
+            garment_color=garment_color,
         )
         prompt = direction.pop("prompt")
         direction.pop("referenceImagePrompt")

@@ -1410,3 +1410,390 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     assert rec["direction"]["storySource"] == "codex_vision_v1"
     assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_DESIGN_STORY_1"
     assert video_ugc_view(refreshed)["count"] == 1
+
+
+def test_beat_timecode_prefixes_stripped_without_duplicate_labels():
+    from app.operations import jenca_design_story as ds
+
+    raw = {
+        "design_motif": "humorous mahjong club tile graphic",
+        "story_mood": "playful",
+        "setting": "a sunlit wooden game table corner with stacked mahjong tiles",
+        "prop_detail": "a single ceramic mahjong tile held low above the tabletop",
+        "beat1_hook": "0-4s: steps casually up to the wooden game table while scanning the tile rack",
+        "beat2_action": "4-11s ACTION: picks up one mahjong tile low with one hand and playfully rethinks",
+        "beat3_payoff": "Beat 3 - 11-15s PAYOFF: sets the tile down and chuckles warmly toward the phone",
+        "reaction": "a playful self-aware grin",
+        "ambient_audio": "crisp ceramic tile clicks on wood and a light chuckle",
+    }
+    cleaned = ds.validate_story_payload(raw)
+    assert cleaned is not None
+    assert cleaned["beat1_hook"].startswith("steps casually")
+    assert cleaned["beat2_action"].startswith("picks up one mahjong tile")
+    assert cleaned["beat3_payoff"].startswith("sets the tile down")
+    _, prompt = ds.compose_prompts(cleaned, placement="front")
+    assert "0-4s HOOK: steps casually" in prompt
+    assert "0-4s HOOK: 0-4s" not in prompt
+    assert "4-11s ACTION: 4-11s" not in prompt
+    assert "11-15s PAYOFF: Beat" not in prompt
+
+
+def test_multi_refund_retries_and_vietnamese_policy_refund_supported(state, setup):
+    base = setup
+    db = base.db
+    tenant = regular.fixture.TENANT
+    job = db.get(op.Job, (tenant, base.a.listing))
+    cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+
+    policy_refund = {
+        "id": 9712,
+        "model": op.v.MODEL,
+        "status": "failed",
+        "outputs": [],
+        "cost_credits": 480,
+        "error": "Nội dung yêu cầu vi phạm chính sách của Grok nên không thể tạo video. Số dư đã được hoàn lại. Vui lòng chỉnh sửa prompt hoặc ảnh rồi thử lại.",
+    }
+    assert mcp.confirmed_refund(policy_refund)
+    assert mcp.failure_kind(policy_refund) == "refunded"
+
+    # Simulate a listing that already archived 1 refunded attempt (9415) and then failed+refunded a 2nd time (9433)
+    a = replace(
+        base.a,
+        campaign=auto.CAMPAIGN,
+        model=op.v.MODEL,
+        main="d" * 64,
+        retry_of="9433",
+        opening_sha=batch.plan_for(job, automatic=True)["openingSha"],
+    )
+    mark = dict(
+        campaign=auto.CAMPAIGN,
+        listing=a.listing,
+        artwork=a.artwork,
+        hero="old2",
+        reserved=480,
+        main=a.main,
+        pilot=False,
+    )
+    first_refund = dict(
+        mark,
+        id="9415",
+        command=cmd.command_id,
+        state="operator_failed",
+        failure="provider_failed",
+        failureKind="refunded",
+        model=op.v.MODEL,
+        quotedCredits=480,
+        at="2026-12-23T01:00:00+00:00",
+    )
+    second_failed = dict(
+        mark,
+        id="9433",
+        command=cmd.command_id,
+        state="operator_failed",
+        failure="provider_failed",
+        failureKind="refunded",
+        model=op.v.MODEL,
+        quotedCredits=480,
+        at="2026-12-23T02:00:00+00:00",
+    )
+    cmd.details = {**cmd.details, op.MARK: mark, auto.REFUND: dict(mark, id="9415", failureKind="refunded")}
+    job.output_receipts = {
+        **(job.output_receipts or {}),
+        auto.REFUND: first_refund,
+        op.v.JOURNAL: {op.RATIO: second_failed},
+    }
+    db.commit()
+
+    pilot = dict(proof(), id=auto.HELD_PILOT[1])
+    base.client.prepare.return_value = ({}, 480)
+    base.client.job_status.return_value = dict(remote_refund(), id=9433, model=op.v.MODEL, cost_credits=480)
+    with (
+        patch.object(auto, "grant"),
+        patch.object(auto, "main_photo", return_value=("p", "m", a.main)),
+        patch.object(auto, "pick_model", return_value=op.v.MODEL),
+        patch.object(auto, "snapshot", return_value=({"other"}, {"old"}, pilot, None)),
+        patch.object(batch, "source", return_value=("p", "m", "hash")),
+    ):
+        cand = auto.refunded_candidate(db, tenant, {a.listing})
+        assert cand == (job, "9433")
+        op.submit(db, base.auth, a, base.png, execute=True, live_quote=480)
+        assert job.output_receipts[auto.REFUND]["id"] == "9433"
+        assert [r["id"] for r in job.output_receipts[auto.REFUND_HISTORY]] == ["9415"]
+        assert [r["id"] for r in cmd.details[auto.REFUND_HISTORY]] == ["9415"]
+
+
+def test_retired_dec22_trial_unlock_and_pilot_9391_promotion(setup):
+    from datetime import timedelta
+    from app.modules.muse_bridge.ui import video_ugc_view
+
+    base = setup
+    db = base.db
+    tenant = regular.fixture.TENANT
+    job = db.get(op.Job, (tenant, base.a.listing))
+    cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+
+    # 1. Seed a retired cam-picked-portrait-20261222 mark without reviewDrive
+    old_mark = {
+        "campaign": "cam-picked-portrait-20261222",
+        "listing": job.listing_key,
+        "artwork": job.artwork_sha256,
+        "hero": "1" * 64,
+        "reserved": 480,
+    }
+    cmd.details = {**(cmd.details or {}), op.MARK: old_mark}
+    job.output_receipts = {
+        **(job.output_receipts or {}),
+        op.v.JOURNAL: {
+            op.RATIO: {
+                **old_mark,
+                "id": "8788",
+                "command": cmd.command_id,
+                "state": "operator_review",
+                "model": op.v.MODEL,
+                "at": "2026-12-22T10:00:00+00:00",
+            }
+        },
+    }
+    # 2. Seed single.PILOT (4634935374) with verified singleTakePilotV1 reviewDrive
+    pilot_art = "6" * 64
+    pilot_mp4 = b"pilot-9391-mp4" * 40
+    pilot_drive = _full_drive_receipt(auto.single.PILOT, pilot_art, pilot_mp4)
+    pilot_sha = pilot_drive["sha256"]
+    db.add(op.Job(
+        tenant_id=tenant,
+        listing_key=auto.single.PILOT,
+        picked_at=job.picked_at + timedelta(seconds=5),
+        title="Valentine Romance Shirt",
+        keyword="valentine",
+        artwork_sha256=pilot_art,
+        source_state="ready_for_muse",
+        status="pending",
+        attempts=0,
+        output_receipts={
+            op.v.JOURNAL: {
+                op.RATIO: {
+                    "id": "9390",
+                    "campaign": op.BATCH,
+                    "listing": auto.single.PILOT,
+                    "artwork": pilot_art,
+                    "hero": "2" * 64,
+                    "state": "operator_review",
+                    "reviewDrive": pilot_drive,
+                    auto.single.KEY: {
+                        "id": "9391",
+                        "campaign": op.BATCH,
+                        "listing": auto.single.PILOT,
+                        "previous": "9390",
+                        "state": "operator_review",
+                        "direction": {"motion": auto.single.MOTION},
+                        "sha256": pilot_sha,
+                        "reviewDrive": pilot_drive,
+                    },
+                }
+            }
+        },
+    ))
+    pilot_cid = "22222222-2222-4222-8222-222222222222"
+    db.add(op.Command(
+        tenant_id=tenant,
+        command_id=pilot_cid,
+        listing_key=auto.single.PILOT,
+        action="create_video",
+        phase="create_video",
+        request_id="req-pilot-9390",
+        artwork_sha256=pilot_art,
+        status="pending",
+        attempts=0,
+        details={
+            "requiredVideoAspectRatios": ["9:16"],
+            op.MARK: {"campaign": op.BATCH, "listing": auto.single.PILOT, "artwork": pilot_art, "hero": "2" * 64, "reserved": 480},
+        },
+    ))
+    db.commit()
+
+    assert not batch.eligible(db, tenant, job, automatic=True)
+    summary = auto.reconcile_muse_handoff(db, tenant)
+    assert job.listing_key in summary["handoff_listings"]
+    assert batch.eligible(db, tenant, db.get(op.Job, (tenant, job.listing_key)), automatic=True)
+    assert auto.LEGACY_TRIAL_ARCHIVE in db.get(op.Command, (tenant, cmd.command_id)).details
+
+    promoted = auto.promote_existing_verified(db, tenant)
+    assert auto.single.PILOT in promoted
+    p_job = db.get(op.Job, (tenant, auto.single.PILOT))
+    p_cmd = db.get(op.Command, (tenant, pilot_cid))
+    assert video_ugc_view(p_job)["count"] == 1
+    assert p_cmd.status == "receipt_submitted"
+    # Preserve jencaVideoV1 and op.MARK so jenca_batch.step() stays intact
+    assert p_cmd.details[op.MARK]["campaign"] == op.BATCH
+    assert batch.item(p_job)["id"] == "9390"
+
+
+def test_direct_master_design_and_partial_pack_render_without_ten_images(state, setup, monkeypatch):
+    import io
+    from datetime import timedelta
+    from PIL import Image
+    from app.modules.etsy_spy import picked_fleet as fleet
+    from app.modules.muse_bridge.ui import video_ugc_view
+
+    base = setup
+    db = base.db
+    tenant = regular.fixture.TENANT
+    monkeypatch.setenv("CAM_MUSE_STORY_V33_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_CONTINUOUS_GENERATION_ENABLED", "true")
+
+    # Seal default job as pilot so advance() moves to new non-10-image listings
+    front_job = db.get(op.Job, (tenant, base.a.listing))
+    front_cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    p_entry = sealed_pilot()
+    p_entry.update(listing=base.a.listing, artwork=front_job.artwork_sha256, hero="8" * 64, reserved=480, at="2026-12-23T00:00:00+00:00")
+    front_job.output_receipts = {**(front_job.output_receipts or {}), op.v.JOURNAL: {op.RATIO: p_entry}}
+    front_cmd.details = {
+        **(front_cmd.details or {}),
+        op.MARK: {
+            "campaign": auto.CAMPAIGN,
+            "listing": base.a.listing,
+            "artwork": front_job.artwork_sha256,
+            "hero": "8" * 64,
+            "pilot": True,
+            "main": p_entry["main"],
+            "reserved": 480,
+        },
+    }
+
+    # Create a 0-image Picked listing with ONLY a completed EXTRACTION_JOB_TYPE master design + Etsy source URL
+    lid_direct = "4465900283"
+    design_buf = io.BytesIO()
+    Image.new("RGBA", (800, 1000), (20, 40, 80, 255)).save(design_buf, format="PNG")
+    design_bytes = design_buf.getvalue()
+    design_sha = auto.sha256(design_bytes).hexdigest()
+
+    garment_buf = io.BytesIO()
+    Image.new("RGB", (1000, 1000), (35, 35, 35)).save(garment_buf, format="JPEG")
+    garment_jpeg = garment_buf.getvalue()
+    garment_sha = auto.sha256(garment_jpeg).hexdigest()
+
+    p_time = front_job.picked_at + timedelta(seconds=30)
+    fleet.Listing.__table__.create(base.case.engine, checkfirst=True)
+    fleet.Deleted.__table__.create(base.case.engine, checkfirst=True)
+    db.add(fleet.Picked(tenant_id=tenant, listing_key=lid_direct, picked_at=p_time))
+    ext_job = fleet.Job(
+        id="73d76964-1f4e-4bab-88c6-6081f90ddd21",
+        tenant_id=tenant,
+        entity_id=lid_direct,
+        entity_type="etsy_listing",
+        job_type=fleet.EXTRACTION_JOB_TYPE,
+        idempotency_key=f"ext:{lid_direct}",
+        provider_scope="internal",
+        provider_key="codex",
+        status="completed",
+        payload_json={
+            "source": {"type": "etsy_cdn", "url": "https://i.etsystatic.com/22365699/r/il/c30abf/7813639105/il_fullxfull.7813639105_eicy.jpg"},
+            "result": {"source_sha256": garment_sha},
+            "extension_progress": {"state": "completed", "expected": 1, "accepted": 1},
+            "design_assets": [
+                {
+                    "id": "3657f19f8349ba4908683952",
+                    "artwork_kind": "native_master_v2",
+                    "method": "imagegen",
+                    "variant": 1,
+                    "position": "front",
+                    "position_verified": True,
+                    "source_sha256": garment_sha,
+                    "output_sha256": design_sha,
+                    "storage_provider": "google_drive_managed",
+                    "drive_file_id": "drive-master-png-1",
+                    "color_match": {"recommended": ["pepper", "black"]},
+                }
+            ],
+        },
+    )
+    db.add(ext_job)
+    db.commit()
+
+    # Reconcile automatically creates the Job & Command even with 0 gallery photos!
+    summary = auto.reconcile_muse_handoff(db, tenant)
+    assert lid_direct in summary["handoff_listings"]
+    bundle = auto.resolve_auto_source(db, tenant, lid_direct, design_sha)
+    assert bundle is not None and bundle.mode == "master_design" and bundle.source_kind == "etsy_cdn"
+    assert bundle.garment_color == "pepper"
+    direct_job = db.get(op.Job, (tenant, lid_direct))
+    direct_job.title = "Funny Golf Dad Club Tee"
+    db.commit()
+    assert batch.eligible(db, tenant, direct_job, automatic=True)
+
+    direct_plan = auto.plan(
+        direct_job,
+        "golf",
+        tenant=tenant,
+        main_sha=design_sha,
+        placement="front",
+        source_kind="etsy_cdn",
+        garment_color="pepper",
+    )
+    assert "Create a native 9:16 candid vertical smartphone photo" in direct_plan["referenceImagePrompt"]
+    assert "garment-dyed pepper" in direct_plan["referenceImagePrompt"]
+
+    fake_resp = SimpleNamespace(status_code=200, content=garment_jpeg)
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url):
+            assert url == "https://i.etsystatic.com/22365699/r/il/c30abf/7813639105/il_fullxfull.7813639105_eicy.jpg"
+            return fake_resp
+
+    monkeypatch.setattr(batch.drive.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "read_design_from_drive", AsyncMock(return_value=design_bytes))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "stage_cache", AsyncMock())
+    monkeypatch.setattr(
+        batch,
+        "get_settings",
+        lambda: SimpleNamespace(CODEX_IMAGE_GENERATION_ENABLED=False, IMAGE_GENERATION_ENABLED=False),
+    )
+    monkeypatch.setattr(
+        batch.jenca_opening,
+        "generate",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                png=base.png,
+                source_sha=garment_sha,
+                opening_sha=direct_plan["openingSha"],
+                hero_sha=base.a.hero,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        batch.vision,
+        "verify_mp4_media",
+        lambda mp4_bytes, *, main_sha="": {
+            "sha256": auto.sha256(mp4_bytes).hexdigest(),
+            "main": main_sha,
+            "samples": 90,
+            "issues": [],
+            "warnings": [],
+            "method": "cam_auto_mp4_v1",
+        },
+    )
+    monkeypatch.setattr(
+        batch.drive,
+        "save",
+        AsyncMock(side_effect=lambda t, appr, mp4: _full_drive_receipt(appr.listing, appr.artwork, mp4)),
+    )
+    base.client.funded_quote.return_value = ({}, 480)
+
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "accepted" and batch.previous()["listing"] == lid_direct
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "drive_verified" and batch.previous()["listing"] == lid_direct
+    done_direct = db.get(op.Job, (tenant, lid_direct))
+    assert video_ugc_view(done_direct)["count"] == 1
+
