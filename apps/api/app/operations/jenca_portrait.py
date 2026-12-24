@@ -23,6 +23,7 @@ MAX_QUOTE = 480
 MAX_CREDITS = 17760
 BATCH = "cam-vertical-20261223-v2"
 BATCH_LIMIT = 27
+PLACEMENTS = ("front", "back", "left_chest", "right_chest")
 
 
 @dataclass(frozen=True)
@@ -73,13 +74,16 @@ def _check_budget(rows, approval, quote):
 
 
 def _photo(db, tenant, a):
+    from . import jenca_auto as auto
+    placements = PLACEMENTS if a.campaign == auto.CAMPAIGN else ("front",)
     _check(jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True))
     rows = db.scalars(select(Photo).where(
         Photo.tenant_id == tenant, Photo.listing_key == a.listing, Photo.slot.in_((1, 4)),
-        Photo.design_sha256 == a.artwork, Photo.placement == "front",
+        Photo.design_sha256 == a.artwork, Photo.placement.in_(placements),
         Photo.garment_code == "C1717", picked_fleet.active_image(tenant))).all()
     _check(len(rows) == 2 and {row.slot for row in rows} == {1, 4}
            and rows[0].pack_id == rows[1].pack_id
+           and rows[0].placement == rows[1].placement
            and any(row.slot == 4 and row.output_sha256 == a.source for row in rows))
 
 
@@ -122,7 +126,9 @@ def _candidate(db, tenant, a, quote):
         and details.get("requiredVideoAspectRatios") == [RATIO]
         and not bridge._verified_video_ratios(job)
         and bridge._job_required_aspects(job) == [RATIO]
-        and bridge._eligible_phase(db, tenant, job, cmd) == "create_video"
+        and (auto.auto_phase_ready(db, tenant, job, cmd)
+             if a.campaign == auto.CAMPAIGN
+             else bridge._eligible_phase(db, tenant, job, cmd) == "create_video")
         and not bridge._fresh_action_story_v1(job))
     circuit = bridge.renderer_circuit(db, tenant)
     _check(not circuit["open"] and not circuit.get("probeRequired"))

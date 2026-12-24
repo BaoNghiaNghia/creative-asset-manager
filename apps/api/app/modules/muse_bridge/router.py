@@ -192,9 +192,28 @@ def _assert_muse_executor_ready(
         raise HTTPException(409, "Muse 02 is standby until Muse 01 cooldown")
 
 
+def _muse_holds_disabled(tenant: str | None) -> bool:
+    raw = os.environ.get("CAM_MUSE_HOLDS_DISABLED", "").strip().lower()
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no"):
+        return False
+    if not tenant:
+        return False
+    try:
+        from app.operations import jenca_auto
+        jenca_auto.grant(tenant)
+        return True
+    except Exception:
+        return False
+
+
 def _muse_poll_gate(request: Request, tenant: str | None = None,
                     db: Session | None = None) -> dict | None:
     """Never offer queue work to an account unable to execute or in cooldown."""
+    if _muse_holds_disabled(tenant):
+        return {"ok": True, "items": [], "count": 0, "pollAfterSeconds": 300,
+                "blockedReason": "jenca_studio_owns_video_queue", "noClaim": True}
     if tenant is not None and not manual_worker_allowed(tenant, _muse_identity(request)):
         return {"ok": True, "items": [], "count": 0, "pollAfterSeconds": 60,
                 "blockedReason": "worker_manually_paused", "noClaim": True}
@@ -3290,6 +3309,8 @@ def _gateway_pending_video_child(cmd, job, now):
 def claim(listing_id: str, payload: ClaimRequest, request: Request,
           x_cam_muse_policy_version: str | None = Header(default=None),
           tenant: str = Depends(_muse), db: Session = Depends(get_db)):
+    if _muse_holds_disabled(tenant):
+        raise HTTPException(409, "jenca_studio_owns_video_queue")
     _assert_current_muse_policy(x_cam_muse_policy_version)
     _block_legacy_claims_during_cutover()
     backup = jenca_video.requested(request)
@@ -6515,6 +6536,8 @@ def claim_muse_command(command_id: str, request: Request,
     if cmd.action == "execute_task":
         phase = "execute_task"
     else:
+        if _muse_holds_disabled(tenant):
+            raise HTTPException(409, "jenca_studio_owns_video_queue")
         job = db.scalar(select(CamMuseJob).where(
             CamMuseJob.tenant_id == tenant,
             CamMuseJob.listing_key == cmd.listing_key,

@@ -995,3 +995,225 @@ def test_stage_existing_r2_cache_uses_storage_revision_asset_id(setup, monkeypat
         sha256=digest,
     )
     stage_mock.assert_awaited_once_with(fake_cfg, tenant=tenant, sha=digest, mp4=mp4)
+def _seed_ten_photos(db, tenant, listing, picked_at, artwork, *, placement="front", pack="pack-handoff"):
+    from app.modules.etsy_spy import picked_fleet as fleet
+    if db.get(fleet.Picked, (tenant, listing)) is None:
+        db.add(fleet.Picked(tenant_id=tenant, listing_key=listing, picked_at=picked_at))
+    plan = {
+        "pack": pack,
+        "state": "complete",
+        "design": artwork,
+        "placement": placement,
+        "source": "e" * 64,
+        "job": "11111111-2222-3333-4444-555555555555",
+        "asset": "a" * 24,
+        "picked_at": fleet.when(picked_at).isoformat(),
+        "qa": {},
+        "saved": {},
+    }
+    for slot in range(1, 11):
+        sha = {1: "b" * 64, 4: "c" * 64}.get(slot, f"{slot + 20:064x}")
+        plan["saved"][str(slot)] = [None, None, f"sg-{slot:040x}", sha]
+        plan["qa"][str(slot)] = sha
+        db.add(fleet.Image(
+            tenant_id=tenant, listing_key=listing, pack_id=pack, slot=slot,
+            garment_code="C1717", placement=placement, design_sha256=artwork,
+            source_sha256=plan["source"], source_job_id=f"sg-{slot:040x}",
+            output_sha256=sha, thumbnail_sha256="9" * 64,
+            drive_folder_id="p", drive_thumbnail_folder_id="t",
+            drive_file_id=f"orig-{listing}-{slot}", drive_thumbnail_id=f"th-{listing}-{slot}",
+        ))
+    fleet.record(db, tenant, fleet.PLAN, listing, plan)
+    db.commit()
+    return plan
+
+
+def test_muse_holds_disabled_blocks_external_muse_video_and_image_claims(state, setup, monkeypatch):
+    from app.modules.muse_bridge import router as mr
+    from app.modules.image_orchestrator import worker_driven as wd
+
+    tenant = regular.fixture.TENANT
+    db = setup.db
+    assert mr._muse_holds_disabled(tenant) is False
+
+    # Enabling cam-vertical-auto-v1.json for this tenant disables all Muse holds automatically
+    batch.control.write_private(
+        batch.folder().joinpath(auto.APPROVAL),
+        dict(permit(), tenant=tenant),
+    )
+    assert mr._muse_holds_disabled(tenant) is True
+
+    req = SimpleNamespace(state=SimpleNamespace(muse_worker_id="muse-01"), url=SimpleNamespace(path="/commands"))
+    gate = mr._muse_poll_gate(req, tenant, db)
+    assert gate["noClaim"] is True and gate["items"] == []
+    assert gate["blockedReason"] == "jenca_studio_owns_video_queue"
+
+    with pytest.raises(HTTPException) as exc_job:
+        mr.claim(regular.fixture.LID, mr.ClaimRequest(worker="muse-01"), req, None, tenant, db)
+    assert exc_job.value.status_code == 409 and exc_job.value.detail == "jenca_studio_owns_video_queue"
+
+    with pytest.raises(HTTPException) as exc_cmd:
+        mr.claim_muse_command(regular.fixture.CID, req, mr.POLICY_VERSION, None, None, tenant, db, None)
+    assert exc_cmd.value.status_code == 409 and exc_cmd.value.detail == "jenca_studio_owns_video_queue"
+
+    who = SimpleNamespace(tenant=tenant, worker="muse-image-01", kind="muse")
+    assert wd.claim_enabled(db, who) is False
+
+    # Explicit env override works in both directions
+    monkeypatch.setenv("CAM_MUSE_HOLDS_DISABLED", "false")
+    assert mr._muse_holds_disabled(tenant) is False
+    monkeypatch.setenv("CAM_MUSE_HOLDS_DISABLED", "true")
+    assert mr._muse_holds_disabled(tenant) is True
+
+
+def test_muse_handoff_reconciles_failed_qahold_nonfront_and_image_holds_into_jenca(state, setup, monkeypatch):
+    from datetime import timedelta
+    from app.modules.etsy_spy import picked_fleet as fleet
+    from app.modules.image_orchestrator import worker_driven as wd
+    from app.modules.muse_bridge.ui import video_ugc_view
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    monkeypatch.setenv("CAM_MUSE_STORY_V33_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_CONTINUOUS_GENERATION_ENABLED", "true")
+
+    # Convert the default front job into a Muse-failed/held job with claimed lease + soft hold + skip hold
+    job_front = db.get(op.Job, (tenant, base.a.listing))
+    cmd_front = db.get(op.Command, (tenant, regular.fixture.CID))
+    now = op.bridge._utc()
+    job_front.status = "claimed"
+    job_front.attempts = 2
+    job_front.lease_hash = "1" * 64
+    job_front.lease_expires_at = now + timedelta(minutes=15)
+    job_front.output_receipts = {
+        "videoWorkScope": {"requiredVideoAspectRatios": ["9:16"]},
+        "museWorkerOwner": "muse-01",
+        "automationSoftHold": {"untilUtc": (now + timedelta(hours=2)).isoformat()},
+        "museSkipReconciliation": {
+            "policy": op.bridge.skips.POLICY,
+            "artworkSha256": job_front.artwork_sha256,
+            "reason": "terminal_hold",
+        },
+    }
+    cmd_front.status = "claimed"
+    cmd_front.attempts = 3
+    cmd_front.lease_hash = "2" * 64
+    cmd_front.lease_expires_at = now + timedelta(minutes=15)
+    cmd_front.details = {"museWorkerOwner": "muse-01", "requiredVideoAspectRatios": ["9:16", "16:9"]}
+
+    # Add a second listing stuck in missing_source with a BACK-placement 10-photo C1717 pack and no create_video command
+    lid_back = "4405400187"
+    art_back = "7" * 64
+    picked_at = job_front.picked_at + timedelta(seconds=10)
+    _seed_ten_photos(db, tenant, lid_back, picked_at, art_back, placement="back", pack="pack-back-10")
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=lid_back, picked_at=picked_at,
+        title="Back Print Fishing Shirt", keyword="fishing",
+        artwork_sha256="", source_state="missing_source", status="missing_source",
+        attempts=1, output_receipts={"videoCapabilityHold": True},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="11111111-1111-4111-8111-111111111111",
+        listing_key=lid_back, action="review_artwork", phase="review_artwork",
+        request_id="req-back-qa", status="claimed", attempts=1,
+        lease_hash="3" * 64, lease_expires_at=now + timedelta(minutes=10),
+    ))
+
+    # Add a third listing held hostage by a dead muse-image-01 worker_driven job with 0 gallery photos
+    lid_img = "4465900283"
+    db.add(fleet.Picked(tenant_id=tenant, listing_key=lid_img, picked_at=picked_at + timedelta(seconds=20)))
+    dead_wd = fleet.Job(
+        tenant_id=tenant, entity_id=lid_img, job_type=wd.TYPE, entity_type=wd.ENTITY,
+        idempotency_key=f"{wd.TYPE}:{lid_img}", provider_scope="external",
+        provider_key="muse_image_worker", status="failed", last_error_code="worker_retry",
+        claimed_by="muse-image-01", attempt_count=2,
+        payload_json={"protocol": wd.PROTOCOL, "progress": "quarantined", "epoch": 2, "receipts": {"1": {}}},
+    )
+    db.add(dead_wd)
+    db.commit()
+
+    fleet.Deleted.__table__.create(base.case.engine, checkfirst=True)
+    assert len(fleet.snapshot(db, tenant, lid_img)[3][lid_img]) == 1
+
+    # Reconcile once -> releases image hold, clears Muse leases, makes both front & back 10-photo jobs Jenca-eligible
+    summary = auto.reconcile_muse_handoff(db, tenant)
+    assert set(summary["handoff_listings"]) == {base.a.listing, lid_back}
+    assert summary["released_image_holds"] == [lid_img]
+    assert set(summary["released_muse_leases"]) == {base.a.listing, lid_back}
+    assert fleet.snapshot(db, tenant, lid_img)[3][lid_img] == []
+
+    # Second call is strictly idempotent
+    assert auto.reconcile_muse_handoff(db, tenant) == {
+        "handoff_listings": [], "released_image_holds": [], "released_muse_leases": [],
+    }
+
+    refreshed_front = db.get(op.Job, (tenant, base.a.listing))
+    refreshed_back = db.get(op.Job, (tenant, lid_back))
+    assert batch.eligible(db, tenant, refreshed_front, automatic=True)
+    assert batch.eligible(db, tenant, refreshed_back, automatic=True)
+    assert refreshed_back.artwork_sha256 == art_back
+    assert refreshed_back.status == "pending" and refreshed_back.source_state == "ready_for_muse"
+    assert db.get(op.Command, (tenant, "11111111-1111-4111-8111-111111111111")).status == "failed"
+
+    # Seal front as pilot so advance() renders the handed-off BACK-placement listing end-to-end
+    p_entry = sealed_pilot()
+    p_entry.update(listing=base.a.listing, artwork=refreshed_front.artwork_sha256, hero="8" * 64, reserved=480, at="2026-12-23T00:00:00+00:00")
+    refreshed_front.output_receipts = {**(refreshed_front.output_receipts or {}), op.v.JOURNAL: {op.RATIO: p_entry}}
+    cmd_front.details = {
+        **(cmd_front.details or {}),
+        op.MARK: {
+            "campaign": auto.CAMPAIGN, "listing": base.a.listing, "artwork": refreshed_front.artwork_sha256,
+            "hero": "8" * 64, "pilot": True, "main": p_entry["main"], "reserved": 480,
+        },
+    }
+    db.commit()
+
+    main_bytes = b"back-slot1-main"
+    # Update slot 1 sha in DB to match main_bytes for end-to-end main_bytes verification
+    main_sha = auto.sha256(main_bytes).hexdigest()
+    slot1 = db.get(fleet.Image, (tenant, lid_back, "pack-back-10", 1))
+    slot1.output_sha256 = main_sha
+    back_plan = fleet.tracked(db, tenant, lid_back)
+    bp = dict(back_plan.payload_json)
+    bp["qa"] = {**bp["qa"], "1": main_sha}
+    bp["saved"] = {**bp["saved"], "1": [None, None, f"sg-{1:040x}", main_sha]}
+    back_plan.payload_json = bp
+    db.commit()
+
+    opening_back = SimpleNamespace(
+        png=base.png,
+        source_sha="c" * 64,
+        opening_sha=batch.plan_for(refreshed_back, automatic=True)["openingSha"],
+    )
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"worn-back"))
+    monkeypatch.setattr(batch.jenca_opening, "generate", AsyncMock(return_value=opening_back))
+    monkeypatch.setattr(batch.drive, "stage_cache", AsyncMock())
+    monkeypatch.setattr(
+        batch.vision,
+        "verify_mp4_media",
+        lambda mp4_bytes, *, main_sha="": {
+            "sha256": auto.sha256(mp4_bytes).hexdigest(),
+            "main": main_sha,
+            "samples": 90,
+            "issues": [],
+            "warnings": [],
+            "method": "cam_auto_mp4_v1",
+        },
+    )
+    monkeypatch.setattr(
+        batch.drive,
+        "save",
+        AsyncMock(side_effect=lambda t, appr, mp4: _full_drive_receipt(appr.listing, appr.artwork, mp4)),
+    )
+    base.client.funded_quote.return_value = ({}, 480)
+
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "accepted" and batch.previous()["listing"] == lid_back
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "drive_verified" and batch.previous()["listing"] == lid_back
+    finished_back = db.get(op.Job, (tenant, lid_back))
+    assert video_ugc_view(finished_back)["count"] == 1

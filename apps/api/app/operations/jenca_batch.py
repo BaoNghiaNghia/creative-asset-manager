@@ -85,11 +85,14 @@ def authorize_start(db, tenant, a, quote):
            and within_limit(ledger(db, tenant), a.listing, quote, item(pilot)))
 
 
-def source(db, tenant, job):
+def source(db, tenant, job, *, automatic=True):
+    placements = op.PLACEMENTS if automatic else ("front",)
     images = db.scalars(select(Photo).where(Photo.tenant_id == tenant, Photo.listing_key == job.listing_key,
-        Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == "C1717", Photo.placement == "front",
+        Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == "C1717", Photo.placement.in_(placements),
         Photo.slot.in_((1, 4)), picked_fleet.active_image(tenant))).all()
-    if len(images) == 2 and {i.slot for i in images} == {1, 4} and images[0].pack_id == images[1].pack_id:
+    if (len(images) == 2 and {i.slot for i in images} == {1, 4}
+            and images[0].pack_id == images[1].pack_id
+            and images[0].placement == images[1].placement):
         row = next(i for i in images if i.slot == 4)
         return row.pack_id, row.drive_file_id, row.output_sha256
 
@@ -112,10 +115,15 @@ def eligible(db, tenant, job, *, automatic=False):
     if len(commands) != 1:
         return False
     c = commands[0]
+    phase_ok = (
+        auto.auto_phase_ready(db, tenant, job, c)
+        if automatic
+        else bridge._eligible_phase(db, tenant, job, c) == "create_video"
+    )
     return bool(c.action == c.phase == "create_video" and c.status == "pending" and not c.attempts
                 and not c.lease_hash and not c.lease_expires_at and not (c.details or {}).get(op.MARK)
-                and not bridge._gateway_record(c.details or {}) and bridge._eligible_phase(db, tenant, job, c)
-                == "create_video" and source(db, tenant, job)
+                and not bridge._gateway_record(c.details or {}) and phase_ok
+                and source(db, tenant, job, automatic=automatic)
                 and jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256))
 
 
@@ -205,7 +213,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     listing, art = job.listing_key, job.artwork_sha256
     if not jenca_pack.complete(db, tenant, listing, art):
         return report("waiting_for_ten_images", listing)
-    pack, remote, digest = source(db, tenant, job)
+    pack, remote, digest = source(db, tenant, job, automatic=automatic)
     plan = plan_for(job, automatic=automatic)
     main_ref = auto.main_photo(db, tenant, job) if automatic else None
     db.rollback()
@@ -325,7 +333,7 @@ async def finish(db, tenant, auth, job):
         if getattr(job, "artwork_sha256", a.artwork) != a.artwork:
             superseded = True
         else:
-            src = source(db, tenant, job)
+            src = source(db, tenant, job, automatic=automatic)
             if not src or src[2] != a.source:
                 superseded = True
             else:
@@ -337,7 +345,7 @@ async def finish(db, tenant, auth, job):
                 if not main_ref or main_ref[2] != a.main:
                     superseded = True
     else:
-        pack, remote, digest = source(db, tenant, job)
+        pack, remote, digest = source(db, tenant, job, automatic=automatic)
         main_ref = auto.main_photo(db, tenant, job) if automatic else None
         _check(not automatic or main_ref[2] == a.main)
         _check(digest == a.source)
@@ -468,7 +476,7 @@ async def finish_retake(db, tenant, auth, job, parent, it):
     a = reviewed(PILOT, parent["artwork"], parent["source"], parent["hero"], parent["direction"]["openingSha"])
     _check(op._authorize(auth, a) == tenant and it.get("previous") == single.FIRST_ID
            and it.get("model") == v.MODEL and it["direction"]["motion"] == single.MOTION)
-    pack, remote, digest = source(db, tenant, job)
+    pack, remote, digest = source(db, tenant, job, automatic=False)
     _check(digest == a.source)
     db.rollback()
     report("poll", PILOT, job=it["id"])

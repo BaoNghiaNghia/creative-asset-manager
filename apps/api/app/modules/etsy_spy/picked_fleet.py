@@ -148,7 +148,7 @@ def snapshot(db, t, key=None):
             jobs[j.entity_id].append(j)
         for i in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(keys), active_image(t))):
             images[i.listing_key].append(i)
-        for m in db.scalars(wd.jobs(t).where(Job.entity_id.in_(keys))):
+        for m in db.scalars(wd.jobs(t).where(Job.entity_id.in_(keys), Job.cancellation_requested.is_(False))):
             muse[m.entity_id].append(m)
     gone = set(db.scalars(select(Deleted.listing_key).where(Deleted.tenant_id == t,
                                                         Deleted.listing_key.in_(keys)).distinct()))

@@ -834,6 +834,9 @@ def view(db,job):
 
 
 def claim_enabled(db,who,*,lock=False):
+    from app.modules.muse_bridge.router import _muse_holds_disabled
+    if _muse_holds_disabled(who.tenant):
+        return False
     if isinstance(who,RegisteredImageIdentity):
         current_registration(who)
     if not enabled(who.tenant):
