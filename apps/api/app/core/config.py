@@ -172,6 +172,9 @@ class Settings(BaseSettings):
     SEARCH_QUERY_PARSER_V2_ENABLED: bool = False
     EXTERNAL_INGESTION_API_ENABLED: bool = False
     CAM_MCP_ENABLED: bool = False
+    CAM_MCP_MAX_CONCURRENT: int = 0
+    CAM_MCP_QUEUE_WAIT_SECONDS: float = 15.0
+    CAM_MCP_MAX_QUEUE_DEPTH: int = 32
     DRIVE_METADATA_SIDECAR_ENABLED: bool = False
     AI_EMERGENCY_STOP_ENABLED: bool = False
     GEMINI_EMERGENCY_STOP_ENABLED: bool = False

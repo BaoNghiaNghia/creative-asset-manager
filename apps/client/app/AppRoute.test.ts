@@ -49,6 +49,8 @@ describe("responsive workspace routing", () => {
     expect(routeForPath("/branding-character")).toBe("branding-dna");
     expect(routeForPath("/branding-character/products")).toBe("branding-dna");
     expect(routeForPath("/settings/access")).toBe("access-management");
+    expect(routeForPath("/settings/mcp")).toBe("mcp-connect");
+    expect(routeForPath("/mcp-connect")).toBe("mcp-connect");
     expect(routeForPath("/tiktokshop/scout-ugc")).toBe("tiktokshop-scout-ugc");
     expect(routeForPath("/etsy-spy")).toBe("etsy-spy");
     expect(routeForPath("/etsy-spy/")).toBe("etsy-spy");
@@ -67,5 +69,7 @@ describe("responsive workspace routing", () => {
     expect(requiredPermissionForApplicationRoute("access-management")).toBe("tenant_members.read");
     expect(requiredPermissionForApplicationRoute("explorer")).toBeNull();
     expect(requiredPermissionForApplicationRoute("video-generation")).toBeNull();
+    expect(requiredPermissionForApplicationRoute("mcp-connect")).toBeNull();
+    expect(workspaceRouteForApplicationRoute("mcp-connect")).toBe("access");
   });
 });

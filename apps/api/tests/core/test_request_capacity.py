@@ -131,3 +131,92 @@ class RequestCapacityTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*tasks, return_exceptions=True)
             release.set()
         self.assertEqual((await request(app, "/api/v1/etsy-spy/video-ugc/12345/horizontal/poster/640"))[0]["status"], 200)
+
+    async def test_mcp_burst_queues_in_app_while_preserving_db_pool_for_web(self):
+        engine = create_engine(
+            "sqlite://",
+            poolclass=QueuePool,
+            pool_size=8,
+            max_overflow=4,
+            pool_timeout=0.05,
+        )
+        self.addCleanup(engine.dispose)
+        active_mcp = 0
+        peak_mcp = 0
+        four_mcp_active = asyncio.Event()
+
+        async def endpoint(scope, receive, send):
+            nonlocal active_mcp, peak_mcp
+            is_mcp = scope["path"] == "/api/v1/mcp" and scope["method"] == "POST"
+            if is_mcp:
+                active_mcp += 1
+                peak_mcp = max(peak_mcp, active_mcp)
+                if active_mcp >= 4:
+                    four_mcp_active.set()
+            try:
+                with engine.connect() as conn:
+                    conn.exec_driver_sql("SELECT 1")
+                    await asyncio.sleep(0.03 if is_mcp else 0.005)
+                    await ok(scope, receive, send)
+            finally:
+                if is_mcp:
+                    active_mcp -= 1
+
+        app = RequestCapacity(endpoint, capacity=12, mcp_wait_seconds=2.0, mcp_max_queue=32)
+        mcp_tasks = [
+            asyncio.create_task(request(app, "/api/v1/mcp", "POST"))
+            for _ in range(14)
+        ]
+        await asyncio.wait_for(four_mcp_active.wait(), 1.0)
+        web_results = await asyncio.gather(
+            request(app, "/api/v1/etsy-spy/listings", "GET"),
+            request(app, "/api/v1/mcp/keys", "GET"),
+            request(app, "/ready", "GET"),
+        )
+        self.assertTrue(all(r[0]["status"] == 200 for r in web_results))
+        mcp_results = await asyncio.gather(*mcp_tasks)
+        self.assertTrue(all(r[0]["status"] == 200 for r in mcp_results))
+        self.assertEqual(peak_mcp, 4)
+        self.assertEqual(engine.pool.checkedout(), 0)
+
+    async def test_mcp_queue_overflow_and_timeout_fail_closed_without_body_read(self):
+        import json
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        dispatched = 0
+
+        async def endpoint(scope, receive, send):
+            nonlocal dispatched
+            dispatched += 1
+            entered.set()
+            await release.wait()
+            await ok(scope, receive, send)
+
+        app = RequestCapacity(
+            endpoint,
+            capacity=6,
+            mcp_concurrency=1,
+            mcp_wait_seconds=0.04,
+            mcp_max_queue=1,
+        )
+        active_task = asyncio.create_task(request(app, "/api/v1/mcp", "POST"))
+        await asyncio.wait_for(entered.wait(), 1.0)
+
+        queued_task = asyncio.create_task(request(app, "/api/v1/mcp", "POST"))
+        await asyncio.sleep(0.005)
+
+        overflow_messages = await request(app, "/api/v1/mcp", "POST")
+        self.assertEqual(overflow_messages[0]["status"], 503)
+        self.assertIn((b"retry-after", b"2"), overflow_messages[0]["headers"])
+        overflow_payload = json.loads(overflow_messages[1]["body"].decode("utf-8"))
+        self.assertEqual(overflow_payload["detail"]["code"], "mcp_queue_full")
+
+        timed_out_messages = await queued_task
+        self.assertEqual(timed_out_messages[0]["status"], 503)
+        timeout_payload = json.loads(timed_out_messages[1]["body"].decode("utf-8"))
+        self.assertEqual(timeout_payload["detail"]["code"], "mcp_queue_timeout")
+        self.assertEqual(dispatched, 1)
+
+        release.set()
+        self.assertEqual((await active_task)[0]["status"], 200)
+        self.assertEqual((await request(app, "/api/v1/mcp", "POST"))[0]["status"], 200)
