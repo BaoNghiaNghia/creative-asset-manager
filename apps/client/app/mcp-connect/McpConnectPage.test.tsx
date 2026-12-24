@@ -49,6 +49,11 @@ const sampleOverview = {
     { key: "assets.read", description: "Browse connected sources and assets." },
     { key: "search.read", description: "Run Unified Search V3." },
     {
+      key: "assets.manage",
+      description: "Curate Asset Explorer tags, ratings, and folder notes.",
+      is_mutation: true,
+    },
+    {
       key: "realistic_review_ugc.read",
       description: "Read GatorHats Products & Reviews data.",
       is_mutation: false,
@@ -63,6 +68,11 @@ const sampleOverview = {
       description: "Read Etsy Spy listings, keywords, and design inventory.",
       is_mutation: false,
     },
+    {
+      key: "etsy_spy.manage",
+      description: "Run Etsy Spy Pick/Later, keywords, and TikTok drafts.",
+      is_mutation: true,
+    },
   ],
   default_permissions: [
     "assets.read",
@@ -74,12 +84,20 @@ const sampleOverview = {
     {
       name: "cam_list_sources",
       required_permission: "assets.read",
+      read_only: true,
       description: "Discover sources.",
     },
     {
       name: "cam_search_assets",
       required_permission: "search.read",
+      read_only: true,
       description: "Search V3.",
+    },
+    {
+      name: "cam_explorer_asset_action",
+      required_permission: "assets.manage",
+      read_only: false,
+      description: "Assign tags, ratings, and folder notes.",
     },
     {
       name: "cam_gatorhats_query",
@@ -99,6 +117,12 @@ const sampleOverview = {
       read_only: true,
       description: "Query Etsy Spy listings, keywords, and queues.",
     },
+    {
+      name: "cam_etsy_spy_action",
+      required_permission: "etsy_spy.manage",
+      read_only: false,
+      description: "Run Etsy Spy Pick/Unpick/Later, keywords, and drafts.",
+    },
   ],
   credentials: [],
 };
@@ -112,7 +136,7 @@ async function flushAsync() {
 }
 
 describe("MCP client snippet builder", () => {
-  it("generates schema-valid configs for Antigravity, Cursor, Claude CLI, and cURL", () => {
+  it("generates schema-valid configs for Antigravity, Cursor, Claude Desktop, Claude CLI, Codex CLI, and cURL", () => {
     const endpoint = "https://creative-assets.ddns.net/api/v1/mcp";
     const rawVal = "cam_mcp_1122334455_testvalue";
 
@@ -129,9 +153,24 @@ describe("MCP client snippet builder", () => {
     expect(cursor.mcpServers.cam.url).toBe(endpoint);
     expect(cursor.mcpServers.cam.serverUrl).toBeUndefined();
 
+    const desktop = JSON.parse(
+      buildMcpClientSnippet("claude-desktop", endpoint, rawVal).code,
+    );
+    expect(desktop.mcpServers.cam.command).toBe("npx");
+    expect(desktop.mcpServers.cam.args).toContain("mcp-remote");
+    expect(desktop.mcpServers.cam.args).toContain(endpoint);
+    expect(desktop.mcpServers.cam.args).toContain(
+      "Authorization: Bearer " + rawVal,
+    );
+
     const claude = buildMcpClientSnippet("claude-cli", endpoint, rawVal).code;
     expect(claude).toContain("claude mcp add --transport http cam");
     expect(claude).toContain("Bearer " + rawVal);
+
+    const codex = buildMcpClientSnippet("codex", endpoint, rawVal).code;
+    expect(codex).toContain("[mcp_servers.cam]");
+    expect(codex).toContain(`url = "${endpoint}"`);
+    expect(codex).toContain(`Authorization = "Bearer ${rawVal}"`);
 
     const curl = buildMcpClientSnippet("curl", endpoint, null).code;
     expect(curl).toContain("<YOUR_CAM_MCP_KEY>");
@@ -215,6 +254,10 @@ describe("McpConnectPage self-service workflow", () => {
     await flushAsync();
 
     expect(host.textContent).toContain("MCP Connection & API Keys");
+    expect(host.textContent).toContain("Read Scopes");
+    expect(host.textContent).toContain("Workflow Action Scopes (Write)");
+    expect(host.textContent).toContain("Claude Desktop");
+    expect(host.textContent).toContain("Codex CLI");
     expect(host.textContent).toContain(
       "https://creative-assets.ddns.net/api/v1/mcp",
     );
@@ -254,11 +297,11 @@ describe("McpConnectPage self-service workflow", () => {
     expect(host.textContent).toContain("My Antigravity Laptop");
     expect(host.textContent).toContain("realistic_review_ugc.read");
     expect(host.textContent).toContain("realistic_review_ugc.run");
-    expect(host.textContent).toContain("Read + GatorHats Actions");
-    expect(host.textContent).toContain("etsy_spy.read");
-    expect(host.textContent).toContain("cam_gatorhats_query");
-    expect(host.textContent).toContain("cam_gatorhats_keyword_action");
-    expect(host.textContent).toContain("cam_etsy_spy_query");
+    expect(host.textContent).toContain("etsy_spy.manage");
+    expect(host.textContent).toContain("assets.manage");
+    expect(host.textContent).toContain("Read + Workflow Actions");
+    expect(host.textContent).toContain("cam_explorer_asset_action");
+    expect(host.textContent).toContain("cam_etsy_spy_action");
 
     const revokeBtn = Array.from(host.querySelectorAll("button")).find(
       (b) => b.textContent === "Revoke",

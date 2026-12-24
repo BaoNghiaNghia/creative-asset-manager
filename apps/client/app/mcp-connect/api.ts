@@ -1,5 +1,11 @@
 export type McpKeyScope = "mine" | "tenant";
-export type McpClientKind = "antigravity" | "cursor" | "claude-cli" | "curl";
+export type McpClientKind =
+  | "antigravity"
+  | "cursor"
+  | "claude-desktop"
+  | "claude-cli"
+  | "codex"
+  | "curl";
 
 export type McpPermissionOption = {
   key: string;
@@ -149,7 +155,9 @@ export const revokeMcpKey = (
 export const MCP_CLIENT_TABS: ReadonlyArray<{ id: McpClientKind; label: string }> = [
   { id: "antigravity", label: "Antigravity" },
   { id: "cursor", label: "Cursor / Windsurf" },
+  { id: "claude-desktop", label: "Claude Desktop" },
   { id: "claude-cli", label: "Claude Code CLI" },
+  { id: "codex", label: "Codex CLI" },
   { id: "curl", label: "cURL Smoke Test" },
 ];
 
@@ -205,12 +213,51 @@ export function buildMcpClientSnippet(
     };
   }
 
+  if (client === "claude-desktop") {
+    return {
+      title: "Claude Desktop",
+      targetFile: "claude_desktop_config.json",
+      hint: "Paste into claude_desktop_config.json (bridges Streamable HTTP with Bearer auth via mcp-remote).",
+      code: JSON.stringify(
+        {
+          mcpServers: {
+            cam: {
+              command: "npx",
+              args: [
+                "-y",
+                "mcp-remote",
+                endpointUrl,
+                "--header",
+                `Authorization: ${authHeader}`,
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    };
+  }
+
   if (client === "claude-cli") {
     return {
       title: "Claude Code CLI",
       targetFile: "Terminal",
       hint: "Run once in your terminal to register CAM as a Streamable HTTP MCP server.",
       code: `claude mcp add --transport http cam ${endpointUrl} --header "Authorization: ${authHeader}"`,
+    };
+  }
+
+  if (client === "codex") {
+    return {
+      title: "OpenAI Codex CLI",
+      targetFile: "~/.codex/config.toml",
+      hint: "Paste into ~/.codex/config.toml to connect Codex CLI directly over Streamable HTTP.",
+      code: [
+        "[mcp_servers.cam]",
+        `url = ${JSON.stringify(endpointUrl)}`,
+        `http_headers = { Authorization = ${JSON.stringify(authHeader)} }`,
+      ].join("\n"),
     };
   }
 
