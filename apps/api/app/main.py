@@ -431,6 +431,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         api.add_middleware(
             RequestCapacity,
             capacity=settings.DATABASE_POOL_SIZE + settings.DATABASE_MAX_OVERFLOW,
+            mcp_concurrency=settings.CAM_MCP_MAX_CONCURRENT,
+            mcp_wait_seconds=settings.CAM_MCP_QUEUE_WAIT_SECONDS,
+            mcp_max_queue=settings.CAM_MCP_MAX_QUEUE_DEPTH,
         )
     api.add_middleware(
         TrustedHostMiddleware,
@@ -442,7 +445,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_origins=list(settings.cors_allowed_origins),
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Idempotency-Key",
+                "Mcp-Session-Id",
+                "MCP-Protocol-Version",
+            ],
         )
 
     if settings.PROXY_HEADERS_ENABLED:

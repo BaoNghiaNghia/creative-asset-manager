@@ -7,9 +7,11 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.modules.mcp.auth import authenticate_mcp_request
+from app.modules.mcp.management import management_router
 from app.modules.mcp.protocol import dispatch_jsonrpc_message, jsonrpc_error
 
 router = APIRouter(prefix="/api/v1", tags=["mcp"])
+router.include_router(management_router)
 
 MAX_MCP_PAYLOAD_BYTES = 262_144  # 256 KiB
 

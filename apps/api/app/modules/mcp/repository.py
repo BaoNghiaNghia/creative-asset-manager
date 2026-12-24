@@ -5,7 +5,7 @@ import hashlib
 import secrets
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -173,10 +173,47 @@ class McpCredentialRepository:
         self.session.flush()
         return allowed, remaining, retry_after
 
-    def list_credentials(self, *, tenant_id: str | None = None) -> list[McpApiCredentialModel]:
+    def get_credential(
+        self,
+        *,
+        credential_id: str,
+        tenant_id: str,
+    ) -> McpApiCredentialModel | None:
+        return self.session.scalar(
+            select(McpApiCredentialModel).where(
+                McpApiCredentialModel.tenant_id == tenant_id,
+                McpApiCredentialModel.id == credential_id,
+            )
+        )
+
+    def count_active_credentials(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        now: datetime | None = None,
+    ) -> int:
+        current = _as_utc(now or datetime.now(timezone.utc))
+        stmt = select(func.count(McpApiCredentialModel.id)).where(
+            McpApiCredentialModel.tenant_id == tenant_id,
+            McpApiCredentialModel.user_id == user_id,
+            McpApiCredentialModel.status == "active",
+            McpApiCredentialModel.revoked_at.is_(None),
+            (McpApiCredentialModel.expires_at.is_(None)) | (McpApiCredentialModel.expires_at > current),
+        )
+        return int(self.session.scalar(stmt) or 0)
+
+    def list_credentials(
+        self,
+        *,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+    ) -> list[McpApiCredentialModel]:
         stmt = select(McpApiCredentialModel)
         if tenant_id:
             stmt = stmt.where(McpApiCredentialModel.tenant_id == tenant_id)
+        if user_id:
+            stmt = stmt.where(McpApiCredentialModel.user_id == user_id)
         stmt = stmt.order_by(McpApiCredentialModel.created_at.desc(), McpApiCredentialModel.id.desc())
         return list(self.session.scalars(stmt))
 

@@ -1,0 +1,266 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildMcpClientSnippet } from "./api";
+import { McpConnectPage } from "./McpConnectPage";
+
+(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  document.body.innerHTML = "";
+});
+
+const sampleIdentity = {
+  user_id: "viewer-a",
+  actor_id: "viewer-a",
+  active_tenant_id: "tenant-a",
+  available_tenants: [
+    { id: "tenant-a", name: "Bao Nghia Creative", slug: "bao-nghia" },
+  ],
+  roles: ["viewer"],
+  permissions: ["assets.read", "search.read"],
+  navigation_modules: ["assets"],
+  is_processing_admin: false,
+  authorization_source: "tenant_rbac",
+  display_name: "Viewer A",
+  email: "viewer@example.test",
+  avatar_url: null,
+};
+
+const sampleOverview = {
+  enabled: true,
+  endpoint_url: "https://creative-assets.ddns.net/api/v1/mcp",
+  transport: "streamable-http",
+  protocol_versions: ["2025-06-18", "2025-03-26", "2024-11-05"],
+  max_concurrent: 4,
+  queue_wait_seconds: 15,
+  active_tenant_id: "tenant-a",
+  active_tenant_name: "Bao Nghia Creative",
+  user_id: "viewer-a",
+  scope: "mine" as const,
+  can_manage_tenant_keys: false,
+  max_active_keys_per_user: 20,
+  max_rate_limit_per_minute: 120,
+  grantable_permissions: [
+    { key: "assets.read", description: "Browse connected sources and assets." },
+    { key: "search.read", description: "Run Unified Search V3." },
+  ],
+  default_permissions: ["assets.read", "search.read"],
+  tools: [
+    {
+      name: "cam_list_sources",
+      required_permission: "assets.read",
+      description: "Discover sources.",
+    },
+    {
+      name: "cam_search_assets",
+      required_permission: "search.read",
+      description: "Search V3.",
+    },
+  ],
+  credentials: [],
+};
+
+async function flushAsync() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
+describe("MCP client snippet builder", () => {
+  it("generates schema-valid configs for Antigravity, Cursor, Claude CLI, and cURL", () => {
+    const endpoint = "https://creative-assets.ddns.net/api/v1/mcp";
+    const rawVal = "cam_mcp_1122334455_testvalue";
+
+    const agy = JSON.parse(
+      buildMcpClientSnippet("antigravity", endpoint, rawVal).code,
+    );
+    expect(agy.mcpServers.cam.serverUrl).toBe(endpoint);
+    expect(agy.mcpServers.cam.url).toBeUndefined();
+    expect(agy.mcpServers.cam.headers.Authorization).toBe("Bearer " + rawVal);
+
+    const cursor = JSON.parse(
+      buildMcpClientSnippet("cursor", endpoint, rawVal).code,
+    );
+    expect(cursor.mcpServers.cam.url).toBe(endpoint);
+    expect(cursor.mcpServers.cam.serverUrl).toBeUndefined();
+
+    const claude = buildMcpClientSnippet("claude-cli", endpoint, rawVal).code;
+    expect(claude).toContain("claude mcp add --transport http cam");
+    expect(claude).toContain("Bearer " + rawVal);
+
+    const curl = buildMcpClientSnippet("curl", endpoint, null).code;
+    expect(curl).toContain("<YOUR_CAM_MCP_KEY>");
+    expect(curl).toContain("tools/list");
+  });
+});
+
+describe("McpConnectPage self-service workflow", () => {
+  it("allows any signed-in member to mint a one-time MCP key, view client snippets, and revoke it", async () => {
+    const credentials: Array<Record<string, unknown>> = [];
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (init?.method || "GET").toUpperCase();
+        if (url.startsWith("/api/v1/auth/identity")) {
+          return new Response(JSON.stringify(sampleIdentity), { status: 200 });
+        }
+        if (url.startsWith("/api/v1/mcp/keys") && method === "GET") {
+          return new Response(
+            JSON.stringify({ ...sampleOverview, credentials }),
+            { status: 200 },
+          );
+        }
+        if (url === "/api/v1/mcp/keys" && method === "POST") {
+          const body = JSON.parse(String(init?.body || "{}"));
+          const created = {
+            credential_id: "cred-101",
+            tenant_id: "tenant-a",
+            user_id: "viewer-a",
+            user_email: "viewer@example.test",
+            user_display_name: "Viewer A",
+            name: body.name,
+            key_prefix: "cam_mcp_aabbccddeeff",
+            allowed_permissions: body.allowed_permissions,
+            allow_mutations: false,
+            rate_limit_per_minute: body.rate_limit_per_minute,
+            status: "active",
+            is_expired: false,
+            expires_at: "2027-03-24T00:00:00+00:00",
+            last_used_at: null,
+            created_at: "2026-12-24T02:45:00+00:00",
+            revoked_at: null,
+          };
+          credentials.splice(0, credentials.length, created);
+          return new Response(
+            JSON.stringify({
+              endpoint_url: sampleOverview.endpoint_url,
+              api_key: "cam_mcp_aabbccddeeff_supertest12345",
+              credential: created,
+            }),
+            { status: 201 },
+          );
+        }
+        if (url === "/api/v1/mcp/keys/cred-101/revoke" && method === "POST") {
+          credentials[0] = {
+            ...credentials[0],
+            status: "revoked",
+            revoked_at: "2026-12-24T02:46:00+00:00",
+          };
+          return new Response(JSON.stringify({ credential: credentials[0] }), {
+            status: 200,
+          });
+        }
+        return new Response(JSON.stringify({ detail: "Not found" }), {
+          status: 404,
+        });
+      });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<McpConnectPage />);
+    });
+    await flushAsync();
+
+    expect(host.textContent).toContain("MCP Connection & API Keys");
+    expect(host.textContent).toContain(
+      "https://creative-assets.ddns.net/api/v1/mcp",
+    );
+
+    const nameInput = host.querySelector<HTMLInputElement>(
+      'input[placeholder*="Antigravity"]',
+    );
+    expect(nameInput).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(nameInput, "My Antigravity Laptop");
+      nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      nameInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const form = host.querySelector("form.mcp-create-form");
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    await flushAsync();
+
+    expect(host.textContent).toContain("cam_mcp_aabbccddeeff_supertest12345");
+    expect(host.textContent).toContain("My Antigravity Laptop");
+
+    const revokeBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Revoke",
+    );
+    expect(revokeBtn).not.toBeUndefined();
+    await act(async () => {
+      revokeBtn!.click();
+    });
+
+    const dialog = host.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+
+    const confirmBtn = Array.from(dialog!.querySelectorAll("button")).find(
+      (b) => b.textContent === "Confirm revoke",
+    );
+    expect(confirmBtn).not.toBeUndefined();
+    await act(async () => {
+      confirmBtn!.click();
+    });
+    await flushAsync();
+
+    expect(host.textContent).toContain("Revoked");
+    expect(fetchMock).toHaveBeenCalled();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("shows sign-in guidance cleanly when unauthenticated (401)", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: {
+            code: "authentication_required",
+            message: "Authentication is required",
+          },
+        }),
+        { status: 401 },
+      ),
+    );
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<McpConnectPage />);
+    });
+    await flushAsync();
+
+    expect(host.textContent).toContain("Sign in required");
+    expect(host.textContent).toContain("Go to CAM sign in");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+});

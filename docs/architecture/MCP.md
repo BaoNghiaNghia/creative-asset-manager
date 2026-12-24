@@ -12,8 +12,22 @@ tags, and metadata profiles without opening raw unauthenticated or stateful endp
 - **Stateless transport:** Uses pure JSON-RPC 2.0 over HTTP `POST` (`2025-03-26` and
   `2025-06-18` compatible). `GET` and `DELETE` return `405 Method Not Allowed` with
   `Allow: POST` so zero idle SSE streams or PostgreSQL pool slots are held open.
-- **Bounded ingress:** Requests must declare `Content-Type: application/json` (`415`
-  otherwise) and are streamed with a strict `256 KiB` body ceiling (`413` on overflow).
+- **Bounded ingress & in-app burst queue (`RequestCapacity`):**
+  - Requests must declare `Content-Type: application/json` (`415` otherwise) and are
+    streamed with a strict `256 KiB` body ceiling (`413` on overflow).
+  - `RequestCapacity` (`app/core/request_capacity.py`) enforces an in-memory semaphore
+    for `POST /api/v1/mcp` before reading the request body or checking out a PostgreSQL
+    session:
+    - `CAM_MCP_MAX_CONCURRENT` (`0` = automatic `min(4, max(2, pool_total // 3))`, giving
+      `4` concurrent MCP calls on an `8+4=12` DB pool while reserving `8` DB connections
+      for interactive CAM Web UI and worker traffic).
+    - `CAM_MCP_QUEUE_WAIT_SECONDS` (`15.0`s default): bursts wait smoothly in memory
+      instead of immediately failing with `429`, returning `503 mcp_queue_timeout` with
+      `Retry-After: 2` only if the wait deadline expires.
+    - `CAM_MCP_MAX_QUEUE_DEPTH` (`32` default): excess bursts beyond the bounded queue
+      fail closed immediately with `503 mcp_queue_full` and `Retry-After: 2`.
+- **Browser & client CORS headers:** `CORSMiddleware` allows `Mcp-Session-Id` and
+  `MCP-Protocol-Version` alongside `Authorization` and `Content-Type`.
 
 ## Authentication, Tenant Isolation, and RBAC
 
@@ -40,6 +54,28 @@ tags, and metadata profiles without opening raw unauthenticated or stateful endp
      `ai_operations.read` or `ai_budget.read`.
    - Operational logs record only `tenant_id`, `credential_id`, `method`, `tool`,
      `is_error`, and `duration_ms`—never Bearer tokens, queries, or response bodies.
+
+## Self-Service Credential Management API & UI
+
+Signed-in interactive workspace members (`viewer`, `editor`, `operator`, `tenant_admin`)
+can mint, inspect, and revoke personal MCP Bearer keys from `/settings/mcp` (alias
+`/mcp-connect`, linked from the top-right account menu and *Access Management -> My access*):
+
+- `GET /api/v1/mcp/keys?scope=mine|tenant` — Returns live MCP endpoint metadata,
+  grantable scopes for the caller's role, tool summaries, and issued credentials
+  (`scope=tenant` requires `tenant_members.manage`).
+- `POST /api/v1/mcp/keys` — Mints a read-only (`allow_mutations=False`) credential
+  whose `allowed_permissions` are a subset of `{"assets.read", "search.read",
+  "ai_operations.read", "ai_budget.read"}` intersected with `principal.effective_permissions`.
+  Enforces role-aware rate-limit ceilings (`<= 120/min` for standard members, `<= 600/min`
+  for `tenant_members.manage`), a per-user cap of `20` active keys per tenant (`409`),
+  and `AuthAuditEventModel` (`mcp_credential_created`).
+- `POST /api/v1/mcp/keys/{credential_id}/revoke` — Immediately revokes an owned key
+  (or any tenant key when holding `tenant_members.manage`) within `active_tenant_id`,
+  recording `AuthAuditEventModel` (`mcp_credential_revoked`).
+- **Anti-self-minting guard:** `_require_interactive_principal` rejects Principals
+  authenticated via `mcp_api_credential`, `mcp:*` sessions, or `sms_sync_service` (`403
+  interactive_session_required`). All responses carry `Cache-Control: no-store`.
 
 ## Phase 1 Read-Only Tools
 
@@ -77,7 +113,11 @@ sudo scripts/cam-mcp-key.sh revoke <CREDENTIAL_ID> --reason "Key rotation"
 ## Rollback
 
 - **Immediate runtime disable:** Set `CAM_MCP_ENABLED=false` in the environment file and
-  restart `creative-asset-manager-api.service` (`/api/v1/mcp` immediately returns `404`).
-- **Full release rollback:** Downgrade additive revision `0230_cam_mcp_api_credentials` to
-  `0229_etsy_occasion_rank_v4` via Alembic before activating the previous `0229` release
-  with `cam-rebuild-backend.sh --rollback`.
+  restart `creative-asset-manager-api.service` (`/api/v1/mcp` immediately returns `404`,
+  and `POST /api/v1/mcp/keys` returns `503 mcp_disabled`).
+- **Backend release rollback:** Run `bash scripts/cam-rebuild-backend.sh --rollback` to
+  restore the previous backend release symlink (or downgrade `0230_cam_mcp_api_credentials`
+  to `0229_etsy_occasion_rank_v4` first if rolling back to a pre-0230 release).
+- **Frontend release rollback:** Repoint `/var/www/creative-asset-manager/current` to
+  `/var/www/creative-asset-manager/previous` (`scripts/deploy-cam-frontend.sh` preserves
+  the previous release symlink automatically).
