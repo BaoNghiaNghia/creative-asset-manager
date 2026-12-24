@@ -98,7 +98,7 @@ async def dispatch_jsonrpc_message(
                     },
                     "instructions": (
                         "Tenant-scoped Stateless Streamable HTTP MCP interface for Creative Asset Manager. "
-                        "Start with cam_list_sources or cam_list_tags to inspect connected sources and facets."
+                        "Use cam_list_sources/cam_search_assets for Asset Explorer, cam_gatorhats_query/cam_gatorhats_get_item for GatorHats, and cam_etsy_spy_query/cam_etsy_spy_get_listing for Etsy Spy."
                     ),
                 },
             )

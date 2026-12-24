@@ -5,7 +5,8 @@
 Creative Asset Manager exposes an opt-in **Stateless Streamable HTTP MCP** endpoint at
 `POST /api/v1/mcp` (`app/modules/mcp/`). It enables external AI clients and partner
 systems to query tenant-scoped assets, Search V3 projections, Explorer hierarchies,
-tags, and metadata profiles without opening raw unauthenticated or stateful endpoints.
+tags, metadata profiles, **GatorHats** (`Products` & `Reviews`), and **Etsy Spy**
+without opening raw unauthenticated or stateful endpoints.
 
 - **Fail-closed configuration:** Controlled by `CAM_MCP_ENABLED` (default `False`). When
   disabled, `POST`, `GET`, and `DELETE` on `/api/v1/mcp` return `404 Not Found`.
@@ -46,10 +47,20 @@ tags, and metadata profiles without opening raw unauthenticated or stateful endp
    - `platform_admin` is **always `False`** for MCP requests.
    - Pure `viewer` principals inherit `ViewerFolderScopeService` folder boundaries across
      source discovery, Explorer browsing, single-asset inspection, and batch metadata reads.
+   - **Workspace navbar module isolation (`navigation_modules`):**
+     - `cam_gatorhats_query` and `cam_gatorhats_get_item` require both
+       `realistic_review_ugc.read` **and** `(navigation_modules is None or 'realistic-review-ugc' in navigation_modules)`.
+       All SQL queries enforce GatorHats-only workspace clauses
+       (`root_folder_id != TIKTOKSHOP_SOURCE_ROOT_FOLDER_ID`, non-TikTokShop campaigns,
+       and `workspace == 'gatorhats'` Scout agents) so TikTokShop data never leaks.
+     - `cam_etsy_spy_query` and `cam_etsy_spy_get_listing` require both
+       `etsy_spy.read` **and** `(navigation_modules is None or 'etsy-spy' in navigation_modules)`.
 3. **Response and log hygiene:**
-   - Nested metadata passes through `bounded()` (`MAX_JSON_NODES=1500`,
-     `MAX_JSON_DEPTH=10`), stripping keys matching `token`, `secret`, `credential`,
-     `signed_url`, or `raw_response`, and omitting `MetadataProfileModel.prompt_template`.
+   - Nested metadata passes through `sanitize_mcp_payload()` and `bounded()`
+     (`MAX_JSON_NODES=1500`, `MAX_JSON_DEPTH=10`), stripping keys matching `token_hash`,
+     `secret_hash`, `scout_token_hash`, `lease_token`, `lease_hash`, `drive_file_id`,
+     `drive_folder_id`, `token`, `secret`, `credential`, `signed_url`, or `raw_response`,
+     and omitting `MetadataProfileModel.prompt_template`.
    - AI cost and token `usage` is omitted unless the intersected principal holds
      `ai_operations.read` or `ai_budget.read`.
    - Operational logs record only `tenant_id`, `credential_id`, `method`, `tool`,
@@ -62,14 +73,16 @@ can mint, inspect, and revoke personal MCP Bearer keys from `/settings/mcp` (ali
 `/mcp-connect`, linked from the top-right account menu and *Access Management -> My access*):
 
 - `GET /api/v1/mcp/keys?scope=mine|tenant` — Returns live MCP endpoint metadata,
-  grantable scopes for the caller's role, tool summaries, and issued credentials
-  (`scope=tenant` requires `tenant_members.manage`).
+  grantable scopes for the caller's role and navbar modules, tool summaries, and issued
+  credentials (`scope=tenant` requires `tenant_members.manage`).
 - `POST /api/v1/mcp/keys` — Mints a read-only (`allow_mutations=False`) credential
   whose `allowed_permissions` are a subset of `{"assets.read", "search.read",
-  "ai_operations.read", "ai_budget.read"}` intersected with `principal.effective_permissions`.
-  Enforces role-aware rate-limit ceilings (`<= 120/min` for standard members, `<= 600/min`
-  for `tenant_members.manage`), a per-user cap of `20` active keys per tenant (`409`),
-  and `AuthAuditEventModel` (`mcp_credential_created`).
+  "realistic_review_ugc.read", "etsy_spy.read", "typography_reference.read",
+  "ai_operations.read", "ai_budget.read"}` intersected with the caller's effective
+  permissions and navbar module grants. Enforces role-aware rate-limit ceilings
+  (`<= 120/min` for standard members, `<= 600/min` for `tenant_members.manage`), a
+  per-user cap of `20` active keys per tenant (`409`), and `AuthAuditEventModel`
+  (`mcp_credential_created`).
 - `POST /api/v1/mcp/keys/{credential_id}/revoke` — Immediately revokes an owned key
   (or any tenant key when holding `tenant_members.manage`) within `active_tenant_id`,
   recording `AuthAuditEventModel` (`mcp_credential_revoked`).
@@ -79,7 +92,7 @@ can mint, inspect, and revoke personal MCP Bearer keys from `/settings/mcp` (ali
 
 ## Phase 1 Read-Only Tools
 
-All six Phase 1 tools advertise `readOnlyHint: true` and `destructiveHint: false`:
+All ten read-only tools advertise `readOnlyHint: true` and `destructiveHint: false`:
 
 | Tool | Required Permission | Purpose |
 | :--- | :--- | :--- |
@@ -89,6 +102,10 @@ All six Phase 1 tools advertise `readOnlyHint: true` and `destructiveHint: false
 | `cam_browse_explorer` | `assets.read` | Indexed or live-provider folder and file listing with viewer scope, breadcrumbs, and folder notes. |
 | `cam_list_tags` | `assets.read` | System tag catalog and active tenant metadata profile schemas and facets. |
 | `cam_get_asset_metadata_batch` | `assets.read` | Batch read (up to 50 assets) of tags, rating, lifecycle state, `design_type`, and AI summary. |
+| `cam_gatorhats_query` | `realistic_review_ugc.read` | Query all GatorHats (`Products` & `Reviews`) datasets: overview, Stage 0 keywords, research signals, Creative Briefs, Stage 1 keyword images, products & hat stock/placement, source plans & folders, Stage 2 Ecommerce jobs, colorways, Stage 3 videos, campaigns, candidates, Stage 4 jobs, Stage 5 Loox reviews, generation/exports/deliveries, Cap Stack, skills/Scout, and Typography V2 (`typography_reference.read`). |
+| `cam_gatorhats_get_item` | `realistic_review_ugc.read` | 360-degree GatorHats entity detail for `keyword`, `product`, `source_plan`, `campaign`, `candidate`, `job`, or `typography_reference`. |
+| `cam_etsy_spy_query` | `etsy_spy.read` | Query all Etsy Spy datasets: overview & Scout progress, Eligible/Picked/Later listings, observed VN days & occasion groups, keywords, parent/win keywords, blacklist, later seeds, sessions, trademarks & cached lookup, SMS ideas, media audit & color palettes, Scout/Image agents & Muse queue, and redacted logs. |
+| `cam_etsy_spy_get_listing` | `etsy_spy.read` | 360-degree Etsy Spy dossier for one `listing_key` (observations, trademarks, Picked/Later receipts, extracted designs & Design Inventory V3, internal reviews, color feedback, 10-slot image packs & garment color analysis, TikTok draft & YTrends evidence, Muse Video UGC, and SMS Listing Idea preflight). |
 
 ## Phase 2 Mutation Safety Gate
 

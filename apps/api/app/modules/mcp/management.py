@@ -31,16 +31,34 @@ management_router = APIRouter(tags=["mcp"])
 MAX_ACTIVE_KEYS_PER_USER = 20
 MAX_USER_RATE_LIMIT_PER_MINUTE = 120
 MAX_ADMIN_RATE_LIMIT_PER_MINUTE = 600
-DEFAULT_MCP_PERMISSIONS = ("assets.read", "search.read")
+DEFAULT_MCP_PERMISSIONS = (
+    "assets.read",
+    "search.read",
+    "realistic_review_ugc.read",
+    "etsy_spy.read",
+    "typography_reference.read",
+)
 
 MCP_SELECTABLE_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (
         "assets.read",
-        "Browse connected sources, folders, tags, metadata profiles, and asset details.",
+        "Browse connected sources, folders, tags, metadata profiles, and asset details (plus GatorHats Stage 3 videos).",
     ),
     (
         "search.read",
         "Run Unified Search V3 (keyword, suggest, video transcript or scene, visual similarity).",
+    ),
+    (
+        "realistic_review_ugc.read",
+        "Read all GatorHats Products & Reviews data (keywords, research, briefs, products, source plans, Stage 1–5 jobs, Loox reviews, Cap Stack).",
+    ),
+    (
+        "etsy_spy.read",
+        "Read all Etsy Spy data (Eligible/Picked/Later listings, keywords, trademarks, design inventory, color analysis, TikTok drafts, Video UGC, SMS ideas).",
+    ),
+    (
+        "typography_reference.read",
+        "Read GatorHats Typography V2 reference library, pilot shortlist, and Style DNA.",
     ),
     (
         "ai_operations.read",
@@ -53,6 +71,16 @@ MCP_SELECTABLE_PERMISSIONS: tuple[tuple[str, str], ...] = (
 )
 
 MCP_SELECTABLE_KEYS = frozenset(key for key, _ in MCP_SELECTABLE_PERMISSIONS)
+
+_MCP_PERMISSION_NAV_MODULES: dict[str, frozenset[str]] = {
+    "assets.read": frozenset({"assets"}),
+    "search.read": frozenset({"assets"}),
+    "realistic_review_ugc.read": frozenset({"realistic-review-ugc"}),
+    "typography_reference.read": frozenset({"realistic-review-ugc"}),
+    "etsy_spy.read": frozenset({"etsy-spy"}),
+    "ai_operations.read": frozenset({"operations", "queue", "branding-dna"}),
+    "ai_budget.read": frozenset({"operations"}),
+}
 
 MCP_TOOL_SUMMARIES: tuple[dict[str, str], ...] = (
     {
@@ -85,7 +113,41 @@ MCP_TOOL_SUMMARIES: tuple[dict[str, str], ...] = (
         "required_permission": "assets.read",
         "description": "Batch read tags, rating, lifecycle state, design_type, and AI summary (up to 50 assets).",
     },
+    {
+        "name": "cam_gatorhats_query",
+        "required_permission": "realistic_review_ugc.read",
+        "description": "Query all GatorHats Products & Reviews datasets (keywords, briefs, products, source plans, Stage 1–5 jobs, Loox reviews, Cap Stack, skills, Typography V2).",
+    },
+    {
+        "name": "cam_gatorhats_get_item",
+        "required_permission": "realistic_review_ugc.read",
+        "description": "Fetch full 360-degree GatorHats detail for any keyword, product, source_plan, campaign, candidate, job, or typography_reference.",
+    },
+    {
+        "name": "cam_etsy_spy_query",
+        "required_permission": "etsy_spy.read",
+        "description": "Query all Etsy Spy datasets (overview, Eligible/Picked/Later listings, observed VN days & groups, keywords, trademarks, SMS ideas, media audit, Muse, logs).",
+    },
+    {
+        "name": "cam_etsy_spy_get_listing",
+        "required_permission": "etsy_spy.read",
+        "description": "Fetch full 360-degree Etsy Spy dossier for a single listing_key (observations, designs, color analysis, 10-slot packs, TikTok draft, Video UGC, SMS preflight).",
+    },
 )
+
+
+def _can_grant_mcp_permission(principal: CurrentPrincipal, permission_key: str) -> bool:
+    if permission_key not in principal.effective_permissions:
+        return False
+    nav_modules = _MCP_PERMISSION_NAV_MODULES.get(permission_key)
+    if (
+        nav_modules is not None
+        and not principal.platform_admin
+        and principal.navigation_modules is not None
+        and not nav_modules.intersection(principal.navigation_modules)
+    ):
+        return False
+    return True
 
 
 class CreateMcpKeyRequest(BaseModel):
@@ -200,9 +262,11 @@ def list_mcp_keys(
     grantable = [
         {"key": key, "description": desc}
         for key, desc in MCP_SELECTABLE_PERMISSIONS
-        if key in principal.effective_permissions
+        if _can_grant_mcp_permission(principal, key)
     ]
-    defaults = [key for key in DEFAULT_MCP_PERMISSIONS if key in principal.effective_permissions]
+    defaults = [
+        key for key in DEFAULT_MCP_PERMISSIONS if _can_grant_mcp_permission(principal, key)
+    ]
     max_rate = MAX_ADMIN_RATE_LIMIT_PER_MINUTE if can_manage_tenant else MAX_USER_RATE_LIMIT_PER_MINUTE
 
     return JSONResponse(
@@ -264,13 +328,15 @@ def create_mcp_key(
         )
 
     if body.allowed_permissions is None:
-        requested = [p for p in DEFAULT_MCP_PERMISSIONS if p in principal.effective_permissions]
+        requested = [
+            p for p in DEFAULT_MCP_PERMISSIONS if _can_grant_mcp_permission(principal, p)
+        ]
         if not requested:
             raise authorization_error(
                 403,
                 "permission_required",
-                "Your account needs at least assets.read or search.read to create an MCP key.",
-                required_permission="assets.read|search.read",
+                "Your account does not hold any read permissions eligible for MCP access in this workspace.",
+                required_permission="assets.read|search.read|realistic_review_ugc.read|etsy_spy.read",
             )
     else:
         requested = sorted({str(item).strip() for item in body.allowed_permissions if str(item).strip()})
@@ -288,12 +354,12 @@ def create_mcp_key(
                     "message": "Unsupported MCP permission(s): " + ", ".join(disallowed),
                 },
             )
-        missing = [p for p in requested if p not in principal.effective_permissions]
+        missing = [p for p in requested if not _can_grant_mcp_permission(principal, p)]
         if missing:
             raise authorization_error(
                 403,
                 "permission_required",
-                "You cannot grant MCP permissions that your account does not hold.",
+                "You cannot grant MCP permissions that your account or workspace module assignment does not hold.",
                 required_permission=",".join(missing),
             )
 

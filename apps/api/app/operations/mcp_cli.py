@@ -21,7 +21,7 @@ from app.modules.authorization.seed import PERMISSION_DEFINITIONS
 from app.modules.mcp.model import McpApiCredentialModel
 from app.modules.mcp.repository import McpCredentialRepository
 
-DEFAULT_PHASE1_PERMISSIONS = ("assets.read", "search.read")
+DEFAULT_PHASE1_PERMISSIONS = ("assets.read", "search.read", "realistic_review_ugc.read", "etsy_spy.read")
 
 
 def _iso(value: datetime | None) -> str | None:

@@ -1,0 +1,1270 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+import re
+from typing import Any
+
+from fastapi import HTTPException, Response
+from sqlalchemy import desc, func, or_, select
+
+from app.modules.asset_details.router import bounded
+from app.modules.authorization.principal import CurrentPrincipal
+from app.modules.etsy_spy import internal_review
+from app.modules.etsy_spy import router as etsy_router
+from app.modules.etsy_spy.design_artifacts import project_design_assets
+from app.modules.etsy_spy.extraction import latest_extraction_job
+from app.modules.etsy_spy.groups import CATEGORY_GROUPS, GROUP_LABELS, OTHER_GROUP_KEY
+from app.modules.etsy_spy.listing_images import _read_galleries
+from app.modules.etsy_spy.model import (
+    EtsySpyAgent,
+    EtsySpyBatch,
+    EtsySpyBlacklist,
+    EtsySpyColorFeedback,
+    EtsySpyKeyword,
+    EtsySpyLaterMatch,
+    EtsySpyLaterSeed,
+    EtsySpyListing,
+    EtsySpyListingIdeaLifecycle,
+    EtsySpyListingImageDeletion,
+    EtsySpyParentKeyword,
+    EtsySpyPicked,
+    EtsySpyReviewReceipt,
+    EtsySpySession,
+    EtsySpySmsStatus,
+    EtsySpyTrademark,
+    EtsySpyWinKeyword,
+)
+from app.modules.etsy_spy.service import IMAGE_AGENT_NAME_PREFIX
+from app.modules.muse_bridge.model import CamMuseCommand, CamMuseJob
+from app.modules.muse_bridge.ui import video_ugc_view, video_ugc_views
+
+_FORBIDDEN_KEYS = frozenset(
+    {
+        "token_hash",
+        "secret_hash",
+        "scout_token_hash",
+        "scout_token",
+        "agent_token",
+        "api_key",
+        "lease_token",
+        "lease_hash",
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "bearer_token",
+        "fleet_ticket",
+        "drive_file_id",
+        "drive_thumbnail_id",
+        "drive_folder_id",
+        "drive_thumbnail_folder_id",
+        "drive_manifest_id",
+    }
+)
+
+ETSY_SPY_DATASETS = (
+    "overview",
+    "listings",
+    "observed_days",
+    "keywords",
+    "parent_keywords",
+    "win_keywords",
+    "blacklist",
+    "later_seeds",
+    "sessions",
+    "trademarks",
+    "sms_ideas",
+    "media_audit",
+    "agents_and_muse",
+    "logs",
+)
+
+
+def sanitize_mcp_payload(value: Any) -> Any:
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json")
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return f"<binary:{len(value)}_bytes>"
+    if isinstance(value, dict):
+        return {
+            str(k): sanitize_mcp_payload(v)
+            for k, v in value.items()
+            if str(k).strip().lower() not in _FORBIDDEN_KEYS
+        }
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [sanitize_mcp_payload(item) for item in value]
+    return value
+
+
+def require_etsy_spy_access(principal: CurrentPrincipal) -> None:
+    from app.modules.mcp.tools import McpToolExecutionError, _require_tool_permission
+
+    _require_tool_permission(principal, "etsy_spy.read")
+    if (
+        not principal.platform_admin
+        and principal.navigation_modules is not None
+        and "etsy-spy" not in principal.navigation_modules
+    ):
+        raise McpToolExecutionError(
+            "navigation_access_required",
+            "MCP credential owner is not assigned the 'etsy-spy' workspace module.",
+            required_permission="etsy_spy.read",
+        )
+
+
+def etsy_spy_tool_definitions(read_only_annotations: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "cam_etsy_spy_query",
+            "description": (
+                "Read-only query across all Etsy Spy datasets for the active CAM tenant: "
+                "dashboard overview & Scout progress, Eligible/Picked/Later listings with full "
+                "metrics/designs/TikTok drafts/Video UGC/SMS lifecycle, observed VN day buckets "
+                "& occasion groups, keyword tree, parent/win keywords, blacklist phrases, "
+                "later seeds, Scout sessions, USPTO trademark checks & cached lookup, "
+                "SMS listing ideas, media integrity audit & garment color palettes, "
+                "Scout/Image agents & Muse queue status, and redacted system logs."
+            ),
+            "annotations": read_only_annotations,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "dataset": {
+                        "type": "string",
+                        "enum": list(ETSY_SPY_DATASETS),
+                        "default": "overview",
+                        "description": "Which Etsy Spy dataset or dashboard projection to read.",
+                    },
+                    "pick_state": {
+                        "type": "string",
+                        "enum": ["eligible", "picked", "later"],
+                        "default": "eligible",
+                        "description": "Listing queue state for dataset='listings' or 'observed_days'.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "Search text (title, keyword, phrase, or numeric listing_key).",
+                    },
+                    "observed_day": {
+                        "type": "string",
+                        "description": "YYYY-MM-DD (06:00 Asia/Ho_Chi_Minh bucket) or 'all'.",
+                    },
+                    "day_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 28,
+                        "default": 14,
+                        "description": "Number of VN days for dataset='observed_days'.",
+                    },
+                    "group": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "Occasion group key filter for dataset='listings' (e.g. christmas, halloween, other).",
+                    },
+                    "source": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "description": "For listings: 'search' or 'shop'. For logs: log source filter.",
+                    },
+                    "badge": {
+                        "type": "string",
+                        "maxLength": 70,
+                        "description": "Etsy badge filter for dataset='listings' (e.g. 'bestseller', 'popular now').",
+                    },
+                    "tm": {
+                        "type": "string",
+                        "enum": ["", "LIVE", "DEAD", "no_match", "pending", "unverified"],
+                        "description": "Trademark status filter for dataset='listings'.",
+                    },
+                    "session_id": {
+                        "type": "string",
+                        "maxLength": 150,
+                        "description": "Scout source_session_id filter for listings, keywords, sessions, or logs.",
+                    },
+                    "status": {
+                        "type": "string",
+                        "maxLength": 50,
+                        "description": "Status filter for keywords, sessions, trademarks, sms_ideas, or agents_and_muse.",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "maxLength": 30,
+                        "description": "Trademark check kind ('product', 'keyword', 'term') for dataset='trademarks'.",
+                    },
+                    "image_gallery": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "When true with pick_state='picked', filter to Picked listings with saved ImageGen outputs.",
+                    },
+                    "listing_ideas": {
+                        "type": "string",
+                        "enum": ["", "all", "unlisted", "listed", "discarded"],
+                        "description": "SMS Listing Ideas lifecycle filter when pick_state='picked'.",
+                    },
+                    "trademark_queries": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1, "maxLength": 160},
+                        "maxItems": 30,
+                        "description": "Optional 1..30 phrases to run a cached trademark lookup when dataset='trademarks'.",
+                    },
+                    "trademark_mode": {
+                        "type": "string",
+                        "enum": ["exactMatch", "partialMatch"],
+                        "default": "partialMatch",
+                        "description": "Match mode when trademark_queries is supplied.",
+                    },
+                    "level": {
+                        "type": "string",
+                        "maxLength": 25,
+                        "description": "Log level filter ('error', 'warn', 'info') for dataset='logs'.",
+                    },
+                    "phase": {
+                        "type": "string",
+                        "maxLength": 100,
+                        "description": "Scout phase filter for dataset='logs' or 'sessions'.",
+                    },
+                    "keyword": {
+                        "type": "string",
+                        "maxLength": 160,
+                        "description": "Keyword filter for dataset='logs'.",
+                    },
+                    "sort": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "description": "Sort field (e.g. observedAt, bought24h, views24h, inCarts, demandScore, updatedAt).",
+                    },
+                    "dir": {
+                        "type": "string",
+                        "enum": ["asc", "desc"],
+                        "default": "desc",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "Keyset cursor ('after' listing_key) for dataset='media_audit'.",
+                    },
+                    "page": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000,
+                        "default": 1,
+                    },
+                    "page_size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "default": 25,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cam_etsy_spy_get_listing",
+            "description": (
+                "Fetch the complete 360-degree Etsy Spy dossier for a single Etsy listing_key "
+                "in the active CAM tenant: all Search/Shop observations & metrics, trademark "
+                "matches, Picked/Later/review receipts, design extraction & Design Inventory V3 "
+                "artifacts, internal review previews, color feedback tallies, 10-slot Listing "
+                "Image packs & garment color observations, TikTok Shop SEO draft & YTrends "
+                "evidence, Muse Video UGC renders, and SMS sync / Listing Idea preflight."
+            ),
+            "annotations": read_only_annotations,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "listing_key": {
+                        "type": "string",
+                        "description": "Numeric Etsy Listing ID (e.g. '1234567890').",
+                    },
+                    "include_preflight": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "Include full SMS Listing Idea preflight, media integrity, and mockup pack plan when Picked.",
+                    },
+                },
+                "required": ["listing_key"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+
+def _parse_observed_day(raw: Any) -> date | None:
+    from app.modules.mcp.tools import McpToolExecutionError
+
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    if not val or val.lower() == "all":
+        return None
+    try:
+        return date.fromisoformat(val)
+    except ValueError as exc:
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            "'observed_day' must be YYYY-MM-DD or 'all'.",
+        ) from exc
+
+
+def _translate_http_exc(exc: HTTPException):
+    from app.modules.mcp.tools import McpToolExecutionError
+
+    if isinstance(exc.detail, dict):
+        code = str(exc.detail.get("code") or f"http_{exc.status_code}")
+        msg = str(exc.detail.get("message") or "Etsy Spy query failed.")
+    else:
+        code = f"http_{exc.status_code}"
+        msg = str(exc.detail or "Etsy Spy query failed.")
+    return McpToolExecutionError(code, msg)
+
+
+def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipal) -> dict[str, Any]:
+    from app.modules.mcp import tools as mcp_tools
+    from app.modules.mcp.tools import McpToolExecutionError, _clamp_int
+
+    require_etsy_spy_access(principal)
+    dataset = str(arguments.get("dataset") or "overview").strip()
+    if dataset not in ETSY_SPY_DATASETS:
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            f"Unsupported Etsy Spy dataset '{dataset}'.",
+        )
+
+    page = _clamp_int(arguments.get("page"), default=1, minimum=1, maximum=10000, field_name="page")
+    page_size = _clamp_int(
+        arguments.get("page_size"), default=25, minimum=1, maximum=100, field_name="page_size"
+    )
+    query = str(arguments.get("query") or "").strip()
+    pick_state = str(arguments.get("pick_state") or "eligible").strip().lower()
+    if pick_state not in {"eligible", "picked", "later"}:
+        raise McpToolExecutionError("invalid_arguments", "'pick_state' must be eligible, picked, or later.")
+    sort_dir = str(arguments.get("dir") or "desc").strip().lower()
+    if sort_dir not in {"asc", "desc"}:
+        raise McpToolExecutionError("invalid_arguments", "'dir' must be 'asc' or 'desc'.")
+    sort = str(arguments.get("sort") or "").strip()
+    session_id = str(arguments.get("session_id") or "").strip() or None
+    status = str(arguments.get("status") or "").strip()
+    tenant = principal.active_tenant_id
+
+    try:
+        with mcp_tools.SessionLocal() as session:
+            if dataset == "overview":
+                sum_data = etsy_router.summary(principal=principal, db=session)
+                prog_data = etsy_router.scout_progress(principal=principal, db=session)
+                tt_data = etsy_router.tiktok_skill_overview(principal=principal, db=session)
+                blacklist_count = int(
+                    session.scalar(
+                        select(func.count()).select_from(EtsySpyBlacklist).where(
+                            EtsySpyBlacklist.tenant_id == tenant
+                        )
+                    )
+                    or 0
+                )
+                win_count = int(
+                    session.scalar(
+                        select(func.count()).select_from(EtsySpyWinKeyword).where(
+                            EtsySpyWinKeyword.tenant_id == tenant
+                        )
+                    )
+                    or 0
+                )
+                parent_count = int(
+                    session.scalar(
+                        select(func.count()).select_from(EtsySpyParentKeyword).where(
+                            EtsySpyParentKeyword.tenant_id == tenant
+                        )
+                    )
+                    or 0
+                )
+                image_agent_count = int(
+                    session.scalar(
+                        select(func.count()).select_from(EtsySpyAgent).where(
+                            EtsySpyAgent.tenant_id == tenant,
+                            EtsySpyAgent.name.startswith(IMAGE_AGENT_NAME_PREFIX),
+                        )
+                    )
+                    or 0
+                )
+                muse_counts = {
+                    st: int(cnt)
+                    for st, cnt in session.execute(
+                        select(CamMuseJob.status, func.count())
+                        .where(CamMuseJob.tenant_id == tenant)
+                        .group_by(CamMuseJob.status)
+                    ).all()
+                }
+                groups_catalog = [
+                    {"key": code, "label": label} for code, label, _ in CATEGORY_GROUPS
+                ] + [{"key": OTHER_GROUP_KEY, "label": GROUP_LABELS[OTHER_GROUP_KEY]}]
+                out = {
+                    "dataset": "overview",
+                    "tenant_id": tenant,
+                    "summary": sum_data,
+                    "scout_progress": prog_data,
+                    "tiktok_listings": tt_data,
+                    "muse_video_jobs_by_status": muse_counts,
+                    "configuration_counts": {
+                        "blacklist_phrases": blacklist_count,
+                        "win_keywords": win_count,
+                        "configured_parent_keywords": parent_count,
+                        "paired_image_agents": image_agent_count,
+                    },
+                    "occasion_groups": groups_catalog,
+                }
+                return bounded(sanitize_mcp_payload(out))
+
+            if dataset == "listings":
+                obs_day = _parse_observed_day(arguments.get("observed_day"))
+                source = str(arguments.get("source") or "").strip()
+                badge = str(arguments.get("badge") or "").strip()
+                tm = str(arguments.get("tm") or "").strip()
+                group = str(arguments.get("group") or "").strip()
+                image_gallery = bool(arguments.get("image_gallery", False))
+                listing_ideas = str(arguments.get("listing_ideas") or "").strip()
+                res = etsy_router.listings(
+                    page=page,
+                    page_size=page_size,
+                    q=query,
+                    session_id=session_id,
+                    source=source,
+                    badge=badge,
+                    tm=tm,
+                    sort=sort or "observedAt",
+                    dir=sort_dir,
+                    pick_state=pick_state,
+                    observed_day=obs_day,
+                    group_key=group,
+                    image_gallery=image_gallery,
+                    listing_ideas=listing_ideas,
+                    principal=principal,
+                    db=session,
+                )
+                return bounded(sanitize_mcp_payload({"dataset": "listings", "pick_state": pick_state, **res}))
+
+            if dataset == "observed_days":
+                day_count = _clamp_int(
+                    arguments.get("day_count"), default=14, minimum=1, maximum=28, field_name="day_count"
+                )
+                obs_day = _parse_observed_day(arguments.get("observed_day"))
+                listing_ideas = str(arguments.get("listing_ideas") or "").strip()
+                days_res = etsy_router.listing_observed_days(
+                    pick_state=pick_state,
+                    day_count=day_count,
+                    principal=principal,
+                    db=session,
+                )
+                groups_res = etsy_router.listing_observed_day_groups(
+                    day=obs_day if obs_day is not None else "all",
+                    pick_state=pick_state,
+                    listing_ideas=listing_ideas,
+                    principal=principal,
+                    db=session,
+                )
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "observed_days",
+                            "days": days_res,
+                            "occasion_groups": groups_res,
+                        }
+                    )
+                )
+
+            if dataset == "keywords":
+                res = etsy_router.keywords(
+                    page=page,
+                    page_size=page_size,
+                    q=query,
+                    session_id=session_id,
+                    status=status,
+                    sort=sort or "updatedAt",
+                    dir=sort_dir,
+                    principal=principal,
+                    db=session,
+                )
+                return bounded(sanitize_mcp_payload({"dataset": "keywords", **res}))
+
+            if dataset == "parent_keywords":
+                res = etsy_router.list_parent_keywords(principal=principal, db=session)
+                items = list(res.get("items") or [])
+                if query:
+                    needle = query.casefold()
+                    items = [item for item in items if needle in str(item.get("keyword") or "").casefold()]
+                total = len(items)
+                start = (page - 1) * page_size
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "parent_keywords",
+                            "revision": res.get("revision"),
+                            "total": total,
+                            "page": page,
+                            "page_size": page_size,
+                            "items": items[start : start + page_size],
+                        }
+                    )
+                )
+
+            if dataset == "win_keywords":
+                res = etsy_router.list_win_keywords(principal=principal, db=session)
+                kws = list(res.get("keywords") or [])
+                if query:
+                    needle = query.casefold()
+                    kws = [kw for kw in kws if needle in kw.casefold()]
+                total = len(kws)
+                start = (page - 1) * page_size
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "win_keywords",
+                            "total": total,
+                            "page": page,
+                            "page_size": page_size,
+                            "keywords": kws[start : start + page_size],
+                        }
+                    )
+                )
+
+            if dataset == "blacklist":
+                res = etsy_router.list_blacklist(principal=principal, db=session)
+                phrases = list(res.get("phrases") or [])
+                if query:
+                    needle = query.casefold()
+                    phrases = [p for p in phrases if needle in p.casefold()]
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "blacklist",
+                            "revision": res.get("revision"),
+                            "count": len(phrases),
+                            "phrases": phrases,
+                        }
+                    )
+                )
+
+            if dataset == "later_seeds":
+                conds = [EtsySpyLaterSeed.tenant_id == tenant]
+                if query:
+                    conds.append(
+                        or_(
+                            EtsySpyLaterSeed.title.ilike(f"%{query[:160]}%"),
+                            EtsySpyLaterSeed.listing_key == query[:150],
+                        )
+                    )
+                total = int(
+                    session.scalar(select(func.count()).select_from(EtsySpyLaterSeed).where(*conds)) or 0
+                )
+                rows = list(
+                    session.scalars(
+                        select(EtsySpyLaterSeed)
+                        .where(*conds)
+                        .order_by(desc(EtsySpyLaterSeed.created_at), EtsySpyLaterSeed.listing_key)
+                        .offset((page - 1) * page_size)
+                        .limit(page_size)
+                    )
+                )
+                seed_keys = [r.listing_key for r in rows]
+                match_counts: dict[str, int] = {}
+                if seed_keys:
+                    for sk, cnt in session.execute(
+                        select(EtsySpyLaterMatch.seed_listing_key, func.count())
+                        .where(
+                            EtsySpyLaterMatch.tenant_id == tenant,
+                            EtsySpyLaterMatch.state == "matched",
+                            EtsySpyLaterMatch.seed_listing_key.in_(seed_keys),
+                        )
+                        .group_by(EtsySpyLaterMatch.seed_listing_key)
+                    ):
+                        if sk:
+                            match_counts[str(sk)] = int(cnt)
+                total_matched = int(
+                    session.scalar(
+                        select(func.count()).select_from(EtsySpyLaterMatch).where(
+                            EtsySpyLaterMatch.tenant_id == tenant,
+                            EtsySpyLaterMatch.state == "matched",
+                        )
+                    )
+                    or 0
+                )
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "later_seeds",
+                            "total": total,
+                            "total_active_later_matches": total_matched,
+                            "page": page,
+                            "page_size": page_size,
+                            "items": [
+                                {
+                                    "listing_key": r.listing_key,
+                                    "title": r.title,
+                                    "analysis": r.analysis_json,
+                                    "matched_listings_count": match_counts.get(r.listing_key, 0),
+                                    "created_at": r.created_at,
+                                }
+                                for r in rows
+                            ],
+                        }
+                    )
+                )
+
+            if dataset == "sessions":
+                conds = [EtsySpySession.tenant_id == tenant]
+                if query:
+                    conds.append(
+                        or_(
+                            EtsySpySession.keyword.ilike(f"%{query[:160]}%"),
+                            EtsySpySession.source_session_id.ilike(f"%{query[:150]}%"),
+                        )
+                    )
+                if status:
+                    conds.append(EtsySpySession.status == status[:50])
+                if session_id:
+                    conds.append(EtsySpySession.source_session_id == session_id[:150])
+                phase = str(arguments.get("phase") or "").strip()
+                if phase:
+                    conds.append(EtsySpySession.phase == phase[:80])
+                total = int(
+                    session.scalar(select(func.count()).select_from(EtsySpySession).where(*conds)) or 0
+                )
+                rows = list(
+                    session.scalars(
+                        select(EtsySpySession)
+                        .where(*conds)
+                        .order_by(desc(EtsySpySession.updated_at), EtsySpySession.source_session_id)
+                        .offset((page - 1) * page_size)
+                        .limit(page_size)
+                    )
+                )
+                batch_stats = session.execute(
+                    select(
+                        func.count(EtsySpyBatch.id),
+                        func.coalesce(func.sum(EtsySpyBatch.row_count), 0),
+                        func.max(EtsySpyBatch.received_at),
+                    ).where(EtsySpyBatch.tenant_id == tenant)
+                ).one()
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "sessions",
+                            "total": total,
+                            "page": page,
+                            "page_size": page_size,
+                            "sync_batches": {
+                                "total_batches": int(batch_stats[0] or 0),
+                                "total_synced_rows": int(batch_stats[1] or 0),
+                                "last_batch_received_at": batch_stats[2],
+                            },
+                            "freshness": etsy_router.freshness(session, tenant),
+                            "items": [
+                                {
+                                    "session_id": r.source_session_id,
+                                    "agent_id": r.agent_id,
+                                    "mode": r.mode,
+                                    "status": r.status,
+                                    "phase": r.phase,
+                                    "keyword": r.keyword,
+                                    "revision": r.revision,
+                                    "started_at": r.started_at,
+                                    "updated_at": r.updated_at,
+                                }
+                                for r in rows
+                            ],
+                        }
+                    )
+                )
+
+            if dataset == "trademarks":
+                tm_queries = arguments.get("trademark_queries")
+                if tm_queries is not None:
+                    if not isinstance(tm_queries, list) or not (1 <= len(tm_queries) <= 30):
+                        raise McpToolExecutionError(
+                            "invalid_arguments",
+                            "'trademark_queries' must be a list of 1..30 non-empty strings.",
+                        )
+                    tm_mode = str(arguments.get("trademark_mode") or "partialMatch").strip()
+                    if tm_mode not in {"exactMatch", "partialMatch"}:
+                        raise McpToolExecutionError(
+                            "invalid_arguments",
+                            "'trademark_mode' must be 'exactMatch' or 'partialMatch'.",
+                        )
+                    normalized = [
+                        " ".join(re.findall(r"[a-z0-9]+", str(x).casefold())) for x in tm_queries
+                    ]
+                    if any(not term for term in normalized):
+                        raise McpToolExecutionError(
+                            "invalid_arguments",
+                            "Each trademark query must contain at least one alphanumeric character.",
+                        )
+                    cached = session.scalars(
+                        select(EtsySpyTrademark)
+                        .where(
+                            EtsySpyTrademark.tenant_id == tenant,
+                            EtsySpyTrademark.matched_json.is_not(None),
+                        )
+                        .limit(10_000)
+                    ).all()
+                    seen: dict[str, Any] = {}
+                    for item in cached:
+                        for match in item.matched_json or []:
+                            if not isinstance(match, dict):
+                                continue
+                            name = " ".join(
+                                re.findall(r"[a-z0-9]+", str(match.get("markText") or "").casefold())
+                            )
+                            if not name:
+                                continue
+                            if any(
+                                (name == q_norm if tm_mode == "exactMatch" else q_norm in name)
+                                for q_norm in normalized
+                            ):
+                                key = str(
+                                    match.get("serialNumber")
+                                    or f"{name}:{match.get('liveStatus') or ''}"
+                                )
+                                seen[key] = match
+                    return bounded(
+                        sanitize_mcp_payload(
+                            {
+                                "dataset": "trademarks",
+                                "lookup_mode": tm_mode,
+                                "queries": tm_queries,
+                                "total": len(seen),
+                                "matched": list(seen.values())[:200],
+                                "source": "CAM cached Windows TM evidence",
+                                "advisory": "No match is not legal clearance. Verify current records with USPTO.",
+                            }
+                        )
+                    )
+                kind = str(arguments.get("kind") or "").strip()
+                res = etsy_router.trademarks(
+                    page=page,
+                    page_size=page_size,
+                    q=query,
+                    status=status,
+                    kind=kind,
+                    sort=sort or "checkedAt",
+                    dir=sort_dir,
+                    principal=principal,
+                    db=session,
+                )
+                return bounded(sanitize_mcp_payload({"dataset": "trademarks", **res}))
+
+            if dataset == "sms_ideas":
+                snapshot = etsy_router.sms_listing_idea_links(
+                    response=Response(), principal=principal, db=session
+                )
+                conds = [EtsySpyListingIdeaLifecycle.tenant_id == tenant]
+                if query:
+                    conds.append(
+                        or_(
+                            EtsySpyListingIdeaLifecycle.listing_key.ilike(f"%{query[:150]}%"),
+                            EtsySpyListingIdeaLifecycle.idea_code.ilike(f"%{query[:32]}%"),
+                        )
+                    )
+                if status:
+                    conds.append(EtsySpyListingIdeaLifecycle.status == status[:24])
+                total = int(
+                    session.scalar(
+                        select(func.count()).select_from(EtsySpyListingIdeaLifecycle).where(*conds)
+                    )
+                    or 0
+                )
+                rows = list(
+                    session.scalars(
+                        select(EtsySpyListingIdeaLifecycle)
+                        .where(*conds)
+                        .order_by(
+                            desc(EtsySpyListingIdeaLifecycle.observed_at),
+                            EtsySpyListingIdeaLifecycle.listing_key,
+                        )
+                        .offset((page - 1) * page_size)
+                        .limit(page_size)
+                    )
+                )
+                sms_push_rows = list(
+                    session.scalars(
+                        select(EtsySpySmsStatus)
+                        .where(EtsySpySmsStatus.tenant_id == tenant)
+                        .order_by(desc(EtsySpySmsStatus.updated_at))
+                        .limit(page_size)
+                    )
+                )
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "sms_ideas",
+                            "total_lifecycle_rows": total,
+                            "page": page,
+                            "page_size": page_size,
+                            "lifecycle_items": [
+                                {
+                                    "listing_key": r.listing_key,
+                                    "idea_id": r.idea_id,
+                                    "idea_code": r.idea_code,
+                                    "status": r.status,
+                                    "workflow": r.workflow,
+                                    "evidence": r.evidence,
+                                    "observed_at": r.observed_at,
+                                }
+                                for r in rows
+                            ],
+                            "recent_sms_push_receipts": [
+                                {
+                                    "listing_key": s.listing_key,
+                                    "status": s.status,
+                                    "sms_code": s.sms_code,
+                                    "sms_id": s.sms_id,
+                                    "sent_at": s.sent_at,
+                                    "updated_at": s.updated_at,
+                                }
+                                for s in sms_push_rows
+                            ],
+                            "snapshot": snapshot,
+                        }
+                    )
+                )
+
+            if dataset == "media_audit":
+                from app.modules.etsy_spy.sms_color_v3 import palette as sms_palette
+
+                after_cursor = str(arguments.get("cursor") or "").strip() or None
+                audit = etsy_router.listing_media_audit(
+                    response=Response(),
+                    after=after_cursor,
+                    limit=min(page_size, 50),
+                    principal=principal,
+                    db=session,
+                )
+                palettes = {
+                    sku: sms_palette(sku) for sku in ("C1717", "G500", "G180", "G185")
+                }
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "media_audit",
+                            "audit": audit,
+                            "garment_color_palettes": palettes,
+                        }
+                    )
+                )
+
+            if dataset == "agents_and_muse":
+                agents = list(
+                    session.scalars(
+                        select(EtsySpyAgent)
+                        .where(EtsySpyAgent.tenant_id == tenant)
+                        .order_by(desc(EtsySpyAgent.created_at))
+                    )
+                )
+                scout_agents = []
+                image_agents = []
+                for a in agents:
+                    entry = {
+                        "id": a.id,
+                        "name": a.name,
+                        "machine_label": a.machine_label,
+                        "active": a.active,
+                        "extension_version": a.extension_version,
+                        "local_api_version": a.local_api_version,
+                        "last_seen_at": a.last_seen_at,
+                        "last_synced_at": a.last_synced_at,
+                        "last_inventory_at": a.last_inventory_at,
+                        "last_inventory_count": a.last_inventory_count,
+                        "last_cursor": a.last_cursor,
+                        "last_error": a.last_error,
+                        "created_at": a.created_at,
+                    }
+                    if a.name.startswith(IMAGE_AGENT_NAME_PREFIX):
+                        image_agents.append(entry)
+                    else:
+                        scout_agents.append(entry)
+
+                muse_conds = [CamMuseJob.tenant_id == tenant]
+                if status:
+                    muse_conds.append(CamMuseJob.status == status[:24])
+                if query:
+                    muse_conds.append(
+                        or_(
+                            CamMuseJob.listing_key == query[:150],
+                            CamMuseJob.title.ilike(f"%{query[:160]}%"),
+                        )
+                    )
+                muse_total = int(
+                    session.scalar(select(func.count()).select_from(CamMuseJob).where(*muse_conds)) or 0
+                )
+                muse_rows = list(
+                    session.scalars(
+                        select(CamMuseJob)
+                        .where(*muse_conds)
+                        .order_by(desc(CamMuseJob.updated_at), CamMuseJob.listing_key)
+                        .offset((page - 1) * page_size)
+                        .limit(page_size)
+                    )
+                )
+                ugc_map = video_ugc_views(session, tenant, muse_rows) if muse_rows else {}
+                muse_monitor_data = None
+                try:
+                    muse_monitor_data = etsy_router.read_muse_monitor(
+                        response=Response(), principal=principal, db=session
+                    )
+                except HTTPException:
+                    muse_monitor_data = None
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "agents_and_muse",
+                            "scout_agents": scout_agents,
+                            "image_agents": image_agents,
+                            "muse_jobs": {
+                                "total": muse_total,
+                                "page": page,
+                                "page_size": page_size,
+                                "items": [
+                                    {
+                                        "listing_key": j.listing_key,
+                                        "title": j.title,
+                                        "keyword": j.keyword,
+                                        "source_state": j.source_state,
+                                        "job_status": j.status,
+                                        "attempts": j.attempts,
+                                        "artwork_sha256": j.artwork_sha256,
+                                        "picked_at": j.picked_at,
+                                        "submitted_at": j.submitted_at,
+                                        "completed_at": j.completed_at,
+                                        "updated_at": j.updated_at,
+                                        "video_ugc": ugc_map.get(j.listing_key, video_ugc_view(j)),
+                                    }
+                                    for j in muse_rows
+                                ],
+                            },
+                            "muse_monitor": muse_monitor_data,
+                        }
+                    )
+                )
+
+            # dataset == "logs"
+            level = str(arguments.get("level") or "").strip()
+            source = str(arguments.get("source") or "").strip()
+            phase = str(arguments.get("phase") or "").strip()
+            keyword = str(arguments.get("keyword") or "").strip()
+            logs_res = etsy_router.logs(
+                page=page,
+                page_size=page_size,
+                q=query,
+                level=level,
+                source=source,
+                phase=phase,
+                session_id=session_id,
+                keyword=keyword,
+                sort=sort or "at",
+                dir=sort_dir,
+                principal=principal,
+                db=session,
+            )
+            stats_res = etsy_router.log_stats(
+                level=level,
+                source=source,
+                phase=phase,
+                session_id=session_id,
+                keyword=keyword,
+                q=query,
+                principal=principal,
+                db=session,
+            )
+            return bounded(
+                sanitize_mcp_payload(
+                    {
+                        "dataset": "logs",
+                        "stats": stats_res,
+                        **logs_res,
+                    }
+                )
+            )
+    except McpToolExecutionError:
+        raise
+    except HTTPException as exc:
+        raise _translate_http_exc(exc) from exc
+
+
+def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPrincipal) -> dict[str, Any]:
+    from app.modules.mcp import tools as mcp_tools
+    from app.modules.mcp.tools import McpToolExecutionError
+
+    require_etsy_spy_access(principal)
+    listing_key = str(arguments.get("listing_key") or "").strip()
+    if not re.fullmatch(r"[0-9]{4,20}", listing_key):
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            "'listing_key' must be a numeric Etsy Listing ID (4..20 digits).",
+        )
+    include_preflight = bool(arguments.get("include_preflight", True))
+    tenant = principal.active_tenant_id
+
+    try:
+        with mcp_tools.SessionLocal() as session:
+            tm_join = (
+                (EtsySpyTrademark.tenant_id == EtsySpyListing.tenant_id)
+                & (EtsySpyTrademark.agent_id == EtsySpyListing.agent_id)
+                & (EtsySpyTrademark.check_id == EtsySpyListing.tm_key)
+                & (EtsySpyTrademark.kind == "product")
+            )
+            obs_pairs = session.execute(
+                select(EtsySpyListing, EtsySpyTrademark)
+                .outerjoin(EtsySpyTrademark, tm_join)
+                .where(
+                    EtsySpyListing.tenant_id == tenant,
+                    EtsySpyListing.listing_key == listing_key,
+                )
+                .order_by(
+                    EtsySpyListing.is_current.desc(),
+                    desc(EtsySpyListing.observed_at),
+                    desc(EtsySpyListing.updated_at),
+                )
+            ).all()
+
+            picked = session.get(EtsySpyPicked, (tenant, listing_key))
+            later_seed = session.get(EtsySpyLaterSeed, (tenant, listing_key))
+            later_match = session.get(EtsySpyLaterMatch, (tenant, listing_key))
+            sms_status = session.get(EtsySpySmsStatus, (tenant, listing_key))
+            sms_lifecycle_rows = list(
+                session.scalars(
+                    select(EtsySpyListingIdeaLifecycle)
+                    .where(
+                        EtsySpyListingIdeaLifecycle.tenant_id == tenant,
+                        EtsySpyListingIdeaLifecycle.listing_key == listing_key,
+                    )
+                    .order_by(desc(EtsySpyListingIdeaLifecycle.observed_at))
+                )
+            )
+            receipts = list(
+                session.scalars(
+                    select(EtsySpyReviewReceipt)
+                    .where(
+                        EtsySpyReviewReceipt.tenant_id == tenant,
+                        EtsySpyReviewReceipt.listing_key == listing_key,
+                    )
+                    .order_by(desc(EtsySpyReviewReceipt.confirmed_at))
+                    .limit(50)
+                )
+            )
+
+            if (
+                not obs_pairs
+                and picked is None
+                and later_seed is None
+                and later_match is None
+                and sms_status is None
+                and not sms_lifecycle_rows
+                and not receipts
+            ):
+                raise McpToolExecutionError(
+                    "listing_not_found",
+                    f"Etsy listing '{listing_key}' was not found in the active workspace.",
+                )
+
+            auto_labels = etsy_router._auto_later_labels_for_ids(session, tenant, {listing_key})
+            auto_kw = auto_labels.get(listing_key)
+            is_picked = picked is not None
+
+            observations = []
+            for row, tmcheck in obs_pairs:
+                item = etsy_router._listing_item(
+                    row,
+                    tmcheck,
+                    picked=is_picked,
+                    later_match=later_match if (later_match and later_match.state == "matched") else None,
+                    later_manual=later_seed is not None,
+                    auto_later_keyword=auto_kw,
+                )
+                item["isCurrent"] = bool(row.is_current)
+                item["occasions"] = etsy_router.listing_occasion_badges(
+                    row.title, row.keyword, row.occasion_rank_v4
+                )
+                observations.append(item)
+
+            extraction_view = None
+            if len(listing_key) >= 5:
+                extraction_view = etsy_router.listing_extraction_status(
+                    listing_key=listing_key, principal=principal, db=session
+                )
+            ext_job = latest_extraction_job(session, tenant, listing_key)
+            designs = (
+                project_design_assets(ext_job)
+                if ext_job is not None and not ext_job.cancellation_requested
+                else []
+            )
+            internal_reviews = internal_review.summaries(
+                session, tenant, {listing_key}, designs={listing_key: designs}
+            ).get(listing_key, [])
+
+            feedback_rows = list(
+                session.scalars(
+                    select(EtsySpyColorFeedback)
+                    .where(
+                        EtsySpyColorFeedback.tenant_id == tenant,
+                        EtsySpyColorFeedback.listing_key == listing_key,
+                    )
+                    .order_by(desc(EtsySpyColorFeedback.created_at))
+                    .limit(200)
+                )
+            )
+            color_feedback = [
+                {
+                    "event_id": fb.event_id,
+                    "job_id": fb.job_id,
+                    "asset_id": fb.asset_id,
+                    "output_sha256": fb.output_sha256,
+                    "color_id": fb.color_id,
+                    "action": fb.action,
+                    "scope": fb.scope,
+                    "print_method": fb.print_method,
+                    "created_at": fb.created_at,
+                }
+                for fb in feedback_rows
+            ]
+
+            deleted_slots = [
+                {
+                    "pack_id": d.pack_id,
+                    "slot": d.slot,
+                    "output_sha256": d.output_sha256,
+                    "deleted_at": d.deleted_at,
+                }
+                for d in session.scalars(
+                    select(EtsySpyListingImageDeletion)
+                    .where(
+                        EtsySpyListingImageDeletion.tenant_id == tenant,
+                        EtsySpyListingImageDeletion.listing_key == listing_key,
+                    )
+                    .order_by(desc(EtsySpyListingImageDeletion.deleted_at))
+                )
+            ]
+
+            gallery = None
+            tiktok_detail = None
+            preflight_view = None
+            if is_picked:
+                galleries = _read_galleries(session, tenant, [listing_key])
+                gallery = galleries[0] if galleries else {"listingKey": listing_key, "total": 0, "groups": []}
+                if len(listing_key) >= 5:
+                    tiktok_detail = etsy_router.listing_tiktok_skill_detail(
+                        listing_key=listing_key, principal=principal, db=session
+                    )
+                if include_preflight:
+                    preflight_view = etsy_router._listing_idea_preflight_view(session, tenant, picked)
+
+            muse_job = session.get(CamMuseJob, (tenant, listing_key))
+            video_ugc = (
+                video_ugc_views(session, tenant, [muse_job])[listing_key]
+                if muse_job is not None
+                else video_ugc_view(None)
+            )
+            muse_commands = [
+                {
+                    "command_id": cmd.command_id,
+                    "action": cmd.action,
+                    "phase": cmd.phase,
+                    "status": cmd.status,
+                    "attempts": cmd.attempts,
+                    "artwork_sha256": cmd.artwork_sha256,
+                    "details": cmd.details,
+                    "submitted_at": cmd.submitted_at,
+                    "finished_at": cmd.finished_at,
+                    "created_at": cmd.created_at,
+                }
+                for cmd in session.scalars(
+                    select(CamMuseCommand)
+                    .where(
+                        CamMuseCommand.tenant_id == tenant,
+                        CamMuseCommand.listing_key == listing_key,
+                    )
+                    .order_by(desc(CamMuseCommand.created_at))
+                    .limit(20)
+                )
+            ]
+
+            payload = {
+                "tenant_id": tenant,
+                "listing_key": listing_key,
+                "etsy_url": f"https://www.etsy.com/listing/{listing_key}",
+                "primary_observation": observations[0] if observations else None,
+                "observation_count": len(observations),
+                "observations": observations,
+                "queue_state": {
+                    "is_picked": is_picked,
+                    "picked_at": picked.picked_at if picked else None,
+                    "auto_later_keyword": auto_kw,
+                    "later_seed": (
+                        {
+                            "title": later_seed.title,
+                            "analysis": later_seed.analysis_json,
+                            "created_at": later_seed.created_at,
+                        }
+                        if later_seed
+                        else None
+                    ),
+                    "later_match": (
+                        {
+                            "seed_listing_key": later_match.seed_listing_key,
+                            "score": later_match.score,
+                            "reason": later_match.reason,
+                            "state": later_match.state,
+                            "updated_at": later_match.updated_at,
+                        }
+                        if later_match
+                        else None
+                    ),
+                    "review_receipts": [
+                        {
+                            "agent_id": r.agent_id,
+                            "request_id": r.request_id,
+                            "action": r.action,
+                            "keyword": r.keyword,
+                            "outcome": r.outcome,
+                            "confirmed_at": r.confirmed_at,
+                        }
+                        for r in receipts
+                    ],
+                },
+                "extraction": extraction_view,
+                "designs": designs,
+                "internal_reviews": internal_reviews,
+                "color_feedback": color_feedback,
+                "listing_gallery": gallery,
+                "deleted_image_slots": deleted_slots,
+                "tiktok_listing": tiktok_detail,
+                "video_ugc": video_ugc,
+                "muse_commands": muse_commands,
+                "sms_status": (
+                    {
+                        "status": sms_status.status,
+                        "sms_code": sms_status.sms_code,
+                        "sms_id": sms_status.sms_id,
+                        "sent_at": sms_status.sent_at,
+                        "updated_at": sms_status.updated_at,
+                    }
+                    if sms_status
+                    else None
+                ),
+                "sms_idea_lifecycle": [
+                    {
+                        "idea_id": row.idea_id,
+                        "idea_code": row.idea_code,
+                        "status": row.status,
+                        "workflow": row.workflow,
+                        "evidence": row.evidence,
+                        "observed_at": row.observed_at,
+                    }
+                    for row in sms_lifecycle_rows
+                ],
+                "listing_idea_preflight": preflight_view,
+            }
+            return bounded(sanitize_mcp_payload(payload))
+    except McpToolExecutionError:
+        raise
+    except HTTPException as exc:
+        raise _translate_http_exc(exc) from exc

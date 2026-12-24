@@ -455,8 +455,8 @@ export function McpConnectPage() {
 
                 {overview.grantable_permissions.length === 0 ? (
                   <p className="mcp-form-error" role="status">
-                    Your current role does not hold `assets.read` or
-                    `search.read` in this workspace.
+                    Your current role does not hold any read scopes eligible for
+                    MCP access in this workspace.
                   </p>
                 ) : (
                   <form className="mcp-create-form" onSubmit={handleCreateKey}>
@@ -665,6 +665,8 @@ export function McpConnectPage() {
                   <h2 id="mcp-keys-list-heading">Issued MCP keys</h2>
                   <p>
                     Revoking a key takes effect immediately on the next request.
+                    Create a new key to include newly enabled scopes such as
+                    GatorHats or Etsy Spy.
                   </p>
                 </div>
                 {overview.can_manage_tenant_keys && (

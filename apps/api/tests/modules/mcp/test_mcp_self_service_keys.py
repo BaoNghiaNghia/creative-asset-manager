@@ -53,6 +53,18 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                 display_name="Viewer A2",
                 status="active",
             )
+            etsy_only_a = UserModel(
+                id="etsy-only-a",
+                primary_email="etsy-only@example.test",
+                display_name="Etsy Spy Only",
+                status="active",
+            )
+            tiktok_only_a = UserModel(
+                id="tiktok-only-a",
+                primary_email="tiktok-only@example.test",
+                display_name="TikTokShop Only",
+                status="active",
+            )
             admin_a = UserModel(
                 id="admin-a",
                 primary_email="admin-a@example.test",
@@ -65,7 +77,9 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                 display_name="Admin B",
                 status="active",
             )
-            session.add_all([tenant_a, tenant_b, viewer_a, viewer_a2, admin_a, admin_b])
+            session.add_all(
+                [tenant_a, tenant_b, viewer_a, viewer_a2, etsy_only_a, tiktok_only_a, admin_a, admin_b]
+            )
             session.flush()
 
             m_viewer_a = TenantMembershipModel(
@@ -74,26 +88,60 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             m_viewer_a2 = TenantMembershipModel(
                 id="mem-viewer-a2", tenant_id="tenant-a", user_id="viewer-a2", status="active"
             )
+            m_etsy_only_a = TenantMembershipModel(
+                id="mem-etsy-only-a",
+                tenant_id="tenant-a",
+                user_id="etsy-only-a",
+                status="active",
+                navigation_modules_json=["etsy-spy"],
+            )
+            m_tiktok_only_a = TenantMembershipModel(
+                id="mem-tiktok-only-a",
+                tenant_id="tenant-a",
+                user_id="tiktok-only-a",
+                status="active",
+                navigation_modules_json=["tiktokshop"],
+            )
             m_admin_a = TenantMembershipModel(
                 id="mem-admin-a", tenant_id="tenant-a", user_id="admin-a", status="active"
             )
             m_admin_b = TenantMembershipModel(
                 id="mem-admin-b", tenant_id="tenant-b", user_id="admin-b", status="active"
             )
-            session.add_all([m_viewer_a, m_viewer_a2, m_admin_a, m_admin_b])
+            session.add_all(
+                [m_viewer_a, m_viewer_a2, m_etsy_only_a, m_tiktok_only_a, m_admin_a, m_admin_b]
+            )
             session.flush()
 
             seed_tenant_rbac(session, "tenant-a")
             seed_tenant_rbac(session, "tenant-b")
+
             def _rid(tid: str, key: str) -> str:
-                role = session.scalar(select(RoleModel).where(RoleModel.tenant_id == tid, RoleModel.role_key == key))
+                role = session.scalar(
+                    select(RoleModel).where(RoleModel.tenant_id == tid, RoleModel.role_key == key)
+                )
                 assert role is not None
                 return role.id
+
             auth_service = TenantAuthorizationService(session)
-            auth_service.assign_role(tenant_id="tenant-a", membership_id="mem-viewer-a", role_id=_rid("tenant-a", "viewer"))
-            auth_service.assign_role(tenant_id="tenant-a", membership_id="mem-viewer-a2", role_id=_rid("tenant-a", "viewer"))
-            auth_service.assign_role(tenant_id="tenant-a", membership_id="mem-admin-a", role_id=_rid("tenant-a", "tenant_admin"))
-            auth_service.assign_role(tenant_id="tenant-b", membership_id="mem-admin-b", role_id=_rid("tenant-b", "tenant_admin"))
+            auth_service.assign_role(
+                tenant_id="tenant-a", membership_id="mem-viewer-a", role_id=_rid("tenant-a", "viewer")
+            )
+            auth_service.assign_role(
+                tenant_id="tenant-a", membership_id="mem-viewer-a2", role_id=_rid("tenant-a", "viewer")
+            )
+            auth_service.assign_role(
+                tenant_id="tenant-a", membership_id="mem-etsy-only-a", role_id=_rid("tenant-a", "viewer")
+            )
+            auth_service.assign_role(
+                tenant_id="tenant-a", membership_id="mem-tiktok-only-a", role_id=_rid("tenant-a", "viewer")
+            )
+            auth_service.assign_role(
+                tenant_id="tenant-a", membership_id="mem-admin-a", role_id=_rid("tenant-a", "tenant_admin")
+            )
+            auth_service.assign_role(
+                tenant_id="tenant-b", membership_id="mem-admin-b", role_id=_rid("tenant-b", "tenant_admin")
+            )
             session.commit()
 
         self.current_principal: CurrentPrincipal | None = None
@@ -167,7 +215,11 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertTrue(body["enabled"])
             self.assertEqual(body["endpoint_url"], "https://creative-assets.ddns.net/api/v1/mcp")
             self.assertEqual(body["max_concurrent"], 4)
-            self.assertEqual(body["default_permissions"], ["assets.read", "search.read"])
+            self.assertEqual(
+                body["default_permissions"],
+                ["assets.read", "search.read", "realistic_review_ugc.read"],
+            )
+            self.assertEqual(len(body["tools"]), 10)
             self.assertEqual(body["credentials"], [])
 
             created = client.post(
@@ -181,6 +233,10 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             cred_id = created_json["credential"]["credential_id"]
             self.assertTrue(raw_key.startswith("cam_mcp_"))
             self.assertFalse(created_json["credential"]["allow_mutations"])
+            self.assertEqual(
+                created_json["credential"]["allowed_permissions"],
+                ["assets.read", "realistic_review_ugc.read", "search.read"],
+            )
 
             # Connect over MCP JSON-RPC using the newly minted Bearer key
             rpc = client.post(
@@ -230,6 +286,84 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                 )
             self.assertIn("mcp_credential_created", actions)
             self.assertIn("mcp_credential_revoked", actions)
+
+    def test_navigation_module_scoping_etsy_spy_only_and_tiktokshop_isolation(self) -> None:
+        p1, p2, p3, p4, p5 = self._patched_client()
+        with p1, p2, p3, p4, p5:
+            client = TestClient(self.app)
+
+            # 1. Tenant admin gets GatorHats, Etsy Spy, Typography, and AI ops/budget grantable scopes
+            self.current_principal = self._principal_for(
+                tenant_id="tenant-a", user_id="admin-a", membership_id="mem-admin-a"
+            )
+            admin_info = client.get("/api/v1/mcp/keys").json()
+            self.assertEqual(
+                admin_info["default_permissions"],
+                [
+                    "assets.read",
+                    "search.read",
+                    "realistic_review_ugc.read",
+                    "etsy_spy.read",
+                    "typography_reference.read",
+                ],
+            )
+            admin_grantable = {item["key"] for item in admin_info["grantable_permissions"]}
+            self.assertEqual(
+                admin_grantable,
+                {
+                    "assets.read",
+                    "search.read",
+                    "realistic_review_ugc.read",
+                    "etsy_spy.read",
+                    "typography_reference.read",
+                    "ai_operations.read",
+                    "ai_budget.read",
+                },
+            )
+
+            # 2. Member assigned ONLY navigation_modules=["etsy-spy"] lacks assets.read/search.read
+            #    but CAN mint an Etsy-Spy-scoped MCP key!
+            self.current_principal = self._principal_for(
+                tenant_id="tenant-a", user_id="etsy-only-a", membership_id="mem-etsy-only-a"
+            )
+            etsy_info = client.get("/api/v1/mcp/keys")
+            self.assertEqual(etsy_info.status_code, 200)
+            self.assertEqual(etsy_info.json()["default_permissions"], ["etsy_spy.read"])
+            self.assertEqual(
+                [p["key"] for p in etsy_info.json()["grantable_permissions"]],
+                ["etsy_spy.read"],
+            )
+            etsy_minted = client.post("/api/v1/mcp/keys", json={"name": "Etsy Spy Reader"})
+            self.assertEqual(etsy_minted.status_code, 201)
+            self.assertEqual(
+                etsy_minted.json()["credential"]["allowed_permissions"],
+                ["etsy_spy.read"],
+            )
+            etsy_escalate = client.post(
+                "/api/v1/mcp/keys",
+                json={"name": "NoGator", "allowed_permissions": ["realistic_review_ugc.read"]},
+            )
+            self.assertEqual(etsy_escalate.status_code, 403)
+
+            # 3. Member assigned ONLY navigation_modules=["tiktokshop"] holds raw realistic_review_ugc.read
+            #    for TikTokShop, yet MUST NOT be allowed to grant GatorHats MCP scope!
+            self.current_principal = self._principal_for(
+                tenant_id="tenant-a", user_id="tiktok-only-a", membership_id="mem-tiktok-only-a"
+            )
+            tt_info = client.get("/api/v1/mcp/keys")
+            self.assertEqual(tt_info.status_code, 200)
+            tt_grantable = {p["key"] for p in tt_info.json()["grantable_permissions"]}
+            self.assertNotIn("realistic_review_ugc.read", tt_grantable)
+            self.assertNotIn("typography_reference.read", tt_grantable)
+            self.assertNotIn("etsy_spy.read", tt_grantable)
+
+            tt_denied_default = client.post("/api/v1/mcp/keys", json={"name": "TikTok Default"})
+            self.assertEqual(tt_denied_default.status_code, 403)
+            tt_denied_explicit = client.post(
+                "/api/v1/mcp/keys",
+                json={"name": "TikTok Gator Attempt", "allowed_permissions": ["realistic_review_ugc.read"]},
+            )
+            self.assertEqual(tt_denied_explicit.status_code, 403)
 
     def test_negative_authorization_escalation_and_bola_isolation(self) -> None:
         p1, p2, p3, p4, p5 = self._patched_client()
@@ -314,7 +448,6 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertEqual(admin_revoke.json()["credential"]["status"], "revoked")
 
     def test_disabled_flag_quota_cap_and_non_mcp_permission_rejection(self) -> None:
-        from unittest.mock import patch
         p1, p2, p3, p4, p5 = self._patched_client()
         with p1, p2, p3, p4, p5:
             client = TestClient(self.app)
@@ -351,3 +484,7 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             denied_create = client.post("/api/v1/mcp/keys", json={"name": "BlockedWhenOff"})
             self.assertEqual(denied_create.status_code, 503)
             self.assertEqual(denied_create.json()["detail"]["code"], "mcp_disabled")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -245,6 +245,10 @@ class McpAuthAndProtocolTest(unittest.TestCase):
                     "cam_browse_explorer",
                     "cam_list_tags",
                     "cam_get_asset_metadata_batch",
+                    "cam_etsy_spy_query",
+                    "cam_etsy_spy_get_listing",
+                    "cam_gatorhats_query",
+                    "cam_gatorhats_get_item",
                 },
             )
             for tool in tools:
