@@ -35,6 +35,19 @@ const NAME_PRESETS = [
   "Automation System",
 ] as const;
 
+const KNOWN_MUTATION_SCOPES = new Set([
+  "realistic_review_ugc.run",
+  "realistic_review_ugc.configure",
+  "assets.generate",
+  "typography_generate.run",
+  "typography_reference.upload",
+  "typography_reference.manage",
+]);
+
+function isMutationScope(key: string, flag?: boolean): boolean {
+  return flag === true || KNOWN_MUTATION_SCOPES.has(key);
+}
+
 function formatShortDate(iso: string | null): string {
   if (!iso) return "Never";
   const parsed = new Date(iso);
@@ -227,6 +240,9 @@ export function McpConnectPage() {
       const created = await createMcpKey({
         name: trimmedName,
         allowed_permissions: [...selectedPermissions],
+        allow_mutations: [...selectedPermissions].some((k) =>
+          KNOWN_MUTATION_SCOPES.has(k),
+        ),
         rate_limit_per_minute: rateLimit,
         expires_in_days: expiresDays === "never" ? null : Number(expiresDays),
       });
@@ -302,6 +318,40 @@ export function McpConnectPage() {
         freshSecret?.apiKey ?? null,
       )
     : null;
+  const grantableMutationKeys = overview
+    ? overview.grantable_permissions
+        .filter((p) => isMutationScope(p.key, p.is_mutation))
+        .map((p) => p.key)
+    : [];
+  const hasAnySelectedMutation = grantableMutationKeys.some((k) =>
+    selectedPermissions.has(k),
+  );
+
+  function handleToggleGatorHatsActions(enable: boolean) {
+    setSelectedPermissions((prev) => {
+      const next = new Set(prev);
+      if (enable) {
+        for (const k of grantableMutationKeys) next.add(k);
+        if (
+          overview?.grantable_permissions.some(
+            (p) => p.key === "realistic_review_ugc.read",
+          )
+        ) {
+          next.add("realistic_review_ugc.read");
+        }
+        if (
+          overview?.grantable_permissions.some(
+            (p) => p.key === "typography_reference.read",
+          )
+        ) {
+          next.add("typography_reference.read");
+        }
+      } else {
+        for (const k of grantableMutationKeys) next.delete(k);
+      }
+      return next;
+    });
+  }
 
   return (
     <AccessManagementShell identity={identity}>
@@ -447,8 +497,9 @@ export function McpConnectPage() {
                   <div>
                     <h2 id="mcp-create-heading">Create MCP API key</h2>
                     <p>
-                      Keys inherit at most your own workspace permissions and
-                      are read-only (`platform_admin` is always disabled).
+                      Keys inherit at most your own workspace permissions
+                      (`platform_admin` is always disabled). Keep keys read-only
+                      or enable GatorHats workflow actions below.
                     </p>
                   </div>
                 </div>
@@ -519,32 +570,67 @@ export function McpConnectPage() {
                       </label>
                     </div>
 
+                    {grantableMutationKeys.length > 0 && (
+                      <label className="mcp-action-mode-toggle">
+                        <input
+                          type="checkbox"
+                          checked={hasAnySelectedMutation}
+                          disabled={creating || !overview.enabled}
+                          onChange={(e) =>
+                            handleToggleGatorHatsActions(e.target.checked)
+                          }
+                        />
+                        <span>
+                          <strong>
+                            Enable GatorHats UI Actions (Read &amp; Write)
+                          </strong>
+                          <small>
+                            Allow connected AI agents to resolve/pick keywords,
+                            generate briefs &amp; Stage 1–5 jobs, manage
+                            products/campaigns, and run GatorHats workflows.
+                          </small>
+                        </span>
+                      </label>
+                    )}
+
                     <fieldset className="mcp-permissions-fieldset">
                       <legend>Allowed MCP scopes</legend>
-                      {overview.grantable_permissions.map((perm) => (
-                        <label
-                          key={perm.key}
-                          className="mcp-permission-option"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selectedPermissions.has(perm.key)}
-                            disabled={creating || !overview.enabled}
-                            onChange={() =>
-                              setSelectedPermissions((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(perm.key)) next.delete(perm.key);
-                                else next.add(perm.key);
-                                return next;
-                              })
-                            }
-                          />
-                          <span>
-                            <code>{perm.key}</code>
-                            <small>{perm.description}</small>
-                          </span>
-                        </label>
-                      ))}
+                      {overview.grantable_permissions.map((perm) => {
+                        const mut = isMutationScope(perm.key, perm.is_mutation);
+                        return (
+                          <label
+                            key={perm.key}
+                            className="mcp-permission-option"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selectedPermissions.has(perm.key)}
+                              disabled={creating || !overview.enabled}
+                              onChange={() =>
+                                setSelectedPermissions((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(perm.key)) next.delete(perm.key);
+                                  else next.add(perm.key);
+                                  return next;
+                                })
+                              }
+                            />
+                            <span>
+                              <span className="mcp-perm-title-row">
+                                <code>{perm.key}</code>
+                                <em
+                                  className={`mcp-scope-kind ${
+                                    mut ? "write" : "read"
+                                  }`}
+                                >
+                                  {mut ? "Action" : "Read"}
+                                </em>
+                              </span>
+                              <small>{perm.description}</small>
+                            </span>
+                          </label>
+                        );
+                      })}
                     </fieldset>
 
                     {formError && (
@@ -723,6 +809,17 @@ export function McpConnectPage() {
                             <tr key={item.credential_id}>
                               <td>
                                 <strong>{item.name}</strong>
+                                <div className="mcp-mode-sub">
+                                  <span
+                                    className={`mcp-mode-chip ${
+                                      item.allow_mutations ? "write" : "read"
+                                    }`}
+                                  >
+                                    {item.allow_mutations
+                                      ? "Read + GatorHats Actions"
+                                      : "Read-only"}
+                                  </span>
+                                </div>
                               </td>
                               <td>
                                 <code className="mcp-key-prefix">
@@ -789,10 +886,19 @@ export function McpConnectPage() {
                           <div className="mcp-key-mobile-top">
                             <div>
                               <strong>{item.name}</strong>
-                              <div>
+                              <div className="mcp-mode-sub">
                                 <code className="mcp-key-prefix">
                                   {item.key_prefix}…
-                                </code>
+                                </code>{" "}
+                                <span
+                                  className={`mcp-mode-chip ${
+                                    item.allow_mutations ? "write" : "read"
+                                  }`}
+                                >
+                                  {item.allow_mutations
+                                    ? "Read + GatorHats Actions"
+                                    : "Read-only"}
+                                </span>
                               </div>
                             </div>
                             <span className={`mcp-key-badge ${badge.kind}`}>
@@ -862,8 +968,9 @@ export function McpConnectPage() {
                 <div>
                   <h2 id="mcp-tools-heading">Available CAM MCP tools</h2>
                   <p>
-                    Read-only tools exposed to connected AI clients according to
-                    the scopes granted on each key.
+                    Read and GatorHats workflow action tools exposed to
+                    connected AI clients according to the scopes granted on each
+                    key.
                   </p>
                 </div>
               </div>
@@ -872,7 +979,13 @@ export function McpConnectPage() {
                   <article key={tool.name} className="mcp-tool-item">
                     <header>
                       <code>{tool.name}</code>
-                      <span>{tool.required_permission}</span>
+                      <span
+                        className={
+                          tool.read_only === false ? "mcp-tool-write-pill" : ""
+                        }
+                      >
+                        {tool.required_permission}
+                      </span>
                     </header>
                     <p>{tool.description}</p>
                   </article>

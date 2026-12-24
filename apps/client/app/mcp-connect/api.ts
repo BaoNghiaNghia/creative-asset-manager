@@ -4,11 +4,13 @@ export type McpClientKind = "antigravity" | "cursor" | "claude-cli" | "curl";
 export type McpPermissionOption = {
   key: string;
   description: string;
+  is_mutation?: boolean;
 };
 
 export type McpToolSummary = {
   name: string;
   required_permission: string;
+  read_only?: boolean;
   description: string;
 };
 
@@ -47,6 +49,7 @@ export type McpKeysOverview = {
   max_rate_limit_per_minute: number;
   grantable_permissions: McpPermissionOption[];
   default_permissions: string[];
+  mutation_permissions?: string[];
   tools: McpToolSummary[];
   credentials: McpCredentialItem[];
 };
@@ -54,6 +57,7 @@ export type McpKeysOverview = {
 export type CreateMcpKeyPayload = {
   name: string;
   allowed_permissions: string[];
+  allow_mutations?: boolean;
   rate_limit_per_minute: number;
   expires_in_days: number | null;
   reason?: string;

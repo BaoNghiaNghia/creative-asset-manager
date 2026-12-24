@@ -75,14 +75,20 @@ can mint, inspect, and revoke personal MCP Bearer keys from `/settings/mcp` (ali
 - `GET /api/v1/mcp/keys?scope=mine|tenant` — Returns live MCP endpoint metadata,
   grantable scopes for the caller's role and navbar modules, tool summaries, and issued
   credentials (`scope=tenant` requires `tenant_members.manage`).
-- `POST /api/v1/mcp/keys` — Mints a read-only (`allow_mutations=False`) credential
-  whose `allowed_permissions` are a subset of `{"assets.read", "search.read",
-  "realistic_review_ugc.read", "etsy_spy.read", "typography_reference.read",
+- `POST /api/v1/mcp/keys` — Mints a tenant-scoped credential whose
+  `allowed_permissions` are a subset of `{"assets.read", "search.read",
+  "realistic_review_ugc.read", "realistic_review_ugc.run",
+  "realistic_review_ugc.configure", "assets.generate", "etsy_spy.read",
+  "typography_reference.read", "typography_generate.run",
+  "typography_reference.upload", "typography_reference.manage",
   "ai_operations.read", "ai_budget.read"}` intersected with the caller's effective
-  permissions and navbar module grants. Enforces role-aware rate-limit ceilings
-  (`<= 120/min` for standard members, `<= 600/min` for `tenant_members.manage`), a
-  per-user cap of `20` active keys per tenant (`409`), and `AuthAuditEventModel`
-  (`mcp_credential_created`).
+  permissions and navbar module grants. Keys default to read-only
+  (`allow_mutations=False`); selecting GatorHats action scopes (or toggling
+  **Enable GatorHats UI Actions (Read & Write)**) sets `allow_mutations=True` for
+  GatorHats workflows while keeping Asset Explorer and Etsy Spy read-only. Enforces
+  role-aware rate-limit ceilings (`<= 120/min` for standard members, `<= 600/min` for
+  `tenant_members.manage`), a per-user cap of `20` active keys per tenant (`409`), and
+  `AuthAuditEventModel` (`mcp_credential_created`).
 - `POST /api/v1/mcp/keys/{credential_id}/revoke` — Immediately revokes an owned key
   (or any tenant key when holding `tenant_members.manage`) within `active_tenant_id`,
   recording `AuthAuditEventModel` (`mcp_credential_revoked`).
@@ -103,7 +109,10 @@ All ten read-only tools advertise `readOnlyHint: true` and `destructiveHint: fal
 | `cam_list_tags` | `assets.read` | System tag catalog and active tenant metadata profile schemas and facets. |
 | `cam_get_asset_metadata_batch` | `assets.read` | Batch read (up to 50 assets) of tags, rating, lifecycle state, `design_type`, and AI summary. |
 | `cam_gatorhats_query` | `realistic_review_ugc.read` | Query all GatorHats (`Products` & `Reviews`) datasets: overview, Stage 0 keywords, research signals, Creative Briefs, Stage 1 keyword images, products & hat stock/placement, source plans & folders, Stage 2 Ecommerce jobs, colorways, Stage 3 videos, campaigns, candidates, Stage 4 jobs, Stage 5 Loox reviews, generation/exports/deliveries, Cap Stack, skills/Scout, and Typography V2 (`typography_reference.read`). |
-| `cam_gatorhats_get_item` | `realistic_review_ugc.read` | 360-degree GatorHats entity detail for `keyword`, `product`, `source_plan`, `campaign`, `candidate`, `job`, or `typography_reference`. |
+| `cam_gatorhats_get_item` | `realistic_review_ugc.read` | 360-degree GatorHats entity detail for `keyword` (by UUID or exact keyword text), `product`, `source_plan`, `campaign`, `candidate`, `job`, or `typography_reference`. |
+| `cam_gatorhats_keyword_action` | `realistic_review_ugc.run` (`allow_mutations=true`) | GatorHats Stage 0 keyword resolve/pick/feedback/source-image, Research Inbox, Creative Brief & Creative V3, Stage 1 artwork, and Typography V2 Style Lab & Stage 2 handoff (`readOnlyHint: false`). |
+| `cam_gatorhats_products_action` | `realistic_review_ugc.run` / `configure` / `assets.generate` (`allow_mutations=true`) | GatorHats Product Registry, placement blueprints, Hat Stock ZIP, Source Plan sync, Stage 2 Ecommerce/Scene/Run-All/UGC Scout, 13-Colorway jobs, and Stage 3 Seedance videos (`readOnlyHint: false`). |
+| `cam_gatorhats_reviews_and_ops_action` | `realistic_review_ugc.run` / `configure` / `typography_reference.*` (`allow_mutations=true`) | GatorHats Reviews campaigns, candidates, Stage 4 UGC queue/jobs, Stage 5 Loox reviews, review tasks/exports/deliveries, Cap Stack, references, Typography library, Scout agents, and skills (`readOnlyHint: false`). |
 | `cam_etsy_spy_query` | `etsy_spy.read` | Query all Etsy Spy datasets: overview & Scout progress, Eligible/Picked/Later listings, observed VN days & occasion groups, keywords, parent/win keywords, blacklist, later seeds, sessions, trademarks & cached lookup, SMS ideas, media audit & color palettes, Scout/Image agents & Muse queue, and redacted logs. |
 | `cam_etsy_spy_get_listing` | `etsy_spy.read` | 360-degree Etsy Spy dossier for one `listing_key` (observations, trademarks, Picked/Later receipts, extracted designs & Design Inventory V3, internal reviews, color feedback, 10-slot image packs & garment color analysis, TikTok draft & YTrends evidence, Muse Video UGC, and SMS Listing Idea preflight). |
 

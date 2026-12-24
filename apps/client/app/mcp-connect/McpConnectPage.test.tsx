@@ -51,10 +51,17 @@ const sampleOverview = {
     {
       key: "realistic_review_ugc.read",
       description: "Read GatorHats Products & Reviews data.",
+      is_mutation: false,
+    },
+    {
+      key: "realistic_review_ugc.run",
+      description: "Run GatorHats UI workflows.",
+      is_mutation: true,
     },
     {
       key: "etsy_spy.read",
       description: "Read Etsy Spy listings, keywords, and design inventory.",
+      is_mutation: false,
     },
   ],
   default_permissions: [
@@ -77,11 +84,19 @@ const sampleOverview = {
     {
       name: "cam_gatorhats_query",
       required_permission: "realistic_review_ugc.read",
+      read_only: true,
       description: "Query GatorHats Products & Reviews datasets.",
+    },
+    {
+      name: "cam_gatorhats_keyword_action",
+      required_permission: "realistic_review_ugc.run",
+      read_only: false,
+      description: "Run GatorHats keyword, brief, Stage 1, and Style Lab actions.",
     },
     {
       name: "cam_etsy_spy_query",
       required_permission: "etsy_spy.read",
+      read_only: true,
       description: "Query Etsy Spy listings, keywords, and queues.",
     },
   ],
@@ -157,7 +172,7 @@ describe("McpConnectPage self-service workflow", () => {
             name: body.name,
             key_prefix: "cam_mcp_aabbccddeeff",
             allowed_permissions: body.allowed_permissions,
-            allow_mutations: false,
+            allow_mutations: Boolean(body.allow_mutations),
             rate_limit_per_minute: body.rate_limit_per_minute,
             status: "active",
             is_expired: false,
@@ -218,6 +233,14 @@ describe("McpConnectPage self-service workflow", () => {
       nameInput!.dispatchEvent(new Event("change", { bubbles: true }));
     });
 
+    const actionToggle = Array.from(
+      host.querySelectorAll<HTMLLabelElement>("label.mcp-action-mode-toggle"),
+    )[0]?.querySelector("input");
+    expect(actionToggle).not.toBeUndefined();
+    await act(async () => {
+      actionToggle!.click();
+    });
+
     const form = host.querySelector("form.mcp-create-form");
     expect(form).not.toBeNull();
     await act(async () => {
@@ -230,8 +253,11 @@ describe("McpConnectPage self-service workflow", () => {
     expect(host.textContent).toContain("cam_mcp_aabbccddeeff_supertest12345");
     expect(host.textContent).toContain("My Antigravity Laptop");
     expect(host.textContent).toContain("realistic_review_ugc.read");
+    expect(host.textContent).toContain("realistic_review_ugc.run");
+    expect(host.textContent).toContain("Read + GatorHats Actions");
     expect(host.textContent).toContain("etsy_spy.read");
     expect(host.textContent).toContain("cam_gatorhats_query");
+    expect(host.textContent).toContain("cam_gatorhats_keyword_action");
     expect(host.textContent).toContain("cam_etsy_spy_query");
 
     const revokeBtn = Array.from(host.querySelectorAll("button")).find(
