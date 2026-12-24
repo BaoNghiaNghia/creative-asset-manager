@@ -48,8 +48,21 @@ const sampleOverview = {
   grantable_permissions: [
     { key: "assets.read", description: "Browse connected sources and assets." },
     { key: "search.read", description: "Run Unified Search V3." },
+    {
+      key: "realistic_review_ugc.read",
+      description: "Read GatorHats Products & Reviews data.",
+    },
+    {
+      key: "etsy_spy.read",
+      description: "Read Etsy Spy listings, keywords, and design inventory.",
+    },
   ],
-  default_permissions: ["assets.read", "search.read"],
+  default_permissions: [
+    "assets.read",
+    "search.read",
+    "realistic_review_ugc.read",
+    "etsy_spy.read",
+  ],
   tools: [
     {
       name: "cam_list_sources",
@@ -60,6 +73,16 @@ const sampleOverview = {
       name: "cam_search_assets",
       required_permission: "search.read",
       description: "Search V3.",
+    },
+    {
+      name: "cam_gatorhats_query",
+      required_permission: "realistic_review_ugc.read",
+      description: "Query GatorHats Products & Reviews datasets.",
+    },
+    {
+      name: "cam_etsy_spy_query",
+      required_permission: "etsy_spy.read",
+      description: "Query Etsy Spy listings, keywords, and queues.",
     },
   ],
   credentials: [],
@@ -206,6 +229,10 @@ describe("McpConnectPage self-service workflow", () => {
 
     expect(host.textContent).toContain("cam_mcp_aabbccddeeff_supertest12345");
     expect(host.textContent).toContain("My Antigravity Laptop");
+    expect(host.textContent).toContain("realistic_review_ugc.read");
+    expect(host.textContent).toContain("etsy_spy.read");
+    expect(host.textContent).toContain("cam_gatorhats_query");
+    expect(host.textContent).toContain("cam_etsy_spy_query");
 
     const revokeBtn = Array.from(host.querySelectorAll("button")).find(
       (b) => b.textContent === "Revoke",

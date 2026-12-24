@@ -37,6 +37,21 @@ from app.modules.explorer.folder_notes import FolderNoteModel
 from app.modules.explorer.media_types import infer_media_type
 from app.modules.explorer.tenant_source import TenantSourceResolver
 from app.modules.mcp.auth import McpAuthContext
+from app.modules.mcp.etsy_spy_tools import (
+    etsy_spy_tool_definitions,
+    execute_etsy_spy_get_listing,
+    execute_etsy_spy_query,
+)
+from app.modules.mcp.gatorhats_actions import (
+    GATORHATS_ACTION_TOOL_NAMES,
+    execute_gatorhats_action,
+    gatorhats_action_tool_definitions,
+)
+from app.modules.mcp.gatorhats_tools import (
+    execute_gatorhats_get_item,
+    execute_gatorhats_query,
+    gatorhats_tool_definitions,
+)
 from app.modules.metadata.asset_service import AssetMetadataService
 from app.modules.pipeline.model import AssetPipelineModel
 from app.modules.processing.model import ProcessingJobModel
@@ -71,14 +86,33 @@ class McpToolExecutionError(Exception):
         self.required_permission = required_permission
 
 
+_TOOL_PERMISSION_NAV_MODULES: dict[str, frozenset[str]] = {
+    "assets.read": frozenset({"assets"}),
+    "search.read": frozenset({"assets"}),
+    "ai_operations.read": frozenset({"operations", "queue", "branding-dna"}),
+    "ai_budget.read": frozenset({"operations"}),
+}
+
+
 def _require_tool_permission(principal: CurrentPrincipal, permission_key: str) -> None:
-    if permission_key in principal.effective_permissions:
-        return
-    raise McpToolExecutionError(
-        "permission_required",
-        f"MCP credential lacks required permission '{permission_key}'.",
-        required_permission=permission_key,
-    )
+    if permission_key not in principal.effective_permissions:
+        raise McpToolExecutionError(
+            "permission_required",
+            f"MCP credential lacks required permission '{permission_key}'.",
+            required_permission=permission_key,
+        )
+    required_modules = _TOOL_PERMISSION_NAV_MODULES.get(permission_key)
+    if (
+        required_modules
+        and not principal.platform_admin
+        and principal.navigation_modules is not None
+        and not (required_modules & frozenset(principal.navigation_modules))
+    ):
+        raise McpToolExecutionError(
+            "navigation_access_required",
+            f"MCP credential owner is not assigned a workspace module required for '{permission_key}'.",
+            required_permission=permission_key,
+        )
 
 
 def _clamp_int(value: Any, *, default: int, minimum: int, maximum: int, field_name: str) -> int:
@@ -281,6 +315,9 @@ def list_tool_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        *etsy_spy_tool_definitions(read_only_annotations),
+        *gatorhats_tool_definitions(read_only_annotations),
+        *gatorhats_action_tool_definitions(),
     ]
 
 
@@ -303,6 +340,20 @@ async def execute_mcp_tool(
         return _tool_list_tags(arguments, context.principal)
     if name == "cam_get_asset_metadata_batch":
         return _tool_get_asset_metadata_batch(arguments, context.principal)
+    if name == "cam_etsy_spy_query":
+        return execute_etsy_spy_query(arguments, context.principal)
+    if name == "cam_etsy_spy_get_listing":
+        return execute_etsy_spy_get_listing(arguments, context.principal)
+    if name == "cam_gatorhats_query":
+        return execute_gatorhats_query(arguments, context.principal)
+    if name == "cam_gatorhats_get_item":
+        return execute_gatorhats_get_item(arguments, context.principal)
+    if name in GATORHATS_ACTION_TOOL_NAMES:
+        return await execute_gatorhats_action(
+            name=name,
+            arguments=arguments,
+            context=context,
+        )
     raise McpToolExecutionError("unknown_tool", f"Unknown MCP tool '{name}'.")
 
 

@@ -236,19 +236,29 @@ class McpAuthAndProtocolTest(unittest.TestCase):
             self.assertEqual(list_resp.status_code, 200)
             tools = list_resp.json()["result"]["tools"]
             names = {tool["name"] for tool in tools}
-            self.assertEqual(
-                names,
-                {
-                    "cam_list_sources",
-                    "cam_search_assets",
-                    "cam_get_asset",
-                    "cam_browse_explorer",
-                    "cam_list_tags",
-                    "cam_get_asset_metadata_batch",
-                },
-            )
+            read_only_names = {
+                "cam_list_sources",
+                "cam_search_assets",
+                "cam_get_asset",
+                "cam_browse_explorer",
+                "cam_list_tags",
+                "cam_get_asset_metadata_batch",
+                "cam_etsy_spy_query",
+                "cam_etsy_spy_get_listing",
+                "cam_gatorhats_query",
+                "cam_gatorhats_get_item",
+            }
+            action_names = {
+                "cam_gatorhats_keyword_action",
+                "cam_gatorhats_products_action",
+                "cam_gatorhats_reviews_and_ops_action",
+            }
+            self.assertEqual(names, read_only_names | action_names)
             for tool in tools:
-                self.assertTrue(tool["annotations"]["readOnlyHint"])
+                if tool["name"] in read_only_names:
+                    self.assertTrue(tool["annotations"]["readOnlyHint"])
+                else:
+                    self.assertFalse(tool["annotations"]["readOnlyHint"])
                 self.assertFalse(tool["annotations"]["destructiveHint"])
 
             limited_resp = client.post(

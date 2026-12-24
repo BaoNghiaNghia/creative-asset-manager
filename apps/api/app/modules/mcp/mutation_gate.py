@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 import hashlib
+import inspect
 import json
 from typing import Any
 
@@ -89,6 +90,94 @@ def execute_mutation_gate(
         }
 
     committed_result = commit_fn()
+    record = McpIdempotencyRecordModel(
+        tenant_id=context.tenant_id,
+        credential_id=context.credential_id,
+        tool_name=tool_name,
+        idempotency_key=normalized_idem,
+        request_hash=request_hash,
+        response_json=committed_result,
+    )
+    session.add(record)
+    session.flush()
+    return {
+        "status": "committed",
+        "idempotent_replay": False,
+        "result": committed_result,
+    }
+
+
+async def execute_mutation_gate_async(
+    session: Session,
+    *,
+    context: McpAuthContext,
+    tool_name: str,
+    required_permission: str,
+    extra_permissions: tuple[str, ...] = (),
+    idempotency_key: str | None,
+    confirmed: bool,
+    payload: dict[str, Any],
+    preview_fn: Callable[[], dict[str, Any] | Awaitable[dict[str, Any]]],
+    commit_fn: Callable[[], dict[str, Any] | Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Async variant of the three-layer MCP mutation safety gate."""
+    if not context.allow_mutations:
+        raise McpMutationGateError(
+            "mutations_disabled",
+            "This MCP credential is read-only (allow_mutations=false). Mint a key with GatorHats action scopes enabled in /settings/mcp.",
+            status_code=403,
+        )
+    for perm in (required_permission, *extra_permissions):
+        if perm not in context.principal.effective_permissions:
+            raise McpMutationGateError(
+                "permission_required",
+                f"Required permission '{perm}' is not granted on this MCP credential.",
+                status_code=403,
+            )
+
+    normalized_idem = (idempotency_key or "").strip()
+    if not normalized_idem or len(normalized_idem) > 255:
+        raise McpMutationGateError(
+            "idempotency_key_required",
+            "A non-empty idempotency_key (<= 255 chars) is required for MCP mutations.",
+            status_code=422,
+        )
+
+    request_hash = _canonical_payload_hash(payload)
+    existing = session.scalar(
+        select(McpIdempotencyRecordModel).where(
+            McpIdempotencyRecordModel.tenant_id == context.tenant_id,
+            McpIdempotencyRecordModel.credential_id == context.credential_id,
+            McpIdempotencyRecordModel.tool_name == tool_name,
+            McpIdempotencyRecordModel.idempotency_key == normalized_idem,
+        )
+    )
+    if existing is not None:
+        if existing.request_hash != request_hash:
+            raise McpMutationGateError(
+                "idempotency_conflict",
+                "idempotency_key was already used with a different mutation payload.",
+                status_code=409,
+            )
+        return {
+            "status": "committed",
+            "idempotent_replay": True,
+            "result": existing.response_json,
+        }
+
+    if not confirmed:
+        maybe_preview = preview_fn()
+        preview_val = await maybe_preview if inspect.isawaitable(maybe_preview) else maybe_preview
+        return {
+            "status": "preview_confirmation_required",
+            "idempotent_replay": False,
+            "preview": preview_val,
+        }
+
+    maybe_committed = commit_fn()
+    committed_result = (
+        await maybe_committed if inspect.isawaitable(maybe_committed) else maybe_committed
+    )
     record = McpIdempotencyRecordModel(
         tenant_id=context.tenant_id,
         credential_id=context.credential_id,
