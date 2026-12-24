@@ -178,6 +178,15 @@ function AccountMenu({
         className="account-signout"
         onClick={() => {
           setOpen(false);
+          window.location.assign("/settings/mcp");
+        }}
+      >MCP Connection &amp; Keys</button>
+      <button
+        type="button"
+        role="menuitem"
+        className="account-signout"
+        onClick={() => {
+          setOpen(false);
           void onLogout();
         }}
       >Sign out</button>

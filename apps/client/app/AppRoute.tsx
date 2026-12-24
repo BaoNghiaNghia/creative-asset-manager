@@ -16,6 +16,7 @@ import "./styles/workspace-backend-status.css";
 import type { WorkspaceRoute } from "./components/WorkspaceNavigation";
 
 const AccessManagementPage = lazy(() => import("./access-management/AccessManagementPage").then(module => ({ default: module.AccessManagementPage })));
+const McpConnectPage = lazy(() => import("./mcp-connect/McpConnectPage").then(module => ({ default: module.McpConnectPage })));
 const AiOperationsPage = lazy(() => import("./ai-operations/AiOperationsPage").then(module => ({ default: module.AiOperationsPage })));
 const JobQueuePage = lazy(() => import("./job-queue/JobQueuePage").then(module => ({ default: module.JobQueuePage })));
 const BrandingDnaPage = lazy(() => import("./branding-dna/BrandingDnaPage").then(module => ({ default: module.BrandingDnaPage })));
@@ -31,7 +32,7 @@ const PodProductionPage = lazy(() => import("./pod-production/PodProductionPage"
 const EtsySpyPage = lazy(() => import("./etsy-spy/EtsySpyPage").then(module => ({ default: module.EtsySpyPage })));
 const VideoGenerationPage = lazy(() => import("./video-generation/VideoGenerationPage").then(module => ({ default: module.VideoGenerationPage })));
 
-export type ApplicationRoute = "public-review" | "review-board" | "explorer" | "ai-operations" | "access-management" | "privacy" | "terms" | "inventory" | "job-queue" | "video-generation" | "realistic-review-ugc" | "tiktokshop-scout-ugc" | "etsy-spy" | "pod-production" | "branding-dna" | "under-construction";
+export type ApplicationRoute = "public-review" | "review-board" | "explorer" | "ai-operations" | "access-management" | "mcp-connect" | "privacy" | "terms" | "inventory" | "job-queue" | "video-generation" | "realistic-review-ugc" | "tiktokshop-scout-ugc" | "etsy-spy" | "pod-production" | "branding-dna" | "under-construction";
 
 export function routeForPath(pathname: string): ApplicationRoute {
   if (/^\/share\/[A-Za-z0-9_-]{1,128}(?:\/folder\/[^/]{1,1024})?\/?$/.test(pathname)) return "public-review";
@@ -49,6 +50,7 @@ export function routeForPath(pathname: string): ApplicationRoute {
   if (pathname.startsWith("/inventory")) return "inventory";
   if (pathname === "/privacy-policy" || pathname === "/privacy") return "privacy";
   if (pathname === "/terms-of-service" || pathname === "/terms") return "terms";
+  if (pathname === "/settings/mcp" || pathname.startsWith("/settings/mcp/") || pathname === "/mcp-connect" || pathname === "/mcp-connect/") return "mcp-connect";
   if (pathname === "/settings/access" || pathname.startsWith("/settings/access/")) return "access-management";
   return pathname === "/ai-operations" || pathname.startsWith("/ai-operations/") ? "ai-operations" : "explorer";
 }
@@ -65,7 +67,7 @@ export function workspaceRouteForApplicationRoute(route: ApplicationRoute): Work
   if (route === "etsy-spy") return "etsy-spy";
   if (route === "pod-production") return "pod-production";
   if (route === "review-board") return "review-board";
-  if (route === "access-management") return "access";
+  if (route === "access-management" || route === "mcp-connect") return "access";
   return "assets";
 }
 
@@ -143,6 +145,7 @@ export function AppRoute() {
     : route === "privacy" ? <PrivacyPolicyPage />
     : route === "terms" ? <TermsOfServicePage />
     : route === "ai-operations" ? <AiOperationsPage />
+    : route === "mcp-connect" ? <McpConnectPage />
     : route === "access-management" ? <AccessManagementPage /> : <App />;
   return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Etsy Spy workspace sidebar" : route === "pod-production" ? "POD Production workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
     kind="application"
