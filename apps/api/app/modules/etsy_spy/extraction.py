@@ -309,7 +309,7 @@ def create_extraction_retry(
     source_job: ProcessingJobModel, selected_asset: dict,
     source_url: str,
 ) -> ProcessingJobModel:
-    """Queue a new immutable generation through the SAME current Image Agent.
+    """Queue a new immutable generation for a different paired Image Agent profile.
 
     No old output, worker lease, or commercial QA status is overwritten.
     The selected asset is provenance for this listing-level re-extraction;

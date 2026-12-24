@@ -227,7 +227,7 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None, preview=F
         status="pending", idempotency_key=identity, payload_json=child, next_attempt_at=now)
 
 
-def other_account(agent):
+def other_account(agent, *, manual=False):
     """Exclude the previous paired profile before ordering and limiting the queue.
 
     Even older pending children point to their closed parent. On a subsequent
@@ -236,10 +236,23 @@ def other_account(agent):
     """
     tenant = agent.tenant_id
     parent = aliased(Job)
+    retry = Job.payload_json["retry"]
+    source_id = retry["source_job_id" if manual else "parent_id"].as_string()
     source_owner = select(parent.claimed_by).where(
         *scope(tenant, parent), parent.entity_id == Job.entity_id,
-        parent.id == Job.payload_json["retry"]["parent_id"].as_string(),
+        parent.id == source_id,
     ).correlate(Job).scalar_subquery()
+    if manual:
+        # A failed manual attempt leaves the same saved image in the gallery.
+        # Rotate from that attempt when the operator clicks Retry again.
+        prior = aliased(Job)
+        latest = select(prior.claimed_by).where(
+            *scope(tenant, prior), prior.entity_id == Job.entity_id,
+            prior.id != Job.id, prior.claimed_by.is_not(None),
+            prior.payload_json["retry"]["source_job_id"].as_string() == source_id,
+        ).order_by(prior.claimed_at.desc().nulls_last(), prior.created_at.desc(),
+                   prior.id.desc()).limit(1).correlate(Job).scalar_subquery()
+        source_owner = case((source_owner.is_not(None), func.coalesce(latest, source_owner)))
     last_owner = case((Job.attempt_count > 0, Job.claimed_by), else_=source_owner)
     same_slot = select("etsy-image:" + EtsySpyAgent.id).where(
         EtsySpyAgent.tenant_id == tenant,

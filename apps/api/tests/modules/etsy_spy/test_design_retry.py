@@ -355,6 +355,93 @@ def test_only_another_account_can_take_an_empty_retry(scenario, monkeypatch, tmp
     assert child.claimed_by != old.claimed_by and child.attempt_count == 1
 
 
+def manual_retry_case(scenario, monkeypatch, tmp_path, gemini=False):
+    from app.modules.etsy_spy.image_agent import IMAGE_AGENT_NAME_PREFIX
+
+    old, db, take, now = setup_case(scenario, monkeypatch, tmp_path, gemini=gemini)
+    client = scenario[0]
+    agent = db.query(EtsySpyAgent).filter_by(tenant_id="boostgame").filter(
+        EtsySpyAgent.name.startswith(IMAGE_AGENT_NAME_PREFIX)).one()
+    old.claimed_by = "etsy-image:" + agent.id
+    old.claimed_at = now - timedelta(hours=10)
+    old.payload_json = {**old.payload_json, "result": {"status": "needs_review", "output_sha256": "a"*64}}
+    db.add(Pick(tenant_id="boostgame", listing_key=old.entity_id))
+    db.commit()
+
+    def retry():
+        path = client.app.url_path_for("retry_picked_design_extraction", listing_key=old.entity_id)
+        response = client.post(str(path),
+                               json={"job_id": old.id, "asset_id": "fast", "output_sha256": "a"*64})
+        assert response.status_code == 200, response.text
+        return db.get(Job, response.json()["job_id"])
+
+    return old, db, take, agent.name.removeprefix(IMAGE_AGENT_NAME_PREFIX), retry
+
+
+@pytest.mark.parametrize("gemini", [False, True])
+def test_manual_retry_rotates_even_after_pairing_again(scenario, monkeypatch, tmp_path, gemini):
+    old, db, take, label, retry = manual_retry_case(scenario, monkeypatch, tmp_path, gemini)
+    child = retry()
+    assert retry().id == child.id
+    assert take()["task"] is None
+    same = paired_claim(scenario, label, gemini=gemini)
+    assert same()["task"] is None
+    db.refresh(child)
+    assert child.status == "pending" and child.attempt_count == 0
+    other = paired_claim(scenario, "Other-Gemini-Web" if gemini else "Other", gemini=gemini)
+    first = other()
+    assert first["task"]["id"] == child.id and first["task"]["attempt_count"] == 1
+    assert other()["lease_token"] == first["lease_token"]
+    db.refresh(child)
+    assert child.claimed_by != old.claimed_by and child.attempt_count == 1
+    assert old.payload_json["result"]["output_sha256"] == "a"*64
+
+
+def test_manual_retry_from_same_saved_design_uses_last_attempt(scenario, monkeypatch, tmp_path):
+    old, db, take, _, retry = manual_retry_case(scenario, monkeypatch, tmp_path)
+    first = retry()
+    other = paired_claim(scenario, "Other")
+    assert other()["task"]["id"] == first.id
+    db.refresh(first)
+    first.status, first.lease_expires_at = "failed", None
+    db.commit()
+    second = retry()
+    assert first.id != second.id
+    assert other()["task"] is None
+    assert take()["task"]["id"] == second.id
+
+
+def test_expired_manual_attempt_yields_without_spending_a_turn(scenario, monkeypatch, tmp_path):
+    old, db, take, _, retry = manual_retry_case(scenario, monkeypatch, tmp_path)
+    child = retry()
+    other = paired_claim(scenario, "Other")
+    assert other()["task"]["id"] == child.id
+    db.refresh(child)
+    child.lease_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    db.commit()
+    assert other()["pause_reason"] == "design_retry_waiting_for_other_account"
+    db.refresh(child)
+    assert child.status == "retry" and child.attempt_count == 1
+    assert other()["task"] is None
+    assert take()["task"]["attempt_count"] == 2
+
+
+def test_manual_retry_skips_blocked_head_and_wrong_listing(scenario, monkeypatch, tmp_path):
+    old, db, take, _, retry = manual_retry_case(scenario, monkeypatch, tmp_path)
+    child = retry()
+    listing = db.query(Listing).filter_by(listing_key="1234567890").one()
+    listing.is_current = True
+    db.add(Pick(tenant_id="boostgame", listing_key=listing.listing_key))
+    ready = create_extraction_on_pick(db, "boostgame", listing, datetime.now(timezone.utc))
+    db.commit()
+    assert take()["task"]["id"] == ready.id
+    db.refresh(child)
+    assert child.status == "pending" and child.attempt_count == 0
+    child.payload_json = {**child.payload_json, "retry": {**child.payload_json["retry"], "source_job_id": ready.id}}
+    db.commit()
+    assert paired_claim(scenario, "Alternate")()["task"] is None
+
+
 def test_second_empty_round_rotates_from_the_latest_account(scenario, monkeypatch, tmp_path):
     old, db, take, now = setup_case(scenario, monkeypatch, tmp_path, "gemini_target_result_timeout", True)
     first = db.get(Job, take()["task"]["id"])

@@ -889,7 +889,13 @@ def claim_image_job(
         # New design work wins across BOTH queues. Eligible may have listings
         # without any job row yet. Existing queued recoveries must yield too.
         kind = ProcessingJobModel.payload_json["retry"]["kind"].as_string()
-        primary = candidates.where(kind.is_distinct_from(design_retry.KIND))
+        # Gallery retries keep their explicit priority, but must rotate just
+        # like empty recoveries. Filter before LIMIT so other work can pass.
+        manual_source = ProcessingJobModel.payload_json["retry"]["source_job_id"].as_string()
+        primary = candidates.where(
+            kind.is_distinct_from(design_retry.KIND),
+            or_(manual_source.is_(None), design_retry.other_account(agent, manual=True)),
+        )
         for dispatch_scope in scopes:
             if dispatch_scope == "eligible":
                 from .extraction import newest_eligible_job
@@ -945,18 +951,17 @@ def claim_image_job(
             job.completed_at = now
             db.commit()
             return {"task": None, "pause_reason": "design_retry_superseded"}
-        if previous is not None and (job.payload_json.get("retry") or {}).get("kind") == design_retry.KIND:
-            # A fresh /claim for an expired non-Gemini retry would spend
-            # another turn on the same account. Release it without charging
-            # a turn and retain claimed_by for the next candidate check.
-            # Live replays and same-lease /check-job renewals stay unchanged.
-            job.status, job.lease_expires_at, job.next_attempt_at = "retry", None, now
-            agent.last_seen_at = now
-            db.commit()
-            return {"task": None, "pause_reason": "design_retry_waiting_for_other_account"}
         if (previous is None and not job.attempt_count and design_retry.enabled(agent.tenant_id)
                 and not (job.payload_json.get("retry") or {}).get("provider")):
             job.payload_json = {**job.payload_json, design_retry.TRACK: True}
+    retry = job.payload_json.get("retry") or {}
+    if previous is not None and (retry.get("kind") == design_retry.KIND or retry.get("source_job_id")):
+        # Only expired non-Gemini attempts reach this point. Retain the
+        # owner so the next lease must rotate, without spending an attempt.
+        job.status, job.lease_expires_at, job.next_attempt_at = "retry", None, now
+        agent.last_seen_at = now
+        db.commit()
+        return {"task": None, "pause_reason": "design_retry_waiting_for_other_account"}
     job.status = "processing"
     job.claimed_by = worker
     job.claimed_at = now
