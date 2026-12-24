@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from typing import Any, get_args
+from urllib.parse import quote
 
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
@@ -34,9 +35,10 @@ from app.modules.authorization.folder_scope import ViewerFolderScopeService
 from app.modules.authorization.principal import CurrentPrincipal, is_pure_viewer
 from app.modules.explorer.breadcrumb import resolve_breadcrumb
 from app.modules.explorer.folder_notes import FolderNoteModel
-from app.modules.explorer.media_types import infer_media_type
+from app.modules.explorer.media_types import infer_media_type, is_previewable_media
 from app.modules.explorer.tenant_source import TenantSourceResolver
 from app.modules.mcp.auth import McpAuthContext
+from app.modules.mcp.media_links import sign_mcp_media_urls_in_payload
 from app.modules.mcp.etsy_spy_tools import (
     etsy_spy_tool_definitions,
     execute_etsy_spy_get_listing,
@@ -132,6 +134,71 @@ def _to_plain(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")
     return value
+
+
+def _explorer_media_urls(
+    *,
+    provider: str,
+    external_source_id: str | None,
+    external_asset_id: str | None,
+    filename: str | None,
+    mime_type: str | None,
+    deleted: bool = False,
+) -> dict[str, str | None]:
+    if deleted or not external_source_id or not external_asset_id:
+        return {"preview_url": None, "image_url": None, "media_url": None}
+    eff_mime = infer_media_type(filename, mime_type)
+    norm_mime = (eff_mime or "").split(";", 1)[0].strip().lower()
+    q_item = quote(str(external_asset_id), safe="")
+    q_src = f"provider={provider}&external_source_id={quote(str(external_source_id), safe='')}"
+    media_url = f"/api/explorer/media/{q_item}?{q_src}"
+    previewable = is_previewable_media(filename, eff_mime)
+    preview_ep = "thumbnail" if provider in {"google-drive", "onedrive"} else "media"
+    preview_url = f"/api/explorer/{preview_ep}/{q_item}?{q_src}" if previewable else None
+    if norm_mime == "image/avif" or str(filename or "").lower().endswith(".avif"):
+        image_url: str | None = f"/api/explorer/preview/{q_item}?{q_src}"
+    elif norm_mime in {"image/heic", "image/heif"}:
+        image_url = preview_url
+    elif norm_mime.startswith("image/"):
+        image_url = media_url
+    else:
+        image_url = None
+    return {
+        "preview_url": preview_url,
+        "image_url": image_url,
+        "media_url": media_url,
+    }
+
+
+def _enrich_search_items_media(
+    plain: Any,
+    *,
+    default_provider: str | None,
+    default_external_source_id: str | None,
+) -> Any:
+    if not isinstance(plain, dict) or not isinstance(plain.get("items"), list):
+        return plain
+    for item in plain["items"]:
+        if not isinstance(item, dict):
+            continue
+        ext_item_id = item.get("id") or item.get("external_asset_id")
+        ext_src_id = item.get("external_source_id") or default_external_source_id
+        if not ext_item_id or not ext_src_id:
+            continue
+        prov = str(item.get("provider") or default_provider or "google-drive")
+        urls = _explorer_media_urls(
+            provider=prov,
+            external_source_id=str(ext_src_id),
+            external_asset_id=str(ext_item_id),
+            filename=item.get("name") or item.get("filename"),
+            mime_type=item.get("mime_type"),
+        )
+        if not item.get("thumbnail_url") and urls["preview_url"]:
+            item["thumbnail_url"] = urls["preview_url"]
+        item.setdefault("preview_url", item.get("thumbnail_url") or urls["preview_url"])
+        item.setdefault("image_url", urls["image_url"])
+        item.setdefault("media_url", urls["media_url"])
+    return plain
 
 
 def list_tool_definitions() -> list[dict[str, Any]]:
@@ -321,7 +388,7 @@ def list_tool_definitions() -> list[dict[str, Any]]:
     ]
 
 
-async def execute_mcp_tool(
+async def _dispatch_mcp_tool_raw(
     *,
     name: str,
     arguments: dict[str, Any],
@@ -355,6 +422,26 @@ async def execute_mcp_tool(
             context=context,
         )
     raise McpToolExecutionError("unknown_tool", f"Unknown MCP tool '{name}'.")
+
+
+async def execute_mcp_tool(
+    *,
+    name: str,
+    arguments: dict[str, Any],
+    context: McpAuthContext,
+    request: Request,
+) -> dict[str, Any]:
+    raw_output = await _dispatch_mcp_tool_raw(
+        name=name,
+        arguments=arguments,
+        context=context,
+        request=request,
+    )
+    return sign_mcp_media_urls_in_payload(
+        raw_output,
+        context=context,
+        request=request,
+    )
 
 
 def _tool_list_sources(arguments: dict[str, Any], principal: CurrentPrincipal) -> dict[str, Any]:
@@ -463,7 +550,13 @@ async def _tool_search_assets(
             with SessionLocal() as session:
                 res = await video_search_endpoint(video_req, session=session, principal=principal)
                 session.commit()
-            return bounded(_to_plain(res))
+            return bounded(
+                _enrich_search_items_media(
+                    _to_plain(res),
+                    default_provider=provider,
+                    default_external_source_id=external_source_id,
+                )
+            )
 
         core_filters = SearchCoreFilters(
             media_kind=list(arguments.get("media_kind") or []),
@@ -502,7 +595,13 @@ async def _tool_search_assets(
                 body=vis_req,
                 principal=principal,
             )
-            return bounded(_to_plain(res))
+            return bounded(
+                _enrich_search_items_media(
+                    _to_plain(res),
+                    default_provider=provider,
+                    default_external_source_id=external_source_id,
+                )
+            )
 
         v3_req = SearchV3Request(
             query=query,
@@ -519,7 +618,13 @@ async def _tool_search_assets(
             debug=False,
         )
         res = await search_v3_endpoint(v3_req, principal=principal)
-        return bounded(_to_plain(res))
+        return bounded(
+            _enrich_search_items_media(
+                _to_plain(res),
+                default_provider=provider,
+                default_external_source_id=external_source_id,
+            )
+        )
     except McpToolExecutionError:
         raise
     except ValidationError as exc:
@@ -663,6 +768,14 @@ def _tool_get_asset(arguments: dict[str, Any], principal: CurrentPrincipal) -> d
                 tag_ids.update(meta_items[0].tag_ids)
                 if rating is None and meta_items[0].rating is not None:
                     rating = meta_items[0].rating
+            src_urls = _explorer_media_urls(
+                provider=prov,
+                external_source_id=src_asset.external_source_id,
+                external_asset_id=src_asset.external_asset_id,
+                filename=src_asset.filename,
+                mime_type=src_asset.mime_type or asset.mime_type,
+                deleted=src_asset.deleted_at is not None,
+            )
             sources_payload.append(
                 {
                     "source_asset_id": src_asset.id,
@@ -674,7 +787,10 @@ def _tool_get_asset(arguments: dict[str, Any], principal: CurrentPrincipal) -> d
                     "filename": src_asset.filename,
                     "mime_type": src_asset.mime_type or asset.mime_type,
                     "size_bytes": src_asset.size_bytes,
-                    "preview_url": source_preview_url(src_asset, ext_source, asset.mime_type),
+                    "preview_url": source_preview_url(src_asset, ext_source, asset.mime_type)
+                    or src_urls["preview_url"],
+                    "image_url": src_urls["image_url"],
+                    "media_url": src_urls["media_url"],
                     "web_url": resolve_source_web_url(
                         provider=prov,
                         external_asset_id=src_asset.external_asset_id,
@@ -734,6 +850,7 @@ def _tool_get_asset(arguments: dict[str, Any], principal: CurrentPrincipal) -> d
             )
         ]
 
+        primary_src_view = next((s for s in sources_payload if not s.get("deleted")), None)
         payload: dict[str, Any] = {
             "asset": {
                 "id": asset.id,
@@ -741,6 +858,9 @@ def _tool_get_asset(arguments: dict[str, Any], principal: CurrentPrincipal) -> d
                 "analysis_image_hash": asset.analysis_image_hash,
                 "mime_type": asset.mime_type,
                 "size_bytes": asset.size_bytes,
+                "preview_url": primary_src_view.get("preview_url") if primary_src_view else None,
+                "image_url": primary_src_view.get("image_url") if primary_src_view else None,
+                "media_url": primary_src_view.get("media_url") if primary_src_view else None,
                 "created_at": iso(asset.created_at),
                 "updated_at": iso(asset.updated_at),
             },
@@ -1010,6 +1130,13 @@ async def _tool_browse_explorer(
                     }
                 )
             else:
+                f_urls = _explorer_media_urls(
+                    provider=provider_name,
+                    external_source_id=ext_source.id,
+                    external_asset_id=row.external_asset_id,
+                    filename=row.filename,
+                    mime_type=row.mime_type,
+                )
                 files_out.append(
                     {
                         "source_asset_id": row.id,
@@ -1019,6 +1146,9 @@ async def _tool_browse_explorer(
                         "mime_type": infer_media_type(row.filename, row.mime_type),
                         "size_bytes": row.size_bytes,
                         "processing_status": status_map.get(row.external_asset_id, "discovered"),
+                        "preview_url": f_urls["preview_url"],
+                        "image_url": f_urls["image_url"],
+                        "media_url": f_urls["media_url"],
                         "web_url": resolve_source_web_url(
                             provider=provider_name,
                             external_asset_id=row.external_asset_id,
@@ -1087,12 +1217,22 @@ async def _browse_live_provider(
                 }
             )
         else:
+            live_urls = _explorer_media_urls(
+                provider=provider_name,
+                external_source_id=ext_source.id,
+                external_asset_id=item.id,
+                filename=item.name,
+                mime_type=getattr(item, "mime_type", None),
+            )
             files_out.append(
                 {
                     "external_asset_id": item.id,
                     "name": item.name,
                     "mime_type": getattr(item, "mime_type", None),
                     "size_bytes": getattr(item, "size_bytes", None),
+                    "preview_url": live_urls["preview_url"],
+                    "image_url": live_urls["image_url"],
+                    "media_url": live_urls["media_url"],
                     "web_url": getattr(item, "web_url", None),
                     "modified_at": iso(getattr(item, "modified_at", None)),
                 }
@@ -1320,6 +1460,18 @@ def _tool_get_asset_metadata_batch(
                 if pipeline is not None
                 else ("metadata_ready" if analysis and analysis.status == "completed" else "discovered")
             )
+            batch_urls = (
+                _explorer_media_urls(
+                    provider=source_provider(primary_ext.source_type),
+                    external_source_id=primary_ext.id,
+                    external_asset_id=primary_src.external_asset_id,
+                    filename=primary_src.filename,
+                    mime_type=primary_src.mime_type or asset.mime_type,
+                    deleted=primary_src.deleted_at is not None,
+                )
+                if primary_src is not None and primary_ext is not None
+                else {"preview_url": None, "image_url": None, "media_url": None}
+            )
             items_out.append(
                 {
                     "asset_id": aid,
@@ -1327,6 +1479,9 @@ def _tool_get_asset_metadata_batch(
                     "external_asset_id": primary_src.external_asset_id if primary_src else None,
                     "filename": primary_src.filename if primary_src else None,
                     "mime_type": (primary_src.mime_type if primary_src else None) or asset.mime_type,
+                    "preview_url": batch_urls["preview_url"],
+                    "image_url": batch_urls["image_url"],
+                    "media_url": batch_urls["media_url"],
                     "tag_ids": sorted(tag_ids),
                     "rating": rating,
                     "lifecycle_status": lifecycle,

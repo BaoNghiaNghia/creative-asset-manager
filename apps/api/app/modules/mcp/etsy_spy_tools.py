@@ -79,6 +79,21 @@ ETSY_SPY_DATASETS = (
 )
 
 
+def _collect_gallery_urls(node: Any, out: list[str] | None = None) -> list[str]:
+    acc = out if out is not None else []
+    if isinstance(node, dict):
+        url = node.get("originalUrl") or node.get("previewUrl")
+        if isinstance(url, str) and url and url not in acc:
+            acc.append(url)
+        for val in node.values():
+            if isinstance(val, (dict, list)):
+                _collect_gallery_urls(val, acc)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_gallery_urls(item, acc)
+    return acc
+
+
 def sanitize_mcp_payload(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")
@@ -442,6 +457,22 @@ def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipa
                     principal=principal,
                     db=session,
                 )
+                if pick_state == "picked" and isinstance(res.get("items"), list) and res["items"]:
+                    p_keys = [
+                        str(it.get("listingKey") or it.get("listing_key") or "")
+                        for it in res["items"]
+                        if isinstance(it, dict) and (it.get("listingKey") or it.get("listing_key"))
+                    ]
+                    if p_keys:
+                        gal_by_key = {
+                            str(g.get("listingKey") or ""): _collect_gallery_urls(g)
+                            for g in _read_galleries(session, tenant, p_keys)
+                            if isinstance(g, dict)
+                        }
+                        for it in res["items"]:
+                            if isinstance(it, dict):
+                                lk = str(it.get("listingKey") or it.get("listing_key") or "")
+                                it["listing_image_urls"] = gal_by_key.get(lk, [])
                 return bounded(sanitize_mcp_payload({"dataset": "listings", "pick_state": pick_state, **res}))
 
             if dataset == "observed_days":
@@ -1097,9 +1128,24 @@ def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPr
                 if ext_job is not None and not ext_job.cancellation_requested
                 else []
             )
-            internal_reviews = internal_review.summaries(
-                session, tenant, {listing_key}, designs={listing_key: designs}
-            ).get(listing_key, [])
+            internal_reviews = [
+                {
+                    **rev,
+                    "thumbnail_url": (
+                        f"/api/v1/etsy-spy/image-agents/internal-review/{rev['id']}/thumbnail"
+                        if isinstance(rev, dict) and rev.get("id")
+                        else None
+                    ),
+                    "original_url": (
+                        f"/api/v1/etsy-spy/image-agents/internal-review/{rev['id']}/original"
+                        if isinstance(rev, dict) and rev.get("id")
+                        else None
+                    ),
+                }
+                for rev in internal_review.summaries(
+                    session, tenant, {listing_key}, designs={listing_key: designs}
+                ).get(listing_key, [])
+            ]
 
             feedback_rows = list(
                 session.scalars(

@@ -130,6 +130,13 @@ def require_authenticated_principal(request: Request) -> CurrentPrincipal:
     )
     if has_service_header(request):
         return authenticate_sms_sync_service(request)
+    from app.modules.mcp.media_links import try_authenticate_mcp_media_request
+    mcp_media_principal = try_authenticate_mcp_media_request(request)
+    if mcp_media_principal is not None:
+        _require_navigation_access(
+            mcp_media_principal, _request_path(request), _request_workspace(request)
+        )
+        return mcp_media_principal
     cloud_session = get_google_session(request) or get_microsoft_session(request)
     if cloud_session is None:
         application_user = _active_session_user_from_cookie(request)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timezone
 
 from fastapi import HTTPException, Request, Response
 from sqlalchemy.orm import Session
@@ -25,6 +26,8 @@ class McpAuthContext:
     rate_limit_remaining: int
     rate_limit_reset_seconds: int
     principal: CurrentPrincipal
+    secret_hash: str = ""
+    expires_at_epoch: int | None = None
 
 
 def _unauthorized() -> HTTPException:
@@ -37,17 +40,7 @@ def _unauthorized() -> HTTPException:
     return exc
 
 
-def authenticate_mcp_token(
-    session: Session,
-    raw_token: str,
-    *,
-    consume_quota: bool = True,
-) -> McpAuthContext:
-    repository = McpCredentialRepository(session)
-    credential = repository.lookup_active_by_token(raw_token)
-    if credential is None:
-        raise _unauthorized()
-
+def build_principal_for_mcp_credential(session: Session, credential) -> CurrentPrincipal:
     tenant = session.get(TenantModel, credential.tenant_id)
     if tenant is None or tenant.status != "active":
         raise authorization_error(403, "tenant_inactive", "Tenant is not active.")
@@ -76,6 +69,33 @@ def authenticate_mcp_token(
     allowed_on_key = frozenset(str(p) for p in (credential.allowed_permissions or ()) if p)
     intersected_permissions = effective.permissions & allowed_on_key
 
+    return CurrentPrincipal(
+        user_id=user.id,
+        active_tenant_id=tenant.id,
+        membership_id=membership.id,
+        external_identity=None,
+        effective_roles=effective.roles,
+        effective_permissions=intersected_permissions,
+        platform_admin=False,
+        session_id=f"mcp:{credential.id}",
+        authorization_source="mcp_api_credential",
+        navigation_modules=effective.navigation_modules,
+    )
+
+
+def authenticate_mcp_token(
+    session: Session,
+    raw_token: str,
+    *,
+    consume_quota: bool = True,
+) -> McpAuthContext:
+    repository = McpCredentialRepository(session)
+    credential = repository.lookup_active_by_token(raw_token)
+    if credential is None:
+        raise _unauthorized()
+
+    principal = build_principal_for_mcp_credential(session, credential)
+
     remaining = int(credential.rate_limit_per_minute)
     retry_after = 60
     if consume_quota:
@@ -96,29 +116,28 @@ def authenticate_mcp_token(
                 },
             )
 
-    principal = CurrentPrincipal(
-        user_id=user.id,
-        active_tenant_id=tenant.id,
-        membership_id=membership.id,
-        external_identity=None,
-        effective_roles=effective.roles,
-        effective_permissions=intersected_permissions,
-        platform_admin=False,
-        session_id=f"mcp:{credential.id}",
-        authorization_source="mcp_api_credential",
-        navigation_modules=effective.navigation_modules,
-    )
+    exp_epoch: int | None = None
+    if credential.expires_at is not None:
+        exp_dt = (
+            credential.expires_at
+            if credential.expires_at.tzinfo is not None
+            else credential.expires_at.replace(tzinfo=timezone.utc)
+        )
+        exp_epoch = int(exp_dt.timestamp())
+
     return McpAuthContext(
         credential_id=credential.id,
-        tenant_id=tenant.id,
-        user_id=user.id,
-        membership_id=membership.id,
+        tenant_id=principal.active_tenant_id,
+        user_id=principal.user_id,
+        membership_id=principal.membership_id,
         key_prefix=credential.key_prefix,
         allow_mutations=bool(credential.allow_mutations),
         rate_limit_per_minute=int(credential.rate_limit_per_minute),
         rate_limit_remaining=remaining,
         rate_limit_reset_seconds=retry_after,
         principal=principal,
+        secret_hash=credential.secret_hash,
+        expires_at_epoch=exp_epoch,
     )
 
 

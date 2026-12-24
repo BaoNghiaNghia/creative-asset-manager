@@ -98,7 +98,8 @@ async def dispatch_jsonrpc_message(
                     },
                     "instructions": (
                         "Tenant-scoped Stateless Streamable HTTP MCP interface for Creative Asset Manager. "
-                        "Use cam_list_sources/cam_search_assets for Asset Explorer, cam_gatorhats_query/cam_gatorhats_get_item and cam_gatorhats_*_action for full GatorHats UI parity, and cam_etsy_spy_query/cam_etsy_spy_get_listing for Etsy Spy."
+                        "Use cam_list_sources/cam_search_assets for Asset Explorer, cam_gatorhats_query/cam_gatorhats_get_item and cam_gatorhats_*_action for full GatorHats UI parity, and cam_etsy_spy_query/cam_etsy_spy_get_listing for Etsy Spy. "
+                        "All returned CAM image and video URLs are complete pre-signed HTTPS links (valid 24h and revocable with the MCP key) that open directly without browser session cookies."
                     ),
                 },
             )

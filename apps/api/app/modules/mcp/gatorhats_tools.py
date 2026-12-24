@@ -444,6 +444,7 @@ def gatorhats_tool_definitions(read_only_annotations: dict[str, Any]) -> list[di
 
 
 def _serialize_source_plan_row(row: RrugcSourcePlanModel) -> dict[str, Any]:
+    rev_tag = (row.source_revision or "")[:16]
     return {
         "id": row.id,
         "root_folder_id": row.root_folder_id,
@@ -458,6 +459,11 @@ def _serialize_source_plan_row(row: RrugcSourcePlanModel) -> dict[str, Any]:
         "source_height": row.source_height,
         "source_modified_at": row.source_modified_at,
         "source_web_url": row.source_web_url,
+        "source_image_url": f"/api/v1/realistic-review-ugc/source-plans/{row.id}/image",
+        "source_preview_url": (
+            f"/api/v1/realistic-review-ugc/source-plans/{row.id}/image"
+            f"?thumbnail=true&size=512&v={rev_tag}"
+        ),
         "source_revision": row.source_revision,
         "analysis_revision": row.analysis_revision,
         "embroidery_signature": row.embroidery_signature,
@@ -473,6 +479,12 @@ def _serialize_source_plan_row(row: RrugcSourcePlanModel) -> dict[str, Any]:
 
 
 def _serialize_ecommerce_job(row: RrugcEcommerceJobModel) -> dict[str, Any]:
+    base_out = f"/api/v1/realistic-review-ugc/products-stage2/ecommerce/jobs/{row.id}/output"
+    has_emb_ref = bool(
+        row.stage == "prod_s2_ec1"
+        and getattr(row, "front_preview_remote_file_id", None)
+        and row.front_preview_design_sha256
+    )
     return {
         "id": row.id,
         "source_plan_id": row.source_plan_id,
@@ -492,11 +504,9 @@ def _serialize_ecommerce_job(row: RrugcEcommerceJobModel) -> dict[str, Any]:
         "output_size_bytes": row.output_size_bytes,
         "output_width": row.output_width,
         "output_height": row.output_height,
-        "output_url": (
-            f"/api/v1/realistic-review-ugc/products-stage2/ecommerce/jobs/{row.id}/output"
-            if row.output_remote_file_id
-            else None
-        ),
+        "output_url": base_out if row.output_remote_file_id else None,
+        "thumbnail_url": f"{base_out}?thumbnail=true&size=512" if row.output_remote_file_id else None,
+        "embroidery_reference_url": f"{base_out}?kind=embroidery_reference" if has_emb_ref else None,
         "last_error_code": row.last_error_code,
         "last_error_message": row.last_error_message,
         "created_at": row.created_at,
@@ -507,6 +517,7 @@ def _serialize_ecommerce_job(row: RrugcEcommerceJobModel) -> dict[str, Any]:
 
 
 def _serialize_colorway_job(row: RrugcColorwayJobModel) -> dict[str, Any]:
+    base_out = f"/api/v1/realistic-review-ugc/colorways/{row.id}/output"
     return {
         "id": row.id,
         "source_plan_id": row.source_plan_id,
@@ -524,11 +535,8 @@ def _serialize_colorway_job(row: RrugcColorwayJobModel) -> dict[str, Any]:
         "output_size_bytes": row.output_size_bytes,
         "output_width": row.output_width,
         "output_height": row.output_height,
-        "output_url": (
-            f"/api/v1/realistic-review-ugc/colorways/{row.id}/output"
-            if row.output_remote_file_id
-            else None
-        ),
+        "output_url": base_out if row.output_remote_file_id else None,
+        "thumbnail_url": f"{base_out}?thumbnail=true&size=512" if row.output_remote_file_id else None,
         "last_error_code": row.last_error_code,
         "last_error_message": row.last_error_message,
         "created_at": row.created_at,
@@ -539,6 +547,7 @@ def _serialize_colorway_job(row: RrugcColorwayJobModel) -> dict[str, Any]:
 
 
 def _serialize_keyword_image_job(row: RrugcKeywordImageJobModel) -> dict[str, Any]:
+    base_out = f"/api/v1/realistic-review-ugc/keyword-images/jobs/{row.id}/output"
     return {
         "id": row.id,
         "keyword_id": row.keyword_id,
@@ -557,11 +566,8 @@ def _serialize_keyword_image_job(row: RrugcKeywordImageJobModel) -> dict[str, An
         "output_width": row.output_width,
         "output_height": row.output_height,
         "output_web_url": row.output_web_url,
-        "output_url": (
-            f"/api/v1/realistic-review-ugc/keyword-images/jobs/{row.id}/output"
-            if row.output_remote_file_id
-            else None
-        ),
+        "output_url": base_out if row.output_remote_file_id else None,
+        "thumbnail_url": f"{base_out}?thumbnail=true&size=512" if row.output_remote_file_id else None,
         "last_error_code": row.last_error_code,
         "last_error_message": row.last_error_message,
         "created_at": row.created_at,
@@ -569,6 +575,66 @@ def _serialize_keyword_image_job(row: RrugcKeywordImageJobModel) -> dict[str, An
         "completed_at": row.completed_at,
         "updated_at": row.updated_at,
     }
+
+
+def _enrich_stage4_job_dict(job_obj: Any, row: RrugcStage2JobModel | None = None) -> dict[str, Any]:
+    d = _as_dict(job_obj)
+    jid = str(d.get("id") or getattr(row, "id", "") or "")
+    has_out = bool(
+        (getattr(row, "output_remote_file_id", None) if row is not None else None)
+        or d.get("output_remote_file_id")
+        or d.get("output_url")
+    )
+    if jid and has_out:
+        d.setdefault("output_url", f"/api/v1/realistic-review-ugc/stage2-jobs/{jid}/output")
+        d.setdefault(
+            "preview_url",
+            f"/api/v1/realistic-review-ugc/stage2-jobs/{jid}/output?thumbnail=true&size=512",
+        )
+    else:
+        d.setdefault("output_url", None)
+        d.setdefault("preview_url", None)
+    ref_cnt = int(d.get("reference_count") or len(d.get("selected_candidate_ids") or []) or 0)
+    if jid and ref_cnt > 0:
+        d.setdefault("before_url", f"/api/v1/realistic-review-ugc/stage2-jobs/{jid}/reference-image")
+        d.setdefault(
+            "before_urls",
+            [
+                f"/api/v1/realistic-review-ugc/stage2-jobs/{jid}/reference-image?reference_index={idx}"
+                for idx in range(min(ref_cnt, 8))
+            ],
+        )
+    return d
+
+
+def _enrich_generation_attempt_dict(
+    att_obj: Any,
+    row: RrugcGenerationAttemptModel | None = None,
+) -> dict[str, Any]:
+    d = _as_dict(att_obj)
+    aid = str(d.get("id") or getattr(row, "id", "") or "")
+    has_out = bool(
+        (getattr(row, "output_remote_file_id", None) if row is not None else None)
+        or d.get("output_remote_file_id")
+    )
+    d["output_url"] = (
+        f"/api/v1/realistic-review-ugc/generation-attempts/{aid}/output"
+        if (aid and has_out)
+        else None
+    )
+    return d
+
+
+def _enrich_product_video_dict(video_obj: Any) -> dict[str, Any]:
+    d = dict(video_obj) if isinstance(video_obj, dict) else _as_dict(video_obj)
+    vid = str(d.get("id") or "")
+    ready = d.get("status") == "completed" and bool(d.get("output_asset_id"))
+    d["video_url"] = (
+        f"/api/v1/realistic-review-ugc/products-stage3/videos/{vid}/file"
+        if (vid and ready)
+        else None
+    )
+    return d
 
 
 def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincipal) -> dict[str, Any]:
@@ -907,7 +973,55 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                     session=session,
                     principal=principal,
                 )
-                return bounded(sanitize_mcp_payload({"dataset": "keywords", **_as_dict(res)}))
+                kw_payload = _as_dict(res)
+                kw_items = kw_payload.get("items") if isinstance(kw_payload.get("items"), list) else []
+                kw_ids = [str(it["id"]) for it in kw_items if isinstance(it, dict) and it.get("id")]
+                if kw_ids:
+                    best_job_by_kw: dict[str, RrugcKeywordImageJobModel] = {}
+                    for jrow in session.scalars(
+                        select(RrugcKeywordImageJobModel)
+                        .where(
+                            RrugcKeywordImageJobModel.tenant_id == tenant,
+                            RrugcKeywordImageJobModel.keyword_id.in_(kw_ids),
+                        )
+                        .order_by(
+                            RrugcKeywordImageJobModel.output_remote_file_id.is_(None).asc(),
+                            desc(RrugcKeywordImageJobModel.created_at),
+                        )
+                    ):
+                        best_job_by_kw.setdefault(jrow.keyword_id, jrow)
+                    s1_job_ids = [j.id for j in best_job_by_kw.values()]
+                    vers_by_job: dict[str, list[str]] = {}
+                    if s1_job_ids:
+                        for vrow in session.scalars(
+                            select(RrugcImageOutputVersionModel)
+                            .where(
+                                RrugcImageOutputVersionModel.tenant_id == tenant,
+                                RrugcImageOutputVersionModel.stage == "stage1",
+                                RrugcImageOutputVersionModel.job_id.in_(s1_job_ids),
+                            )
+                            .order_by(RrugcImageOutputVersionModel.version.asc())
+                        ):
+                            vers_by_job.setdefault(vrow.job_id, []).append(
+                                f"/api/v1/realistic-review-ugc/generation-jobs/stage1/{vrow.job_id}/outputs/{vrow.version}"
+                            )
+                    for it in kw_items:
+                        if not isinstance(it, dict):
+                            continue
+                        j = best_job_by_kw.get(str(it.get("id") or ""))
+                        primary_out = (
+                            f"/api/v1/realistic-review-ugc/keyword-images/jobs/{j.id}/output"
+                            if j is not None and j.output_remote_file_id
+                            else None
+                        )
+                        ver_urls = vers_by_job.get(j.id, []) if j is not None else []
+                        if not ver_urls and primary_out:
+                            ver_urls = [primary_out]
+                        it["stage1_job_id"] = j.id if j is not None else None
+                        it["stage1_status"] = j.status if j is not None else None
+                        it["stage1_output_url"] = primary_out
+                        it["stage1_image_urls"] = ver_urls
+                return bounded(sanitize_mcp_payload({"dataset": "keywords", **kw_payload}))
 
             if dataset == "research_signals":
                 sig_status = status if status in {"pending", "approved", "rejected", "all"} else "all"
@@ -1051,7 +1165,38 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                     sort_by=ki_sort,
                     sort_dir=sort_dir,
                 )
-                return bounded(sanitize_mcp_payload({"dataset": "keyword_images", **_as_dict(res)}))
+                ki_payload = _as_dict(res)
+                ki_items = ki_payload.get("items") if isinstance(ki_payload.get("items"), list) else []
+                ki_job_ids = [
+                    str(it["job_id"])
+                    for it in ki_items
+                    if isinstance(it, dict) and it.get("job_id")
+                ]
+                all_vers_by_job: dict[str, list[str]] = {}
+                if ki_job_ids:
+                    for vrow in session.scalars(
+                        select(RrugcImageOutputVersionModel)
+                        .where(
+                            RrugcImageOutputVersionModel.tenant_id == tenant,
+                            RrugcImageOutputVersionModel.stage == "stage1",
+                            RrugcImageOutputVersionModel.job_id.in_(ki_job_ids),
+                        )
+                        .order_by(RrugcImageOutputVersionModel.version.asc())
+                    ):
+                        all_vers_by_job.setdefault(vrow.job_id, []).append(
+                            f"/api/v1/realistic-review-ugc/generation-jobs/stage1/{vrow.job_id}/outputs/{vrow.version}"
+                        )
+                for it in ki_items:
+                    if not isinstance(it, dict):
+                        continue
+                    jid = str(it.get("job_id") or "")
+                    out_u = it.get("output_url")
+                    it["thumbnail_url"] = f"{out_u}?thumbnail=true&size=512" if out_u else None
+                    ver_urls = all_vers_by_job.get(jid, [])
+                    if not ver_urls and out_u:
+                        ver_urls = [str(out_u)]
+                    it["output_urls"] = ver_urls
+                return bounded(sanitize_mcp_payload({"dataset": "keyword_images", **ki_payload}))
 
             if dataset == "products":
                 include_archived = status in {"all", "archived"}
@@ -1069,7 +1214,36 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                     ]
                 total = len(products)
                 page_rows = products[offset : offset + page_size]
-                serialized = [rrugc_router._product(repo, p) for p in page_rows]
+                prod_ids = [p.id for p in page_rows]
+                ref_urls_by_prod: dict[str, list[str]] = {}
+                if prod_ids:
+                    for pref in session.scalars(
+                        select(RrugcProductReferenceModel)
+                        .where(
+                            RrugcProductReferenceModel.tenant_id == tenant,
+                            RrugcProductReferenceModel.product_id.in_(prod_ids),
+                            RrugcProductReferenceModel.archived_at.is_(None),
+                            RrugcProductReferenceModel.remote_file_id.is_not(None),
+                        )
+                        .order_by(
+                            RrugcProductReferenceModel.view_type.asc(),
+                            desc(RrugcProductReferenceModel.version),
+                        )
+                    ):
+                        ref_urls_by_prod.setdefault(pref.product_id, []).append(
+                            f"/api/v1/realistic-review-ugc/products/{pref.product_id}/references/{pref.id}/image"
+                        )
+                serialized = []
+                for p in page_rows:
+                    p_dict = _as_dict(rrugc_router._product(repo, p))
+                    r_urls = ref_urls_by_prod.get(p.id, [])
+                    p_dict["primary_image_url"] = r_urls[0] if r_urls else (
+                        p_dict["source_images"][0]
+                        if isinstance(p_dict.get("source_images"), list) and p_dict["source_images"]
+                        else None
+                    )
+                    p_dict["reference_image_urls"] = r_urls
+                    serialized.append(p_dict)
                 extra: dict[str, Any] = {}
                 if include_extra:
                     front_bp = session.get(RrugcFrontPlacementSettingModel, tenant)
@@ -1160,6 +1334,19 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                     if include_extra and not colorway_sources
                     else None
                 )
+                plans_dict = _as_dict(plans_res)
+                for sp_item in plans_dict.get("items") or []:
+                    if isinstance(sp_item, dict) and sp_item.get("id"):
+                        sp_item.setdefault(
+                            "source_image_url",
+                            f"/api/v1/realistic-review-ugc/source-plans/{sp_item['id']}/image",
+                        )
+                        for member in sp_item.get("source_group_images") or []:
+                            if isinstance(member, dict) and member.get("id"):
+                                member.setdefault(
+                                    "source_image_url",
+                                    f"/api/v1/realistic-review-ugc/source-plans/{member['id']}/image",
+                                )
                 return bounded(
                     sanitize_mcp_payload(
                         {
@@ -1168,7 +1355,7 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             "workflow": cw_workflow,
                             "colorway_sources": colorway_sources,
                             "folders": folders,
-                            **_as_dict(plans_res),
+                            **plans_dict,
                         }
                     )
                 )
@@ -1462,7 +1649,10 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             "total": total,
                             "page": page,
                             "page_size": page_size,
-                            "items": [products_video_stage._response(r) for r in runs],
+                            "items": [
+                                _enrich_product_video_dict(products_video_stage._response(r))
+                                for r in runs
+                            ],
                         }
                     )
                 )
@@ -1576,13 +1766,19 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                         session=session,
                         principal=principal,
                     )
+                    s4_dict = _as_dict(res)
+                    if isinstance(s4_dict.get("items"), list):
+                        s4_dict["items"] = [
+                            _enrich_stage4_job_dict(it) if isinstance(it, dict) else it
+                            for it in s4_dict["items"]
+                        ]
                     return bounded(
                         sanitize_mcp_payload(
                             {
                                 "dataset": "stage4_jobs",
                                 "sub_type": s4_sub,
                                 "workspace": "gatorhats",
-                                **_as_dict(res),
+                                **s4_dict,
                             }
                         )
                     )
@@ -1639,7 +1835,10 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             "page": page,
                             "page_size": page_size,
                             "items": [
-                                rrugc_router._stage2_job(r, current_user_id=principal.user_id)
+                                _enrich_stage4_job_dict(
+                                    rrugc_router._stage2_job(r, current_user_id=principal.user_id),
+                                    r,
+                                )
                                 for r in rows
                             ],
                         }
@@ -1728,7 +1927,10 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             .limit(page_size)
                         )
                     )
-                    items = [rrugc_router._generation_attempt(r) for r in rows]
+                    items = [
+                        _enrich_generation_attempt_dict(rrugc_router._generation_attempt(r), r)
+                        for r in rows
+                    ]
                 elif sub == "supervisor_results":
                     conds = [RrugcSupervisorResultModel.tenant_id == tenant, non_tik_campaign]
                     if campaign_id:
@@ -1787,6 +1989,11 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             "queue_reason": r.queue_reason,
                             "priority": r.priority,
                             "status": r.status,
+                            "output_url": (
+                                f"/api/v1/realistic-review-ugc/generation-attempts/{r.generation_attempt_id}/output"
+                                if r.generation_attempt_id
+                                else None
+                            ),
                             "review_note": r.review_note,
                             "reviewed_at": r.reviewed_at,
                             "created_at": r.created_at,
@@ -1817,7 +2024,17 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             .limit(page_size)
                         )
                     )
-                    items = [rrugc_router._export(r) for r in rows]
+                    items = [
+                        {
+                            **_as_dict(rrugc_router._export(r)),
+                            "output_url": (
+                                f"/api/v1/realistic-review-ugc/generation-attempts/{r.generation_attempt_id}/output"
+                                if r.generation_attempt_id
+                                else None
+                            ),
+                        }
+                        for r in rows
+                    ]
                 elif sub == "deliveries":
                     conds = [RrugcDeliveryPackageModel.tenant_id == tenant, non_tik_campaign]
                     if campaign_id:
@@ -2031,7 +2248,17 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             .limit(page_size)
                         )
                     )
-                    items = [rrugc_router._reference_asset(r) for r in rows]
+                    items = [
+                        {
+                            **_as_dict(rrugc_router._reference_asset(r)),
+                            "image_url": (
+                                f"/api/v1/realistic-review-ugc/reference-assets/{r.id}/image"
+                                if r.remote_file_id
+                                else None
+                            ),
+                        }
+                        for r in rows
+                    ]
                 elif sub == "reference_sets":
                     conds = [
                         RrugcReferenceSetModel.tenant_id == tenant,
@@ -2057,7 +2284,15 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                             .limit(page_size)
                         )
                     )
-                    items = [rrugc_router._reference_set(repo, r) for r in rows]
+                    items = []
+                    for r in rows:
+                        rs_dict = _as_dict(rrugc_router._reference_set(repo, r))
+                        for rs_item in rs_dict.get("items") or []:
+                            if isinstance(rs_item, dict) and rs_item.get("reference_asset_id"):
+                                rs_item["image_url"] = (
+                                    f"/api/v1/realistic-review-ugc/reference-assets/{rs_item['reference_asset_id']}/image"
+                                )
+                        items.append(rs_dict)
                 elif sub == "skills":
                     reg_rows = list(
                         session.scalars(
@@ -2353,6 +2588,9 @@ def execute_gatorhats_query(arguments: dict[str, Any], principal: CurrentPrincip
                 session=session,
                 principal=principal,
             )
+            for tref in res.get("items") or []:
+                if isinstance(tref, dict) and tref.get("image_url"):
+                    tref.setdefault("thumbnail_url", f"{tref['image_url']}?thumbnail=true&size=512")
             return bounded(sanitize_mcp_payload({"dataset": "typography", "sub_type": "references", **res}))
     except McpToolExecutionError:
         raise
@@ -2458,15 +2696,46 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                                 "width": ver.width,
                                 "height": ver.height,
                                 "output_url": f"/api/v1/realistic-review-ugc/generation-jobs/stage1/{ver.job_id}/outputs/{ver.version}",
+                                "thumbnail_url": (
+                                    f"/api/v1/realistic-review-ugc/generation-jobs/stage1/{ver.job_id}/outputs/{ver.version}?thumbnail=true&size=512"
+                                ),
                                 "created_at": ver.created_at,
                             }
                         )
+                if isinstance(typo_history, dict) and isinstance(typo_history.get("items"), list):
+                    for th_item in typo_history["items"]:
+                        if isinstance(th_item, dict) and th_item.get("version") is not None:
+                            th_item["output_url"] = (
+                                f"/api/v1/realistic-review-ugc/typography/history/{kw_id}/outputs/{th_item['version']}"
+                            )
+                kw_detail_dict = _as_dict(detail)
+                collected_urls: list[str] = []
+                for j in image_jobs:
+                    j_vers = versions_by_job.get(j.id, [])
+                    if j_vers:
+                        for v_entry in j_vers:
+                            u = v_entry.get("output_url")
+                            if isinstance(u, str) and u not in collected_urls:
+                                collected_urls.append(u)
+                    elif j.output_remote_file_id:
+                        u = f"/api/v1/realistic-review-ugc/keyword-images/jobs/{j.id}/output"
+                        if u not in collected_urls:
+                            collected_urls.append(u)
+                if isinstance(typo_history, dict):
+                    for th_item in typo_history.get("items") or []:
+                        if isinstance(th_item, dict) and isinstance(th_item.get("output_url"), str):
+                            if th_item["output_url"] not in collected_urls:
+                                collected_urls.append(th_item["output_url"])
+                src_img = kw_detail_dict.get("source_image_url")
+                if isinstance(src_img, str) and src_img and src_img not in collected_urls:
+                    collected_urls.append(src_img)
                 return bounded(
                     sanitize_mcp_payload(
                         {
                             "item_type": "keyword",
                             "workspace": "gatorhats",
-                            "keyword": detail,
+                            "image_urls": collected_urls,
+                            "keyword": kw_detail_dict,
                             "intelligence": intelligence,
                             "creative_brief": (
                                 {
@@ -2509,11 +2778,26 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                 prod = repo.get_product(tenant, item_id)
                 if prod is None:
                     raise McpToolExecutionError("item_not_found", f"Product '{item_id}' not found.")
-                prod_view = rrugc_router._product(repo, prod)
-                refs = [
-                    rrugc_router._product_reference(r)
-                    for r in repo.list_product_references(tenant, item_id, include_archived=True)
-                ]
+                prod_view = _as_dict(rrugc_router._product(repo, prod))
+                refs = []
+                active_ref_urls: list[str] = []
+                for r in repo.list_product_references(tenant, item_id, include_archived=True):
+                    r_dict = _as_dict(rrugc_router._product_reference(r))
+                    r_img = (
+                        f"/api/v1/realistic-review-ugc/products/{r.product_id}/references/{r.id}/image"
+                        if r.remote_file_id
+                        else None
+                    )
+                    r_dict["image_url"] = r_img
+                    if r_img and r.archived_at is None:
+                        active_ref_urls.append(r_img)
+                    refs.append(r_dict)
+                prod_view["reference_image_urls"] = active_ref_urls
+                prod_view["primary_image_url"] = active_ref_urls[0] if active_ref_urls else (
+                    prod_view["source_images"][0]
+                    if isinstance(prod_view.get("source_images"), list) and prod_view["source_images"]
+                    else None
+                )
                 linked_campaigns = [
                     rrugc_router._campaign(repo, c)
                     for c in session.scalars(
@@ -2647,14 +2931,15 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                             "colorway_jobs": [_serialize_colorway_job(j) for j in cw_jobs],
                             "stage4_jobs": [
                                 {
-                                    **_as_dict(
-                                        rrugc_router._stage2_job(j, current_user_id=principal.user_id)
+                                    **_enrich_stage4_job_dict(
+                                        rrugc_router._stage2_job(j, current_user_id=principal.user_id),
+                                        j,
                                     ),
                                     "stage5_review": st5_by_job.get(j.id),
                                 }
                                 for j in st4_jobs
                             ],
-                            "products_stage3_videos": videos,
+                            "products_stage3_videos": [_enrich_product_video_dict(v) for v in videos],
                         }
                     )
                 )
@@ -2746,7 +3031,7 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                     )
                 ]
                 attempts = [
-                    rrugc_router._generation_attempt(a)
+                    _enrich_generation_attempt_dict(rrugc_router._generation_attempt(a), a)
                     for a in repo.list_generation_attempts(
                         tenant, cand.campaign_id, candidate_id=item_id, limit=50
                     )
@@ -2838,15 +3123,19 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                     if s4 is not None:
                         found_kind = "stage4"
                         stage_key = "stage4"
-                        job_data = _as_dict(
-                            rrugc_router._stage2_job(s4, current_user_id=principal.user_id)
+                        job_data = _enrich_stage4_job_dict(
+                            rrugc_router._stage2_job(s4, current_user_id=principal.user_id),
+                            s4,
                         )
 
                 if job_data is None and job_kind in {"auto", "generation_attempt"}:
                     ga = repo.get_generation_attempt(tenant, item_id)
                     if ga is not None and _is_gatorhats_campaign(session, tenant, ga.campaign_id):
                         found_kind = "generation_attempt"
-                        job_data = _as_dict(rrugc_router._generation_attempt(ga))
+                        job_data = _enrich_generation_attempt_dict(
+                            rrugc_router._generation_attempt(ga),
+                            ga,
+                        )
 
                 if job_data is None:
                     raise McpToolExecutionError(
@@ -2856,29 +3145,44 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
 
                 versions = []
                 if stage_key:
-                    versions = [
-                        {
-                            "id": v.id,
-                            "version": v.version,
-                            "output_name": v.output_name,
-                            "front_design_size": v.front_design_size,
-                            "font_info": v.font_info_json,
-                            "content_type": v.content_type,
-                            "size_bytes": v.size_bytes,
-                            "width": v.width,
-                            "height": v.height,
-                            "created_at": v.created_at,
-                        }
-                        for v in session.scalars(
-                            select(RrugcImageOutputVersionModel)
-                            .where(
-                                RrugcImageOutputVersionModel.tenant_id == tenant,
-                                RrugcImageOutputVersionModel.stage == stage_key,
-                                RrugcImageOutputVersionModel.job_id == item_id,
-                            )
-                            .order_by(RrugcImageOutputVersionModel.version.asc())
+                    stage_values = ("colorway", "stage2") if stage_key == "colorway" else (stage_key,)
+                    for v in session.scalars(
+                        select(RrugcImageOutputVersionModel)
+                        .where(
+                            RrugcImageOutputVersionModel.tenant_id == tenant,
+                            RrugcImageOutputVersionModel.stage.in_(stage_values),
+                            RrugcImageOutputVersionModel.job_id == item_id,
                         )
-                    ]
+                        .order_by(RrugcImageOutputVersionModel.version.asc())
+                    ):
+                        if stage_key == "ecommerce":
+                            v_out = (
+                                f"/api/v1/realistic-review-ugc/products-stage2/ecommerce/jobs/{item_id}/output"
+                                f"?version={v.version}"
+                            )
+                            v_thumb = f"{v_out}&thumbnail=true&size=512"
+                        else:
+                            route_stage = "stage2" if stage_key == "colorway" else stage_key
+                            v_out = (
+                                f"/api/v1/realistic-review-ugc/generation-jobs/{route_stage}/{item_id}/outputs/{v.version}"
+                            )
+                            v_thumb = f"{v_out}?thumbnail=true&size=512"
+                        versions.append(
+                            {
+                                "id": v.id,
+                                "version": v.version,
+                                "output_name": v.output_name,
+                                "front_design_size": v.front_design_size,
+                                "font_info": v.font_info_json,
+                                "content_type": v.content_type,
+                                "size_bytes": v.size_bytes,
+                                "width": v.width,
+                                "height": v.height,
+                                "output_url": v_out,
+                                "thumbnail_url": v_thumb,
+                                "created_at": v.created_at,
+                            }
+                        )
                 proc_logs = [
                     {
                         "id": p.id,
@@ -2992,6 +3296,10 @@ def execute_gatorhats_get_item(arguments: dict[str, Any], principal: CurrentPrin
                             "analysis_status": ref.analysis_status,
                             "editorial_status": ref.editorial_status,
                             "pilot_shortlist_slot": shortlist.slot if shortlist else None,
+                            "image_url": f"/api/v1/realistic-review-ugc/typography/references/{ref.id}/image",
+                            "thumbnail_url": (
+                                f"/api/v1/realistic-review-ugc/typography/references/{ref.id}/image?thumbnail=true&size=512"
+                            ),
                             "created_at": ref.created_at,
                             "reviewed_at": ref.reviewed_at,
                             "updated_at": ref.updated_at,

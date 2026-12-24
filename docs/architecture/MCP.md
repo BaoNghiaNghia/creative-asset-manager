@@ -63,6 +63,16 @@ without opening raw unauthenticated or stateful endpoints.
      and omitting `MetadataProfileModel.prompt_template`.
    - AI cost and token `usage` is omitted unless the intersected principal holds
      `ai_operations.read` or `ai_budget.read`.
+   - **Pre-signed revocable HTTPS media links (`mcp_ticket`):** Every internal CAM image
+     or video URL returned across Asset Explorer, GatorHats, and Etsy Spy tools is
+     automatically signed as a complete `https://` URL with an `HMAC-SHA256`
+     `mcp_ticket` (`24h` TTL, bound to `credential_id`, `tenant_id`, canonical path,
+     and canonical query parameters) so browsers, Markdown viewers, spreadsheets, and
+     agents can open images directly without browser session cookies. Every media hit
+     re-verifies live credential `status == 'active'`, RBAC/navbar module grants,
+     Viewer folder scope, and GatorHats non-TikTokShop entity isolation; revoking an
+     MCP key invalidates all its previously issued media links immediately. Allowlisted
+     read-only media `GET`/`HEAD` routes also accept `Authorization: Bearer cam_mcp_...`.
    - Operational logs record only `tenant_id`, `credential_id`, `method`, `tool`,
      `is_error`, and `duration_ms`—never Bearer tokens, queries, or response bodies.
 

@@ -2,18 +2,50 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy import select
+from starlette.background import BackgroundTask
 
 from app.core.config import get_settings
+from app.domain.providers.contracts import OpenStoredAssetInput, StorageProviderError
+from app.modules.assets.model import AssetModel
+from app.modules.authorization.principal import (
+    CurrentPrincipal,
+    require_all_permissions,
+    require_permission,
+)
+from app.modules.mcp import auth as mcp_auth
 from app.modules.mcp.auth import authenticate_mcp_request
 from app.modules.mcp.management import management_router
 from app.modules.mcp.protocol import dispatch_jsonrpc_message, jsonrpc_error
+from app.modules.realistic_review_ugc import typography_router
+from app.modules.realistic_review_ugc.colorways import PRODUCTS_STAGE1_SELECTED_ROOT
+from app.modules.realistic_review_ugc.model import (
+    RrugcColorwayJobModel,
+    RrugcImageOutputVersionModel,
+    RrugcKeywordVolumeModel,
+    RrugcSourcePlanModel,
+)
+from app.modules.realistic_review_ugc.typography_output_history import HISTORY_STAGE
+from app.modules.storage.model import AssetStorageObjectModel
+from app.modules.storage.provider_factory import build_managed_storage_provider
+from app.modules.video_generation.model import (
+    VideoGenerationReferenceModel,
+    VideoGenerationRunModel,
+)
+from app.providers.storage.unconfigured import UnconfiguredAssetStorageProvider
 
 router = APIRouter(prefix="/api/v1", tags=["mcp"])
 router.include_router(management_router)
 
 MAX_MCP_PAYLOAD_BYTES = 262_144  # 256 KiB
+
+_TYPO_HISTORY_READ = require_all_permissions(
+    "realistic_review_ugc.read",
+    "typography_reference.read",
+)
+_GATOR_READ = require_permission("realistic_review_ugc.read")
 
 
 def _ensure_enabled():
@@ -45,6 +77,186 @@ async def mcp_get_not_allowed() -> JSONResponse:
 @router.delete("/mcp", include_in_schema=False)
 async def mcp_delete_not_allowed() -> JSONResponse:
     return _method_not_allowed()
+
+
+@router.get(
+    "/realistic-review-ugc/typography/history/{keyword_id}/outputs/{version}",
+    include_in_schema=False,
+)
+async def get_typography_v2_history_output(
+    keyword_id: str,
+    version: int,
+    principal: CurrentPrincipal = Depends(_TYPO_HISTORY_READ),
+) -> StreamingResponse:
+    tenant = principal.active_tenant_id
+    if not typography_router._tenant_can_use_v2(tenant):
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "typography_v2_disabled", "message": "Typography V2 is not enabled."},
+        )
+    with mcp_auth.SessionLocal() as session:
+        kw_exists = session.scalar(
+            select(RrugcKeywordVolumeModel.id).where(
+                RrugcKeywordVolumeModel.tenant_id == tenant,
+                RrugcKeywordVolumeModel.id == keyword_id,
+            )
+        )
+        if kw_exists is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "typography_history_unavailable", "message": "Keyword unavailable."},
+            )
+        row = session.scalar(
+            select(RrugcImageOutputVersionModel).where(
+                RrugcImageOutputVersionModel.tenant_id == tenant,
+                RrugcImageOutputVersionModel.stage == HISTORY_STAGE,
+                RrugcImageOutputVersionModel.job_id == keyword_id,
+                RrugcImageOutputVersionModel.version == version,
+            )
+        )
+        if row is None or not row.remote_file_id:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "output_version_not_found", "message": "Typography V2 output not found."},
+            )
+        remote_id = row.remote_file_id
+        content_type = row.content_type or "image/png"
+        size_bytes = row.size_bytes
+
+    storage = build_managed_storage_provider(mcp_auth.get_settings())
+    if isinstance(storage, UnconfiguredAssetStorageProvider):
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "managed_storage_unavailable", "message": "Managed Storage is unavailable."},
+        )
+    try:
+        stream = await storage.open_asset(
+            OpenStoredAssetInput(
+                tenant_id=tenant,
+                asset_id=f"rrugc-typography-v2:{keyword_id}:{version}",
+                remote_file_id=remote_id,
+                content_type=content_type,
+                size_bytes=size_bytes,
+            )
+        )
+    except StorageProviderError as exc:
+        raise HTTPException(
+            status_code=503 if exc.retryable else 404,
+            detail={"code": "output_version_unavailable", "message": "Typography V2 output unavailable."},
+        ) from exc
+    return StreamingResponse(
+        stream.body,
+        media_type=stream.content_type or content_type,
+        background=BackgroundTask(stream.close),
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get(
+    "/realistic-review-ugc/products-stage3/videos/{generation_id}/file",
+    include_in_schema=False,
+)
+async def get_products_stage3_video_file(
+    generation_id: str,
+    principal: CurrentPrincipal = Depends(_GATOR_READ),
+) -> StreamingResponse:
+    tenant = principal.active_tenant_id
+    with mcp_auth.SessionLocal() as session:
+        run = session.scalar(
+            select(VideoGenerationRunModel)
+            .join(
+                VideoGenerationReferenceModel,
+                (VideoGenerationReferenceModel.run_id == VideoGenerationRunModel.id)
+                & (VideoGenerationReferenceModel.tenant_id == tenant),
+            )
+            .join(
+                AssetStorageObjectModel,
+                (AssetStorageObjectModel.asset_id == VideoGenerationReferenceModel.asset_id)
+                & (AssetStorageObjectModel.tenant_id == tenant),
+            )
+            .join(
+                RrugcColorwayJobModel,
+                (RrugcColorwayJobModel.output_remote_file_id == AssetStorageObjectModel.remote_file_id)
+                & (RrugcColorwayJobModel.tenant_id == tenant),
+            )
+            .join(
+                RrugcSourcePlanModel,
+                (RrugcSourcePlanModel.id == RrugcColorwayJobModel.source_plan_id)
+                & (RrugcSourcePlanModel.tenant_id == tenant),
+            )
+            .where(
+                VideoGenerationRunModel.tenant_id == tenant,
+                VideoGenerationRunModel.id == generation_id,
+                RrugcSourcePlanModel.root_folder_id == PRODUCTS_STAGE1_SELECTED_ROOT,
+            )
+            .limit(1)
+        )
+        if run is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "products_video_not_found", "message": "GatorHats product video not found."},
+            )
+        if run.status != "completed" or not run.output_asset_id:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "video_generation_not_completed",
+                    "message": "Generated video is not available yet.",
+                },
+            )
+        stored = session.scalar(
+            select(AssetStorageObjectModel).where(
+                AssetStorageObjectModel.tenant_id == tenant,
+                AssetStorageObjectModel.asset_id == run.output_asset_id,
+                AssetStorageObjectModel.status == "stored",
+                AssetStorageObjectModel.remote_file_id.is_not(None),
+            )
+        )
+        if stored is None or not stored.remote_file_id:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "video_generation_result_unavailable", "message": "Generated video is unavailable."},
+            )
+        asset = session.get(AssetModel, run.output_asset_id)
+        output_asset_id = run.output_asset_id
+        remote_id = stored.remote_file_id
+        mime = asset.mime_type if asset and asset.mime_type else "video/mp4"
+        size_bytes = asset.size_bytes if asset else None
+
+    storage = build_managed_storage_provider(mcp_auth.get_settings())
+    if isinstance(storage, UnconfiguredAssetStorageProvider):
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "managed_storage_unavailable", "message": "Managed Storage is unavailable."},
+        )
+    try:
+        stream = await storage.open_asset(
+            OpenStoredAssetInput(
+                tenant_id=tenant,
+                asset_id=output_asset_id,
+                remote_file_id=remote_id,
+                content_type=mime,
+                size_bytes=size_bytes,
+            )
+        )
+    except StorageProviderError as exc:
+        raise HTTPException(
+            status_code=503 if exc.retryable else 404,
+            detail={"code": "video_generation_result_unavailable", "message": "Generated video is unavailable."},
+        ) from exc
+    return StreamingResponse(
+        stream.body,
+        media_type=stream.content_type or mime,
+        background=BackgroundTask(stream.close),
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'inline; filename="gatorhats-video-{generation_id}.mp4"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/mcp")
