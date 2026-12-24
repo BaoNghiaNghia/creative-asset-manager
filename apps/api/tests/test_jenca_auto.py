@@ -97,7 +97,13 @@ def test_prompt_anchors_ink_keeps_listing_data_private():
     job = SimpleNamespace(title="PRIVATE tshirt", keyword="PRIVATE", listing_key="12345", artwork_sha256="h")
     p = auto.plan(job, "outdoors")
     assert "PRIVATE" not in p["prompt"] and "PRIVATE" not in p["referenceImagePrompt"]
-    assert "phone" in p["prompt"] and auto.PAYOFF in p["prompt"] and auto.ACTION in p["prompt"]
+    assert "handheld phone" in p["prompt"]
+    assert "0-4s HOOK:" in p["prompt"] and "4-11s ACTION:" in p["prompt"] and "11-15s PAYOFF:" in p["prompt"]
+    assert p["storyBeats"]["hook"] in p["prompt"]
+    assert p["storyBeats"]["action"] in p["prompt"]
+    assert p["storyBeats"]["payoff"] in p["prompt"]
+    assert "shoulders still" not in p["prompt"].lower()
+    assert len(p["prompt"]) <= 1650
     assert "HARD CUT" not in p["prompt"] and not p["plannedCutsSeconds"]
 
 
@@ -1184,7 +1190,7 @@ def test_muse_handoff_reconciles_failed_qahold_nonfront_and_image_holds_into_jen
     opening_back = SimpleNamespace(
         png=base.png,
         source_sha="c" * 64,
-        opening_sha=batch.plan_for(refreshed_back, automatic=True)["openingSha"],
+        opening_sha=batch.plan_for(refreshed_back, automatic=True, placement="back")["openingSha"],
     )
     monkeypatch.setattr(auto, "grant", Mock())
     monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
@@ -1217,3 +1223,190 @@ def test_muse_handoff_reconciles_failed_qahold_nonfront_and_image_holds_into_jen
     assert batch.previous()["state"] == "drive_verified" and batch.previous()["listing"] == lid_back
     finished_back = db.get(op.Job, (tenant, lid_back))
     assert video_ugc_view(finished_back)["count"] == 1
+
+
+
+def test_scraped_keyword_never_hijacks_real_design_title_and_motifs_expand():
+    cryptid = SimpleNamespace(
+        title="Cryptid National Parks Hoodie UNSX 90s Protect Our Parks Vintage Camping Hiking Sweatshirt",
+        keyword="Santa Christmas sweatshirt",
+        listing_key="4535875724",
+        artwork_sha256="a" * 64,
+    )
+    p_cryptid = auto.plan(cryptid, "everyday")
+    assert p_cryptid["cue"] == "outdoors"
+    assert "Christmas" not in p_cryptid["prompt"]
+
+    nasa = SimpleNamespace(
+        title="NASA Wormhole T-Shirt, Comfort Colors Space Nerd Graphic Tee",
+        keyword="OBSESSION Movie Shirt",
+        listing_key="4440245875",
+        artwork_sha256="b" * 64,
+    )
+    assert auto.plan(nasa, "everyday")["cue"] == "science"
+
+    mahjong = SimpleNamespace(
+        title="Mahjong Pause Never Mind Sweatshirt, Funny Mahjong Crewneck",
+        keyword="Sweatshirt Gift",
+        listing_key="4616880118",
+        artwork_sha256="c" * 64,
+    )
+    assert auto.plan(mahjong, "everyday")["cue"] == "gaming"
+
+
+def test_design_story_validator_rejects_underage_static_or_injection_fields():
+    from app.operations import jenca_design_story as ds
+
+    good = {
+        "design_motif": "humorous mahjong club tile graphic",
+        "story_mood": "playful",
+        "setting": "a sunlit wooden game table corner with stacked mahjong tiles",
+        "prop_detail": "a single ceramic mahjong tile held low above the tabletop",
+        "beat1_hook": "steps casually up to the wooden game table while scanning the tile rack",
+        "beat2_action": "picks up one mahjong tile low with one hand and playfully rethinks the move",
+        "beat3_payoff": "sets the tile down and chuckles warmly as the handheld phone steps closer",
+        "reaction": "a playful self-aware grin",
+        "ambient_audio": "crisp ceramic tile clicks on wood and a light chuckle",
+    }
+    cleaned = ds.validate_story_payload(good)
+    assert cleaned is not None and cleaned["story_mood"] == "playful"
+
+    bad_cases = [
+        {**good, "beat2_action": "holds a cute toddler kid in front of the table"},
+        {**good, "setting": "a backyard party with a little girl and boy running"},
+        {**good, "beat1_hook": "walks hand in hand with a romantic partner couple"},
+        {**good, "beat2_action": "stands still with shoulders still and motionless gaze"},
+        {**good, "prop_detail": "visit https:" + chr(47) * 2 + "evil.example for details"},
+        {**good, "beat2_action": "invoke $imagegen with a HARD CUT to close-up"},
+        {**good, "story_mood": "angry"},
+    ]
+    for bad in bad_cases:
+        assert ds.validate_story_payload(bad) is None
+
+
+def test_legacy_natural_motion_pilot_and_grant_remain_compatible(state):
+    file = batch.folder().joinpath(auto.APPROVAL)
+    legacy_permit = dict(permit(), motion=auto.LEGACY_MOTION)
+    batch.control.write_private(file, legacy_permit)
+    assert auto.grant("tenant")["motion"] == auto.LEGACY_MOTION
+
+    legacy_proof = dict(proof(), direction=dict(motion=auto.LEGACY_MOTION))
+    assert auto.verified(legacy_proof) and auto.rollout_ready(legacy_proof)
+
+
+def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, monkeypatch):
+    import json
+    from contextlib import nullcontext
+    from pathlib import Path
+    from app.operations import jenca_design_story as ds
+    from app.modules.muse_bridge.ui import video_ugc_view
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    job = db.get(op.Job, (tenant, a.listing))
+    job.title = "Mahjong Pause Never Mind Sweatshirt"
+    db.commit()
+
+    main_bytes = b"slot1-mahjong-print-png"
+    worn_bytes = b"slot4-mahjong-onbody-png"
+    main_sha = auto.sha256(main_bytes).hexdigest()
+
+    fake_settings = SimpleNamespace(
+        CODEX_IMAGE_GENERATION_ENABLED=True,
+        IMAGE_GENERATION_ENABLED=True,
+        CODEX_IMAGE_HOME=state,
+        CODEX_IMAGE_BINARY="codex",
+        IMAGE_GENERATION_STAGING_ROOT=state,
+    )
+    monkeypatch.setattr(batch, "get_settings", lambda: fake_settings)
+
+    vision_story = {
+        "design_motif": "humorous mahjong club tile graphic",
+        "story_mood": "playful",
+        "setting": "a sunlit wooden game table corner with stacked ivory mahjong tiles",
+        "prop_detail": "one ceramic mahjong tile held low above the tabletop",
+        "beat1_hook": "steps casually up to the wooden game table while scanning the tile rack",
+        "beat2_action": "picks up one mahjong tile low with one hand, pauses, and sets it back playfully",
+        "beat3_payoff": "leans back slightly toward the handheld phone as the camera drifts closer",
+        "reaction": "a playful self-aware chuckle and grin",
+        "ambient_audio": "crisp ceramic mahjong tile clicks on wood and a warm chuckle",
+    }
+    codex_calls = []
+
+    def fake_codex_run(cmd, **kwargs):
+        codex_calls.append(cmd)
+        env = kwargs.get("env") or {}
+        assert "JENCA_API_KEY" not in env and "OPENAI_API_KEY" not in env
+        assert "read-only" in cmd and "--output-schema" in cmd
+        imgs = [Path(cmd[i + 1]).read_bytes() for i, tok in enumerate(cmd) if tok == "-i"]
+        assert imgs == [main_bytes, worn_bytes]
+        out_path = Path(cmd[cmd.index("-o") + 1])
+        out_path.write_text(json.dumps(vision_story), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(ds, "acquire_worker_profile", lambda *args, **kw: nullcontext((None, state)))
+    monkeypatch.setattr(ds, "_isolated_job_codex_home", lambda _p, _f: state)
+    monkeypatch.setattr(ds.subprocess, "run", fake_codex_run)
+
+    async def fake_opening_generate(db_s, cfg, auth_h, lid, art, *, reviewed_scene=None, automatic=False, main=None):
+        assert automatic is True and main == main_bytes
+        live_plan = auto.plan(job, "gaming", tenant=tenant, main_sha=main_sha, placement="front")
+        assert live_plan["storySource"] == ds.VISION_SOURCE
+        assert "mahjong tile" in live_plan["referenceImagePrompt"]
+        return SimpleNamespace(png=base.png, source_sha=a.source, opening_sha=live_plan["openingSha"], hero_sha=a.hero)
+
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", a.source)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=worn_bytes))
+    monkeypatch.setattr(batch.jenca_opening, "generate", fake_opening_generate)
+    monkeypatch.setattr(batch.drive, "stage_cache", AsyncMock())
+    monkeypatch.setattr(
+        batch.vision,
+        "verify_mp4_media",
+        lambda mp4_bytes, *, main_sha="": {
+            "sha256": auto.sha256(mp4_bytes).hexdigest(),
+            "main": main_sha,
+            "samples": 90,
+            "issues": [],
+            "warnings": [],
+            "method": "cam_auto_mp4_v1",
+        },
+    )
+    monkeypatch.setattr(
+        batch.drive,
+        "save",
+        AsyncMock(side_effect=lambda t, appr, mp4: _full_drive_receipt(appr.listing, appr.artwork, mp4)),
+    )
+    base.client.funded_quote.return_value = ({}, 480)
+
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "accepted"
+    assert len(codex_calls) == 1
+    sent_prompt = base.client.prepare.call_args.args[5]
+    assert "humorous mahjong club tile graphic" in sent_prompt
+    assert "0-4s HOOK: steps casually up to the wooden game table" in sent_prompt
+    assert "4-11s ACTION: picks up one mahjong tile low" in sent_prompt
+    assert "11-15s PAYOFF: leans back slightly toward the handheld phone" in sent_prompt
+    assert "crisp ceramic mahjong tile clicks on wood" in sent_prompt
+
+    # Cached story is reused without a second Codex Vision subprocess call
+    cached = ds.ensure_design_story(
+        db, fake_settings, tenant, job,
+        main_bytes=main_bytes, main_sha=main_sha, source_bytes=worn_bytes, placement="front",
+    )
+    assert cached["design_motif"] == "humorous mahjong club tile graphic"
+    assert len(codex_calls) == 1
+
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "drive_verified"
+    refreshed = db.get(op.Job, (tenant, a.listing))
+    rec = refreshed.output_receipts[op.v.JOURNAL]["9:16"]
+    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_DESIGN_STORY_1"
+    assert rec["direction"]["storySource"] == "codex_vision_v1"
+    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_DESIGN_STORY_1"
+    assert video_ugc_view(refreshed)["count"] == 1

@@ -10,12 +10,15 @@ from sqlalchemy.orm import Session
 from app.modules.etsy_spy import picked_fleet
 from app.modules.etsy_spy.imagegen_drive import read_design_from_drive
 from app.modules.muse_bridge import jenca_control as control
-from . import jenca_occasion as occasions, jenca_portrait as op, jenca_single as single
+from . import jenca_design_story as design_story, jenca_occasion as occasions, jenca_portrait as op, jenca_single as single
 from .jenca_portrait import Job, Command, Photo, v, _check
 
 CAMPAIGN = "cam-vertical-auto-v1"
 APPROVAL = CAMPAIGN + ".json"
-MOTION = "CAM_JENCA_NATURAL_1"
+LEGACY_MOTION = design_story.LEGACY_MOTION
+MOTION = design_story.MOTION
+AUTO_MOTIONS = design_story.AUTO_MOTIONS
+STORY_PROFILE = design_story.TREATMENT
 CREDIT_SECONDS = 600
 # December 23 owner amendment. Only this existing approved wallet and reviewed
 # pilot can use this Jenca model. A new tenant or campaign retains its primary.
@@ -26,37 +29,17 @@ MODEL_SECONDS = 1800
 BOTH_SECONDS = 3600
 AMBIGUOUS_SUBMIT_SECONDS = 900
 STALE_RENDER_SECONDS = 4 * 3600
-FRAME = (
-    "One clearly adult wearer, shoulders square to the camera. Arms relaxed at the sides. "
-    "Empty hands below the print. Entire design clearly visible with fabric margins."
-)
-ACTION = "One small glance to the side, shoulders still."
-PAYOFF = "Eyes return to the lens."
-OPENING = (
-    "Extend the first on-body photo vertically into a native 9:16 still. Use its wearer and shirt "
-    "unchanged. Keep the ink pixels, text, placement and scale intact. The second image is a close "
-    "reference for ink detail only. Never copy its garment color or pose. Keep the head through hem "
-    "in frame, torso large, print sharply in focus. No extra text, labels or objects in front. "
-    + FRAME + " " + v.story.BODY + v.story.RULE
-)
+FRAME = design_story.DEFAULT_FRAME
 
 
-def plan(job, theme):
-    topic, occasion, scene, cue = occasions.cue_for(job, theme)
-    setting, sound, reaction = occasions.CUES[cue]
-    opening = OPENING + f" Only in the distant background, suggest {setting}. Keep it unobtrusive."
-    prompt = (
-        "Animate the supplied photograph in a single continuous 15-second real-time phone shot. "
-        "Steady camera at constant distance. Fixed framing from head to hem. "
-        "The shirt stays front-facing, perfectly legible and identical to frame one throughout. "
-        "Keep all lettering, ink, placement, neckline and garment color unchanged. "
-        "Hands remain relaxed below the artwork. Natural blinking and quiet breathing. "
-        f"Keep {setting} in the background. We hear {sound}. {ACTION} {PAYOFF} "
-        f"Finish with {reaction}. No cuts, zoom, captions, other people or dialogue. " + v.story.RULE
+def plan(job, theme, *, tenant="", main_sha="", placement="front"):
+    return design_story.plan_for_job(
+        job,
+        theme,
+        tenant=tenant,
+        main_sha=main_sha,
+        placement=placement,
     )
-    return dict(motion=MOTION, topic=topic, occasion=occasion, scene=scene, plannedCutsSeconds=[],
-                treatment=occasions.PROFILE, cue=cue, openingSha=sha256(opening.encode()).hexdigest(),
-                promptSha=sha256(prompt.encode()).hexdigest(), referenceImagePrompt=opening, prompt=prompt)
 
 
 def grant(tenant):
@@ -64,7 +47,7 @@ def grant(tenant):
     data = control.read_private(batch.folder().joinpath(APPROVAL))
     _check(bool(tenant) and data.get("enabled") is True and data.get("tenant") == tenant and data.get("campaign") == CAMPAIGN
            and data.get("scope") == "all_eligible_front_c1717" and data.get("model") == v.MODEL
-           and data.get("motion") == MOTION and data.get("budget") == "available_wallet"
+           and data.get("motion") in AUTO_MOTIONS and data.get("budget") == "available_wallet"
            and data.get("creditCheckSeconds") == CREDIT_SECONDS and data.get("pilotRequired") is True
            and data.get("delivery") == "private_drive_review" and data.get("recharge") is False)
     return data
@@ -77,6 +60,37 @@ def main_photo(db, tenant, job):
         Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == "C1717", Photo.placement.in_(op.PLACEMENTS),
         Photo.slot == 1, Photo.pack_id == pack, picked_fleet.active_image(tenant))).one()
     return pack, photo.drive_file_id, photo.output_sha256
+
+
+def placement_for(db, tenant, job, pack=None):
+    if not isinstance(db, Session) or not tenant or not job:
+        return "front"
+    stmt = select(Photo.placement).where(
+        Photo.tenant_id == tenant,
+        Photo.listing_key == job.listing_key,
+        Photo.design_sha256 == job.artwork_sha256,
+        Photo.garment_code == "C1717",
+        Photo.placement.in_(op.PLACEMENTS),
+        Photo.slot == 4,
+        picked_fleet.active_image(tenant),
+    )
+    if pack is not None:
+        stmt = stmt.where(Photo.pack_id == pack)
+    found = db.scalar(stmt.limit(1))
+    return found if found in op.PLACEMENTS else "front"
+
+
+def ensure_story(db, settings, tenant, job, *, main_bytes, main_sha, source_bytes, placement="front"):
+    return design_story.ensure_design_story(
+        db,
+        settings,
+        tenant,
+        job,
+        main_bytes=main_bytes,
+        main_sha=main_sha,
+        source_bytes=source_bytes,
+        placement=placement,
+    )
 
 
 def auto_phase_ready(db, tenant, job, cmd):
@@ -433,7 +447,7 @@ def reviewed_copy(it):
         it.get("campaign") == CAMPAIGN
         and it.get("state") == "operator_review"
         and it.get("id")
-        and (it.get("direction") or {}).get("motion") == MOTION
+        and (it.get("direction") or {}).get("motion") in AUTO_MOTIONS
         and it.get("model") in MODELS
         and file.get("storageVerified") is True
         and file.get("drive_file_id")
@@ -466,7 +480,7 @@ def publishable(entry, job):
         and entry.get("listing") == job.listing_key
         and entry.get("artwork") == job.artwork_sha256
         and entry.get("model") in MODELS
-        and (entry.get("direction") or {}).get("motion") == MOTION
+        and (entry.get("direction") or {}).get("motion") in AUTO_MOTIONS
         and video
         and video == file.get("sha256")
         and (not visual.get("sha256") or visual.get("sha256") == video)
@@ -480,7 +494,7 @@ def publishable(entry, job):
     )
 
 
-def stored_upload_entry(saved):
+def stored_upload_entry(saved, *, motion=MOTION):
     return {
         **saved,
         "storyVersion": op.bridge.STORY_VERSION,
@@ -494,7 +508,7 @@ def stored_upload_entry(saved):
         "garmentSkuContract": op.bridge.GARMENT_SKU,
         "garmentPolicyVersion": op.bridge.GARMENT_POLICY_VERSION,
         "garmentQaStatus": "pending_independent_visual_review",
-        "motionPromptVersion": MOTION,
+        "motionPromptVersion": motion if motion in AUTO_MOTIONS else MOTION,
         "motionVersionSource": CAMPAIGN,
     }
 
@@ -504,7 +518,8 @@ def _apply_verified_upload(receipts, entry):
     existing = uploads.get(op.RATIO)
     if isinstance(existing, dict) and existing.get("storageVerified") is True:
         return False
-    uploads[op.RATIO] = stored_upload_entry(entry["reviewDrive"])
+    entry_motion = ((entry.get("direction") or {}).get("motion") or MOTION)
+    uploads[op.RATIO] = stored_upload_entry(entry["reviewDrive"], motion=entry_motion)
     receipts["drive_uploads"] = uploads
     receipts.setdefault("videoContentQa", "pending_review")
     receipts.setdefault("videoGarmentQa", "pending_independent_visual_review")

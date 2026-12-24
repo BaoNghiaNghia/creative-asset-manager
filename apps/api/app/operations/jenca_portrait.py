@@ -85,6 +85,7 @@ def _photo(db, tenant, a):
            and rows[0].pack_id == rows[1].pack_id
            and rows[0].placement == rows[1].placement
            and any(row.slot == 4 and row.output_sha256 == a.source for row in rows))
+    return rows[0].placement
 
 
 def _candidate(db, tenant, a, quote):
@@ -132,14 +133,20 @@ def _candidate(db, tenant, a, quote):
         and not bridge._fresh_action_story_v1(job))
     circuit = bridge.renderer_circuit(db, tenant)
     _check(not circuit["open"] and not circuit.get("probeRequired"))
-    _photo(db, tenant, a)
+    placement = _photo(db, tenant, a)
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     from . import jenca_auto as auto
     if a.campaign == auto.CAMPAIGN:
         auto.grant(tenant)
         _check(re.fullmatch("[0-9a-f]{64}", a.main) and auto.main_photo(db, tenant, job)[2] == a.main)
-        direction = auto.plan(job, candidate["storyTheme"])
+        direction = auto.plan(
+            job,
+            candidate["storyTheme"],
+            tenant=tenant,
+            main_sha=a.main,
+            placement=placement,
+        )
         prompt = direction.pop("prompt")
         direction.pop("referenceImagePrompt")
         return cmd, job, prompt, direction

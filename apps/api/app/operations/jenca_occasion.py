@@ -45,28 +45,31 @@ MOTIFS = (
     ("marina", "boat boating docking dockfather sailing marina"),
     ("golf", "golf golfing golfer"),
     ("moon", "moon moonlight howling"),
-    ("science", "scientist science chemistry physics"),
-    ("tea", "tea teapot"),
+    ("science", "scientist science chemistry physics photosynthesis botany nasa wormhole astronomy"),
+    ("tea", "tea teapot iroh"),
     ("art", "art artist painting painter gogh"),
     ("family", "mama mommy mom grandma dad daddy grandpa family"),
-    ("pets", "dachshund terrier bulldog frenchie dog dogs cats cat"),
-    ("sports", "football soccer baseball basketball"),
+    ("pets", "dachshund terrier bulldog frenchie dog dogs cats cat meow meowied"),
+    ("sports", "football soccer baseball basketball pickleball"),
     ("books", "books bookish reading librarian"),
-    ("faith", "jesus christian church"),
+    ("faith", "jesus christian church bible prayer pastor"),
+    ("wildlife", "hippo zoo wildlife bird goose"),
     ("music", "music musician guitar concert"),
     ("school", "school teacher"),
-    ("coffee", "coffee espresso"),
-    ("outdoors", "hiking camping"),
-    ("humor", "funny humor joke"),
+    ("coffee", "coffee espresso latte"),
+    ("outdoors", "hiking camping national park cryptid trail fishing"),
+    ("gaming", "mahjong chess boardgame controller arcade"),
+    ("humor", "funny humor joke sarcastic"),
     ("retro", "retro vintage"),
 )
 
 
 def cue_for(job, theme):
     title, keyword = (s[:700] if isinstance(s, str) else "" for s in (job.title, job.keyword))
-    topic, occasion, scene = story.direction(theme, title=title, keyword=keyword,
-                                            identity=f"{job.listing_key}:{job.artwork_sha256}")
     words = set(re.findall("[a-z0-9]+", title.lower()))
+    effective_keyword = "" if len(words) >= 2 else keyword
+    topic, occasion, scene = story.direction(theme, title=title, keyword=effective_keyword,
+                                            identity=f"{job.listing_key}:{job.artwork_sha256}")
     if topic == "memorial":
         return topic, "remembrance", scene, "remembrance"
     # Generic gift terms in SEO tails should not displace a specific event or title motif.

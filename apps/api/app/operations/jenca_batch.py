@@ -127,11 +127,17 @@ def eligible(db, tenant, job, *, automatic=False):
                 and jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256))
 
 
-def plan_for(job, *, automatic=False):
+def plan_for(job, *, automatic=False, tenant="", main_sha="", placement="front"):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     if automatic:
-        return auto.plan(job, candidate["storyTheme"])
+        return auto.plan(
+            job,
+            candidate["storyTheme"],
+            tenant=tenant,
+            main_sha=main_sha,
+            placement=placement,
+        )
     plan = v.story.plan(job, candidate["storyTheme"])
     prompt, direction = single.brief(job, candidate["storyTheme"])
     return {**plan, **direction, "prompt": prompt}
@@ -201,7 +207,7 @@ async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_
     except (ValueError, TimeoutError, HTTPException, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         last = previous()
         if not automatic or last.get("listing") != listing or last.get("state") not in (
-                "reading_sources", "opening", "opening_qa"):
+                "reading_sources", "story_planning", "opening", "opening_qa"):
             raise
         db.rollback()
         # No paid request yet. Give other listings a turn without clearing any receipt.
@@ -214,8 +220,15 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     if not jenca_pack.complete(db, tenant, listing, art):
         return report("waiting_for_ten_images", listing)
     pack, remote, digest = source(db, tenant, job, automatic=automatic)
-    plan = plan_for(job, automatic=automatic)
+    placement = auto.placement_for(db, tenant, job, pack) if automatic else "front"
     main_ref = auto.main_photo(db, tenant, job) if automatic else None
+    plan = plan_for(
+        job,
+        automatic=automatic,
+        tenant=tenant if automatic else "",
+        main_sha=main_ref[2] if automatic else "",
+        placement=placement,
+    )
     db.rollback()
     if automatic:
         auto.grant(tenant)
@@ -233,6 +246,25 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     main = await auto.main_bytes(tenant, main_ref) if automatic else None
     data = await drive.original(tenant, pack, remote, digest)
     settings = get_settings()
+    if automatic:
+        report("story_planning", listing)
+        auto.ensure_story(
+            db,
+            settings,
+            tenant,
+            job,
+            main_bytes=main,
+            main_sha=main_ref[2],
+            source_bytes=data,
+            placement=placement,
+        )
+        plan = plan_for(
+            job,
+            automatic=True,
+            tenant=tenant,
+            main_sha=main_ref[2],
+            placement=placement,
+        )
     report("opening", listing)
     key = opening = None
     reused = False
@@ -324,7 +356,7 @@ async def finish(db, tenant, auth, job):
         return report("reconciliation_required", listing)
     a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
                  campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""), model=it.get("model", v.MODEL))
-    _check(it["direction"]["motion"] == (auto.MOTION if automatic else single.MOTION))
+    _check(it["direction"]["motion"] in auto.AUTO_MOTIONS if automatic else it["direction"]["motion"] == single.MOTION)
     non_pilot_auto = automatic and it.get("pilot") is False
     stale = non_pilot_auto and started is not None and now - started >= auto.STALE_RENDER_SECONDS
     superseded = False

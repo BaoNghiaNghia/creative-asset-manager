@@ -73,14 +73,6 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     _check(jenca_pack.complete(db, tenant, listing, artwork))
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
-    plan = v.story.plan(job, candidate["storyTheme"], reviewed_scene=reviewed_scene)
-    if automatic:
-        from . import jenca_auto as auto
-        auto.grant(tenant)
-        _check(main and hashlib.sha256(main).hexdigest() == auto.main_photo(db, tenant, job)[2])
-        plan = auto.plan(job, candidate["storyTheme"])
-    else:
-        _check(main is None)
     placements = PLACEMENTS if automatic else ("front",)
     photos = db.scalars(select(Photo).where(
         Photo.tenant_id == tenant, Photo.listing_key == listing, Photo.slot.in_((1, 4)),
@@ -89,6 +81,21 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     _check(len(photos) == 2 and {p.slot for p in photos} == {1, 4}
            and photos[0].pack_id == photos[1].pack_id
            and photos[0].placement == photos[1].placement)
+    plan = v.story.plan(job, candidate["storyTheme"], reviewed_scene=reviewed_scene)
+    if automatic:
+        from . import jenca_auto as auto
+        auto.grant(tenant)
+        main_sha = hashlib.sha256(main).hexdigest() if main else ""
+        _check(main and main_sha == auto.main_photo(db, tenant, job)[2])
+        plan = auto.plan(
+            job,
+            candidate["storyTheme"],
+            tenant=tenant,
+            main_sha=main_sha,
+            placement=photos[0].placement,
+        )
+    else:
+        _check(main is None)
     photo = next(p for p in photos if p.slot == 4)
     pack, remote, digest = photo.pack_id, photo.drive_file_id, photo.output_sha256
     db.rollback()
