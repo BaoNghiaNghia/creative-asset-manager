@@ -75,6 +75,22 @@ def _unpack_frames(sampled):
     return sampled, []
 
 
+def verify_mp4_media(data, *, main_sha=""):
+    """Verify MP4 decodes cleanly across 90 sampled frames + native detail strip without blocking on visual/audio flags."""
+    sheets, audio_issues = _unpack_frames(frames(data))
+    strip = details(data)
+    if not strip.startswith(b"\xff\xd8") or not strip.endswith(b"\xff\xd9"):
+        raise ValueError("missing_detail")
+    return {
+        "sha256": sha256(data).hexdigest(),
+        "issues": [],
+        "warnings": list(audio_issues),
+        "samples": len(sheets) * 15,
+        "method": "cam_auto_mp4_v1",
+        **({"main": main_sha} if main_sha else {}),
+    }
+
+
 def frames(data):
     """Six ordered sheets, six samples per second across all three shots, plus audio QA issues."""
     # Decode through stdin, never persist an MP4. No crop or transcode of the delivered asset.

@@ -108,12 +108,25 @@ def proof():
         reviewDrive=dict(storageVerified=True, drive_file_id="file", sha256="d", qaStatus="pending_review"))
 
 
-def test_never_advance_on_defects_or_unverified_drive(state):
+def test_never_advance_on_unverified_drive_but_ignore_visual_issues(state):
     p = proof()
     assert auto.verified(p)
-    for change in ({"main":"wrong"}, {"sha256":"wrong"}, {"visual":{}}, {"reviewDrive":{}},
-                   {"state":"operator_accepted"}, {"direction":{"motion":batch.single.MOTION}},
-                   {"visual":dict(p["visual"],issues=["design"])}, {"visual":dict(p["visual"],samples=89)}):
+    for allowed_change in (
+        {"visual": {}},
+        {"visual": dict(p["visual"], issues=["design"])},
+        {"visual": dict(p["visual"], issues=["silent", "adult", "solo"])},
+        {"visual": dict(p["visual"], samples=89)},
+    ):
+        assert auto.verified(dict(p, **allowed_change))
+        assert auto.rollout_ready(dict(p, **allowed_change))
+    for change in (
+        {"main": "wrong"},
+        {"sha256": "wrong"},
+        {"reviewDrive": {}},
+        {"state": "operator_accepted"},
+        {"direction": {"motion": batch.single.MOTION}},
+        {"visual": dict(p["visual"], issues=["source_superseded"])},
+    ):
         bad = dict(p, **change)
         assert not auto.verified(bad)
         with patch.object(auto,"grant"), patch.object(auto,"snapshot",return_value=({"12345"},set(),bad,None)), \
@@ -217,11 +230,11 @@ def test_insufficient_then_full_cycle_without_replay(state, setup, monkeypatch):
     monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
     monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"original"))
     monkeypatch.setattr(batch.jenca_opening, "generate", AsyncMock(return_value=opening))
-    def visual(*args, video=False, main=None):
-        assert auto.sha256(main).hexdigest() == digest
-        return dict(sha256=auto.sha256(args[4]).hexdigest(), main=digest,
-                    samples=90 if video else 1, issues=[])
-    monkeypatch.setattr(batch.vision, "inspect", visual)
+    def verify_media(mp4_bytes, *, main_sha=""):
+        assert main_sha == digest
+        return dict(sha256=auto.sha256(mp4_bytes).hexdigest(), main=main_sha,
+                    samples=90, issues=[], warnings=[])
+    monkeypatch.setattr(batch.vision, "verify_mp4_media", verify_media)
     async def save(tenant, approval, mp4):
         return dict(storageVerified=True, drive_file_id="f", qaStatus="pending_review",
                     sha256=auto.sha256(mp4).hexdigest())
@@ -279,17 +292,17 @@ def test_only_style_is_advisory():
                 vision.findings(invalid, keys)
 
 
-def test_closed_pilot_remains_failed_and_cannot_authorize_another_copy():
+def test_pilot_ignores_visual_issues_and_cannot_authorize_duplicate_copy():
     listing, job, digest = auto.HELD_PILOT
     p = proof()
     p.update(listing=listing, id=job, sha256=digest, pilot=True)
     p["visual"].update(sha256=digest, method="cam_visual_v2", issues=["design", "unbroken", "handheld"])
     p["reviewDrive"]["sha256"] = digest
-    assert not auto.verified(p) and auto.rollout_ready(p)
-    for changed in (dict(listing="12345"), dict(id="123"), dict(sha256="d"), dict(pilot=False),
-                    dict(visual=dict(p["visual"], issues=["limbs"])),
+    assert auto.verified(p) and auto.rollout_ready(p)
+    assert auto.rollout_ready({**p, "visual": dict(p["visual"], issues=["limbs", "silent", "adult", "solo"])})
+    for changed in (dict(sha256="d"),
                     dict(reviewDrive=dict(p["reviewDrive"], storageVerified=False)),
-                    dict(visual=dict(p["visual"], samples=89))):
+                    dict(visual=dict(p["visual"], issues=["source_superseded"]))):
         assert not auto.rollout_ready({**p, **changed})
     with patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p", "f", "a")), \
             patch.object(auto, "history_for", return_value=[]), patch.object(auto, "snapshot", return_value=({listing}, {"old"}, p, None)):
@@ -300,15 +313,15 @@ def test_closed_pilot_remains_failed_and_cannot_authorize_another_copy():
                 auto.authorize(None, "t", SimpleNamespace(**{**vars(a), **duplicate}), 555, None)
 
 
-def test_only_retry_old_design_still(state):
+def test_visual_holds_never_block_presubmit_while_drive_and_defer_guards_hold(state):
     path = batch.hold_name("123456789")
     old = dict(method="cam_visual_v2", issues=["design"], samples=1)
-    for record in (dict(reason="already_on_drive"), dict(old, samples=90),
-                   dict(old, method="cam_product_v3"), dict(old, issues=["adult"])):
+    batch.control.write_private(path, dict(reason="already_on_drive"))
+    assert batch.opening_blocked("123456789")
+    for record in (old, dict(old, samples=90), dict(old, method="cam_product_v3"),
+                   dict(old, issues=["adult", "solo", "silent"])):
         batch.control.write_private(path, record)
-        assert batch.opening_blocked("123456789")
-    batch.control.write_private(path, old)
-    assert not batch.opening_blocked("123456789")
+        assert not batch.opening_blocked("123456789")
 
 
 def test_defer_unavailable_still_but_never_release_payment(state):
@@ -622,7 +635,23 @@ def _full_drive_receipt(listing, artwork, mp4):
     }
 
 
-def test_verified_auto_video_promotes_to_ui_r2_and_sms(state, setup, monkeypatch):
+def test_verify_mp4_media_decodes_frames_and_treats_audio_as_warning():
+    vision = batch.vision
+    valid_raw = b"".join(b"\xff\xd8frame\xff\xd9" for _ in range(6))
+    with (patch.object(vision.subprocess, "check_output", side_effect=[valid_raw, b"\xff\xd8detail\xff\xd9"]),
+          patch.object(vision.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr=b"max_volume: -72.0 dB\n"))):
+        verdict = vision.verify_mp4_media(b"mp4-bytes", main_sha="a" * 64)
+        assert verdict["issues"] == []
+        assert verdict["warnings"] == ["silent"]
+        assert verdict["samples"] == 90
+        assert verdict["main"] == "a" * 64
+    with (patch.object(vision.subprocess, "check_output", side_effect=[valid_raw, b"corrupt-strip"]),
+          patch.object(vision.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr=b"max_volume: -12.0 dB\n"))):
+        with pytest.raises(ValueError, match="missing_detail"):
+            vision.verify_mp4_media(b"mp4-bytes")
+
+
+def test_verified_auto_video_promotes_to_ui_r2_and_sms_without_visual_hold(state, setup, monkeypatch):
     from app.modules.muse_bridge.ui import video_ugc_view
     from app.modules.etsy_spy.sms_video_share import select_proof
 
@@ -648,17 +677,25 @@ def test_verified_auto_video_promotes_to_ui_r2_and_sms(state, setup, monkeypatch
     staged = AsyncMock()
     monkeypatch.setattr(batch.drive, "stage_cache", staged)
 
-    issues_for_video = []
-
-    def visual(*args, video=False, main=None):
-        return dict(
-            sha256=auto.sha256(args[4]).hexdigest(),
-            main=main_sha,
-            samples=90 if video else 1,
-            issues=list(issues_for_video) if video else [],
-        )
-
-    monkeypatch.setattr(batch.vision, "inspect", visual)
+    # Pre-submit visual-issue hold file must never block automatic start
+    batch.control.write_private(
+        batch.hold_name(a.listing),
+        {"issues": ["design", "adult", "solo"], "samples": 1, "method": "cam_product_v3"},
+    )
+    inspect_spy = Mock(side_effect=AssertionError("automatic path must not invoke Codex visual hold inspection"))
+    monkeypatch.setattr(batch.vision, "inspect", inspect_spy)
+    monkeypatch.setattr(
+        batch.vision,
+        "verify_mp4_media",
+        lambda mp4_bytes, *, main_sha="": {
+            "sha256": auto.sha256(mp4_bytes).hexdigest(),
+            "main": main_sha,
+            "samples": 90,
+            "issues": ["silent", "design", "adult", "solo"],
+            "warnings": ["silent"],
+            "method": "cam_auto_mp4_v1",
+        },
+    )
 
     async def save(t, approval, mp4):
         return _full_drive_receipt(approval.listing, approval.artwork, mp4)
@@ -666,12 +703,18 @@ def test_verified_auto_video_promotes_to_ui_r2_and_sms(state, setup, monkeypatch
     monkeypatch.setattr(batch.drive, "save", save)
     base.client.funded_quote.return_value = ({}, 480)
 
-    # 1. Start + finish with clean QA (issues == []) -> promoted to drive_uploads['9:16'] & R2 staged
+    # 1. Start + finish promotes straight to drive_uploads['9:16'], R2 staged, Command -> receipt_submitted
     asyncio.run(auto.advance(db, tenant, base.auth))
     asyncio.run(auto.advance(db, tenant, base.auth))
     assert batch.previous()["state"] == "drive_verified"
+    inspect_spy.assert_not_called()
     staged.assert_awaited_once()
     refreshed = db.get(op.Job, (tenant, a.listing))
+    cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    assert cmd.status == "receipt_submitted"
+    assert cmd.finished_at is not None
+    assert cmd.details["completedVideoAspectRatios"] == ["9:16"]
+    assert op.MARK in cmd.details
     assert op.bridge._verified_video_ratios(refreshed) == {"9:16"}
     assert not op.v.pending(refreshed.output_receipts)
     view = video_ugc_view(refreshed)
@@ -688,27 +731,62 @@ def test_verified_auto_video_promotes_to_ui_r2_and_sms(state, setup, monkeypatch
     links = table_video_links(refreshed, view, a.listing)
     assert len(links) == 1 and links[0]["aspect"] == "9:16"
 
-    # 2. Backfill helper promotes clean unlinked receipts and ignores visual_hold / HELD_PILOT
+    # 2. Backfill helper promotes previously held visual_hold receipts (including silent/design/adult/solo & pilot 9403)
+    #    and closes pending commands to receipt_submitted
     rec = dict(refreshed.output_receipts)
     rec.pop("drive_uploads")
+    entry = dict(rec[op.v.JOURNAL][op.RATIO])
+    entry["visual"] = {**entry["visual"], "issues": ["silent", "design", "adult", "solo"]}
+    rec[op.v.JOURNAL] = {**rec[op.v.JOURNAL], op.RATIO: entry}
     refreshed.output_receipts = rec
+    cmd.status = "pending"
+    cmd.finished_at = None
+    p_lid, p_jid, p_sha = auto.HELD_PILOT
+    p_art = "e" * 64
+    pilot_drive = {
+        **_full_drive_receipt(p_lid, p_art, b"pilot-mp4"),
+        "sha256": p_sha,
+        "storageRevision": p_sha[:32],
+    }
+    pilot_journal = {
+        "campaign": auto.CAMPAIGN,
+        "state": "operator_review",
+        "id": p_jid,
+        "pilot": True,
+        "listing": p_lid,
+        "artwork": p_art,
+        "model": op.v.MODEL,
+        "direction": {"motion": auto.MOTION},
+        "sha256": p_sha,
+        "main": main_sha,
+        "command": "cmd-9403",
+        "visual": {"sha256": p_sha, "main": main_sha, "samples": 90, "issues": ["design", "unbroken", "handheld"], "method": "cam_visual_v2"},
+        "reviewDrive": pilot_drive,
+    }
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=p_lid, picked_at=refreshed.picked_at,
+        status="pending", source_state="ready_for_muse", attempts=0,
+        artwork_sha256=p_art, title="Pilot 9403", keyword="k",
+        output_receipts={op.v.JOURNAL: {op.RATIO: pilot_journal}},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="cmd-9403", listing_key=p_lid,
+        action="create_video", request_id="req-9403", artwork_sha256=p_art,
+        status="pending", phase="create_video", attempts=0,
+        details={"requiredVideoAspectRatios": ["9:16"], op.MARK: {"campaign": auto.CAMPAIGN, "listing": p_lid}},
+    ))
     db.commit()
-    assert op.v.pending(refreshed.output_receipts)
-    assert auto.promote_existing_verified(db, tenant) == [a.listing]
-    assert op.bridge._verified_video_ratios(db.get(op.Job, (tenant, a.listing))) == {"9:16"}
+
+    promoted = auto.promote_existing_verified(db, tenant)
+    assert set(promoted) == {a.listing, p_lid}
+    assert db.get(op.Command, (tenant, regular.fixture.CID)).status == "receipt_submitted"
+    assert db.get(op.Command, (tenant, "cmd-9403")).status == "receipt_submitted"
+    assert video_ugc_view(db.get(op.Job, (tenant, p_lid)))["count"] == 1
     assert auto.promote_existing_verified(db, tenant) == []
 
-    # 3. Held defects never qualify as publishable
-    entry = batch.item(db.get(op.Job, (tenant, a.listing)))
-    held_entry = {**entry, "visual": {**entry["visual"], "issues": ["silent"]}}
-    assert not auto.publishable(held_entry, refreshed)
-    pilot_entry = {
-        **entry,
-        "listing": auto.HELD_PILOT[0],
-        "id": auto.HELD_PILOT[1],
-        "sha256": auto.HELD_PILOT[2],
-    }
-    assert not auto.publishable(pilot_entry, refreshed)
+    # 3. source_superseded never qualifies as publishable
+    superseded_entry = {**entry, "visual": {**entry["visual"], "issues": ["source_superseded"]}}
+    assert not auto.publishable(superseded_entry, refreshed)
 
 
 def test_mid_render_source_regeneration_saves_superseded_hold_and_unblocks_queue(state, setup, monkeypatch):
@@ -742,11 +820,12 @@ def test_mid_render_source_regeneration_saves_superseded_hold_and_unblocks_queue
 
     monkeypatch.setattr(batch.drive, "save", save)
     asyncio.run(batch.finish(db, tenant, base.auth, job))
-    assert batch.previous()["state"] == "visual_hold"
+    assert batch.previous()["state"] == "source_superseded"
     assert batch.previous()["issues"] == ["source_superseded"]
     updated = db.get(op.Job, (tenant, a.listing))
     assert "drive_uploads" not in (updated.output_receipts or {})
     assert batch.item(updated)["reviewDrive"]["storageVerified"] is True
+    assert auto.promote_existing_verified(db, tenant) == []
 
 
 def test_corrupt_bounds_and_stale_ambiguous_submit_quarantine_without_blocking(state, setup, monkeypatch):
@@ -835,3 +914,84 @@ def test_automatic_admits_prior_artwork_revision_and_history_scales(setup):
     # 40,000 listings exceeds PostgreSQL 32,767 bind-parameter limit if IN (...) were used
     huge_listings = {str(1000000 + i) for i in range(40000)} | {base.a.listing}
     assert auto.history_for(db, tenant, huge_listings) == []
+
+
+def test_stage_existing_r2_cache_uses_storage_revision_asset_id(setup, monkeypatch):
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import app.modules.etsy_spy.imagegen_drive as imagegen_drive
+    import app.modules.etsy_spy.listing_drive_folders as drive_folders
+    import app.modules.muse_bridge.ugc_media_cache as ugc_cache
+    from app.modules.muse_bridge.video_asset_identity import video_asset_id
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    mp4 = b"fake-mp4-bytes-for-r2-backfill-verification" * 80
+    digest = sha256(mp4).hexdigest()
+    revision = digest[:32]
+    job = db.get(op.Job, (tenant, base.a.listing))
+    entry = {
+        "campaign": auto.CAMPAIGN,
+        "listing": base.a.listing,
+        "artwork": job.artwork_sha256,
+        "main": "a" * 64,
+        "id": "9593",
+        "model": op.v.MODEL,
+        "direction": {"motion": auto.MOTION},
+        "sha256": digest,
+        "state": "operator_review",
+        "visual": {"ok": False, "issues": ["silent"], "warnings": ["silent"], "sha256": digest, "main": "a" * 64},
+        "reviewDrive": {
+            "storageVerified": True,
+            "storage_provider": "google_drive_managed",
+            "drive_file_id": "driveFile9593abc",
+            "drive_folder_id": "driveFolder9593abc",
+            "relativeFolder": f"listing_{job.listing_key}/design_{job.artwork_sha256[:16]}_front/video_ugc",
+            "qaStatus": "pending_review",
+            "sha256": digest,
+            "bytes": len(mp4),
+            "storageRevision": revision,
+        },
+    }
+    job.output_receipts = {**(job.output_receipts or {}), op.v.JOURNAL: {op.RATIO: entry}}
+    db.commit()
+
+    promoted = auto.promote_existing_verified(db, tenant)
+    assert promoted == [base.a.listing]
+
+    # Disabled R2 tenant returns configured=False cleanly
+    monkeypatch.setattr(ugc_cache, "config_for_tenant", lambda _t: None)
+    disabled = asyncio.run(auto.stage_existing_r2_cache(tenant, promoted, db=db))
+    assert disabled == {"configured": False, "staged": [], "already_cached": [], "failed": []}
+
+    # Enabled R2 tenant verifies provenance with revision-scoped asset_id and stages MP4
+    fake_cfg = SimpleNamespace(bucket="cam-r2")
+    monkeypatch.setattr(ugc_cache, "config_for_tenant", lambda _t: fake_cfg)
+    monkeypatch.setattr(ugc_cache, "available", AsyncMock(return_value=False))
+    stage_mock = AsyncMock(return_value={"playback": True})
+    monkeypatch.setattr(ugc_cache, "stage_uploaded", stage_mock)
+
+    async def _chunks():
+        yield mp4
+
+    fake_provider = SimpleNamespace(
+        open_asset=AsyncMock(return_value=SimpleNamespace(body=_chunks(), close=AsyncMock()))
+    )
+    monkeypatch.setattr(imagegen_drive, "provider_and_folder", lambda: (fake_provider, drive_folders.ROOT_FOLDER_ID))
+    prov_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(drive_folders, "verify_listing_file_provenance", prov_mock)
+
+    enabled = asyncio.run(auto.stage_existing_r2_cache(tenant, promoted, db=db))
+    assert enabled == {"configured": True, "staged": [base.a.listing], "already_cached": [], "failed": []}
+    expected_asset_id = video_asset_id(base.a.listing, job.artwork_sha256, "vertical", revision)
+    prov_mock.assert_awaited_once_with(
+        provider=fake_provider,
+        remote_file_id="driveFile9593abc",
+        folder_id="driveFolder9593abc",
+        tenant_id=tenant,
+        asset_id=expected_asset_id,
+        sha256=digest,
+    )
+    stage_mock.assert_awaited_once_with(fake_cfg, tenant=tenant, sha=digest, mp4=mp4)

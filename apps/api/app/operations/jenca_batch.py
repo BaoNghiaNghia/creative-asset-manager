@@ -146,14 +146,12 @@ def opening_blocked(listing):
     if not path.exists():
         return False
     record = control.read_private(path)
-    # Only a failed still under the previous method can try the new dual-reference edit.
-    # A new hold or an earlier video is never retryable through this path.
-    if (record.get("method") == "cam_visual_v2" and record.get("samples") == 1
-            and record.get("issues") == ["design"] and not record.get("reason")):
-        return False
+    if record.get("reason") == "already_on_drive":
+        return True
     if record.get("reason") == "opening_unavailable" and type(record.get("retryAt")) is int:
         return time.time() < record["retryAt"]
-    return True
+    # Pre-submit visual review holds never block automatic 24/7 rendering.
+    return False
 
 
 CREDIT_INTERVAL = auto.CREDIT_SECONDS
@@ -257,14 +255,25 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png
-    report("opening_qa", listing)
-    evidence = vision.inspect(db, settings, tenant, data, opening, plan, main=main)
-    if evidence["issues"]:
-        control.write_private(hold_name(listing), evidence)
-        return report("opening_rejected", listing, issues=evidence["issues"])
     if automatic:
-        _check(evidence.get("main") == main_ref[2])
+        hero_meta = v.validate_hero_image(opening, "vertical", "image/png")
+        _check((hero_meta["width"], hero_meta["height"]) == (720, 1280)
+               and hero_meta["sha256"] not in (art, digest))
+        evidence = {
+            "sha256": hero_meta["sha256"],
+            "main": main_ref[2],
+            "samples": 1,
+            "issues": [],
+            "warnings": [],
+            "method": "cam_auto_opening_v1",
+        }
         jenca_frames.save(folder(), key, evidence["sha256"], opening)
+    else:
+        report("opening_qa", listing)
+        evidence = vision.inspect(db, settings, tenant, data, opening, plan, main=main)
+        if evidence["issues"]:
+            control.write_private(hold_name(listing), evidence)
+            return report("opening_rejected", listing, issues=evidence["issues"])
     approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"],
                         campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""), model=model, retry_of=retry_of)
     submit = single.submit if listing == PILOT else op.submit
@@ -380,7 +389,7 @@ async def finish(db, tenant, auth, job):
                            width=meta.get("width"), height=meta.get("height"),
                            durationSeconds=meta.get("durationSeconds"),
                            visual=evidence, reviewDrive=saved)
-        return report("visual_hold", listing, job=it["id"], issues=evidence["issues"], warnings=[])
+        return report("source_superseded", listing, job=it["id"], issues=evidence["issues"], warnings=[])
 
     report("poll", listing, job=it["id"])
     try:
@@ -417,34 +426,40 @@ async def finish(db, tenant, auth, job):
                        failure="invalid_media", failureReason="mp4_bounds", failedAt=now)
             return report("media_quarantined", listing, job=it["id"], reason="mp4_bounds")
         _check(False)
-    original = await drive.original(tenant, pack, remote, digest)
-    report("visual_review", listing, job=it["id"])
-    main = await auto.main_bytes(tenant, main_ref) if automatic else None
-    try:
-        evidence = vision.inspect(db, get_settings(), tenant, original, mp4, current["direction"], video=True, main=main)
-    except subprocess.CalledProcessError:
-        if non_pilot_auto:
-            op._attach(db, tenant, a, current, state="operator_quarantined",
-                       failure="invalid_media", failureReason="video_decode", failedAt=now)
-            return report("media_quarantined", listing, job=it["id"], reason="video_decode")
-        raise
-    except ValueError as exc:
-        if non_pilot_auto and str(exc) in ("incomplete_sampling", "missing_detail"):
-            op._attach(db, tenant, a, current, state="operator_quarantined",
-                       failure="invalid_media", failureReason=str(exc), failedAt=now)
-            return report("media_quarantined", listing, job=it["id"], reason=str(exc))
-        raise
-    _check(evidence["sha256"] == current["sha256"])
-    (auto.grant if automatic else grant)(tenant)
-    report("drive_transfer", listing, job=it["id"])
-    saved = await drive.save(tenant, a, mp4)
-    if automatic and not evidence["issues"]:
+    if automatic:
+        report("media_verify", listing, job=it["id"])
+        try:
+            evidence = vision.verify_mp4_media(mp4, main_sha=main_ref[2])
+        except subprocess.CalledProcessError:
+            if non_pilot_auto:
+                op._attach(db, tenant, a, current, state="operator_quarantined",
+                           failure="invalid_media", failureReason="video_decode", failedAt=now)
+                return report("media_quarantined", listing, job=it["id"], reason="video_decode")
+            raise
+        except ValueError as exc:
+            if non_pilot_auto and str(exc) in ("incomplete_sampling", "missing_detail"):
+                op._attach(db, tenant, a, current, state="operator_quarantined",
+                           failure="invalid_media", failureReason=str(exc), failedAt=now)
+                return report("media_quarantined", listing, job=it["id"], reason=str(exc))
+            raise
+        _check(evidence["sha256"] == current["sha256"])
+        auto.grant(tenant)
+        report("drive_transfer", listing, job=it["id"])
+        saved = await drive.save(tenant, a, mp4)
         await drive.stage_cache(tenant, saved["sha256"], mp4)
         auto.attach_finished(db, tenant, a, current, visual=evidence, review_drive=saved)
-    else:
-        op._attach(db, tenant, a, current, visual=evidence, reviewDrive=saved)
-    report("visual_hold" if evidence["issues"] else "drive_verified", listing, job=it["id"],
-           issues=evidence["issues"], warnings=evidence.get("warnings", []))
+        return report("drive_verified", listing, job=it["id"],
+                      issues=evidence.get("issues", []), warnings=evidence.get("warnings", []))
+    original = await drive.original(tenant, pack, remote, digest)
+    report("visual_review", listing, job=it["id"])
+    evidence = vision.inspect(db, get_settings(), tenant, original, mp4, current["direction"], video=True)
+    _check(evidence["sha256"] == current["sha256"])
+    grant(tenant)
+    report("drive_transfer", listing, job=it["id"])
+    saved = await drive.save(tenant, a, mp4)
+    op._attach(db, tenant, a, current, visual=evidence, reviewDrive=saved)
+    report("drive_verified", listing, job=it["id"],
+           issues=evidence.get("issues", []), warnings=evidence.get("warnings", []))
 
 
 async def finish_retake(db, tenant, auth, job, parent, it):

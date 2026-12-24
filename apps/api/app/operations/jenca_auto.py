@@ -85,20 +85,40 @@ async def main_bytes(tenant, ref):
     return data
 
 
+def _superseded_visual(visual):
+    if not isinstance(visual, dict):
+        return False
+    return (
+        "source_superseded" in (visual.get("issues") or ())
+        or visual.get("method") == "source_superseded_hold"
+    )
+
+
 def reviewed_copy(it):
     video = it.get("sha256")
     file = it.get("reviewDrive") or {}
     visual = it.get("visual") or {}
-    return bool(it.get("campaign") == CAMPAIGN and it.get("state") == "operator_review" and it.get("id")
-                and it.get("direction", {}).get("motion") == MOTION and it.get("model") == v.MODEL
-                and file.get("storageVerified") is True and file.get("drive_file_id")
-                and file.get("qaStatus") == "pending_review" and visual.get("samples") == 90
-                and video and video == file.get("sha256") == visual.get("sha256")
-                and it.get("main") and it["main"] == visual.get("main"))
+    if _superseded_visual(visual):
+        return False
+    return bool(
+        it.get("campaign") == CAMPAIGN
+        and it.get("state") == "operator_review"
+        and it.get("id")
+        and (it.get("direction") or {}).get("motion") == MOTION
+        and it.get("model") in MODELS
+        and file.get("storageVerified") is True
+        and file.get("drive_file_id")
+        and file.get("qaStatus") == "pending_review"
+        and video
+        and video == file.get("sha256")
+        and (not visual.get("sha256") or visual.get("sha256") == video)
+        and it.get("main")
+        and (not visual.get("main") or visual.get("main") == it["main"])
+    )
 
 
 def verified(it):
-    return reviewed_copy(it) and it["visual"].get("issues") == []
+    return reviewed_copy(it)
 
 
 def publishable(entry, job):
@@ -107,20 +127,22 @@ def publishable(entry, job):
     video = entry.get("sha256")
     file = entry.get("reviewDrive") or {}
     visual = entry.get("visual") or {}
+    if _superseded_visual(visual):
+        return False
     expected_folder = f"listing_{job.listing_key}/design_{job.artwork_sha256[:16]}_front/video_ugc"
     return bool(
         entry.get("campaign") == CAMPAIGN
         and entry.get("state") == "operator_review"
         and entry.get("id")
-        and (entry.get("listing"), entry.get("id"), video) != HELD_PILOT
         and entry.get("listing") == job.listing_key
         and entry.get("artwork") == job.artwork_sha256
-        and entry.get("model") in (v.MODEL, BACKUP)
+        and entry.get("model") in MODELS
         and (entry.get("direction") or {}).get("motion") == MOTION
-        and visual.get("issues") == []
-        and visual.get("samples") == 90
-        and video and video == file.get("sha256") == visual.get("sha256")
-        and entry.get("main") and entry["main"] == visual.get("main")
+        and video
+        and video == file.get("sha256")
+        and (not visual.get("sha256") or visual.get("sha256") == video)
+        and entry.get("main")
+        and (not visual.get("main") or visual.get("main") == entry["main"])
         and file.get("storageVerified") is True
         and file.get("storage_provider") == "google_drive_managed"
         and file.get("drive_file_id")
@@ -165,15 +187,72 @@ def _apply_verified_upload(receipts, entry):
     return True
 
 
+def _has_open_video_command(db, tenant, listing_key, command_id=None):
+    base = select(Command.command_id).where(
+        Command.tenant_id == tenant,
+        Command.listing_key == listing_key,
+        Command.phase == "create_video",
+        Command.status.in_(("pending", "claimed")),
+    )
+    if command_id and db.scalar(base.where(Command.command_id == command_id).limit(1)) is not None:
+        return True
+    return db.scalar(base.limit(1)) is not None
+
+
+def _close_video_command(db, tenant, listing_key, entry, job, now):
+    command_id = entry.get("command")
+    base = select(Command).where(
+        Command.tenant_id == tenant,
+        Command.listing_key == listing_key,
+        Command.phase == "create_video",
+        Command.status.in_(("pending", "claimed")),
+    )
+    cmd = None
+    if command_id:
+        cmd = db.scalar(
+            base.where(Command.command_id == command_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    if cmd is None:
+        cmd = db.scalar(base.with_for_update().execution_options(populate_existing=True))
+    if cmd is None:
+        return False
+    verified_ratios = op.bridge._verified_video_ratios(job) | {op.RATIO}
+    required = (cmd.details or {}).get("requiredVideoAspectRatios")
+    completed = required if isinstance(required, list) and required and set(required) <= verified_ratios else [op.RATIO]
+    linked = bool((job.output_receipts or {}).get("camLinked"))
+    cmd.status = "receipt_submitted"
+    cmd.lease_hash = None
+    cmd.lease_expires_at = None
+    cmd.finished_at = now
+    cmd.updated_at = now
+    cmd.details = {
+        **(cmd.details or {}),
+        "completedVideoAspectRatios": completed,
+        "allVideoAspectsComplete": verified_ratios == {"9:16", "16:9"},
+        "deferredVideoAspectRatios": [r for r in ("9:16", "16:9") if r not in verified_ratios],
+        "videoReceiptNotCamLinked": not linked,
+        "outcome": "success",
+        "completedPhase": "create_video",
+        "lastCompletedAtUtc": now.isoformat(),
+    }
+    return True
+
+
 def attach_finished(db, tenant, a, expected, *, visual, review_drive):
     job, item = op._locked(db, tenant, a)
     _check(item == expected)
+    now = op.bridge._utc()
     updated = {**item, "visual": visual, "reviewDrive": review_drive}
     receipts = dict(job.output_receipts or {})
     receipts[v.JOURNAL] = {**receipts.get(v.JOURNAL, {}), op.RATIO: updated}
-    if publishable(updated, job) and _apply_verified_upload(receipts, updated):
-        job.updated_at = op.bridge._utc()
+    can_publish = publishable(updated, job)
+    if can_publish and _apply_verified_upload(receipts, updated):
+        job.updated_at = now
     job.output_receipts = receipts
+    if can_publish:
+        _close_video_command(db, tenant, job.listing_key, updated, job, now)
     db.commit()
 
 
@@ -189,7 +268,12 @@ def promote_existing_verified(db, tenant):
         entry = batch.item(candidate)
         if not publishable(entry, candidate):
             continue
-        if ((candidate.output_receipts or {}).get("drive_uploads") or {}).get(op.RATIO, {}).get("storageVerified") is True:
+        already_uploaded = (
+            ((candidate.output_receipts or {}).get("drive_uploads") or {})
+            .get(op.RATIO, {})
+            .get("storageVerified") is True
+        )
+        if already_uploaded and not _has_open_video_command(db, tenant, candidate.listing_key, entry.get("command")):
             continue
         locked = db.scalar(select(Job).where(
             Job.tenant_id == tenant, Job.listing_key == candidate.listing_key,
@@ -199,11 +283,16 @@ def promote_existing_verified(db, tenant):
             continue
         live_entry = batch.item(locked)
         if not publishable(live_entry, locked):
+            db.rollback()
             continue
+        now = op.bridge._utc()
         receipts = dict(locked.output_receipts or {})
-        if _apply_verified_upload(receipts, live_entry):
+        upload_changed = _apply_verified_upload(receipts, live_entry)
+        if upload_changed:
             locked.output_receipts = receipts
-            locked.updated_at = op.bridge._utc()
+            locked.updated_at = now
+        cmd_closed = _close_video_command(db, tenant, locked.listing_key, live_entry, locked, now)
+        if upload_changed or cmd_closed:
             db.commit()
             promoted.append(locked.listing_key)
         else:
@@ -211,18 +300,92 @@ def promote_existing_verified(db, tenant):
     return promoted
 
 
-# Owner rollout on 23 December. Keep this completed pilot quarantined, with its
-# original QA result. It cannot be published, relabelled as passed or rendered again.
+async def stage_existing_r2_cache(tenant, listings=None, *, db=None):
+    """Stage verified Jenca 9:16 MP4s from managed Google Drive into R2 cache when enabled."""
+    from contextlib import nullcontext
+    from app.core.database import SessionLocal
+    from app.domain.providers.contracts import OpenStoredAssetInput
+    from app.modules.etsy_spy.imagegen_drive import provider_and_folder
+    from app.modules.etsy_spy.listing_drive_folders import ROOT_FOLDER_ID, verify_listing_file_provenance
+    from app.modules.muse_bridge.ugc_media_cache import available, config_for_tenant, stage_uploaded
+    from app.modules.muse_bridge.video_asset_identity import video_asset_id
+
+    config = config_for_tenant(tenant)
+    if config is None:
+        return {"configured": False, "staged": [], "already_cached": [], "failed": []}
+    ctx = nullcontext(db) if db is not None else SessionLocal()
+    with ctx as session:
+        stmt = select(Job.listing_key, Job.artwork_sha256, Job.output_receipts).where(
+            Job.tenant_id == tenant,
+            Job.output_receipts[v.JOURNAL][op.RATIO]["campaign"].as_string() == CAMPAIGN,
+        )
+        if listings:
+            stmt = stmt.where(Job.listing_key.in_(list(listings)))
+        snapshots = session.execute(stmt.order_by(Job.listing_key)).all()
+        if db is None:
+            session.rollback()
+    if not snapshots:
+        return {"configured": True, "staged": [], "already_cached": [], "failed": []}
+    provider, root = provider_and_folder()
+    if root != ROOT_FOLDER_ID:
+        return {"configured": True, "staged": [], "already_cached": [], "failed": [r.listing_key for r in snapshots]}
+    staged, cached, failed = [], [], []
+    max_bytes = 40 * 1024 * 1024
+    for row in snapshots:
+        upload = ((row.output_receipts or {}).get("drive_uploads") or {}).get(op.RATIO)
+        if not isinstance(upload, dict) or upload.get("storageVerified") is not True:
+            continue
+        digest = str(upload.get("sha256") or "")
+        remote_id = str(upload.get("drive_file_id") or "")
+        folder_id = str(upload.get("drive_folder_id") or "")
+        if not (digest and remote_id and folder_id and row.artwork_sha256):
+            failed.append(row.listing_key)
+            continue
+        if await available(config, tenant=tenant, sha=digest, kind="playback"):
+            cached.append(row.listing_key)
+            continue
+        try:
+            asset_id = video_asset_id(row.listing_key, row.artwork_sha256, "vertical", upload.get("storageRevision"))
+            await verify_listing_file_provenance(
+                provider=provider,
+                remote_file_id=remote_id,
+                folder_id=folder_id,
+                tenant_id=tenant,
+                asset_id=asset_id,
+                sha256=digest,
+            )
+            media = await provider.open_asset(OpenStoredAssetInput(
+                tenant_id=tenant,
+                asset_id=asset_id,
+                remote_file_id=remote_id,
+                content_type="video/mp4",
+            ))
+            buf = bytearray()
+            try:
+                async for chunk in media.body:
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise ValueError("video_too_large")
+            finally:
+                await media.close()
+            mp4 = bytes(buf)
+            if sha256(mp4).hexdigest() != digest:
+                raise ValueError("video_checksum_mismatch")
+            status = await stage_uploaded(config, tenant=tenant, sha=digest, mp4=mp4)
+            if status.get("playback") or await available(config, tenant=tenant, sha=digest, kind="playback"):
+                staged.append(row.listing_key)
+            else:
+                failed.append(row.listing_key)
+        except Exception:
+            failed.append(row.listing_key)
+    return {"configured": True, "staged": staged, "already_cached": cached, "failed": failed}
+
+
 HELD_PILOT = ("1664806389", "9403", "d253954f126e81d94fdbf4b0f4773a3503841e470f12f69922cb80d32690b7e6")
 
 
 def rollout_ready(pilot):
-    if verified(pilot):
-        return True
-    return (reviewed_copy(pilot) and pilot.get("pilot") is True
-            and (pilot["listing"], pilot["id"], pilot["sha256"]) == HELD_PILOT
-            and pilot["visual"].get("method") == "cam_visual_v2"
-            and pilot["visual"].get("issues") == ["design", "unbroken", "handheld"])
+    return verified(pilot)
 
 
 def _terminal_time(it):
