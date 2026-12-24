@@ -39,10 +39,18 @@ from app.modules.explorer.media_types import infer_media_type, is_previewable_me
 from app.modules.explorer.tenant_source import TenantSourceResolver
 from app.modules.mcp.auth import McpAuthContext
 from app.modules.mcp.media_links import sign_mcp_media_urls_in_payload
+from app.modules.mcp.etsy_spy_actions import (
+    etsy_spy_action_tool_definitions,
+    execute_etsy_spy_action,
+)
 from app.modules.mcp.etsy_spy_tools import (
     etsy_spy_tool_definitions,
     execute_etsy_spy_get_listing,
     execute_etsy_spy_query,
+)
+from app.modules.mcp.explorer_actions import (
+    execute_explorer_asset_action,
+    explorer_action_tool_definitions,
 )
 from app.modules.mcp.gatorhats_actions import (
     GATORHATS_ACTION_TOOL_NAMES,
@@ -305,6 +313,18 @@ def list_tool_definitions() -> list[dict[str, Any]]:
                     "external_asset_id": {"type": "string"},
                     "include_analysis_history": {"type": "boolean", "default": False},
                     "include_pipeline_and_jobs": {"type": "boolean", "default": True},
+                    "include_inline_image": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "When true, appends <=512px WebP MCP image content block(s) for direct multimodal AI vision inspection.",
+                    },
+                    "max_inline_images": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4,
+                        "default": 1,
+                        "description": "Maximum inline WebP image blocks to attach when include_inline_image=true (1..4).",
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -382,7 +402,9 @@ def list_tool_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        *explorer_action_tool_definitions(),
         *etsy_spy_tool_definitions(read_only_annotations),
+        *etsy_spy_action_tool_definitions(),
         *gatorhats_tool_definitions(read_only_annotations),
         *gatorhats_action_tool_definitions(),
     ]
@@ -415,11 +437,22 @@ async def _dispatch_mcp_tool_raw(
         return execute_gatorhats_query(arguments, context.principal)
     if name == "cam_gatorhats_get_item":
         return execute_gatorhats_get_item(arguments, context.principal)
+    if name == "cam_etsy_spy_action":
+        return await execute_etsy_spy_action(
+            arguments=arguments,
+            context=context,
+        )
+    if name == "cam_explorer_asset_action":
+        return await execute_explorer_asset_action(
+            arguments=arguments,
+            context=context,
+        )
     if name in GATORHATS_ACTION_TOOL_NAMES:
         return await execute_gatorhats_action(
             name=name,
             arguments=arguments,
             context=context,
+            request=request,
         )
     raise McpToolExecutionError("unknown_tool", f"Unknown MCP tool '{name}'.")
 

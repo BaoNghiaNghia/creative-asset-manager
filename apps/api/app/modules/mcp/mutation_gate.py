@@ -124,7 +124,7 @@ async def execute_mutation_gate_async(
     if not context.allow_mutations:
         raise McpMutationGateError(
             "mutations_disabled",
-            "This MCP credential is read-only (allow_mutations=false). Mint a key with GatorHats action scopes enabled in /settings/mcp.",
+            "This MCP credential is read-only (allow_mutations=false). Mint a key with workflow action scopes enabled in /settings/mcp.",
             status_code=403,
         )
     for perm in (required_permission, *extra_permissions):

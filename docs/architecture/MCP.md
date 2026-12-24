@@ -15,7 +15,9 @@ without opening raw unauthenticated or stateful endpoints.
   `Allow: POST` so zero idle SSE streams or PostgreSQL pool slots are held open.
 - **Bounded ingress & in-app burst queue (`RequestCapacity`):**
   - Requests must declare `Content-Type: application/json` (`415` otherwise) and are
-    streamed with a strict `256 KiB` body ceiling (`413` on overflow).
+    streamed with a strict `256 KiB` body ceiling for read-only credentials (`allow_mutations=False`)
+    and `22 MiB` for action-enabled credentials (`allow_mutations=True`, supporting `15 MiB`
+    Base64 uploads alongside `file_url` and `asset_id`).
   - `RequestCapacity` (`app/core/request_capacity.py`) enforces an in-memory semaphore
     for `POST /api/v1/mcp` before reading the request body or checking out a PostgreSQL
     session:
@@ -125,6 +127,20 @@ All ten read-only tools advertise `readOnlyHint: true` and `destructiveHint: fal
 | `cam_gatorhats_reviews_and_ops_action` | `realistic_review_ugc.run` / `configure` / `typography_reference.*` (`allow_mutations=true`) | GatorHats Reviews campaigns, candidates, Stage 4 UGC queue/jobs, Stage 5 Loox reviews, review tasks/exports/deliveries, Cap Stack, references, Typography library, Scout agents, and skills (`readOnlyHint: false`). |
 | `cam_etsy_spy_query` | `etsy_spy.read` | Query all Etsy Spy datasets: overview & Scout progress, Eligible/Picked/Later listings, observed VN days & occasion groups, keywords, parent/win keywords, blacklist, later seeds, sessions, trademarks & cached lookup, SMS ideas, media audit & color palettes, Scout/Image agents & Muse queue, and redacted logs. |
 | `cam_etsy_spy_get_listing` | `etsy_spy.read` | 360-degree Etsy Spy dossier for one `listing_key` (observations, trademarks, Picked/Later receipts, extracted designs & Design Inventory V3, internal reviews, color feedback, 10-slot image packs & garment color analysis, TikTok draft & YTrends evidence, Muse Video UGC, and SMS Listing Idea preflight). |
+| `cam_etsy_spy_action` | `etsy_spy.manage` (`allow_mutations=true`) | Etsy Spy Pick/Unpick/Later (single & bulk up to 200), Blacklist/Win/Parent keywords, thumbnail re-extract, Design extraction retry/backfill, TikTok Shop draft queue/retry/regenerate/YTrends refresh, and cached USPTO trademark batch lookup (`readOnlyHint: false`). |
+| `cam_explorer_asset_action` | `assets.manage` (`allow_mutations=true`) | Asset Explorer tag curation (`assign_tags`, `remove_tags`, `set_tags`), `set_rating` (`1..5` or `null`), and Markdown `update_folder_note` with `ViewerFolderScopeService` enforcement (`readOnlyHint: false`). |
+
+## Multimodal Vision (`include_inline_image`) & MCP Prompts
+
+- `cam_get_asset`, `cam_gatorhats_get_item`, and `cam_etsy_spy_get_listing` accept optional
+  `include_inline_image: true` and `max_inline_images` (`1..4`, default `1`), appending
+  `<= 512x512` WebP MCP `{"type": "image", "mimeType": "image/webp", "data": "<base64>"}`
+  content blocks after `content[0]` (`text`) for direct multimodal inspection.
+- `prompts/list` and `prompts/get` expose workflow templates (`gatorhats-keyword-to-stage2`,
+  `etsy-spy-winning-hunt`, `visual-design-qa`).
+- `prune_stale_mcp_records()` runs on a 300-second in-process monotonic throttle during
+  rate-limit consumption, pruning `mcp_idempotency_records` older than 7 days and orphaned
+  `mcp_rate_limit_windows` older than 2 hours.
 
 ## Phase 2 Mutation Safety Gate
 

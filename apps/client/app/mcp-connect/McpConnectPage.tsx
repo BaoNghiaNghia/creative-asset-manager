@@ -23,6 +23,7 @@ import {
   type McpCredentialItem,
   type McpKeyScope,
   type McpKeysOverview,
+  type McpPermissionOption,
 } from "./api";
 import "./McpConnectPage.css";
 
@@ -31,9 +32,26 @@ type PageState = "loading" | "ready" | "unauthenticated" | "no-tenant" | "error"
 const NAME_PRESETS = [
   "Antigravity",
   "Cursor",
+  "Claude Desktop",
   "Claude Code",
+  "Codex CLI",
   "Automation System",
 ] as const;
+
+const KNOWN_MUTATION_SCOPES = new Set([
+  "realistic_review_ugc.run",
+  "realistic_review_ugc.configure",
+  "assets.generate",
+  "typography_generate.run",
+  "typography_reference.upload",
+  "typography_reference.manage",
+  "etsy_spy.manage",
+  "assets.manage",
+]);
+
+function isMutationScope(key: string, flag?: boolean): boolean {
+  return flag === true || KNOWN_MUTATION_SCOPES.has(key);
+}
 
 function formatShortDate(iso: string | null): string {
   if (!iso) return "Never";
@@ -224,9 +242,15 @@ export function McpConnectPage() {
     setCreating(true);
     setFormError("");
     try {
+      const permList = [...selectedPermissions];
+      const allowMutations = permList.some((k) => {
+        const opt = overview.grantable_permissions.find((p) => p.key === k);
+        return isMutationScope(k, opt?.is_mutation);
+      });
       const created = await createMcpKey({
         name: trimmedName,
-        allowed_permissions: [...selectedPermissions],
+        allowed_permissions: permList,
+        allow_mutations: allowMutations,
         rate_limit_per_minute: rateLimit,
         expires_in_days: expiresDays === "never" ? null : Number(expiresDays),
       });
@@ -302,6 +326,74 @@ export function McpConnectPage() {
         freshSecret?.apiKey ?? null,
       )
     : null;
+  const readPermissions: McpPermissionOption[] = overview
+    ? overview.grantable_permissions.filter(
+        (p) => !isMutationScope(p.key, p.is_mutation),
+      )
+    : [];
+  const writePermissions: McpPermissionOption[] = overview
+    ? overview.grantable_permissions.filter((p) =>
+        isMutationScope(p.key, p.is_mutation),
+      )
+    : [];
+  const grantableMutationKeys = writePermissions.map((p) => p.key);
+  const hasAnySelectedMutation = grantableMutationKeys.some((k) =>
+    selectedPermissions.has(k),
+  );
+
+  function toggleSinglePermission(key: string) {
+    setSelectedPermissions((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function handleToggleWorkflowActions(enable: boolean) {
+    setSelectedPermissions((prev) => {
+      const next = new Set(prev);
+      if (enable) {
+        const grantableSet = new Set(
+          overview?.grantable_permissions.map((p) => p.key) ?? [],
+        );
+        for (const k of grantableMutationKeys) next.add(k);
+        for (const companion of [
+          "realistic_review_ugc.read",
+          "typography_reference.read",
+          "etsy_spy.read",
+          "assets.read",
+        ]) {
+          if (grantableSet.has(companion)) next.add(companion);
+        }
+      } else {
+        for (const k of grantableMutationKeys) next.delete(k);
+      }
+      return next;
+    });
+  }
+
+  function renderPermissionOption(perm: McpPermissionOption, mut: boolean) {
+    return (
+      <label key={perm.key} className="mcp-permission-option">
+        <input
+          type="checkbox"
+          checked={selectedPermissions.has(perm.key)}
+          disabled={creating || !overview?.enabled}
+          onChange={() => toggleSinglePermission(perm.key)}
+        />
+        <span>
+          <span className="mcp-perm-title-row">
+            <code>{perm.key}</code>
+            <em className={`mcp-scope-kind ${mut ? "write" : "read"}`}>
+              {mut ? "Action" : "Read"}
+            </em>
+          </span>
+          <small>{perm.description}</small>
+        </span>
+      </label>
+    );
+  }
 
   return (
     <AccessManagementShell identity={identity}>
@@ -357,7 +449,7 @@ export function McpConnectPage() {
             route="access"
             eyebrow="Settings · External AI"
             title="MCP Connection & API Keys"
-            description="Create scoped Bearer keys and connect Antigravity, Cursor, Claude, or external systems to CAM over Stateless Streamable HTTP."
+            description="Create scoped Bearer keys and connect Antigravity, Cursor, Claude Desktop, Claude Code, Codex CLI, or external systems to CAM over Stateless Streamable HTTP."
             actionsClassName="access-header-actions"
             actions={
               <>
@@ -447,16 +539,17 @@ export function McpConnectPage() {
                   <div>
                     <h2 id="mcp-create-heading">Create MCP API key</h2>
                     <p>
-                      Keys inherit at most your own workspace permissions and
-                      are read-only (`platform_admin` is always disabled).
+                      Keys inherit at most your own workspace permissions
+                      (`platform_admin` is always disabled). Keep keys read-only
+                      or enable authorized workflow actions below.
                     </p>
                   </div>
                 </div>
 
                 {overview.grantable_permissions.length === 0 ? (
                   <p className="mcp-form-error" role="status">
-                    Your current role does not hold any read scopes eligible for
-                    MCP access in this workspace.
+                    Your current role does not hold any scopes eligible for MCP
+                    access in this workspace.
                   </p>
                 ) : (
                   <form className="mcp-create-form" onSubmit={handleCreateKey}>
@@ -519,32 +612,52 @@ export function McpConnectPage() {
                       </label>
                     </div>
 
+                    {grantableMutationKeys.length > 0 && (
+                      <label className="mcp-action-mode-toggle">
+                        <input
+                          type="checkbox"
+                          checked={hasAnySelectedMutation}
+                          disabled={creating || !overview.enabled}
+                          onChange={(e) =>
+                            handleToggleWorkflowActions(e.target.checked)
+                          }
+                        />
+                        <span>
+                          <strong>
+                            Enable Workflow Actions (Read &amp; Write)
+                          </strong>
+                          <small>
+                            Allow connected AI agents to execute authorized
+                            GatorHats (Stage 0–5, Products, Reviews), Etsy Spy
+                            (Pick/Later, keywords, drafts), and Asset Explorer
+                            (tags, ratings, folder notes) actions.
+                          </small>
+                        </span>
+                      </label>
+                    )}
+
                     <fieldset className="mcp-permissions-fieldset">
                       <legend>Allowed MCP scopes</legend>
-                      {overview.grantable_permissions.map((perm) => (
-                        <label
-                          key={perm.key}
-                          className="mcp-permission-option"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selectedPermissions.has(perm.key)}
-                            disabled={creating || !overview.enabled}
-                            onChange={() =>
-                              setSelectedPermissions((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(perm.key)) next.delete(perm.key);
-                                else next.add(perm.key);
-                                return next;
-                              })
-                            }
-                          />
-                          <span>
-                            <code>{perm.key}</code>
-                            <small>{perm.description}</small>
-                          </span>
-                        </label>
-                      ))}
+                      {readPermissions.length > 0 && (
+                        <div className="mcp-perm-group">
+                          <div className="mcp-perm-group-title">
+                            Read Scopes
+                          </div>
+                          {readPermissions.map((perm) =>
+                            renderPermissionOption(perm, false),
+                          )}
+                        </div>
+                      )}
+                      {writePermissions.length > 0 && (
+                        <div className="mcp-perm-group mcp-perm-group--write">
+                          <div className="mcp-perm-group-title">
+                            Workflow Action Scopes (Write)
+                          </div>
+                          {writePermissions.map((perm) =>
+                            renderPermissionOption(perm, true),
+                          )}
+                        </div>
+                      )}
                     </fieldset>
 
                     {formError && (
@@ -574,7 +687,8 @@ export function McpConnectPage() {
                     <h2 id="mcp-connect-heading">Quick connect configuration</h2>
                     <p>
                       Stateless JSON-RPC 2.0 over HTTP POST (`2025-06-18` &amp;
-                      `2025-03-26`). Burst traffic queues smoothly in-app.
+                      `2025-03-26`) with multimodal WebP vision, pre-signed 24h
+                      media URLs, and MCP Prompts.
                     </p>
                   </div>
                   <span
@@ -664,9 +778,9 @@ export function McpConnectPage() {
                 <div>
                   <h2 id="mcp-keys-list-heading">Issued MCP keys</h2>
                   <p>
-                    Revoking a key takes effect immediately on the next request.
-                    Create a new key to include newly enabled scopes such as
-                    GatorHats or Etsy Spy.
+                    Revoking a key takes effect immediately on the next request
+                    and invalidates all pre-signed media links issued for that
+                    key.
                   </p>
                 </div>
                 {overview.can_manage_tenant_keys && (
@@ -723,6 +837,17 @@ export function McpConnectPage() {
                             <tr key={item.credential_id}>
                               <td>
                                 <strong>{item.name}</strong>
+                                <div className="mcp-mode-sub">
+                                  <span
+                                    className={`mcp-mode-chip ${
+                                      item.allow_mutations ? "write" : "read"
+                                    }`}
+                                  >
+                                    {item.allow_mutations
+                                      ? "Read + Workflow Actions"
+                                      : "Read-only"}
+                                  </span>
+                                </div>
                               </td>
                               <td>
                                 <code className="mcp-key-prefix">
@@ -789,10 +914,19 @@ export function McpConnectPage() {
                           <div className="mcp-key-mobile-top">
                             <div>
                               <strong>{item.name}</strong>
-                              <div>
+                              <div className="mcp-mode-sub">
                                 <code className="mcp-key-prefix">
                                   {item.key_prefix}…
-                                </code>
+                                </code>{" "}
+                                <span
+                                  className={`mcp-mode-chip ${
+                                    item.allow_mutations ? "write" : "read"
+                                  }`}
+                                >
+                                  {item.allow_mutations
+                                    ? "Read + Workflow Actions"
+                                    : "Read-only"}
+                                </span>
                               </div>
                             </div>
                             <span className={`mcp-key-badge ${badge.kind}`}>
@@ -862,21 +996,41 @@ export function McpConnectPage() {
                 <div>
                   <h2 id="mcp-tools-heading">Available CAM MCP tools</h2>
                   <p>
-                    Read-only tools exposed to connected AI clients according to
-                    the scopes granted on each key.
+                    Read and workflow action tools across Asset Explorer,
+                    GatorHats, and Etsy Spy. Detail tools accept{" "}
+                    <code>include_inline_image: true</code> for direct
+                    multimodal vision inspection.
                   </p>
                 </div>
               </div>
               <div className="mcp-tools-grid">
-                {overview.tools.map((tool) => (
-                  <article key={tool.name} className="mcp-tool-item">
-                    <header>
-                      <code>{tool.name}</code>
-                      <span>{tool.required_permission}</span>
-                    </header>
-                    <p>{tool.description}</p>
-                  </article>
-                ))}
+                {overview.tools.map((tool) => {
+                  const isWriteTool = tool.read_only === false;
+                  return (
+                    <article key={tool.name} className="mcp-tool-item">
+                      <header>
+                        <code>{tool.name}</code>
+                        <div className="mcp-tool-badges">
+                          <em
+                            className={`mcp-scope-kind ${
+                              isWriteTool ? "write" : "read"
+                            }`}
+                          >
+                            {isWriteTool ? "Action" : "Read"}
+                          </em>
+                          <span
+                            className={
+                              isWriteTool ? "mcp-tool-write-pill" : ""
+                            }
+                          >
+                            {tool.required_permission}
+                          </span>
+                        </div>
+                      </header>
+                      <p>{tool.description}</p>
+                    </article>
+                  );
+                })}
               </div>
             </section>
           </div>

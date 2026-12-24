@@ -400,6 +400,16 @@ def gatorhats_action_tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Base64-encoded image or ZIP payload for upload_product_reference / hat stock ZIP.",
                     },
+                    "file_url": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": "Public HTTPS URL or CAM /api/... media URL to upload (alternative to file_base64 or asset_id).",
+                    },
+                    "asset_id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "Existing tenant CAM asset_id to upload (alternative to file_base64 or file_url).",
+                    },
                     "filename": {"type": "string", "maxLength": 200},
                     "content_type": {"type": "string", "maxLength": 100},
                     "preview_sha256": {"type": "string", "maxLength": 80},
@@ -645,6 +655,16 @@ def gatorhats_action_tool_definitions() -> list[dict[str, Any]]:
                         "maxItems": 20,
                     },
                     "file_base64": {"type": "string"},
+                    "file_url": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": "Public HTTPS URL or CAM /api/... media URL to upload (alternative to file_base64 or asset_id).",
+                    },
+                    "asset_id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "Existing tenant CAM asset_id to upload (alternative to file_base64 or file_url).",
+                    },
                     "filename": {"type": "string", "maxLength": 200},
                     "content_type": {"type": "string", "maxLength": 100},
                     **common_gate_props,
@@ -712,6 +732,28 @@ def _decode_upload_file(
         filename=filename,
         file=io.BytesIO(decoded),
         headers=Headers({"content-type": content_type}),
+    )
+
+
+async def _resolve_upload_file(
+    arguments: dict[str, Any],
+    *,
+    session,
+    context: McpAuthContext,
+    request: Any = None,
+    default_filename: str,
+    default_content_type: str,
+) -> UploadFile:
+    from app.modules.mcp.inline_images import resolve_mcp_upload_file
+
+    return await resolve_mcp_upload_file(
+        arguments,
+        session=session,
+        context=context,
+        request=request,
+        default_filename=default_filename,
+        default_content_type=default_content_type,
+        max_bytes=MAX_MCP_UPLOAD_BYTES,
     )
 
 
@@ -824,6 +866,7 @@ async def execute_gatorhats_action(
     name: str,
     arguments: dict[str, Any],
     context: McpAuthContext,
+    request: Any = None,
 ) -> dict[str, Any]:
     from app.modules.mcp import tools as mcp_tools
     from app.modules.mcp.tools import McpToolExecutionError
@@ -880,10 +923,23 @@ async def execute_gatorhats_action(
                     return await _run_keyword_action(session, tenant, principal, action, arguments)
                 if name == "cam_gatorhats_products_action":
                     return await _run_products_action(
-                        session, tenant, principal, action, arguments, idem_key=idem_key
+                        session,
+                        tenant,
+                        principal,
+                        action,
+                        arguments,
+                        idem_key=idem_key,
+                        context=context,
+                        request=request,
                     )
                 return await _run_reviews_and_ops_action(
-                    session, tenant, principal, action, arguments
+                    session,
+                    tenant,
+                    principal,
+                    action,
+                    arguments,
+                    context=context,
+                    request=request,
                 )
 
             gated = await execute_mutation_gate_async(
@@ -1326,6 +1382,8 @@ async def _run_products_action(
     arguments: dict[str, Any],
     *,
     idem_key: str,
+    context: McpAuthContext,
+    request: Any = None,
 ) -> dict[str, Any]:
     from app.modules.mcp.tools import McpToolExecutionError
 
@@ -1410,8 +1468,11 @@ async def _run_products_action(
     if action == "upload_product_reference":
         product_id = _req_str(arguments, "product_id")
         view_type = _opt_str(arguments, "view_type") or "front"
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename=f"product-{view_type}.png",
             default_content_type="image/png",
         )
@@ -1484,8 +1545,11 @@ async def _run_products_action(
         return _serialize_action_result(action, res)
 
     if action == "preview_hat_stock_zip":
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename="hat-stock.zip",
             default_content_type="application/zip",
         )
@@ -1493,8 +1557,11 @@ async def _run_products_action(
         return _serialize_action_result(action, res)
 
     if action == "apply_hat_stock_zip":
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename="hat-stock.zip",
             default_content_type="application/zip",
         )
@@ -1733,6 +1800,9 @@ async def _run_reviews_and_ops_action(
     principal,
     action: str,
     arguments: dict[str, Any],
+    *,
+    context: McpAuthContext,
+    request: Any = None,
 ) -> dict[str, Any]:
     from app.modules.mcp.tools import McpToolExecutionError
 
@@ -2215,8 +2285,11 @@ async def _run_reviews_and_ops_action(
         if camp_id:
             _require_gatorhats_campaign(session, tenant, camp_id)
         ref_type = _opt_str(arguments, "reference_type") or "person"
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename=f"reference-{ref_type}.png",
             default_content_type="image/png",
         )
@@ -2334,8 +2407,11 @@ async def _run_reviews_and_ops_action(
 
     # -------------------- TYPOGRAPHY V2 REFERENCE LIBRARY --------------------
     if action == "upload_typography_reference":
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename="typography-reference.png",
             default_content_type="image/png",
         )
@@ -2613,8 +2689,11 @@ async def _run_reviews_and_ops_action(
         return _serialize_action_result(action, res)
 
     if action == "upload_stage2_skill":
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename="skill.zip",
             default_content_type="application/zip",
         )
@@ -2627,8 +2706,11 @@ async def _run_reviews_and_ops_action(
         return _serialize_action_result(action, res)
 
     if action == "upload_stage1_local_skill":
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename="stage1-skill.zip",
             default_content_type="application/zip",
         )
@@ -2641,8 +2723,11 @@ async def _run_reviews_and_ops_action(
         return _serialize_action_result(action, res)
 
     if action == "create_stage2_skill_version":
-        upload = _decode_upload_file(
+        upload = await _resolve_upload_file(
             arguments,
+            session=session,
+            context=context,
+            request=request,
             default_filename="skill-version.zip",
             default_content_type="application/zip",
         )

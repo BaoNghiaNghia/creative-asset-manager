@@ -45,6 +45,8 @@ DEFAULT_MCP_MUTATION_PERMISSIONS = (
     "typography_generate.run",
     "typography_reference.upload",
     "typography_reference.manage",
+    "etsy_spy.manage",
+    "assets.manage",
 )
 MCP_MUTATION_PERMISSION_KEYS = frozenset(DEFAULT_MCP_MUTATION_PERMISSIONS)
 
@@ -56,6 +58,10 @@ MCP_SELECTABLE_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (
         "search.read",
         "Run Unified Search V3 (keyword, suggest, video transcript or scene, visual similarity).",
+    ),
+    (
+        "assets.manage",
+        "Curate Asset Explorer tags, 1–5 star ratings, and Markdown folder notes via MCP.",
     ),
     (
         "realistic_review_ugc.read",
@@ -76,6 +82,10 @@ MCP_SELECTABLE_PERMISSIONS: tuple[tuple[str, str], ...] = (
     (
         "etsy_spy.read",
         "Read all Etsy Spy data (Eligible/Picked/Later listings, keywords, trademarks, design inventory, color analysis, TikTok drafts, Video UGC, SMS ideas).",
+    ),
+    (
+        "etsy_spy.manage",
+        "Run Etsy Spy UI actions (Pick/Unpick/Later single & bulk, Blacklist/Win/Parent keywords, extraction retry/thumbnail, TikTok drafts, trademark lookup).",
     ),
     (
         "typography_reference.read",
@@ -107,6 +117,7 @@ MCP_SELECTABLE_KEYS = frozenset(key for key, _ in MCP_SELECTABLE_PERMISSIONS)
 
 _MCP_PERMISSION_NAV_MODULES: dict[str, frozenset[str]] = {
     "assets.read": frozenset({"assets"}),
+    "assets.manage": frozenset({"assets"}),
     "search.read": frozenset({"assets"}),
     "realistic_review_ugc.read": frozenset({"realistic-review-ugc"}),
     "realistic_review_ugc.run": frozenset({"realistic-review-ugc"}),
@@ -117,6 +128,7 @@ _MCP_PERMISSION_NAV_MODULES: dict[str, frozenset[str]] = {
     "typography_reference.upload": frozenset({"realistic-review-ugc"}),
     "typography_reference.manage": frozenset({"realistic-review-ugc"}),
     "etsy_spy.read": frozenset({"etsy-spy"}),
+    "etsy_spy.manage": frozenset({"etsy-spy"}),
     "ai_operations.read": frozenset({"operations", "queue", "branding-dna"}),
     "ai_budget.read": frozenset({"operations"}),
 }
@@ -159,6 +171,12 @@ MCP_TOOL_SUMMARIES: tuple[dict[str, Any], ...] = (
         "description": "Batch read tags, rating, lifecycle state, design_type, and AI summary (up to 50 assets).",
     },
     {
+        "name": "cam_explorer_asset_action",
+        "required_permission": "assets.manage",
+        "read_only": False,
+        "description": "Assign/remove/set asset tags, set 1–5 star ratings, and update Markdown folder notes with viewer folder scope.",
+    },
+    {
         "name": "cam_gatorhats_query",
         "required_permission": "realistic_review_ugc.read",
         "read_only": True,
@@ -199,6 +217,12 @@ MCP_TOOL_SUMMARIES: tuple[dict[str, Any], ...] = (
         "required_permission": "etsy_spy.read",
         "read_only": True,
         "description": "Fetch full 360-degree Etsy Spy dossier for a single listing_key (observations, designs, color analysis, 10-slot packs, TikTok draft, Video UGC, SMS preflight).",
+    },
+    {
+        "name": "cam_etsy_spy_action",
+        "required_permission": "etsy_spy.manage",
+        "read_only": False,
+        "description": "Run Etsy Spy Pick/Unpick/Later (single & bulk), Blacklist/Win/Parent keywords, extraction & TikTok draft queues, and trademark lookups.",
     },
 )
 
@@ -427,8 +451,8 @@ def create_mcp_key(
             raise authorization_error(
                 403,
                 "permission_required",
-                "Your account or workspace module assignment does not hold any GatorHats action permissions.",
-                required_permission="realistic_review_ugc.run",
+                "Your account or workspace module assignment does not hold any workflow action permissions.",
+                required_permission="realistic_review_ugc.run|etsy_spy.manage|assets.manage",
             )
     else:
         requested = sorted({str(item).strip() for item in body.allowed_permissions if str(item).strip()})
@@ -461,17 +485,50 @@ def create_mcp_key(
                 status_code=422,
                 detail={
                     "code": "mutation_permission_required",
-                    "message": "Select at least one GatorHats action permission when allow_mutations is true.",
+                    "message": "Select at least one workflow action permission when allow_mutations is true.",
                 },
             )
 
     has_mutation_scopes = bool(MCP_MUTATION_PERMISSION_KEYS.intersection(requested))
+    gator_mut_keys = {
+        "realistic_review_ugc.run",
+        "realistic_review_ugc.configure",
+        "assets.generate",
+        "typography_generate.run",
+        "typography_reference.upload",
+        "typography_reference.manage",
+    }
+    typo_mut_keys = {
+        "typography_generate.run",
+        "typography_reference.upload",
+        "typography_reference.manage",
+    }
+    req_set = set(requested)
     if (
-        has_mutation_scopes
-        and "realistic_review_ugc.read" not in requested
+        req_set.intersection(gator_mut_keys)
+        and "realistic_review_ugc.read" not in req_set
         and _can_grant_mcp_permission(principal, "realistic_review_ugc.read")
     ):
-        requested = sorted({*requested, "realistic_review_ugc.read"})
+        req_set.add("realistic_review_ugc.read")
+    if (
+        req_set.intersection(typo_mut_keys)
+        and "typography_reference.read" not in req_set
+        and _can_grant_mcp_permission(principal, "typography_reference.read")
+    ):
+        req_set.add("typography_reference.read")
+    if (
+        "etsy_spy.manage" in req_set
+        and "etsy_spy.read" not in req_set
+        and _can_grant_mcp_permission(principal, "etsy_spy.read")
+    ):
+        req_set.add("etsy_spy.read")
+    if (
+        "assets.manage" in req_set
+        and "assets.read" not in req_set
+        and _can_grant_mcp_permission(principal, "assets.read")
+    ):
+        req_set.add("assets.read")
+    requested = sorted(req_set)
 
     effective_allow_mutations = (
         has_mutation_scopes

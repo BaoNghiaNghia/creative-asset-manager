@@ -223,7 +223,7 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                 body["mutation_permissions"],
                 ["realistic_review_ugc.run", "realistic_review_ugc.configure"],
             )
-            self.assertEqual(len(body["tools"]), 13)
+            self.assertEqual(len(body["tools"]), 15)
             self.assertEqual(body["credentials"], [])
 
             created = client.post(
@@ -316,12 +316,14 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                 admin_grantable,
                 {
                     "assets.read",
+                    "assets.manage",
                     "search.read",
                     "realistic_review_ugc.read",
                     "realistic_review_ugc.run",
                     "realistic_review_ugc.configure",
                     "assets.generate",
                     "etsy_spy.read",
+                    "etsy_spy.manage",
                     "typography_reference.read",
                     "typography_generate.run",
                     "typography_reference.upload",
@@ -351,7 +353,7 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertEqual(etsy_info.json()["default_permissions"], ["etsy_spy.read"])
             self.assertEqual(
                 [p["key"] for p in etsy_info.json()["grantable_permissions"]],
-                ["etsy_spy.read"],
+                ["etsy_spy.read", "etsy_spy.manage"],
             )
             etsy_minted = client.post("/api/v1/mcp/keys", json={"name": "Etsy Spy Reader"})
             self.assertEqual(etsy_minted.status_code, 201)

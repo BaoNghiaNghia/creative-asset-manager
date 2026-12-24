@@ -39,7 +39,8 @@ from app.providers.storage.unconfigured import UnconfiguredAssetStorageProvider
 router = APIRouter(prefix="/api/v1", tags=["mcp"])
 router.include_router(management_router)
 
-MAX_MCP_PAYLOAD_BYTES = 262_144  # 256 KiB
+MAX_MCP_PAYLOAD_BYTES = 262_144  # 256 KiB (read-only keys)
+MAX_MCP_MUTATION_PAYLOAD_BYTES = 22 * 1024 * 1024  # 22 MiB (mutation keys)
 
 _TYPO_HISTORY_READ = require_all_permissions(
     "realistic_review_ugc.read",
@@ -282,16 +283,21 @@ async def mcp_post_endpoint(request: Request, response: Response) -> Response:
             headers=base_headers,
         )
 
+    max_payload_bytes = (
+        MAX_MCP_MUTATION_PAYLOAD_BYTES if context.allow_mutations else MAX_MCP_PAYLOAD_BYTES
+    )
+    max_payload_label = "22 MiB" if context.allow_mutations else "256 KiB"
+
     content_length = request.headers.get("content-length")
     if content_length:
         try:
-            if int(content_length) > MAX_MCP_PAYLOAD_BYTES:
+            if int(content_length) > max_payload_bytes:
                 return JSONResponse(
                     status_code=413,
                     content={
                         "detail": {
                             "code": "payload_too_large",
-                            "message": "MCP JSON-RPC payload exceeds 256 KiB.",
+                            "message": f"MCP JSON-RPC payload exceeds {max_payload_label}.",
                         }
                     },
                     headers=base_headers,
@@ -303,13 +309,13 @@ async def mcp_post_endpoint(request: Request, response: Response) -> Response:
     total_bytes = 0
     async for chunk in request.stream():
         total_bytes += len(chunk)
-        if total_bytes > MAX_MCP_PAYLOAD_BYTES:
+        if total_bytes > max_payload_bytes:
             return JSONResponse(
                 status_code=413,
                 content={
                     "detail": {
                         "code": "payload_too_large",
-                        "message": "MCP JSON-RPC payload exceeds 256 KiB.",
+                        "message": f"MCP JSON-RPC payload exceeds {max_payload_label}.",
                     }
                 },
                 headers=base_headers,

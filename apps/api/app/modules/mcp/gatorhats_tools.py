@@ -435,6 +435,18 @@ def gatorhats_tool_definitions(read_only_annotations: dict[str, Any]) -> list[di
                         "default": "auto",
                         "description": "Optional job family hint when item_type='job'.",
                     },
+                    "include_inline_image": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "When true, appends <=512px WebP MCP image content block(s) for direct multimodal AI vision inspection.",
+                    },
+                    "max_inline_images": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4,
+                        "default": 1,
+                        "description": "Maximum inline WebP image blocks to attach when include_inline_image=true (1..4).",
+                    },
                 },
                 "required": ["item_type", "item_id"],
                 "additionalProperties": False,

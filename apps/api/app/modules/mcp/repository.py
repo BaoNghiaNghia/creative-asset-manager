@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
+from time import monotonic
 from uuid import uuid4
 
 from sqlalchemy import delete, func, select
@@ -10,9 +11,17 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.modules.mcp.model import McpApiCredentialModel, McpRateLimitWindowModel
+from app.modules.mcp.model import (
+    McpApiCredentialModel,
+    McpIdempotencyRecordModel,
+    McpRateLimitWindowModel,
+)
 
 TOKEN_PREFIX = "cam_mcp_"
+DEFAULT_IDEMPOTENCY_TTL_DAYS = 7
+DEFAULT_RATE_WINDOW_TTL_HOURS = 2
+_PRUNE_INTERVAL_SECONDS = 300.0
+_last_global_prune_monotonic: float | None = None
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -31,6 +40,39 @@ def mint_mcp_api_key() -> tuple[str, str, str]:
     key_prefix = f"{TOKEN_PREFIX}{short_id}"
     raw_token = f"{key_prefix}_{secret_part}"
     return raw_token, key_prefix, hash_mcp_api_key(raw_token)
+
+
+def _reset_prune_throttle() -> None:
+    global _last_global_prune_monotonic
+    _last_global_prune_monotonic = None
+
+
+def prune_stale_mcp_records(
+    session: Session,
+    *,
+    now: datetime | None = None,
+    idempotency_ttl_days: int = DEFAULT_IDEMPOTENCY_TTL_DAYS,
+    rate_window_ttl_hours: int = DEFAULT_RATE_WINDOW_TTL_HOURS,
+) -> dict[str, int]:
+    current = _as_utc(now or datetime.now(timezone.utc))
+    idem_cutoff = current - timedelta(days=max(1, int(idempotency_ttl_days)))
+    window_cutoff = current.replace(second=0, microsecond=0) - timedelta(
+        hours=max(1, int(rate_window_ttl_hours))
+    )
+    idem_res = session.execute(
+        delete(McpIdempotencyRecordModel).where(
+            McpIdempotencyRecordModel.created_at < idem_cutoff,
+        )
+    )
+    win_res = session.execute(
+        delete(McpRateLimitWindowModel).where(
+            McpRateLimitWindowModel.window_start < window_cutoff,
+        )
+    )
+    return {
+        "pruned_idempotency_records": max(0, int(idem_res.rowcount or 0)),
+        "pruned_rate_limit_windows": max(0, int(win_res.rowcount or 0)),
+    }
 
 
 class McpCredentialRepository:
@@ -153,14 +195,22 @@ class McpCredentialRepository:
                 self.session.flush()
             count = int(row.request_count)
 
-        # Opportunistically prune stale rate-limit windows older than 2 hours for this key.
-        cutoff = window_start - timedelta(hours=2)
-        self.session.execute(
-            delete(McpRateLimitWindowModel).where(
-                McpRateLimitWindowModel.credential_id == credential.id,
-                McpRateLimitWindowModel.window_start < cutoff,
+        global _last_global_prune_monotonic
+        mono_now = monotonic()
+        if (
+            _last_global_prune_monotonic is None
+            or (mono_now - _last_global_prune_monotonic) >= _PRUNE_INTERVAL_SECONDS
+        ):
+            _last_global_prune_monotonic = mono_now
+            prune_stale_mcp_records(self.session, now=current)
+        else:
+            cutoff = window_start - timedelta(hours=DEFAULT_RATE_WINDOW_TTL_HOURS)
+            self.session.execute(
+                delete(McpRateLimitWindowModel).where(
+                    McpRateLimitWindowModel.credential_id == credential.id,
+                    McpRateLimitWindowModel.window_start < cutoff,
+                )
             )
-        )
 
         limit = max(1, int(credential.rate_limit_per_minute))
         allowed = count <= limit
@@ -235,3 +285,17 @@ class McpCredentialRepository:
             record.revoked_at = _as_utc(now or datetime.now(timezone.utc))
             self.session.flush()
         return record
+
+    def prune_stale_records(
+        self,
+        *,
+        now: datetime | None = None,
+        idempotency_ttl_days: int = DEFAULT_IDEMPOTENCY_TTL_DAYS,
+        rate_window_ttl_hours: int = DEFAULT_RATE_WINDOW_TTL_HOURS,
+    ) -> dict[str, int]:
+        return prune_stale_mcp_records(
+            self.session,
+            now=now,
+            idempotency_ttl_days=idempotency_ttl_days,
+            rate_window_ttl_hours=rate_window_ttl_hours,
+        )

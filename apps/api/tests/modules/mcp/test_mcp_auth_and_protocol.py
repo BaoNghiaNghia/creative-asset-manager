@@ -249,6 +249,8 @@ class McpAuthAndProtocolTest(unittest.TestCase):
                 "cam_gatorhats_get_item",
             }
             action_names = {
+                "cam_explorer_asset_action",
+                "cam_etsy_spy_action",
                 "cam_gatorhats_keyword_action",
                 "cam_gatorhats_products_action",
                 "cam_gatorhats_reviews_and_ops_action",

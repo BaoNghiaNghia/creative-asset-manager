@@ -299,6 +299,18 @@ def etsy_spy_tool_definitions(read_only_annotations: dict[str, Any]) -> list[dic
                         "default": True,
                         "description": "Include full SMS Listing Idea preflight, media integrity, and mockup pack plan when Picked.",
                     },
+                    "include_inline_image": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "When true, appends <=512px WebP MCP image content block(s) for direct multimodal AI vision inspection.",
+                    },
+                    "max_inline_images": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4,
+                        "default": 1,
+                        "description": "Maximum inline WebP image blocks to attach when include_inline_image=true (1..4).",
+                    },
                 },
                 "required": ["listing_key"],
                 "additionalProperties": False,
