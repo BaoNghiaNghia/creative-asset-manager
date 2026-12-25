@@ -927,6 +927,14 @@ def claim_image_job(
     if render_blocked(db, agent.tenant_id, job.entity_id):
         db.rollback()
         return {"task": None, "pause_reason": RENDER_HOLD_REASON}
+    if requested_gemini and previous is None:
+        from .design_health import decision
+        pause = decision(db, agent, now, job)
+        if pause:
+            # Publish newly materialized pending work, never charge an attempt.
+            agent.last_seen_at = now
+            db.commit()
+            return {"task": None, "pause_reason": pause}
     if requested_orchestrator:
         # Live lease replays returned above. Reclaiming an expired lease is
         # a new dispatch and must recheck signals received since the last one.

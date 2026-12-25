@@ -166,9 +166,16 @@ def dashboard(db, tenant):
     overview = ia.extraction_overview(db, tenant)
     reviews = reconciliation(db, tenant)
     jobs = pf.Job
-    owned = Counter(db.scalars(select(jobs.claimed_by).where(
-        jobs.tenant_id == tenant, jobs.job_type == pf.EXTRACTION_JOB_TYPE, jobs.status == "processing",
-        jobs.cancellation_requested.is_(False))))
+    from . import design_health
+    owned, expired = design_health.workload(db, tenant, now)
+    scores = design_health.signals(db, tenant, now)
+    overview = dict(overview, active_extractions=sum(owned.values()),
+                    expired_extractions=sum(expired.values()))
+    review_holds = db.scalars(select(jobs.entity_id).where(
+        jobs.tenant_id == tenant, jobs.job_type == pf.EXTRACTION_JOB_TYPE,
+        jobs.entity_type == "etsy_listing", jobs.status == "failed",
+        jobs.last_error_code == "design_expired_review",
+        jobs.cancellation_requested.is_(False)).order_by(jobs.completed_at.desc()).limit(50)).all()
     for plan in db.scalars(pf.rows(tenant)):
         if plan.payload_json.get("state") == "started" or (plan.payload_json.get("state") == "reserved"
                 and plan.lease_expires_at and pf.when(plan.lease_expires_at) > now):
@@ -184,15 +191,22 @@ def dashboard(db, tenant):
             name = f"Codex {slot}"
         elif tenant == "creative-assets-prod":
             name = {"DESKTOP-3FR0LF0-Gemini-Web": "Gemini 05",
-                    **{"DESKTOP-KLNUCK8-G0" + str(i) + "-Gemini-Web": "Gemini 0" + str(i) for i in (6, 7)}}.get(name, name)
+                    **{"DESKTOP-KLNUCK8-G0" + str(i) + "-Gemini-Web": "Gemini 0" + str(i) for i in (6, 7, 8)}}.get(name, name)
+        if gemini and tenant == "creative-assets-prod":
+            name = {"DESKTOP-3FR0LF0-G09-Gemini-Web": "Gemini 09",
+                    "DESKTOP-KLNUCK8-G10-Gemini-Web": "Gemini 10"}.get(name, name)
+        key = "etsy-image:" + a.id
+        score = scores.get(key, {}) if gemini else {}
         status = capacity(roster.get(a.id), now)
-        if status:
+        if score.get("resume") and design_health.enabled(tenant) and not owned[key]:
+            status = dict(state="cooldown", retry=score["resume"])
+        if status.get("at"):
             age = max(0, int(now.timestamp() - status["at"]))
         workers.append(dict(name=name, availability=status.get("state"), retry=status.get("retry"), lane="extraction" if gemini else pf.lane(a),
-                            age=age, busy=owned["etsy-image:" + a.id],
+                            age=age, busy=owned[key], expired=expired[key], health=score,
                             fresh=age is not None and age <= 240))
     return dict(at=now.isoformat(), workers=sorted(workers, key=lambda x: x["name"]),
-                overview=overview, review_storage=ia.storage_capacity(), reviews=reviews,
+                overview=overview, review_storage=ia.storage_capacity(), reviews=reviews, review_holds=review_holds,
                 eligible=eligible_available_count(db, tenant))
 
 
@@ -222,16 +236,30 @@ def html(data):
         delay = "Chưa có tín hiệu" if age is None else (f"{age} giây trước" if age < 60 else f"{divmod(age, 60)[0]} phút trước")
         label = {"busy": "Đang bận", "paused": "Tạm dừng", "quota": "Chờ hạn mức",
                  "ready": "Sẵn sàng"}.get(w["availability"], "Có tín hiệu" if w["fresh"] else "Mất nhịp")
+        score = w.get("health", {})
+        if w["availability"] == "cooldown":
+            label = "Tạm nghỉ do lỗi nhận ảnh"
         if w["busy"]:
             label = "Đang giữ job" if w["fresh"] else "Mất nhịp khi giữ job"
         if w["retry"]:
             label += " · " + datetime.fromtimestamp(w["retry"], VN_TIMEZONE).strftime("%H:%M")
         lane = {"extraction": "Tách thiết kế", "listing": "Ưu tiên listing", "shared": "Dùng chung"}[w["lane"]]
         color = "ok" if w["fresh"] and w["availability"] not in {"quota", "paused"} else "hold"
+        if w.get("expired"):
+            label += f' · {w["expired"]} lượt hết hạn'
+            color = "hold"
+        detail = ""
+        if score:
+            detail = f'<p>Có ảnh {score["received"]}/{score["samples"]} lượt gần nhất</p>'
+            if score["warning"]:
+                detail += f'<strong>Chờ ảnh quá hạn {score["streak"]} lần liên tiếp</strong>'
+                color = "hold"
         lines.append(f'<article><h2>{escape(w["name"])}</h2><b class="{color}">{label}</b>'
-                     f'<p>{lane} · {w["busy"]} job</p><small>{delay}</small></article>')
+                     f'<p>{lane} · {w["busy"]} lượt đang chạy</p>{detail}<small>{delay}</small></article>')
     values = [("Lượt đã cấp hôm nay", str(overview["claimed_today"]) + " / " + str(overview["daily_cap"])),
-              ("Eligible chưa cấp", data["eligible"]), ("Job đã hoàn tất hôm nay", overview["completed_today"]),
+              ("Eligible chưa cấp", data["eligible"]), ("Đang tách", overview.get("active_extractions", 0)),
+              ("Hết hạn xử lý", overview.get("expired_extractions", 0)),
+              ("Có ảnh hôm nay", received["complete"] + received["partial"] + received["unknown_expected"]),
               ("Đủ ảnh theo số đã biết", received["complete"]), ("Nhận một phần", received["partial"]),
               ("Chưa nhận ảnh", received["missing"]), ("Chưa rõ số ảnh cần nhận", received["unknown_expected"]),
               ("Lượt cần đối soát", len(data["reviews"]))]
@@ -239,6 +267,9 @@ def html(data):
     rows = "".join(f'<li>{escape(x["listing"])} · Ảnh {int(x["slot"])} · ' +
                    {"missing_receipt": "Thiếu biên nhận", "verified_receipt": "Khớp biên nhận",
                     "conflict": "Cần kiểm tra"}[x["status"]] + "</li>" for x in data["reviews"])
+    holds = data.get("review_holds", ())
+    if holds:
+        stats += '<div><small>Chờ đối soát ảnh cũ</small><p>' + ", ".join(escape(k) for k in holds) + '</p></div>'
     disk = "Sẵn sàng" if storage["ready"] else escape(storage["reason"])
     drive = "Sẵn sàng" if overview["storage"]["ready"] else escape(overview["storage"]["reason"])
     return f"""<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport"
