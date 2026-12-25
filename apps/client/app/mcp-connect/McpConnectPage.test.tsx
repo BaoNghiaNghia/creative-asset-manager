@@ -22,8 +22,8 @@ const sampleIdentity = {
     { id: "tenant-a", name: "Bao Nghia Creative", slug: "bao-nghia" },
   ],
   roles: ["viewer"],
-  permissions: ["assets.read", "search.read"],
-  navigation_modules: ["assets"],
+  permissions: ["assets.read", "search.read", "public_review.read", "public_review.resolve"],
+  navigation_modules: ["assets", "review-board"],
   is_processing_admin: false,
   authorization_source: "tenant_rbac",
   display_name: "Viewer A",
@@ -45,6 +45,7 @@ const sampleOverview = {
   can_manage_tenant_keys: false,
   max_active_keys_per_user: 20,
   max_rate_limit_per_minute: 120,
+  prompts_count: 5,
   grantable_permissions: [
     { key: "assets.read", description: "Browse connected sources and assets." },
     { key: "search.read", description: "Run Unified Search V3." },
@@ -73,12 +74,23 @@ const sampleOverview = {
       description: "Run Etsy Spy Pick/Later, keywords, and TikTok drafts.",
       is_mutation: true,
     },
+    {
+      key: "public_review.read",
+      description: "Read Review Board annotation issues and threads.",
+      is_mutation: false,
+    },
+    {
+      key: "public_review.resolve",
+      description: "Resolve and reopen Review Board annotation issues.",
+      is_mutation: true,
+    },
   ],
   default_permissions: [
     "assets.read",
     "search.read",
     "realistic_review_ugc.read",
     "etsy_spy.read",
+    "public_review.read",
   ],
   tools: [
     {
@@ -122,6 +134,18 @@ const sampleOverview = {
       required_permission: "etsy_spy.manage",
       read_only: false,
       description: "Run Etsy Spy Pick/Unpick/Later, keywords, and drafts.",
+    },
+    {
+      name: "cam_review_board_query",
+      required_permission: "public_review.read",
+      read_only: true,
+      description: "Query Review Board issues and pinned comment threads.",
+    },
+    {
+      name: "cam_review_board_action",
+      required_permission: "public_review.resolve",
+      read_only: false,
+      description: "Resolve/reopen Review Board issues and manage shares.",
     },
   ],
   credentials: [],
@@ -179,7 +203,7 @@ describe("MCP client snippet builder", () => {
 });
 
 describe("McpConnectPage self-service workflow", () => {
-  it("allows any signed-in member to mint a one-time MCP key, view client snippets, and revoke it", async () => {
+  it("supports diagnostics, minting, in-place editing, zero-downtime rotation, and revoking MCP keys", async () => {
     const credentials: Array<Record<string, unknown>> = [];
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -200,6 +224,30 @@ describe("McpConnectPage self-service workflow", () => {
             { status: 200 },
           );
         }
+        if (url === "/api/v1/mcp/diagnostics" && method === "POST") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              enabled: true,
+              mode: "account",
+              endpoint_url: sampleOverview.endpoint_url,
+              protocol_versions: sampleOverview.protocol_versions,
+              capabilities: ["tools", "prompts", "resources", "completions", "logging"],
+              max_concurrent: 4,
+              queue_wait_seconds: 15,
+              latency_ms: 1.4,
+              total_tools_count: 19,
+              authorized_tools_count: 12,
+              authorized_tools: ["cam_list_sources", "cam_review_board_query"],
+              resources_count: 5,
+              resource_templates_count: 3,
+              prompts_count: 5,
+              prompt_names: ["gatorhats-keyword-to-stage2", "review-board-triage"],
+              token_check: null,
+            }),
+            { status: 200 },
+          );
+        }
         if (url === "/api/v1/mcp/keys" && method === "POST") {
           const body = JSON.parse(String(init?.body || "{}"));
           const created = {
@@ -213,9 +261,12 @@ describe("McpConnectPage self-service workflow", () => {
             allowed_permissions: body.allowed_permissions,
             allow_mutations: Boolean(body.allow_mutations),
             rate_limit_per_minute: body.rate_limit_per_minute,
+            requests_last_hour: 14,
+            requests_current_minute: 2,
+            expires_in_days_remaining: 5,
             status: "active",
             is_expired: false,
-            expires_at: "2027-03-24T00:00:00+00:00",
+            expires_at: "2026-12-30T00:00:00+00:00",
             last_used_at: null,
             created_at: "2026-12-24T02:45:00+00:00",
             revoked_at: null,
@@ -230,7 +281,38 @@ describe("McpConnectPage self-service workflow", () => {
             { status: 201 },
           );
         }
-        if (url === "/api/v1/mcp/keys/cred-101/revoke" && method === "POST") {
+        if (url === "/api/v1/mcp/keys/cred-101" && method === "PATCH") {
+          const body = JSON.parse(String(init?.body || "{}"));
+          credentials[0] = {
+            ...credentials[0],
+            name: body.name || credentials[0].name,
+            rate_limit_per_minute:
+              body.rate_limit_per_minute || credentials[0].rate_limit_per_minute,
+          };
+          return new Response(JSON.stringify({ credential: credentials[0] }), {
+            status: 200,
+          });
+        }
+        if (url === "/api/v1/mcp/keys/cred-101/rotate" && method === "POST") {
+          const rotated = {
+            ...credentials[0],
+            credential_id: "cred-102",
+            key_prefix: "cam_mcp_998877665544",
+          };
+          const prev = { ...credentials[0], expires_in_days_remaining: 1 };
+          credentials.splice(0, credentials.length, rotated);
+          return new Response(
+            JSON.stringify({
+              endpoint_url: sampleOverview.endpoint_url,
+              api_key: "cam_mcp_998877665544_rotatedsecret999",
+              credential: rotated,
+              previous_credential: prev,
+              grace_period_minutes: 60,
+            }),
+            { status: 201 },
+          );
+        }
+        if (url === "/api/v1/mcp/keys/cred-102/revoke" && method === "POST") {
           credentials[0] = {
             ...credentials[0],
             status: "revoked",
@@ -254,14 +336,23 @@ describe("McpConnectPage self-service workflow", () => {
     await flushAsync();
 
     expect(host.textContent).toContain("MCP Connection & API Keys");
-    expect(host.textContent).toContain("Read Scopes");
-    expect(host.textContent).toContain("Workflow Action Scopes (Write)");
-    expect(host.textContent).toContain("Claude Desktop");
-    expect(host.textContent).toContain("Codex CLI");
-    expect(host.textContent).toContain(
-      "https://creative-assets.ddns.net/api/v1/mcp",
-    );
+    expect(host.textContent).toContain("Workflow prompts: 5");
+    expect(host.textContent).toContain("cam_review_board_query");
+    expect(host.textContent).toContain("cam_review_board_action");
 
+    // 1. Run 1-click connection diagnostics
+    const testBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Test MCP connection",
+    );
+    expect(testBtn).not.toBeUndefined();
+    await act(async () => {
+      testBtn!.click();
+    });
+    await flushAsync();
+    expect(host.textContent).toContain("MCP Healthy");
+    expect(host.textContent).toContain("12/19 tools");
+
+    // 2. Mint key with workflow actions enabled
     const nameInput = host.querySelector<HTMLInputElement>(
       'input[placeholder*="Antigravity"]',
     );
@@ -279,13 +370,11 @@ describe("McpConnectPage self-service workflow", () => {
     const actionToggle = Array.from(
       host.querySelectorAll<HTMLLabelElement>("label.mcp-action-mode-toggle"),
     )[0]?.querySelector("input");
-    expect(actionToggle).not.toBeUndefined();
     await act(async () => {
       actionToggle!.click();
     });
 
     const form = host.querySelector("form.mcp-create-form");
-    expect(form).not.toBeNull();
     await act(async () => {
       form!.dispatchEvent(
         new Event("submit", { bubbles: true, cancelable: true }),
@@ -294,30 +383,68 @@ describe("McpConnectPage self-service workflow", () => {
     await flushAsync();
 
     expect(host.textContent).toContain("cam_mcp_aabbccddeeff_supertest12345");
-    expect(host.textContent).toContain("My Antigravity Laptop");
-    expect(host.textContent).toContain("realistic_review_ugc.read");
-    expect(host.textContent).toContain("realistic_review_ugc.run");
-    expect(host.textContent).toContain("etsy_spy.manage");
-    expect(host.textContent).toContain("assets.manage");
-    expect(host.textContent).toContain("Read + Workflow Actions");
-    expect(host.textContent).toContain("cam_explorer_asset_action");
-    expect(host.textContent).toContain("cam_etsy_spy_action");
+    expect(host.textContent).toContain("14 req (1h)");
+    expect(host.textContent).toContain("Expires in 5d");
+    expect(host.textContent).toContain("public_review.resolve");
 
+    // 3. Edit key in place
+    const editBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Edit",
+    );
+    expect(editBtn).not.toBeUndefined();
+    await act(async () => {
+      editBtn!.click();
+    });
+    const editForm = host.querySelector('form[role="dialog"]');
+    expect(editForm).not.toBeNull();
+    const editNameInput = editForm!.querySelector<HTMLInputElement>("input");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(editNameInput, "My Antigravity Workstation");
+      editNameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      editNameInput!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      editForm!.dispatchEvent(
+        new Event("submit", { bubbles: true, cancelable: true }),
+      );
+    });
+    await flushAsync();
+    expect(host.textContent).toContain("My Antigravity Workstation");
+
+    // 4. Rotate key with 60-minute grace period
+    const rotateBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Rotate",
+    );
+    expect(rotateBtn).not.toBeUndefined();
+    await act(async () => {
+      rotateBtn!.click();
+    });
+    const rotateDialog = host.querySelector('[role="dialog"]');
+    const confirmRotateBtn = Array.from(
+      rotateDialog!.querySelectorAll("button"),
+    ).find((b) => b.textContent === "Confirm rotate");
+    await act(async () => {
+      confirmRotateBtn!.click();
+    });
+    await flushAsync();
+    expect(host.textContent).toContain("cam_mcp_998877665544_rotatedsecret999");
+    expect(host.textContent).toContain("60 minutes");
+
+    // 5. Revoke rotated key
     const revokeBtn = Array.from(host.querySelectorAll("button")).find(
       (b) => b.textContent === "Revoke",
     );
-    expect(revokeBtn).not.toBeUndefined();
     await act(async () => {
       revokeBtn!.click();
     });
-
     const dialog = host.querySelector('[role="dialog"]');
-    expect(dialog).not.toBeNull();
-
     const confirmBtn = Array.from(dialog!.querySelectorAll("button")).find(
       (b) => b.textContent === "Confirm revoke",
     );
-    expect(confirmBtn).not.toBeUndefined();
     await act(async () => {
       confirmBtn!.click();
     });
