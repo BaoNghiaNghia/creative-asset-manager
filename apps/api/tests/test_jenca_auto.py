@@ -1797,3 +1797,170 @@ def test_direct_master_design_and_partial_pack_render_without_ten_images(state, 
     done_direct = db.get(op.Job, (tenant, lid_direct))
     assert video_ugc_view(done_direct)["count"] == 1
 
+
+def test_plan_for_job_preserves_drive_slot4_source_kind_and_anchors_5200k_lighting(state):
+    from app.operations import jenca_design_story as ds
+
+    job = SimpleNamespace(
+        title="Morning Coffee Ritual Shirt",
+        keyword="coffee tee",
+        listing_key="4700001111",
+        artwork_sha256="a" * 64,
+    )
+    main_sha = "b" * 64
+
+    # 1. Deterministic fallback with default drive_slot4 must EXTEND on-body photo, never synthesize flat-lay replacement
+    det_plan = auto.plan(job, "coffee", tenant="tenant", main_sha=main_sha, source_kind="drive_slot4")
+    assert det_plan["storySource"] == ds.FALLBACK_SOURCE
+    assert det_plan["referenceImagePrompt"].startswith(
+        "Extend the first on-body photo vertically into a native 9:16 candid phone still."
+    )
+    assert "ignore any flat-lay background" not in det_plan["referenceImagePrompt"]
+    assert "5200K" in det_plan["referenceImagePrompt"]
+    assert "plastic skin" in det_plan["referenceImagePrompt"].lower()
+    assert "frame-1 light" in det_plan["prompt"].lower() and "white balance" in det_plan["prompt"].lower()
+    assert "plastic skin" in det_plan["prompt"].lower() and "toothy grin" in det_plan["prompt"].lower()
+    assert det_plan["treatment"] == "design_story_v1"
+
+    back_plan = auto.plan(job, "coffee", tenant="tenant", main_sha=main_sha, placement="back", source_kind="drive_slot4")
+    assert "head forward on task" in back_plan["prompt"] and "closed lips" not in back_plan["prompt"]
+    assert ds.story_cache_key("tenant", job.listing_key, job.artwork_sha256, main_sha, "front", "drive_slot4") != (
+        ds.story_cache_key("tenant", job.listing_key, job.artwork_sha256, main_sha, "front", "etsy_cdn")
+    )
+
+    # 2. Cached Codex Vision story with drive_slot4 must ALSO preserve drive_slot4 opening branch
+    ds.save_cached_story(
+        "tenant",
+        job.listing_key,
+        job.artwork_sha256,
+        main_sha,
+        {
+            "design_motif": "minimalist pour-over coffee kettle illustration",
+            "story_mood": "casual",
+            "setting": "a daylight wooden cafe counter beside a glass dripper",
+            "prop_detail": "a ceramic pour-over cup resting low on the wooden counter",
+            "beat1_hook": "steps casually beside the wooden counter while checking the low dripper setup",
+            "beat2_action": "steadies the ceramic saucer low on the counter and aligns a folded paper napkin beside it",
+            "beat3_payoff": "eases weight back comfortably beside the counter as the pour settles",
+            "reaction": "a quiet satisfied nod",
+            "ambient_audio": "soft ceramic clink on wood and subtle cafe room tone",
+        },
+        placement="front",
+    )
+    vis_plan = auto.plan(job, "coffee", tenant="tenant", main_sha=main_sha, source_kind="drive_slot4")
+    assert vis_plan["storySource"] == ds.VISION_SOURCE
+    assert vis_plan["referenceImagePrompt"].startswith(
+        "Extend the first on-body photo vertically into a native 9:16 candid phone still."
+    )
+    assert "ignore any flat-lay background" not in vis_plan["referenceImagePrompt"]
+
+    # 3. Direct non-slot4 source (etsy_cdn / drive_slot1) uses native 50mm smartphone creation branch
+    ext_plan = auto.plan(
+        job, "coffee", tenant="tenant", main_sha=main_sha, source_kind="etsy_cdn", garment_color="ivory"
+    )
+    assert ext_plan["referenceImagePrompt"].startswith(
+        "Create a native 9:16 candid vertical smartphone photo"
+    )
+    assert "50mm" in ext_plan["referenceImagePrompt"]
+    assert "plastic skin" in ext_plan["referenceImagePrompt"].lower()
+
+
+def test_three_phase_emotional_arc_eliminates_endless_grin_and_chuckle(state):
+    from app.operations import jenca_design_story as ds, jenca_occasion as occ
+
+    assert ds.SCHEMA_VERSION == "cam_jenca_design_story_schema_v2"
+    for grounded_mood in ("casual", "focused", "deadpan", "grounded"):
+        assert grounded_mood in ds.ALLOWED_MOODS
+
+    # Every deterministic cue and story must avoid toothy/sustained grins, chuckles, and camera push-ins,
+    # and stay within the 1650-char provider ceiling across front/back and slot4/etsy_cdn.
+    banned_fragments = ("grin", "chuckle", "giggle", "laugh", "beaming", "toothy")
+    push_in_fragments = ("camera drifts", "camera steps", "camera glides", "camera moves")
+    for cue_key, (setting, sound, reaction) in occ.CUES.items():
+        combined = f"{setting} | {sound} | {reaction}".lower()
+        for bad in banned_fragments:
+            assert bad not in combined, f"Cue {cue_key} still contains {bad!r}: {combined}"
+        story_tuple = ds.CUE_STORIES[cue_key]
+        story_text = " | ".join(story_tuple).lower()
+        for bad in (*banned_fragments, *push_in_fragments):
+            assert bad not in story_text, f"CUE_STORIES[{cue_key}] contains {bad!r}: {story_text}"
+
+        dummy = SimpleNamespace(title=cue_key, keyword="", listing_key="4700002222", artwork_sha256="c" * 64)
+        _, _, _, _, det_story = ds.fallback_story(dummy, "everyday", placement="front")
+        det_story["setting"], det_story["ambient_audio"], det_story["reaction"] = setting, sound, reaction
+        for place in ("front", "back"):
+            for sk in ("drive_slot4", "etsy_cdn"):
+                op_p, vid_p = ds.compose_prompts(det_story, placement=place, source_kind=sk, garment_color="pepper")
+                assert len(vid_p) <= 1650, f"Prompt exceeded 1650 chars ({len(vid_p)}) for {cue_key}/{place}/{sk}"
+                assert "no smile" in op_p.lower()
+                assert "0-4s HOOK:" in vid_p and "no nonstop smile" in vid_p.lower()
+                if place == "back":
+                    assert "head forward on task" in vid_p
+                else:
+                    assert "(neutral face, closed lips, gaze on task, no smile)" in vid_p
+                assert "4-11s ACTION:" in vid_p
+                assert "11-15s PAYOFF:" in vid_p and "settle" in vid_p.lower()
+
+    # Over-smiley or chuckle-laden LLM output is automatically tempered rather than leaking to Jenca
+    tempered = ds.validate_story_payload({
+        "design_motif": "sarcastic golf club weekend tee graphic",
+        "story_mood": "deadpan",
+        "setting": "a sunlit golf practice green edge with a wooden bench",
+        "prop_detail": "a white golf ball and wooden tee held low at hip height",
+        "beat1_hook": "walks two unhurried steps beside the practice green edge",
+        "beat2_action": "rolls the golf ball lightly in one low palm and tucks the wooden tee into a pocket",
+        "beat3_payoff": "pauses comfortably beside the bench at steady handheld distance",
+        "reaction": "a wide beaming toothy grin and chuckle",
+        "ambient_audio": "soft golf club tap in the distance and a warm human chuckle",
+    })
+    assert tempered is not None
+    assert "grin" not in tempered["reaction"].lower() and "chuckle" not in tempered["reaction"].lower()
+    assert "chuckle" not in tempered["ambient_audio"].lower()
+
+    # Even maximum-length validated fields stay strictly <= 1650 chars
+    max_story = ds.validate_story_payload({
+        "design_motif": "vintage mountain trail cabin sunset graphic tee artwork design",
+        "story_mood": "grounded",
+        "setting": "a sunlit wooden cabin porch rail overlooking tall pine trees and gravel trail",
+        "prop_detail": "a folded paper trail map and enamel mug resting low on the wooden porch rail",
+        "beat1_hook": "walks two calm unhurried steps up to the low wooden porch rail in natural daylight",
+        "beat2_action": "unfolds one corner of the paper trail map low on the rail and sets the enamel mug beside it",
+        "beat3_payoff": "rests one palm lightly on the low rail edge and eases shoulders naturally at steady distance",
+        "reaction": "a calm grounded nod while glancing across the porch",
+        "ambient_audio": "crisp paper map rustle on wood and gentle pine breeze outside",
+    })
+    assert max_story is not None
+    _, max_vid = ds.compose_prompts(max_story, placement="front", source_kind="drive_slot4")
+    assert len(max_vid) <= 1650
+
+
+def test_opening_uses_medium_reasoning_and_inspection_checks_lighting_and_expression(tmp_path):
+    from io import BytesIO
+    from pathlib import Path
+    from PIL import Image
+    from app.operations import jenca_opening as still, jenca_inspection as vision
+
+    captured_argv = []
+    src_buf = BytesIO()
+    Image.new("RGB", (720, 1280), "olive").save(src_buf, format="PNG")
+    sample_png = src_buf.getvalue()
+
+    def fake_run(argv, *, env, **kwargs):
+        captured_argv.extend(argv)
+        out_dir = Path(env["CODEX_HOME"]).joinpath("generated_images")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.joinpath("native.png").write_bytes(sample_png)
+        return SimpleNamespace(returncode=0)
+
+    cfg = SimpleNamespace(IMAGE_GENERATION_STAGING_ROOT=str(tmp_path), CODEX_IMAGE_BINARY="codex")
+    with (
+        patch.object(still.subprocess, "run", side_effect=fake_run),
+        patch.object(still.subprocess, "check_output", return_value=sample_png),
+    ):
+        still._edit(cfg, str(tmp_path), sample_png, "Extend naturally.")
+    assert 'model_reasoning_effort="medium"' in captured_argv
+
+    assert "naturalLighting" in vision.PRODUCT and "naturalExpression" in vision.PRODUCT
+    assert "naturalLighting" in vision.CLIP and "naturalExpression" in vision.CLIP
+    assert "naturalLighting" not in vision.ADVISORY and "naturalExpression" not in vision.ADVISORY
+    assert "naturalLighting" in vision.PRODUCT_RULES and "naturalExpression" in vision.PRODUCT_RULES

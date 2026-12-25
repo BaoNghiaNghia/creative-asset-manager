@@ -27,7 +27,10 @@ RULES = (
 )
 
 
-PRODUCT = ("adult", "design", "collar", "limbs", "solo", "completePrint", "scene")
+PRODUCT = (
+    "adult", "design", "collar", "limbs", "solo", "completePrint",
+    "naturalLighting", "naturalExpression", "scene",
+)
 CLIP = PRODUCT + ("motion", "continuity", "action", "payoff", "unbroken", "handheld")
 ADVISORY = frozenset(("scene", "action", "payoff", "unbroken", "handheld"))
 PRODUCT_RULES = (
@@ -43,6 +46,10 @@ PRODUCT_RULES = (
     "collar: normal front neckline without an invented label or tag. "
     "limbs: anatomically plausible, no extra, fused or detached arms or hands. Cropped fingers are OK. "
     "completePrint: entire print clear and readable for most of the shot, no prolonged obstruction. "
+    "naturalLighting: wearer, shirt and setting share coherent real-world key light, shadows and matte "
+    "texture (including facial skin when visible) without cutout composite mismatch, HDR glow or plastic skin. "
+    "naturalExpression: candid unforced demeanor without a frozen nonstop toothy camera grin across "
+    "frames, starting unposed rather than staring into the lens with a commercial smile. "
     "scene: background consistent with the suggested location. "
 )
 
