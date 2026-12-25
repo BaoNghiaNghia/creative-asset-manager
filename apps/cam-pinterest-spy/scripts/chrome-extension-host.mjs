@@ -1,15 +1,14 @@
-/* Managed Chrome Host for CAM Pinterest Spy (Playwright-Core Bridge).
- * Runs the exact CAM Pinterest Spy MV3 content scripts (including the Gemini-style
- * CAM PINTEREST Right Dock) and multi-lane scheduler inside an isolated, logged-in
- * Chrome persistent profile without touching chrome://extensions or other Chrome profiles.
- *
- * Memory-hardened for 24/7 operation:
- * - Zero global context.route('**/*') interception (uses targeted per-tab CDP Fetch patterns
- *   only for .mp4/.woff/.ttf/.otf so 99.5% of Pinterest image/XHR traffic never crosses CDP).
- * - Full chrome.tabs.remove() support with last-tab window guard and CDP session cleanup
- *   so Scout tabs can be recycled periodically to release Playwright Page & renderer memory.
- * - Idle-only RSS ceiling self-heal hook (never interrupts an active CAM work lease).
- */
+// Managed Chrome Host for CAM Pinterest Spy (Playwright-Core Bridge).
+// Runs the exact CAM Pinterest Spy MV3 content scripts (including the Gemini-style
+// CAM PINTEREST Right Dock) and multi-lane scheduler inside an isolated, logged-in
+// Chrome persistent profile without touching chrome://extensions or other Chrome profiles.
+//
+// Memory-hardened for 24/7 operation:
+// - Zero global route interception (uses targeted per-tab CDP Fetch patterns
+//   only for .mp4/.woff/.ttf/.otf so 99.5% of Pinterest image/XHR traffic never crosses CDP).
+// - Full chrome.tabs.remove() support with last-tab window guard and CDP session cleanup
+//   so Scout tabs can be recycled periodically to release Playwright Page & renderer memory.
+// - Idle-only RSS ceiling self-heal hook (never interrupts an active CAM work lease).
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';

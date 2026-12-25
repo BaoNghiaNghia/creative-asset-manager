@@ -1,5 +1,6 @@
 /* Comprehensive Automated Test Suite for CAM Pinterest Spy (MV3 + Node 24 SQLite + 5 Lanes). */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -568,6 +569,7 @@ test('5. End-to-End Server Integration: Security Fence, Multi-Lane Relay, 502 Fa
 test('6. Memory-hardened Chrome Host, Bounded Keyword Slice Defaults & TMHunt Class 025 Screener', async () => {
   // 6a. Verify chrome-extension-host.mjs avoids global context.route("**/*") leak
   const hostPath = path.join(PROJECT_ROOT, 'scripts', 'chrome-extension-host.mjs');
+  execFileSync(process.execPath, ['--check', hostPath], { stdio: 'pipe' });
   const hostSource = fs.readFileSync(hostPath, 'utf8');
   assert.equal(
     /await\s+context\.route\(/.test(hostSource),
