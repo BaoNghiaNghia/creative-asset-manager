@@ -2,6 +2,13 @@
  * Runs the exact CAM Pinterest Spy MV3 content scripts (including the Gemini-style
  * CAM PINTEREST Right Dock) and multi-lane scheduler inside an isolated, logged-in
  * Chrome persistent profile without touching chrome://extensions or other Chrome profiles.
+ *
+ * Memory-hardened for 24/7 operation:
+ * - Zero global context.route('**/*') interception (uses targeted per-tab CDP Fetch patterns
+ *   only for .mp4/.woff/.ttf/.otf so 99.5% of Pinterest image/XHR traffic never crosses CDP).
+ * - Full chrome.tabs.remove() support with last-tab window guard and CDP session cleanup
+ *   so Scout tabs can be recycled periodically to release Playwright Page & renderer memory.
+ * - Idle-only RSS ceiling self-heal hook (never interrupts an active CAM work lease).
  */
 import fs from 'node:fs';
 import net from 'node:net';
@@ -13,6 +20,8 @@ import { loadSpyConfig } from '../src/config.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXT_DIR = path.join(ROOT, 'extension');
 const HOST_PORT = Number(process.env.CAM_PINTEREST_HOST_SENTINEL_PORT || 4339);
+const HOST_MAX_IDLE_RSS_BYTES =
+  Number(process.env.CAM_PINTEREST_HOST_MAX_IDLE_RSS_MB || 700) * 1024 * 1024;
 const AUTO_START = process.argv.includes('--auto-start');
 
 const CONTENT_FILES = [
@@ -21,6 +30,18 @@ const CONTENT_FILES = [
   'pinterest-detail.js',
   'pin-overlay.js',
   'right-dock.js'
+];
+
+// Targeted CDP Fetch patterns: Chromium only emits Fetch.requestPaused on matching media/font URLs.
+const BLOCKED_FETCH_PATTERNS = [
+  { urlPattern: '*.mp4*' },
+  { urlPattern: '*.m4v*' },
+  { urlPattern: '*.webm*' },
+  { urlPattern: '*.woff*' },
+  { urlPattern: '*.ttf*' },
+  { urlPattern: '*.otf*' },
+  { resourceType: 'Media' },
+  { resourceType: 'Font' }
 ];
 
 function discoverPlaywrightCore() {
@@ -174,12 +195,14 @@ async function main() {
   const chromium = pwMod.chromium || pwMod.default?.chromium;
   if (!chromium) throw new Error('Unable to load chromium from playwright-core');
 
-  console.log(JSON.stringify({
-    event: 'host_starting',
-    chromeExe,
-    profileDir,
-    autoStart: AUTO_START
-  }));
+  console.log(
+    JSON.stringify({
+      event: 'host_starting',
+      chromeExe,
+      profileDir,
+      autoStart: AUTO_START
+    })
+  );
 
   const context = await chromium.launchPersistentContext(profileDir, {
     executablePath: chromeExe,
@@ -191,6 +214,8 @@ async function main() {
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
+      '--disk-cache-size=268435456',
+      '--media-cache-size=33554432',
       '--no-default-browser-check',
       '--no-first-run'
     ]
@@ -198,8 +223,49 @@ async function main() {
 
   const pagesById = new Map();
   const idByPage = new WeakMap();
+  const cdpByTabId = new Map();
   let nextTabId = 1;
   let blockedTabIds = new Set();
+
+  async function detachTabCdp(tabId) {
+    const cdp = cdpByTabId.get(tabId);
+    if (!cdp) return;
+    cdpByTabId.delete(tabId);
+    try {
+      await cdp.send('Fetch.disable').catch(() => {});
+    } catch {}
+    try {
+      await cdp.detach().catch(() => {});
+    } catch {}
+  }
+
+  async function ensureTabMediaBlocker(tabId) {
+    if (cdpByTabId.has(tabId)) return;
+    const page = pagesById.get(tabId);
+    if (!page || page.isClosed()) return;
+    try {
+      const cdp = await context.newCDPSession(page);
+      cdpByTabId.set(tabId, cdp);
+      cdp.on('Fetch.requestPaused', ({ requestId }) => {
+        cdp.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+      });
+      await cdp.send('Fetch.enable', { patterns: BLOCKED_FETCH_PATTERNS });
+    } catch {
+      cdpByTabId.delete(tabId);
+    }
+  }
+
+  async function syncBlockedTabs(nextSet) {
+    blockedTabIds = nextSet;
+    for (const existingId of [...cdpByTabId.keys()]) {
+      if (!blockedTabIds.has(existingId)) {
+        await detachTabCdp(existingId);
+      }
+    }
+    for (const id of blockedTabIds) {
+      await ensureTabMediaBlocker(id);
+    }
+  }
 
   function registerPage(page) {
     if (idByPage.has(page)) return idByPage.get(page);
@@ -209,28 +275,13 @@ async function main() {
     page.on('close', () => {
       pagesById.delete(id);
       blockedTabIds.delete(id);
+      void detachTabCdp(id);
     });
     return id;
   }
 
   for (const p of context.pages()) registerPage(p);
   context.on('page', registerPage);
-
-  // Scoped low-bandwidth media/font blocking ONLY on Scout tabs (matches MV3 declarativeNetRequest)
-  await context.route('**/*', (route, request) => {
-    try {
-      const page = request.frame()?.page?.();
-      const tid = page ? idByPage.get(page) : null;
-      if (tid && blockedTabIds.has(tid)) {
-        const rt = request.resourceType();
-        const url = request.url().toLowerCase();
-        if (rt === 'media' || rt === 'font' || url.includes('.mp4')) {
-          return route.abort();
-        }
-      }
-    } catch {}
-    return route.continue();
-  });
 
   const bgMessageListeners = [];
   const bgConnectListeners = [];
@@ -277,7 +328,10 @@ async function main() {
       id: 'cam-pinterest-spy-host-v66',
       lastError: null,
       getManifest: () => manifest,
-      getURL: (p) => (String(p || '').includes('diagnostics') ? 'http://127.0.0.1:4337/' : `http://127.0.0.1:4337/${p}`),
+      getURL: (p) =>
+        String(p || '').includes('diagnostics')
+          ? 'http://127.0.0.1:4337/'
+          : `http://127.0.0.1:4337/${p}`,
       onInstalled: { addListener: () => {} },
       onStartup: { addListener: () => {} },
       onConnect: { addListener: (fn) => bgConnectListeners.push(fn) },
@@ -304,7 +358,7 @@ async function main() {
         for (const r of addRules) {
           for (const id of r?.condition?.tabIds || []) next.add(id);
         }
-        blockedTabIds = next;
+        await syncBlockedTabs(next);
       }
     },
     scripting: {
@@ -322,7 +376,9 @@ async function main() {
           if (q.url) {
             const patterns = Array.isArray(q.url) ? q.url : [q.url];
             const matches = patterns.some((pat) =>
-              pat.includes('pinterest.com') ? /^https:\/\/([a-z0-9-]+\.)?pinterest\.com\//i.test(u) : u.startsWith(pat.replace('*', ''))
+              pat.includes('pinterest.com')
+                ? /^https:\/\/([a-z0-9-]+\.)?pinterest\.com\//i.test(u)
+                : u.startsWith(pat.replace('*', ''))
             );
             if (!matches) continue;
           }
@@ -351,6 +407,28 @@ async function main() {
         if (active) await p.bringToFront().catch(() => {});
         return { id: tabId, url: p.url(), status: 'complete' };
       },
+      remove: async (tabIds) => {
+        const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+        for (const tabId of ids) {
+          const p = pagesById.get(tabId);
+          if (!p || p.isClosed()) {
+            pagesById.delete(tabId);
+            blockedTabIds.delete(tabId);
+            await detachTabCdp(tabId);
+            continue;
+          }
+          // Safety guard: never close the final open tab in the Chrome window
+          const liveCount = context.pages().filter((x) => !x.isClosed()).length;
+          if (liveCount <= 1) continue;
+          pagesById.delete(tabId);
+          blockedTabIds.delete(tabId);
+          await detachTabCdp(tabId);
+          await p.close({ runBeforeUnload: false }).catch(() => {});
+        }
+        try {
+          globalThis.gc?.();
+        } catch {}
+      },
       sendMessage: async (tabId, msg) => {
         const p = pagesById.get(tabId);
         if (!p || p.isClosed()) throw new Error(`Tab ${tabId} closed`);
@@ -360,11 +438,45 @@ async function main() {
           })
           .catch(() => {});
         return await p.evaluate(
-          (m) => (typeof window.__camPspyDispatchToTab === 'function' ? window.__camPspyDispatchToTab(m) : null),
+          (m) =>
+            typeof window.__camPspyDispatchToTab === 'function'
+              ? window.__camPspyDispatchToTab(m)
+              : null,
           msg
         );
       }
     }
+  };
+
+  let shuttingDown = false;
+  async function cleanup() {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(alarmInterval);
+    for (const id of [...cdpByTabId.keys()]) {
+      await detachTabCdp(id);
+    }
+    try {
+      sentinel.close();
+    } catch {}
+    try {
+      await context.close();
+    } catch {}
+    process.exit(0);
+  }
+
+  // Idle-only self-healing RSS guard (only called between slices when 0 CAM leases are active)
+  globalThis.__camHostShouldRecycleIdle = () => {
+    try {
+      globalThis.gc?.();
+    } catch {}
+    const rss = process.memoryUsage().rss;
+    return rss > HOST_MAX_IDLE_RSS_BYTES;
+  };
+  globalThis.__camHostTriggerIdleRecycle = async () => {
+    const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    console.log(JSON.stringify({ event: 'host_idle_memory_recycle', rssMb }));
+    await cleanup();
   };
 
   globalThis.importScripts = (relFile) => {
@@ -408,7 +520,9 @@ async function main() {
   if (!existingTabs.length) {
     const first = context.pages()[0];
     if (first && (first.url() === 'about:blank' || first.url().startsWith('chrome://'))) {
-      await first.goto('https://www.pinterest.com/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      await first
+        .goto('https://www.pinterest.com/', { waitUntil: 'domcontentloaded', timeout: 30000 })
+        .catch(() => {});
     } else {
       await globalThis.chrome.tabs.create({ url: 'https://www.pinterest.com/', active: true });
     }
@@ -424,21 +538,12 @@ async function main() {
       await new Promise((r) => setTimeout(r, 500));
     }
     await globalThis.CamPinterestRuntime.start();
-    console.log(JSON.stringify({ event: 'auto_spy_started', summary: globalThis.CamPinterestRuntime.getSummary() }));
-  }
-
-  let shuttingDown = false;
-  async function cleanup() {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    clearInterval(alarmInterval);
-    try {
-      sentinel.close();
-    } catch {}
-    try {
-      await context.close();
-    } catch {}
-    process.exit(0);
+    console.log(
+      JSON.stringify({
+        event: 'auto_spy_started',
+        summary: globalThis.CamPinterestRuntime.getSummary()
+      })
+    );
   }
 
   context.on('close', () => {

@@ -149,7 +149,7 @@ export function loadSpyConfig(root, customConfigPath = '') {
       ),
       deepDiveSeedsPerCycle: Math.max(
         1,
-        Math.min(10, Number(saved.keywordSettings?.deepDiveSeedsPerCycle ?? 2))
+        Math.min(10, Number(saved.keywordSettings?.deepDiveSeedsPerCycle ?? 1))
       ),
       deepDiveMinSearchVolume: Math.max(
         0,
@@ -163,8 +163,8 @@ export function loadSpyConfig(root, customConfigPath = '') {
         1,
         Math.min(6, Number(saved.keywordSettings?.deepDiveMarketMaxDepth ?? 4))
       ),
-      maxPinsPerCycle: Math.max(1, Math.min(60, Number(saved.keywordSettings?.maxPinsPerCycle ?? 18))),
-      maxScrollBatches: Math.max(1, Math.min(25, Number(saved.keywordSettings?.maxScrollBatches ?? 8)))
+      maxPinsPerCycle: Math.max(1, Math.min(60, Number(saved.keywordSettings?.maxPinsPerCycle ?? 6))),
+      maxScrollBatches: Math.max(1, Math.min(25, Number(saved.keywordSettings?.maxScrollBatches ?? 5)))
     },
     enabledLanes,
     gatorhats: {

@@ -86,7 +86,12 @@ async function ensureManagedBrowserHost() {
 
   const proc = spawn(
     process.execPath,
-    [path.join(ROOT, 'scripts', 'chrome-extension-host.mjs'), '--auto-start'],
+    [
+      '--expose-gc',
+      '--max-old-space-size=1024',
+      path.join(ROOT, 'scripts', 'chrome-extension-host.mjs'),
+      '--auto-start'
+    ],
     {
       cwd: ROOT,
       windowsHide: true,
@@ -101,6 +106,11 @@ async function ensureManagedBrowserHost() {
   proc.once('exit', (code, sig) => {
     if (hostChild === proc) hostChild = null;
     log('host_exit', `code=${code} signal=${sig}`);
+    if (!closing && code === 0) {
+      setTimeout(() => {
+        void ensureManagedBrowserHost();
+      }, 1500);
+    }
   });
 }
 

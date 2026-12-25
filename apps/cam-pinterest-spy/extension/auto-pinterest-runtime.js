@@ -9,6 +9,9 @@ const SPY_API_BASE = 'http://127.0.0.1:4337/api/pinterest-spy/';
 const SPY_DOCK_MIRROR_KEY = 'cam_pinterest_dock_summary_v1';
 const SPY_ALARM_NAME = 'CAM_PINTEREST_SPY_KEEPALIVE_V1';
 const DNR_RULE_IDS = [43371, 43372];
+const KEYWORD_SLICE_SOFT_BUDGET_MS = 10 * 60 * 1000;
+const DETAIL_TAB_RECYCLE_EVERY_SLICES = 4;
+const SEARCH_TAB_RECYCLE_EVERY_SLICES = 12;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const randBetween = (pair, fallback = 1500) => {
@@ -38,6 +41,8 @@ let runtimeState = {
 };
 
 let loopActive = false;
+let slicesSinceDetailRecycle = 0;
+let slicesSinceSearchRecycle = 0;
 const statusPorts = new Set();
 
 async function apiRequest(endpoint, body = undefined, timeoutMs = 35000) {
@@ -278,6 +283,58 @@ async function ensureScoutTabs() {
   }
   await updateScoutLowBandwidthRules([runtimeState.tabId, runtimeState.detailTabId]);
   return { searchTabId: runtimeState.tabId, detailTabId: runtimeState.detailTabId };
+}
+
+// Periodically recreate Scout tabs between slices (when 0 CAM work leases are active)
+// to release accumulated Pinterest SPA DOM & Playwright Page/renderer memory.
+async function recycleScoutTabsIfDue() {
+  if (typeof chrome.tabs?.remove !== 'function' || typeof chrome.tabs?.create !== 'function') {
+    return;
+  }
+  let changed = false;
+  if (
+    slicesSinceDetailRecycle >= DETAIL_TAB_RECYCLE_EVERY_SLICES &&
+    Number.isInteger(runtimeState.detailTabId)
+  ) {
+    const oldDetailId = runtimeState.detailTabId;
+    try {
+      const freshDetail = await chrome.tabs.create({
+        url: 'https://www.pinterest.com/',
+        active: false,
+        pinned: true
+      });
+      if (freshDetail?.id && freshDetail.id !== oldDetailId) {
+        runtimeState.detailTabId = freshDetail.id;
+        slicesSinceDetailRecycle = 0;
+        changed = true;
+        await chrome.tabs.remove(oldDetailId).catch(() => {});
+      }
+    } catch {}
+  }
+
+  if (
+    slicesSinceSearchRecycle >= SEARCH_TAB_RECYCLE_EVERY_SLICES &&
+    Number.isInteger(runtimeState.tabId)
+  ) {
+    const oldSearchId = runtimeState.tabId;
+    try {
+      const freshSearch = await chrome.tabs.create({
+        url: 'https://www.pinterest.com/',
+        active: false,
+        pinned: true
+      });
+      if (freshSearch?.id && freshSearch.id !== oldSearchId) {
+        runtimeState.tabId = freshSearch.id;
+        slicesSinceSearchRecycle = 0;
+        changed = true;
+        await chrome.tabs.remove(oldSearchId).catch(() => {});
+      }
+    } catch {}
+  }
+
+  if (changed) {
+    await updateScoutLowBandwidthRules([runtimeState.tabId, runtimeState.detailTabId]);
+  }
 }
 
 async function navigateTabAndWait(tabId, targetUrl, timeoutMs = 28000) {
@@ -586,10 +643,12 @@ async function submitKeywordPinWithFallback(workId, candidate, source, rootPinUr
 
 async function executeKeywordStage0Work(work, tabs) {
   const { workId, plan, paceConfig } = work;
+  const sliceStartedAt = Date.now();
+  const softBudgetReached = () => Date.now() - sliceStartedAt >= KEYWORD_SLICE_SOFT_BUDGET_MS;
 
   // 1. Process queued Deep-Dive seeds (150 related pins, depth 3/4)
   for (const seed of plan.deepDiveSeeds || []) {
-    if (runtimeState.safePauseRequested) break;
+    if (runtimeState.safePauseRequested || softBudgetReached()) break;
     await persistCheckpoint({
       phase: 'deep_dive',
       currentQuery: `Deep-Dive d=${seed.depth}: ${seed.pin_url.slice(-16)}`,
@@ -610,11 +669,19 @@ async function executeKeywordStage0Work(work, tabs) {
       workId,
       candidates: rel?.candidates || []
     });
-    const fresh = (filtered.eligible || []).slice(0, 24);
+    const fresh = (filtered.eligible || []).slice(0, 12);
     const { resolved } = await resolvePinBatch(tabs.detailTabId, fresh, paceConfig);
 
-    for (const child of resolved) {
+    for (let di = 0; di < resolved.length; di++) {
+      const child = resolved[di];
       if (runtimeState.safePauseRequested) break;
+      if (di > 0 && di % 4 === 0) {
+        await persistCheckpoint({
+          phase: 'deep_dive',
+          currentQuery: `Deep-Dive d=${seed.depth}: ${seed.pin_url.slice(-16)}`,
+          lastMessage: `KEYWORD · Deep-Dive d=${seed.depth} (${di}/${resolved.length})`
+        });
+      }
       const sub = await submitKeywordPinWithFallback(
         workId,
         child,
@@ -636,19 +703,25 @@ async function executeKeywordStage0Work(work, tabs) {
   }
 
   // 2. Process search query + root pins + 60 related pins per root
-  if (plan.query && !runtimeState.safePauseRequested) {
+  if (plan.query && !runtimeState.safePauseRequested && !softBudgetReached()) {
     const searchUrl = `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(plan.query)}`;
     await persistCheckpoint({
       phase: 'keyword_search',
       currentQuery: plan.query,
-      lastMessage: `KEYWORD STAGE 0 · ${plan.query}`
+      lastMessage: `KEYWORD STAGE 0 (0/${plan.maxRootPins}) · ${plan.query}`
     });
     await navigateTabAndWait(tabs.searchTabId, searchUrl);
     await sleep(randBetween(paceConfig.initialDwellMs, 4000));
 
     let rootProcessed = 0;
     for (let batch = 0; batch < plan.maxScrollBatches; batch++) {
-      if (runtimeState.safePauseRequested || rootProcessed >= plan.maxRootPins) break;
+      if (
+        runtimeState.safePauseRequested ||
+        rootProcessed >= plan.maxRootPins ||
+        (rootProcessed >= 1 && softBudgetReached())
+      ) {
+        break;
+      }
       const snap = await sendTabCommand(tabs.searchTabId, { cmd: 'WAIT_AND_SNAPSHOT' }, 15000);
       if (snap?.gate) {
         const err = new Error(`Pinterest access gate: ${snap.gate}`);
@@ -683,8 +756,20 @@ async function executeKeywordStage0Work(work, tabs) {
       const { resolved } = await resolvePinBatch(tabs.detailTabId, toResolve, paceConfig);
 
       for (const rootCand of resolved) {
-        if (runtimeState.safePauseRequested || rootProcessed >= plan.maxRootPins) break;
+        if (
+          runtimeState.safePauseRequested ||
+          rootProcessed >= plan.maxRootPins ||
+          (rootProcessed >= 1 && softBudgetReached())
+        ) {
+          break;
+        }
         rootProcessed++;
+
+        await persistCheckpoint({
+          phase: 'keyword_root',
+          currentQuery: plan.query,
+          lastMessage: `KEYWORD STAGE 0 (${rootProcessed}/${plan.maxRootPins}) · ${plan.query}`
+        });
 
         const rootSub = await submitKeywordPinWithFallback(
           workId,
@@ -697,7 +782,7 @@ async function executeKeywordStage0Work(work, tabs) {
           return;
         }
 
-        if (plan.relatedPerPin > 0 && !runtimeState.safePauseRequested) {
+        if (plan.relatedPerPin > 0 && !runtimeState.safePauseRequested && !softBudgetReached()) {
           await navigateTabAndWait(tabs.detailTabId, rootCand.pin_url);
           const rel = await sendTabCommand(
             tabs.detailTabId,
@@ -713,7 +798,7 @@ async function executeKeywordStage0Work(work, tabs) {
             workId,
             candidates: rel?.candidates || []
           });
-          const relBatch = (relFiltered.eligible || []).slice(0, 12);
+          const relBatch = (relFiltered.eligible || []).slice(0, 8);
           const { resolved: relResolved } = await resolvePinBatch(
             tabs.detailTabId,
             relBatch,
@@ -741,7 +826,13 @@ async function executeKeywordStage0Work(work, tabs) {
         }
       }
 
-      if (rootProcessed >= plan.maxRootPins || batch + 1 >= plan.maxScrollBatches) break;
+      if (
+        rootProcessed >= plan.maxRootPins ||
+        batch + 1 >= plan.maxScrollBatches ||
+        (rootProcessed >= 1 && softBudgetReached())
+      ) {
+        break;
+      }
       await sendTabCommand(
         tabs.searchTabId,
         {
@@ -786,6 +877,15 @@ async function runSchedulerLoop() {
           status: 'paused_database',
           lastMessage: 'Mất kết nối Local Node SQLite (4337) · Tự khôi phục...'
         });
+        break;
+      }
+
+      await recycleScoutTabsIfDue();
+      if (
+        typeof globalThis.__camHostShouldRecycleIdle === 'function' &&
+        globalThis.__camHostShouldRecycleIdle()
+      ) {
+        await globalThis.__camHostTriggerIdleRecycle?.();
         break;
       }
 
@@ -840,6 +940,8 @@ async function runSchedulerLoop() {
           await executeReviewOrCapStackWork(work, tabs);
         }
         runtimeState.stats.slicesCompleted++;
+        slicesSinceDetailRecycle++;
+        slicesSinceSearchRecycle++;
         await sleep(randBetween(work.paceConfig?.productCooldownMs, 3000));
       } catch (err) {
         if (err?.gate) {

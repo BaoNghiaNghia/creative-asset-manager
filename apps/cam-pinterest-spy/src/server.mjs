@@ -112,8 +112,10 @@ export function createPinterestSpyServer({
       });
       const { verified } = partitionVolumeResult(quotes, vol);
       if (verified.length) {
-        spyDb.upsertQuotes(
-          verified.map(({ quote, item }) => ({
+        const rows = [];
+        for (const { quote, item } of verified) {
+          const tm = await tmScreener.screenKeywordAsync(quote);
+          rows.push({
             quote,
             status: 'verified',
             searchVolume: Number(item.search_volume || 0),
@@ -121,9 +123,10 @@ export function createPinterestSpyServer({
             cpcLow: item.cpc_low ?? null,
             cpcHigh: item.cpc_high ?? null,
             pickedKeyword: Boolean(item.picked || item.is_picked),
-            tmRisk: tmScreener.screenKeyword(quote).risk
-          }))
-        );
+            tmRisk: tm.risk
+          });
+        }
+        spyDb.upsertQuotes(rows);
       }
       return verified.length;
     } catch {
@@ -391,6 +394,27 @@ export function createPinterestSpyServer({
         spyDb.ackRemoteLogs(batch.map((b) => b.eventId));
       } catch {}
     }
+
+    // 3. Gentle background TM screening backfill (1 highest-volume unchecked quote every 15s)
+    try {
+      const unchecked = spyDb.db
+        .prepare(
+          `SELECT quote_norm, quote
+             FROM quote_keywords
+            WHERE tm_risk = 'not_checked'
+            ORDER BY COALESCE(search_volume, -1) DESC, updated_at DESC
+            LIMIT 1`
+        )
+        .get();
+      if (unchecked?.quote) {
+        const res = await tmScreener.screenKeywordAsync(unchecked.quote);
+        if (res.risk && res.risk !== 'not_checked') {
+          spyDb.db
+            .prepare('UPDATE quote_keywords SET tm_risk = ? WHERE quote_norm = ?')
+            .run(res.risk, unchecked.quote_norm);
+        }
+      }
+    } catch {}
   }, 15_000);
   backgroundTimer.unref?.();
 
@@ -473,10 +497,11 @@ export function createPinterestSpyServer({
       };
     }
 
-    // Screen trademarks locally right away
-    const tmByQuote = new Map(
-      newQuotes.map((q) => [q.toLowerCase(), tmScreener.screenKeyword(q)])
-    );
+    // Screen trademarks locally + cached/conservative Class 025 lookup right away
+    const tmByQuote = new Map();
+    for (const q of newQuotes) {
+      tmByQuote.set(q.toLowerCase(), await tmScreener.screenKeywordAsync(q));
+    }
 
     let volumeRes = null;
     try {
@@ -1239,7 +1264,8 @@ export function createPinterestSpyServer({
 
       if (req.method === 'GET' && pathname === '/api/pinterest-spy/trademark-check') {
         const kw = url.searchParams.get('q') || '';
-        return sendJson(res, 200, { ok: true, keyword: kw, ...tmScreener.screenKeyword(kw) });
+        const tmRes = await tmScreener.screenKeywordAsync(kw);
+        return sendJson(res, 200, { ok: true, keyword: kw, ...tmRes });
       }
 
       if (req.method === 'GET' && pathname === '/api/pinterest-spy/logs') {

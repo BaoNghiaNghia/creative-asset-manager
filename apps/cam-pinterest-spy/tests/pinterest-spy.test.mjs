@@ -29,7 +29,9 @@ import {
   trustedSpyOrigin
 } from '../src/pinterest-utils.mjs';
 import { createPinterestSpyServer } from '../src/server.mjs';
+import { loadSpyConfig } from '../src/config.mjs';
 import { createPinterestSpyDb } from '../src/spy-db.mjs';
+import { createTrademarkScreener } from '../src/trademark-screen.mjs';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -560,5 +562,84 @@ test('5. End-to-End Server Integration: Security Fence, Multi-Lane Relay, 502 Fa
     await new Promise((r) => mockCam.close(r));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
     delete process.env.CAM_ALLOW_INSECURE_TEST_MOCK;
+  }
+});
+
+test('6. Memory-hardened Chrome Host, Bounded Keyword Slice Defaults & TMHunt Class 025 Screener', async () => {
+  // 6a. Verify chrome-extension-host.mjs avoids global context.route("**/*") leak
+  const hostPath = path.join(PROJECT_ROOT, 'scripts', 'chrome-extension-host.mjs');
+  const hostSource = fs.readFileSync(hostPath, 'utf8');
+  assert.equal(
+    /await\s+context\.route\(/.test(hostSource),
+    false,
+    'chrome-extension-host.mjs must not call await context.route(...)'
+  );
+  assert.ok(
+    hostSource.includes('BLOCKED_FETCH_PATTERNS') && hostSource.includes('remove: async'),
+    'chrome-extension-host.mjs must use targeted CDP Fetch patterns and support tabs.remove'
+  );
+
+  // 6b. Verify bounded default keyword slice settings for smooth multi-lane interleaving
+  const tmpCfgRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cam-pinspy-cfg-'));
+  try {
+    const cfg = loadSpyConfig(tmpCfgRoot);
+    assert.equal(cfg.keywordSettings.maxPinsPerCycle, 6);
+    assert.equal(cfg.keywordSettings.deepDiveSeedsPerCycle, 1);
+    assert.equal(cfg.keywordSettings.maxScrollBatches, 5);
+  } finally {
+    fs.rmSync(tmpCfgRoot, { recursive: true, force: true });
+  }
+
+  // 6c. Verify TMHunt Class 025 async lookup + SQLite tmhunt_terms caching + blank supplier ignore
+  const tmpTmRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cam-pinspy-tmhunt-'));
+  const tmPath = path.join(tmpTmRoot, 'data', 'trademark.sqlite');
+  let remoteHits = 0;
+  const mockFetch = async (_url, init) => {
+    remoteHits++;
+    const params = new URLSearchParams(init.body);
+    const lines = JSON.parse(params.get('query')).split('\n');
+    const rows = [];
+    if (lines.includes('jack daniels')) {
+      rows.push(['72310888', 'JACK DANIELS', 'LIVE', 'WORD', '2010-01-01', '3999111']);
+    }
+    if (lines.includes('richardson')) {
+      rows.push(['72000111', 'RICHARDSON', 'LIVE', 'WORD', '2008-01-01', '3888111']);
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(rows)
+    };
+  };
+
+  const screener = createTrademarkScreener(tmpTmRoot, tmPath, {
+    remoteEnabled: true,
+    minIntervalMs: 0,
+    fetchImpl: mockFetch
+  });
+  try {
+    const conflict = await screener.screenKeywordAsync(
+      'jack daniels saying embroidered trucker hat'
+    );
+    assert.equal(conflict.risk, 'potential_conflict');
+    assert.equal(conflict.matches[0].markText, 'JACK DANIELS');
+    assert.equal(remoteHits, 1);
+
+    // Second call uses persistent SQLite tmhunt_terms cache (0 additional network calls)
+    const cached = await screener.screenKeywordAsync('jack daniels trucker hat');
+    assert.equal(cached.risk, 'potential_conflict');
+    assert.equal(remoteHits, 1);
+
+    // Blank supplier brand ("Richardson 112 trucker hat") must NOT trigger design TM conflict
+    const supplierOnly = await screener.screenKeywordAsync('Richardson 112 custom trucker hat');
+    assert.notEqual(supplierOnly.risk, 'potential_conflict');
+
+    const st = screener.status();
+    assert.equal(st.connected, true);
+    assert.ok(st.cachedTerms > 0);
+    assert.equal(st.coverage, 'partial');
+  } finally {
+    screener.close();
+    fs.rmSync(tmpTmRoot, { recursive: true, force: true });
   }
 });
