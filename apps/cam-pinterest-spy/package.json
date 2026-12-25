@@ -1,0 +1,17 @@
+{
+  "name": "cam-pinterest-spy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CAM Pinterest Spy MV3 Extension + Local Node 24 SQLite & Multi-Lane CAM Relay",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "supervise": "node scripts/server-supervisor.mjs",
+    "import:legacy": "node scripts/import-legacy-scout.mjs",
+    "icons:build": "node scripts/build-icons.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

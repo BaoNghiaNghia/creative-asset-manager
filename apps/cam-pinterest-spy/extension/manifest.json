@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "CAM Pinterest Spy",
+  "version": "1.0.0",
+  "description": "CAM Multi-Lane Pinterest Spy & Auto Scout (Review UGC, Stage 0 Quote & Volume Deep-Dive, Cap Stack dHash, TikTokShop, Typography 1-Shot, Autocomplete Keyword Tree & USPTO TM Check).",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "activeTab",
+    "scripting",
+    "alarms",
+    "sidePanel",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://www.pinterest.com/*",
+    "https://*.pinterest.com/*",
+    "https://i.pinimg.com/*",
+    "http://127.0.0.1:4337/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.pinterest.com/*",
+        "https://pinterest.com/*"
+      ],
+      "js": [
+        "pinterest-gate.js",
+        "pinterest-dom.js",
+        "pinterest-detail.js",
+        "pin-overlay.js",
+        "right-dock.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "CAM Pinterest Spy · Toggle Right Dock",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  }
+}

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CAM Pinterest Spy</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    :root {
+      font: 12px/1.4 'Segoe UI', system-ui, sans-serif;
+      color: #173a4d;
+      background: #f0f7f8;
+      --stroke: #dce8eb;
+      --muted: #637e8e;
+      --accent: #146b81;
+      --green: #157653;
+      --warn: #9a611e;
+    }
+    html, body { margin: 0; min-width: 0; width: 100%; }
+    body { padding: 6px; overflow-wrap: anywhere; }
+    .panel { width: 100%; max-width: 256px; margin: 0 auto; min-width: 0; }
+    main { display: grid; gap: 6px; min-width: 0; }
+    button, select {
+      font: inherit;
+      font-weight: 650;
+      color: inherit;
+      border: 1px solid #d4e1e7;
+      border-radius: 6px;
+      background: #fff;
+      padding: 4px 6px;
+      min-height: 27px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #eaf4f7; }
+    button:disabled { opacity: .52; cursor: default; }
+    .mast { display: flex; align-items: center; gap: 5px; margin-bottom: 4px; }
+    .brand {
+      display: grid; place-items: center; width: 25px; height: 25px; flex: none;
+      border-radius: 6px; background: #146b81; color: #fff; font-size: 15px; font-weight: 800;
+    }
+    .heading { flex: 1; min-width: 0; display: grid; gap: 0; }
+    .heading strong { font-size: 12.5px; font-weight: 750; line-height: 1.2; white-space: nowrap; }
+    .heading span { font-size: 10px; color: var(--muted); line-height: 1.3; }
+    .icon { flex: none; width: 24px; min-height: 27px; border: 0; padding: 0; background: transparent; font-size: 16px; color: var(--muted); }
+    .statusline { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 7px; }
+    .connection { font-size: 10px; color: var(--muted); min-width: 0; display: flex; align-items: center; gap: 4px; }
+    .dot { width: 6px; height: 6px; background: #d8a052; border-radius: 50%; flex: none; }
+    .dot.ok { background: #14895e; }
+    .pill-auto { flex: none; border-radius: 12px; font-size: 10px; padding: 2px 7px; min-height: 23px; background: #f0f3f6; color: #607584; }
+    .pill-auto[aria-pressed=true] { background: #e8f6ed; border-color: #c7e7d3; color: #166c49; }
+    .card { border: 1px solid var(--stroke); border-radius: 8px; background: #fff; padding: 7px; min-width: 0; }
+    .heroTop { display: flex; align-items: center; justify-content: space-between; gap: 3px; }
+    .heroTop h1 { font-size: 12px; font-weight: 740; line-height: 1.3; margin: 0; }
+    .chip { font-size: 9.5px; font-weight: 700; color: var(--accent); background: #e8f3f6; border-radius: 4px; padding: 2px 5px; }
+    #status-line { margin: 4px 0 0; font-size: 10.5px; color: var(--muted); }
+    .phaseTrack { margin-top: 6px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .phase { display: flex; justify-content: center; align-items: center; min-height: 23px; border-radius: 4px; color: #718b99; background: #f2f6f8; font-size: 10px; font-weight: 600; }
+    .phase[data-state=current] { background: #e4f1f6; color: var(--accent); }
+    .phase[data-state=done] { background: #e8f6ef; color: var(--green); }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px; }
+    .primary { background: #146b81; color: #fff; border-color: #146b81; }
+    .primary:hover:not(:disabled) { background: #125c70; }
+    .sectionTitle { font-size: 11px; font-weight: 750; color: #254b60; margin-bottom: 4px; }
+    .lane-row { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; border-top: 1px solid #edf2f4; font-size: 11px; }
+    .metricGrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; text-align: center; }
+    .metricValue { font-size: 15px; font-weight: 750; color: var(--green); }
+    .metricLabel { font-size: 9.5px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <header class="mast">
+      <span class="brand">P</span>
+      <div class="heading"><strong>CAM Pinterest</strong><span>v1.0.0 · Multi-Lane</span></div>
+      <button class="icon" id="btn-open-pin" title="Mở Pinterest">↗</button>
+      <button class="icon" id="btn-refresh" title="Làm mới">↻</button>
+    </header>
+    <div class="statusline">
+      <span class="connection"><i class="dot" id="conn-dot"></i><span id="conn-badge">Đang kiểm tra</span></span>
+      <button id="pill-auto" class="pill-auto" aria-pressed="false" type="button">Auto OFF</button>
+    </div>
+    <main>
+      <section class="card">
+        <div class="heroTop"><h1 id="hero-title">Sẵn sàng</h1><span id="hero-chip" class="chip">V66</span></div>
+        <p id="status-line">Đang đọc trạng thái Local Node SQLite (4337)…</p>
+        <div class="phaseTrack">
+          <span class="phase" id="sp-search">Tìm</span>
+          <span class="phase" id="sp-detail">Tách Pin</span>
+          <span class="phase" id="sp-sync">Lưu CAM</span>
+        </div>
+        <div class="actions">
+          <button id="btn-run" class="primary" type="button">▶ RUN</button>
+          <button id="btn-stop" type="button" disabled>■ STOP</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="sectionTitle">Hàng đợi 4 Luồng (Lanes)</div>
+        <label class="lane-row"><span>Review UGC (GatorHats)</span><input type="checkbox" id="ln-review" checked /></label>
+        <label class="lane-row"><span>Stage 0 Keyword &amp; Quote</span><input type="checkbox" id="ln-keyword" checked /></label>
+        <label class="lane-row"><span>Cap Stack (dHash)</span><input type="checkbox" id="ln-cap_stack" checked /></label>
+        <label class="lane-row"><span>TikTokShop Campaigns</span><input type="checkbox" id="ln-tiktokshop" checked /></label>
+        <div class="lane-row">
+          <span>Profile</span>
+          <select id="sel-scope">
+            <option value="all">Tất cả (1 Chrome)</option>
+            <option value="gatorhats">GatorHats</option>
+            <option value="tiktokshop">TikTokShop</option>
+          </select>
+        </div>
+        <div class="lane-row">
+          <span>Tốc độ</span>
+          <select id="sel-pace">
+            <option value="careful">Careful</option>
+            <option value="balanced">Balanced</option>
+          </select>
+        </div>
+        <label class="lane-row"><span>Nút Spy 1-Click trên Pin</span><input type="checkbox" id="chk-overlay" checked /></label>
+      </section>
+
+      <section class="card">
+        <div class="sectionTitle">Đồng bộ CAM &amp; Công cụ</div>
+        <div class="metricGrid">
+          <div><div id="k-quotes" class="metricValue">0</div><div class="metricLabel">Quotes</div></div>
+          <div><div id="k-pins" class="metricValue">0</div><div class="metricLabel">Lịch sử</div></div>
+          <div><div id="k-tree" class="metricValue">0</div><div class="metricLabel">Từ khóa</div></div>
+        </div>
+        <div class="actions" style="margin-top:7px">
+          <button id="btn-typo-seed" type="button">⚡ Typo Stage0</button>
+          <button id="btn-typo-fresh" type="button">🎨 Typo + Tìm</button>
+        </div>
+        <button id="btn-open-diag" type="button" style="width:100%;margin-top:5px">📊 Mở Kho dữ liệu &amp; Xuất CSV</button>
+        <div id="tool-msg" style="margin-top:5px;font-size:10px;color:#146b81"></div>
+      </section>
+    </main>
+  </div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CAM Pinterest Spy · Diagnostics &amp; Keyword Archive</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #12080e;
+      color: #fcf1f5;
+      font-size: 13px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 20px;
+      background: #1f0d17;
+      border-bottom: 1px solid #4f1f37;
+    }
+    .title-wrap h1 { margin: 0; font-size: 17px; letter-spacing: .02em; }
+    .title-wrap p { margin: 3px 0 0; font-size: 12px; color: #d59fb4; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+      padding: 14px 20px;
+    }
+    .kpi {
+      background: #210e19;
+      border: 1px solid #4a1c33;
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .kpi .v { font-size: 20px; font-weight: 800; color: #fff; }
+    .kpi .l { font-size: 11px; color: #d59fb4; margin-top: 2px; }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      padding: 0 20px;
+      border-bottom: 1px solid #3f182c;
+    }
+    .tab-btn {
+      background: transparent;
+      color: #d59fb4;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      color: #fff;
+      border-bottom-color: #ff5c97;
+    }
+    main { padding: 16px 20px; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+    input, select, button {
+      background: #28111f;
+      color: #fff;
+      border: 1px solid #632744;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12.5px;
+    }
+    button { cursor: pointer; font-weight: 700; }
+    button.primary { background: #b8295f; border-color: #df4881; }
+    button:hover { filter: brightness(1.1); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #1c0c15;
+      border: 1px solid #42192c;
+      border-radius: 9px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 9px 10px;
+      text-align: left;
+      border-bottom: 1px solid #311221;
+      vertical-align: middle;
+    }
+    th { background: #29111f; color: #f0b8ce; font-size: 11.5px; text-transform: uppercase; }
+    a { color: #ff8ab5; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .pill.ok { background: #14442e; color: #8bf7c3; }
+    .pill.warn { background: #5a3d0e; color: #ffd980; }
+    .pill.danger { background: #611726; color: #ff9bad; }
+    .thumb {
+      width: 46px;
+      height: 46px;
+      object-fit: cover;
+      border-radius: 6px;
+      background: #2d1422;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+    .box {
+      background: #1f0d17;
+      border: 1px solid #4a1c33;
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .box h3 { margin-top: 0; color: #f5bdd2; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-wrap">
+      <h1>CAM Pinterest Spy · Diagnostics &amp; Keyword Intelligence</h1>
+      <p id="sub-info">Đang kết nối Local Node 24 SQLite (127.0.0.1:4337)...</p>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button id="btn-refresh" type="button">↻ Làm mới</button>
+      <a id="lnk-export-quotes" href="http://127.0.0.1:4337/api/pinterest-spy/export-quotes.csv" target="_blank"><button class="primary" type="button">⬇ Xuất Quotes CSV</button></a>
+      <a id="lnk-export-pins" href="http://127.0.0.1:4337/api/pinterest-spy/export-pins.csv" target="_blank"><button type="button">⬇ Xuất Pins CSV</button></a>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><div class="v" id="st-quotes">0</div><div class="l">Quotes Stage 0 (Verified / Tổng)</div></div>
+    <div class="kpi"><div class="v" id="st-opp">0</div><div class="l">Market Opportunity (Deep-Dive 4)</div></div>
+    <div class="kpi"><div class="v" id="st-tm">0</div><div class="l">Cảnh báo USPTO Trademark</div></div>
+    <div class="kpi"><div class="v" id="st-pins">0</div><div class="l">Pins Quan sát / Picked</div></div>
+    <div class="kpi"><div class="v" id="st-tree">0</div><div class="l">Autocomplete &amp; Guided Keywords</div></div>
+    <div class="kpi"><div class="v" id="st-deep">0</div><div class="l">Hàng đợi Deep-Dive Seeds</div></div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="quotes">Stage 0 Quotes &amp; Volume</button>
+    <button class="tab-btn" data-tab="keywords">Pinterest Keyword Tree</button>
+    <button class="tab-btn" data-tab="pins">Observed &amp; Picked Pins</button>
+    <button class="tab-btn" data-tab="ops">Pairing, Migration Máy 2 &amp; Logs</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: QUOTES -->
+    <section id="tab-quotes" class="panel active">
+      <div class="toolbar">
+        <input id="q-search" type="search" placeholder="Tìm quote hoặc Pin URL..." style="min-width:240px" />
+        <select id="q-status">
+          <option value="">Tất cả trạng thái</option>
+          <option value="verified">Đã có Search Volume</option>
+          <option value="pending_volume">Chờ tra Volume</option>
+        </select>
+        <select id="q-tm">
+          <option value="">Mọi mức Trademark</option>
+          <option value="potential_conflict">⚠ Potential Conflict</option>
+          <option value="review">Cần Review</option>
+          <option value="no_match_in_loaded_data">Không khớp dữ liệu đã nạp</option>
+        </select>
+        <input id="q-vol" type="number" min="0" step="100" placeholder="Volume tối thiểu" style="width:150px" />
+        <button id="btn-filter-quotes" class="primary" type="button">Lọc</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Ảnh Pin</th>
+            <th>Quote trích xuất</th>
+            <th>Volume / Tháng</th>
+            <th>Cạnh tranh</th>
+            <th>Market Score</th>
+            <th>USPTO TM</th>
+            <th>Nguồn Pin</th>
+            <th>Cập nhật</th>
+          </tr>
+        </thead>
+        <tbody id="tb-quotes"></tbody>
+      </table>
+    </section>
+
+    <!-- TAB 2: KEYWORD TREE -->
+    <section id="tab-keywords" class="panel">
+      <div class="toolbar">
+        <input id="kw-search" type="search" placeholder="Tìm từ khóa gợi ý..." style="min-width:240px" />
+        <select id="kw-kind">
+          <option value="">Tất cả nguồn</option>
+          <option value="autocomplete">Search Autocomplete</option>
+          <option value="guided_chip">Guided Search Chips</option>
+          <option value="manual_page_spy">Manual Page Spy</option>
+        </select>
+        <button id="btn-filter-kw" class="primary" type="button">Lọc</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Từ khóa Pinterest</th>
+            <th>Nguồn</th>
+            <th>Từ khóa gốc (Parent)</th>
+            <th>USPTO TM</th>
+            <th>Đồng bộ CAM Research</th>
+            <th>Cập nhật</th>
+          </tr>
+        </thead>
+        <tbody id="tb-keywords"></tbody>
+      </table>
+    </section>
+
+    <!-- TAB 3: PINS -->
+    <section id="tab-pins" class="panel">
+      <div class="toolbar">
+        <input id="p-search" type="search" placeholder="Tìm theo mô tả Pin, query, URL..." style="min-width:240px" />
+        <select id="p-lane">
+          <option value="">Tất cả Lanes</option>
+          <option value="review">Review UGC</option>
+          <option value="keyword">Keyword Stage 0</option>
+          <option value="cap_stack">Cap Stack</option>
+          <option value="tiktokshop">TikTokShop</option>
+          <option value="manual_pick">Manual Pick</option>
+          <option value="manual_spy">Manual 1-Click OCR</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:5px">
+          <input id="p-picked" type="checkbox" /> Chỉ Pin đã Pick (⭐)
+        </label>
+        <button id="btn-filter-pins" class="primary" type="button">Lọc</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Ảnh</th>
+            <th>Lane</th>
+            <th>Pin URL</th>
+            <th>Query / Alt Text</th>
+            <th>Độ phân giải</th>
+            <th>Cập nhật</th>
+          </tr>
+        </thead>
+        <tbody id="tb-pins"></tbody>
+      </table>
+    </section>
+
+    <!-- TAB 4: PAIRING, MIGRATION & LOGS -->
+    <section id="tab-ops" class="panel">
+      <div class="grid-2">
+        <div class="box">
+          <h3>1. Chuyển đổi dữ liệu một chạm từ scan_pinterest (Máy 2)</h3>
+          <p style="color:#d8abc0;line-height:1.45">
+            Nhập đường dẫn thư mục <code>scan_pinterest</code> cũ (hoặc để trống để tự dò <code>D:\Bot_Tool_Auto_Game\scan_pinterest</code> và <code>D:\Desify_Agentic\scan_pinterest</code>). Công cụ sẽ nạp toàn bộ Token Pairing + hàng chục nghìn Pin/Quote đã quét vào SQLite để không quét trùng.
+          </p>
+          <div class="toolbar">
+            <input id="imp-dir" type="text" placeholder="Tự động dò thư mục scan_pinterest..." style="flex:1" />
+            <button id="btn-import-legacy" class="primary" type="button">⚡ Import Pairing &amp; History</button>
+          </div>
+          <pre id="imp-result" style="background:#14070d;padding:8px;border-radius:6px;font-size:11.5px;overflow:auto;max-height:150px">Chưa chạy import trong phiên này.</pre>
+        </div>
+
+        <div class="box">
+          <h3>2. Kiểm tra nhanh USPTO Trademark &amp; Pairing CAM</h3>
+          <div class="toolbar">
+            <input id="tm-input" type="text" placeholder="Nhập câu quote mũ/áo để tra USPTO..." style="flex:1" />
+            <button id="btn-tm-check" type="button">Tra TM</button>
+          </div>
+          <pre id="tm-result" style="background:#14070d;padding:8px;border-radius:6px;font-size:11.5px;overflow:auto;max-height:150px">Sẵn sàng tra cứu.</pre>
+        </div>
+      </div>
+
+      <div class="box" style="margin-top:14px">
+        <h3>3. Nhật ký vận hành (System &amp; CAM Relay Logs)</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Mức</th>
+              <th>Lane</th>
+              <th>Sự kiện</th>
+              <th>Chi tiết</th>
+            </tr>
+          </thead>
+          <tbody id="tb-logs"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="diagnostics.js"></script>
+</body>
+</html>
