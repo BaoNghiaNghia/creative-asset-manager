@@ -18,7 +18,12 @@ from app.modules.authorization.principal import (
 from app.modules.mcp import auth as mcp_auth
 from app.modules.mcp.auth import authenticate_mcp_request
 from app.modules.mcp.management import management_router
-from app.modules.mcp.protocol import dispatch_jsonrpc_message, jsonrpc_error
+from app.modules.mcp.protocol import (
+    DEFAULT_PROTOCOL_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS,
+    dispatch_jsonrpc_message,
+    jsonrpc_error,
+)
 from app.modules.realistic_review_ugc import typography_router
 from app.modules.realistic_review_ugc.colorways import PRODUCTS_STAGE1_SELECTED_ROOT
 from app.modules.realistic_review_ugc.model import (
@@ -264,8 +269,13 @@ async def get_products_stage3_video_file(
 async def mcp_post_endpoint(request: Request, response: Response) -> Response:
     settings = _ensure_enabled()
     context = authenticate_mcp_request(request, response)
+    req_proto = (request.headers.get("mcp-protocol-version") or "").strip()
+    negotiated_proto = (
+        req_proto if req_proto in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+    )
     base_headers = {
         "Cache-Control": "no-store",
+        "MCP-Protocol-Version": negotiated_proto,
         "X-RateLimit-Limit": str(context.rate_limit_per_minute),
         "X-RateLimit-Remaining": str(context.rate_limit_remaining),
     }
@@ -365,4 +375,8 @@ async def mcp_post_endpoint(request: Request, response: Response) -> Response:
     )
     if reply is None:
         return Response(status_code=202, headers=base_headers)
+    if isinstance(reply, dict) and isinstance(reply.get("result"), dict):
+        init_proto = reply["result"].get("protocolVersion")
+        if isinstance(init_proto, str) and init_proto in SUPPORTED_PROTOCOL_VERSIONS:
+            base_headers = {**base_headers, "MCP-Protocol-Version": init_proto}
     return JSONResponse(status_code=200, content=reply, headers=base_headers)

@@ -37,7 +37,17 @@ from app.modules.explorer.breadcrumb import resolve_breadcrumb
 from app.modules.explorer.folder_notes import FolderNoteModel
 from app.modules.explorer.media_types import infer_media_type, is_previewable_media
 from app.modules.explorer.tenant_source import TenantSourceResolver
+from app.modules.mcp.ai_operations_tools import (
+    ai_operations_tool_definitions,
+    execute_ai_operations_action,
+    execute_ai_operations_query,
+)
 from app.modules.mcp.auth import McpAuthContext
+from app.modules.mcp.review_board_tools import (
+    execute_review_board_action,
+    execute_review_board_query,
+    review_board_tool_definitions,
+)
 from app.modules.mcp.media_links import sign_mcp_media_urls_in_payload
 from app.modules.mcp.etsy_spy_actions import (
     etsy_spy_action_tool_definitions,
@@ -99,9 +109,88 @@ class McpToolExecutionError(Exception):
 _TOOL_PERMISSION_NAV_MODULES: dict[str, frozenset[str]] = {
     "assets.read": frozenset({"assets"}),
     "search.read": frozenset({"assets"}),
+    "public_review.read": frozenset({"review-board"}),
     "ai_operations.read": frozenset({"operations", "queue", "branding-dna"}),
     "ai_budget.read": frozenset({"operations"}),
 }
+
+_TOOL_AUTH_RULES: dict[str, tuple[tuple[str, ...], frozenset[str] | None, bool]] = {
+    "cam_list_sources": (("assets.read",), frozenset({"assets"}), False),
+    "cam_search_assets": (("search.read",), frozenset({"assets"}), False),
+    "cam_get_asset": (("assets.read",), frozenset({"assets"}), False),
+    "cam_browse_explorer": (("assets.read",), frozenset({"assets"}), False),
+    "cam_list_tags": (("assets.read",), frozenset({"assets"}), False),
+    "cam_get_asset_metadata_batch": (("assets.read",), frozenset({"assets"}), False),
+    "cam_explorer_asset_action": (("assets.manage",), frozenset({"assets"}), True),
+    "cam_gatorhats_query": (("realistic_review_ugc.read",), frozenset({"realistic-review-ugc"}), False),
+    "cam_gatorhats_get_item": (("realistic_review_ugc.read",), frozenset({"realistic-review-ugc"}), False),
+    "cam_gatorhats_keyword_action": (
+        ("realistic_review_ugc.run", "typography_generate.run"),
+        frozenset({"realistic-review-ugc"}),
+        True,
+    ),
+    "cam_gatorhats_products_action": (
+        ("realistic_review_ugc.run", "realistic_review_ugc.configure", "assets.generate"),
+        frozenset({"realistic-review-ugc"}),
+        True,
+    ),
+    "cam_gatorhats_reviews_and_ops_action": (
+        (
+            "realistic_review_ugc.run",
+            "realistic_review_ugc.configure",
+            "typography_reference.upload",
+            "typography_reference.manage",
+        ),
+        frozenset({"realistic-review-ugc"}),
+        True,
+    ),
+    "cam_etsy_spy_query": (("etsy_spy.read",), frozenset({"etsy-spy"}), False),
+    "cam_etsy_spy_get_listing": (("etsy_spy.read",), frozenset({"etsy-spy"}), False),
+    "cam_etsy_spy_action": (("etsy_spy.manage",), frozenset({"etsy-spy"}), True),
+    "cam_review_board_query": (
+        ("public_review.read", "public_review.manage"),
+        frozenset({"review-board"}),
+        False,
+    ),
+    "cam_review_board_action": (
+        ("public_review.resolve", "public_review.manage"),
+        frozenset({"review-board"}),
+        True,
+    ),
+    "cam_ai_operations_query": (
+        ("ai_operations.read",),
+        frozenset({"operations", "queue", "branding-dna"}),
+        False,
+    ),
+    "cam_ai_operations_action": (
+        ("ai_jobs.retry", "ai_jobs.cancel"),
+        frozenset({"operations", "queue"}),
+        True,
+    ),
+}
+
+
+def is_tool_authorized_for_context(
+    tool_name: str,
+    context: McpAuthContext,
+) -> tuple[bool, str | None]:
+    rule = _TOOL_AUTH_RULES.get(tool_name)
+    if rule is None:
+        return False, "unknown_tool"
+    any_perms, nav_modules, requires_mutations = rule
+    if requires_mutations and not context.allow_mutations:
+        return False, "mutations_disabled"
+    principal = context.principal
+    if not principal.effective_permissions.intersection(any_perms):
+        return False, f"missing_permission:{'|'.join(any_perms)}"
+    if (
+        nav_modules is not None
+        and not principal.platform_admin
+        and principal.navigation_modules is not None
+        and not nav_modules.intersection(principal.navigation_modules)
+    ):
+        return False, "navigation_access_required"
+    return True, None
 
 
 def _require_tool_permission(principal: CurrentPrincipal, permission_key: str) -> None:
@@ -407,6 +496,8 @@ def list_tool_definitions() -> list[dict[str, Any]]:
         *etsy_spy_action_tool_definitions(),
         *gatorhats_tool_definitions(read_only_annotations),
         *gatorhats_action_tool_definitions(),
+        *review_board_tool_definitions(read_only_annotations),
+        *ai_operations_tool_definitions(read_only_annotations),
     ]
 
 
@@ -447,6 +538,14 @@ async def _dispatch_mcp_tool_raw(
             arguments=arguments,
             context=context,
         )
+    if name == "cam_review_board_query":
+        return execute_review_board_query(arguments, context.principal)
+    if name == "cam_review_board_action":
+        return await execute_review_board_action(arguments=arguments, context=context)
+    if name == "cam_ai_operations_query":
+        return await execute_ai_operations_query(arguments, context.principal)
+    if name == "cam_ai_operations_action":
+        return await execute_ai_operations_action(arguments=arguments, context=context)
     if name in GATORHATS_ACTION_TOOL_NAMES:
         return await execute_gatorhats_action(
             name=name,

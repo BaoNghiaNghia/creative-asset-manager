@@ -247,6 +247,8 @@ class McpAuthAndProtocolTest(unittest.TestCase):
                 "cam_etsy_spy_get_listing",
                 "cam_gatorhats_query",
                 "cam_gatorhats_get_item",
+                "cam_review_board_query",
+                "cam_ai_operations_query",
             }
             action_names = {
                 "cam_explorer_asset_action",
@@ -254,6 +256,8 @@ class McpAuthAndProtocolTest(unittest.TestCase):
                 "cam_gatorhats_keyword_action",
                 "cam_gatorhats_products_action",
                 "cam_gatorhats_reviews_and_ops_action",
+                "cam_review_board_action",
+                "cam_ai_operations_action",
             }
             self.assertEqual(names, read_only_names | action_names)
             for tool in tools:

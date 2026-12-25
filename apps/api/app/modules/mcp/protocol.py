@@ -14,9 +14,17 @@ from app.modules.mcp.prompts import (
     get_prompt_payload,
     list_prompt_definitions,
 )
+from app.modules.mcp.resources import (
+    McpResourceError,
+    complete_mcp_reference,
+    list_mcp_resource_templates,
+    list_mcp_resources,
+    read_mcp_resource,
+)
 from app.modules.mcp.tools import (
     McpToolExecutionError,
     execute_mcp_tool,
+    is_tool_authorized_for_context,
     list_tool_definitions,
 )
 
@@ -24,6 +32,9 @@ logger = logging.getLogger("app.mcp")
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+VALID_MCP_LOG_LEVELS = frozenset(
+    {"debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"}
+)
 
 
 def jsonrpc_result(req_id: str | int | None, result: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +111,9 @@ async def dispatch_jsonrpc_message(
                     "capabilities": {
                         "tools": {"listChanged": False},
                         "prompts": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "completions": {},
+                        "logging": {},
                     },
                     "serverInfo": {
                         "name": "creative-asset-manager-mcp",
@@ -107,12 +121,14 @@ async def dispatch_jsonrpc_message(
                     },
                     "instructions": (
                         "Tenant-scoped Stateless Streamable HTTP MCP interface for Creative Asset Manager. "
-                        "Use cam_list_sources/cam_search_assets/cam_get_asset and cam_explorer_asset_action for Asset Explorer, "
-                        "cam_gatorhats_query/cam_gatorhats_get_item and cam_gatorhats_*_action for GatorHats UI parity, "
-                        "and cam_etsy_spy_query/cam_etsy_spy_get_listing and cam_etsy_spy_action for Etsy Spy. "
-                        "Pass include_inline_image=true on cam_get_asset, cam_gatorhats_get_item, or cam_etsy_spy_get_listing "
-                        "to inspect <=512px WebP vision blocks inline. All returned CAM media URLs are pre-signed 24h HTTPS links "
-                        "revocable with the MCP key."
+                        "Read cam://workspace/overview (via resources/read) anytime to inspect your active scopes and authorized tools. "
+                        "Covers Asset Explorer (cam_list_sources, cam_search_assets, cam_get_asset, cam_browse_explorer, cam_explorer_asset_action), "
+                        "GatorHats UI parity (cam_gatorhats_query, cam_gatorhats_get_item, cam_gatorhats_*_action), "
+                        "Etsy Spy (cam_etsy_spy_query, cam_etsy_spy_get_listing, cam_etsy_spy_action), "
+                        "Review Board & Shares (cam_review_board_query, cam_review_board_action), "
+                        "and AI Operations & Job Queue (cam_ai_operations_query, cam_ai_operations_action). "
+                        "Pass include_inline_image=true on detail tools to receive <=512px WebP vision blocks inline. "
+                        "All returned CAM media URLs are pre-signed 24h HTTPS links revocable with the MCP key."
                     ),
                 },
             )
@@ -120,8 +136,68 @@ async def dispatch_jsonrpc_message(
         if method == "ping":
             return jsonrpc_result(raw_id, {})
 
+        if method == "logging/setLevel":
+            level = str(params_dict.get("level") or "").strip().lower()
+            if level not in VALID_MCP_LOG_LEVELS:
+                is_error = True
+                return jsonrpc_error(
+                    raw_id,
+                    -32602,
+                    "Invalid params: 'level' must be a valid MCP log level.",
+                )
+            return jsonrpc_result(raw_id, {})
+
         if method == "tools/list":
-            return jsonrpc_result(raw_id, {"tools": list_tool_definitions()})
+            all_tools = list_tool_definitions()
+            if params_dict.get("only_authorized") is True:
+                all_tools = [
+                    t
+                    for t in all_tools
+                    if is_tool_authorized_for_context(str(t["name"]), context)[0]
+                ]
+            return jsonrpc_result(raw_id, {"tools": all_tools})
+
+        if method == "resources/list":
+            return jsonrpc_result(raw_id, {"resources": list_mcp_resources(context)})
+
+        if method == "resources/templates/list":
+            return jsonrpc_result(
+                raw_id,
+                {"resourceTemplates": list_mcp_resource_templates(context)},
+            )
+
+        if method == "resources/read":
+            uri = params_dict.get("uri")
+            if not isinstance(uri, str) or not uri.strip():
+                is_error = True
+                return jsonrpc_error(raw_id, -32602, "Invalid params: 'uri' is required.")
+            tool_label = f"resource:{uri.strip()[:48]}"
+            try:
+                res_payload = await read_mcp_resource(
+                    uri.strip(),
+                    context=context,
+                    request=request,
+                )
+                return jsonrpc_result(raw_id, res_payload)
+            except McpResourceError as exc:
+                is_error = True
+                return jsonrpc_error(raw_id, exc.code, exc.message, data=exc.data)
+
+        if method == "completion/complete":
+            ref = params_dict.get("ref")
+            argument = params_dict.get("argument")
+            if not isinstance(ref, dict) or not isinstance(argument, dict):
+                is_error = True
+                return jsonrpc_error(
+                    raw_id,
+                    -32602,
+                    "Invalid params: 'ref' and 'argument' objects are required.",
+                )
+            try:
+                return jsonrpc_result(raw_id, complete_mcp_reference(ref, argument))
+            except McpResourceError as exc:
+                is_error = True
+                return jsonrpc_error(raw_id, exc.code, exc.message, data=exc.data)
 
         if method == "prompts/list":
             return jsonrpc_result(raw_id, {"prompts": list_prompt_definitions()})

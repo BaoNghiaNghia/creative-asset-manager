@@ -217,13 +217,13 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertEqual(body["max_concurrent"], 4)
             self.assertEqual(
                 body["default_permissions"],
-                ["assets.read", "search.read", "realistic_review_ugc.read"],
+                ["assets.read", "search.read", "realistic_review_ugc.read", "public_review.read"],
             )
             self.assertEqual(
                 body["mutation_permissions"],
-                ["realistic_review_ugc.run", "realistic_review_ugc.configure"],
+                ["realistic_review_ugc.run", "realistic_review_ugc.configure", "public_review.resolve"],
             )
-            self.assertEqual(len(body["tools"]), 15)
+            self.assertEqual(len(body["tools"]), 19)
             self.assertEqual(body["credentials"], [])
 
             created = client.post(
@@ -239,7 +239,7 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertFalse(created_json["credential"]["allow_mutations"])
             self.assertEqual(
                 created_json["credential"]["allowed_permissions"],
-                ["assets.read", "realistic_review_ugc.read", "search.read"],
+                ["assets.read", "public_review.read", "realistic_review_ugc.read", "search.read"],
             )
 
             # Connect over MCP JSON-RPC using the newly minted Bearer key
@@ -309,6 +309,7 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                     "realistic_review_ugc.read",
                     "etsy_spy.read",
                     "typography_reference.read",
+                    "public_review.read",
                 ],
             )
             admin_grantable = {item["key"] for item in admin_info["grantable_permissions"]}
@@ -328,8 +329,13 @@ class McpSelfServiceKeysTest(unittest.TestCase):
                     "typography_generate.run",
                     "typography_reference.upload",
                     "typography_reference.manage",
+                    "public_review.read",
+                    "public_review.resolve",
+                    "public_review.manage",
                     "ai_operations.read",
                     "ai_budget.read",
+                    "ai_jobs.retry",
+                    "ai_jobs.cancel",
                 },
             )
             admin_action_key = client.post(

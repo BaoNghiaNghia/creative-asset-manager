@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 from time import monotonic
+from typing import Any, Sequence
 from uuid import uuid4
 
 from sqlalchemy import delete, func, select
@@ -22,6 +23,7 @@ DEFAULT_IDEMPOTENCY_TTL_DAYS = 7
 DEFAULT_RATE_WINDOW_TTL_HOURS = 2
 _PRUNE_INTERVAL_SECONDS = 300.0
 _last_global_prune_monotonic: float | None = None
+_UNSET = object()
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -266,6 +268,79 @@ class McpCredentialRepository:
             stmt = stmt.where(McpApiCredentialModel.user_id == user_id)
         stmt = stmt.order_by(McpApiCredentialModel.created_at.desc(), McpApiCredentialModel.id.desc())
         return list(self.session.scalars(stmt))
+
+    def update_credential(
+        self,
+        *,
+        credential_id: str,
+        tenant_id: str,
+        name: str | None = None,
+        allowed_permissions: list[str] | None = None,
+        allow_mutations: bool | None = None,
+        rate_limit_per_minute: int | None = None,
+        expires_at: Any = _UNSET,
+    ) -> McpApiCredentialModel:
+        record = self.get_credential(credential_id=credential_id, tenant_id=tenant_id)
+        if record is None:
+            raise LookupError("MCP credential not found")
+        if name is not None:
+            normalized_name = name.strip()[:120]
+            if not normalized_name:
+                raise ValueError("credential name must not be empty")
+            record.name = normalized_name
+        if allowed_permissions is not None:
+            unique_permissions = sorted(
+                {str(p).strip() for p in allowed_permissions if str(p).strip()}
+            )
+            if not unique_permissions:
+                raise ValueError("at least one allowed permission is required")
+            record.allowed_permissions = unique_permissions
+        if allow_mutations is not None:
+            record.allow_mutations = bool(allow_mutations)
+        if rate_limit_per_minute is not None:
+            if rate_limit_per_minute < 1 or rate_limit_per_minute > 1200:
+                raise ValueError("rate_limit_per_minute must be between 1 and 1200")
+            record.rate_limit_per_minute = int(rate_limit_per_minute)
+        if expires_at is not _UNSET:
+            record.expires_at = _as_utc(expires_at) if expires_at is not None else None
+        self.session.flush()
+        return record
+
+    def get_usage_counts(
+        self,
+        credential_ids: Sequence[str],
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, dict[str, int]]:
+        unique_ids = [str(cid) for cid in dict.fromkeys(credential_ids) if cid]
+        if not unique_ids:
+            return {}
+        current = _as_utc(now or datetime.now(timezone.utc))
+        current_window = current.replace(second=0, microsecond=0)
+        hour_cutoff = current_window - timedelta(minutes=59)
+        rows = self.session.execute(
+            select(
+                McpRateLimitWindowModel.credential_id,
+                McpRateLimitWindowModel.window_start,
+                McpRateLimitWindowModel.request_count,
+            ).where(
+                McpRateLimitWindowModel.credential_id.in_(unique_ids),
+                McpRateLimitWindowModel.window_start >= hour_cutoff,
+            )
+        ).all()
+        out: dict[str, dict[str, int]] = {
+            cid: {"requests_last_hour": 0, "requests_current_minute": 0}
+            for cid in unique_ids
+        }
+        for cid, win_start, req_count in rows:
+            bucket = out.get(str(cid))
+            if bucket is None:
+                continue
+            cnt = max(0, int(req_count or 0))
+            bucket["requests_last_hour"] += cnt
+            if win_start is not None and _as_utc(win_start) == current_window:
+                bucket["requests_current_minute"] += cnt
+        return out
 
     def revoke_credential(
         self,

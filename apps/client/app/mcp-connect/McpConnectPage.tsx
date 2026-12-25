@@ -19,8 +19,12 @@ import {
   MCP_CLIENT_TABS,
   McpApiError,
   revokeMcpKey,
+  rotateMcpKey,
+  runMcpDiagnostics,
+  updateMcpKey,
   type McpClientKind,
   type McpCredentialItem,
+  type McpDiagnosticsResponse,
   type McpKeyScope,
   type McpKeysOverview,
   type McpPermissionOption,
@@ -47,7 +51,20 @@ const KNOWN_MUTATION_SCOPES = new Set([
   "typography_reference.manage",
   "etsy_spy.manage",
   "assets.manage",
+  "public_review.resolve",
+  "public_review.manage",
+  "ai_jobs.retry",
+  "ai_jobs.cancel",
 ]);
+
+const COMPANION_READ_SCOPES = [
+  "realistic_review_ugc.read",
+  "typography_reference.read",
+  "etsy_spy.read",
+  "assets.read",
+  "public_review.read",
+  "ai_operations.read",
+] as const;
 
 function isMutationScope(key: string, flag?: boolean): boolean {
   return flag === true || KNOWN_MUTATION_SCOPES.has(key);
@@ -122,7 +139,41 @@ export function McpConnectPage() {
   const [freshSecret, setFreshSecret] = useState<{
     name: string;
     apiKey: string;
+    rotated?: boolean;
+    graceMinutes?: number;
   } | null>(null);
+
+  // Built-in MCP diagnostics state
+  const [diagTokenInput, setDiagTokenInput] = useState("");
+  const [showTokenVerifier, setShowTokenVerifier] = useState(false);
+  const [diagRunning, setDiagRunning] = useState(false);
+  const [diagResult, setDiagResult] = useState<McpDiagnosticsResponse | null>(
+    null,
+  );
+  const [diagError, setDiagError] = useState("");
+
+  // Edit modal state
+  const [editTarget, setEditTarget] = useState<McpCredentialItem | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRateLimit, setEditRateLimit] = useState<number>(60);
+  const [editExpiresMode, setEditExpiresMode] = useState<string>("keep");
+  const [editPermissions, setEditPermissions] = useState<Set<string>>(
+    new Set(),
+  );
+  const [editError, setEditError] = useState("");
+  const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+
+  // Rotate modal state
+  const [rotateTarget, setRotateTarget] = useState<McpCredentialItem | null>(
+    null,
+  );
+  const [rotateGraceMinutes, setRotateGraceMinutes] = useState<number>(60);
+  const [rotateExpiresDays, setRotateExpiresDays] = useState<string>("90");
+  const [rotateReason, setRotateReason] = useState("");
+  const [rotateError, setRotateError] = useState("");
+  const [rotating, setRotating] = useState(false);
+  const rotatingRef = useRef(false);
 
   // Revoke modal state
   const [revokeTarget, setRevokeTarget] = useState<McpCredentialItem | null>(
@@ -190,23 +241,33 @@ export function McpConnectPage() {
   }, [scope, reloadSeq]);
 
   useEffect(() => {
-    if (!revokeTarget) return;
+    if (!revokeTarget && !editTarget && !rotateTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !revokingRef.current) {
+      if (event.key !== "Escape") return;
+      if (revokeTarget && !revokingRef.current) {
         setRevokeTarget(null);
         setRevokeError("");
+        lastTriggerRef.current?.focus();
+      } else if (editTarget && !editingRef.current) {
+        setEditTarget(null);
+        setEditError("");
+        lastTriggerRef.current?.focus();
+      } else if (rotateTarget && !rotatingRef.current) {
+        setRotateTarget(null);
+        setRotateError("");
         lastTriggerRef.current?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [revokeTarget]);
+  }, [revokeTarget, editTarget, rotateTarget]);
 
   async function handleTenantSwitch(nextTenantId: string) {
     try {
       const updated = await switchActiveTenant(nextTenantId);
       setIdentity(updated);
       setFreshSecret(null);
+      setDiagResult(null);
       setPermissionsInitialized(false);
       setToast(
         `Switched active workspace to ${
@@ -225,6 +286,25 @@ export function McpConnectPage() {
   async function handleCopy(text: string, label: string) {
     const ok = await copyTextToClipboard(text);
     setToast(ok ? `Copied ${label}.` : `Select and copy ${label} manually.`);
+  }
+
+  async function handleRunDiagnostics() {
+    if (diagRunning) return;
+    setDiagRunning(true);
+    setDiagError("");
+    try {
+      const tokenToVerify = showTokenVerifier ? diagTokenInput.trim() : "";
+      const result = await runMcpDiagnostics(tokenToVerify || null);
+      setDiagResult(result);
+    } catch (error) {
+      setDiagError(
+        error instanceof Error
+          ? error.message
+          : "Could not run MCP diagnostics.",
+      );
+    } finally {
+      setDiagRunning(false);
+    }
   }
 
   async function handleCreateKey(event: React.FormEvent<HTMLFormElement>) {
@@ -268,6 +348,119 @@ export function McpConnectPage() {
       );
     } finally {
       setCreating(false);
+    }
+  }
+
+  function openEditDialog(
+    item: McpCredentialItem,
+    trigger: HTMLButtonElement,
+  ) {
+    lastTriggerRef.current = trigger;
+    setEditTarget(item);
+    setEditName(item.name);
+    setEditRateLimit(item.rate_limit_per_minute);
+    setEditExpiresMode("keep");
+    setEditPermissions(new Set(item.allowed_permissions));
+    setEditError("");
+  }
+
+  async function handleConfirmEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editTarget || !overview || editingRef.current) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setEditError("Key name must not be empty.");
+      return;
+    }
+    if (editPermissions.size === 0) {
+      setEditError("Select at least one MCP scope.");
+      return;
+    }
+    editingRef.current = true;
+    setEditing(true);
+    setEditError("");
+    try {
+      const permList = [...editPermissions];
+      const allowMutations = permList.some((k) => {
+        const opt = overview.grantable_permissions.find((p) => p.key === k);
+        return isMutationScope(k, opt?.is_mutation);
+      });
+      await updateMcpKey(editTarget.credential_id, {
+        name: trimmedName,
+        allowed_permissions: permList,
+        allow_mutations: allowMutations,
+        rate_limit_per_minute: editRateLimit,
+        update_expiration: editExpiresMode !== "keep",
+        expires_in_days:
+          editExpiresMode === "keep" || editExpiresMode === "never"
+            ? null
+            : Number(editExpiresMode),
+        reason: "Updated from MCP settings UI",
+      });
+      setEditTarget(null);
+      setToast(
+        `Updated MCP key "${trimmedName}" without changing its Bearer token.`,
+      );
+      const refreshed = await fetchMcpKeys(scope);
+      setOverview(refreshed);
+      lastTriggerRef.current?.focus();
+    } catch (error) {
+      setEditError(
+        error instanceof Error ? error.message : "Could not update MCP key.",
+      );
+    } finally {
+      editingRef.current = false;
+      setEditing(false);
+    }
+  }
+
+  function openRotateDialog(
+    item: McpCredentialItem,
+    trigger: HTMLButtonElement,
+  ) {
+    lastTriggerRef.current = trigger;
+    setRotateTarget(item);
+    setRotateGraceMinutes(60);
+    setRotateExpiresDays(item.expires_at ? "90" : "never");
+    setRotateReason("");
+    setRotateError("");
+  }
+
+  async function handleConfirmRotate() {
+    if (!rotateTarget || rotatingRef.current) return;
+    rotatingRef.current = true;
+    setRotating(true);
+    setRotateError("");
+    try {
+      const rotated = await rotateMcpKey(rotateTarget.credential_id, {
+        grace_period_minutes: rotateGraceMinutes,
+        clear_expiration: rotateExpiresDays === "never",
+        expires_in_days:
+          rotateExpiresDays === "never" ? null : Number(rotateExpiresDays),
+        reason: rotateReason.trim() || "Rotated from MCP settings UI",
+      });
+      setRotateTarget(null);
+      setFreshSecret({
+        name: rotated.credential.name,
+        apiKey: rotated.api_key,
+        rotated: true,
+        graceMinutes: rotated.grace_period_minutes,
+      });
+      setToast(
+        rotated.grace_period_minutes > 0
+          ? `Rotated "${rotated.credential.name}". Previous key remains active for ${rotated.grace_period_minutes}m.`
+          : `Rotated "${rotated.credential.name}" and revoked previous key immediately.`,
+      );
+      const refreshed = await fetchMcpKeys(scope);
+      setOverview(refreshed);
+      lastTriggerRef.current?.focus();
+    } catch (error) {
+      setRotateError(
+        error instanceof Error ? error.message : "Could not rotate MCP key.",
+      );
+    } finally {
+      rotatingRef.current = false;
+      setRotating(false);
     }
   }
 
@@ -341,8 +534,11 @@ export function McpConnectPage() {
     selectedPermissions.has(k),
   );
 
-  function toggleSinglePermission(key: string) {
-    setSelectedPermissions((prev) => {
+  function togglePermissionInSet(
+    key: string,
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+  ) {
+    setter((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -350,20 +546,18 @@ export function McpConnectPage() {
     });
   }
 
-  function handleToggleWorkflowActions(enable: boolean) {
-    setSelectedPermissions((prev) => {
+  function handleToggleWorkflowActions(
+    enable: boolean,
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+  ) {
+    setter((prev) => {
       const next = new Set(prev);
       if (enable) {
         const grantableSet = new Set(
           overview?.grantable_permissions.map((p) => p.key) ?? [],
         );
         for (const k of grantableMutationKeys) next.add(k);
-        for (const companion of [
-          "realistic_review_ugc.read",
-          "typography_reference.read",
-          "etsy_spy.read",
-          "assets.read",
-        ]) {
+        for (const companion of COMPANION_READ_SCOPES) {
           if (grantableSet.has(companion)) next.add(companion);
         }
       } else {
@@ -373,14 +567,20 @@ export function McpConnectPage() {
     });
   }
 
-  function renderPermissionOption(perm: McpPermissionOption, mut: boolean) {
+  function renderPermissionOption(
+    perm: McpPermissionOption,
+    mut: boolean,
+    selected: Set<string>,
+    disabled: boolean,
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+  ) {
     return (
       <label key={perm.key} className="mcp-permission-option">
         <input
           type="checkbox"
-          checked={selectedPermissions.has(perm.key)}
-          disabled={creating || !overview?.enabled}
-          onChange={() => toggleSinglePermission(perm.key)}
+          checked={selected.has(perm.key)}
+          disabled={disabled}
+          onChange={() => togglePermissionInSet(perm.key, setter)}
         />
         <span>
           <span className="mcp-perm-title-row">
@@ -392,6 +592,61 @@ export function McpConnectPage() {
           <small>{perm.description}</small>
         </span>
       </label>
+    );
+  }
+
+  function renderExpiringSubBadge(item: McpCredentialItem) {
+    if (item.status !== "active" || item.is_expired) return null;
+    const rem = item.expires_in_days_remaining;
+    if (rem === null || rem === undefined || rem > 14) return null;
+    return (
+      <span className="mcp-expiring-chip">
+        {rem <= 1 ? "Expires <24h" : `Expires in ${rem}d`}
+      </span>
+    );
+  }
+
+  function renderKeyActions(item: McpCredentialItem, mobile = false) {
+    if (item.status !== "active" || item.is_expired) {
+      return mobile ? null : <small>—</small>;
+    }
+    const isOwner = item.user_id === overview?.user_id;
+    return (
+      <div
+        className={`mcp-key-actions ${mobile ? "mcp-key-actions--mobile" : ""}`}
+      >
+        <button
+          type="button"
+          className="mcp-edit-btn"
+          aria-haspopup="dialog"
+          onClick={(e) => openEditDialog(item, e.currentTarget)}
+        >
+          Edit
+        </button>
+        {isOwner && (
+          <button
+            type="button"
+            className="mcp-rotate-btn"
+            aria-haspopup="dialog"
+            onClick={(e) => openRotateDialog(item, e.currentTarget)}
+          >
+            Rotate
+          </button>
+        )}
+        <button
+          type="button"
+          className="mcp-revoke-btn"
+          aria-haspopup="dialog"
+          onClick={(e) => {
+            lastTriggerRef.current = e.currentTarget;
+            setRevokeTarget(item);
+            setRevokeReason("");
+            setRevokeError("");
+          }}
+        >
+          Revoke
+        </button>
+      </div>
     );
   }
 
@@ -449,7 +704,7 @@ export function McpConnectPage() {
             route="access"
             eyebrow="Settings · External AI"
             title="MCP Connection & API Keys"
-            description="Create scoped Bearer keys and connect Antigravity, Cursor, Claude Desktop, Claude Code, Codex CLI, or external systems to CAM over Stateless Streamable HTTP."
+            description="Create, edit, rotate, and test scoped Bearer keys to connect Antigravity, Cursor, Claude Desktop, Claude Code, Codex CLI, or external systems to CAM over Stateless Streamable HTTP."
             actionsClassName="access-header-actions"
             actions={
               <>
@@ -488,12 +743,19 @@ export function McpConnectPage() {
                 <div className="mcp-secret-banner-header">
                   <div>
                     <h2>
-                      Save your new key now — shown once ({freshSecret.name})
+                      {freshSecret.rotated
+                        ? `Save your rotated key now — shown once (${freshSecret.name})`
+                        : `Save your new key now — shown once (${freshSecret.name})`}
                     </h2>
                     <p>
                       CAM stores only the SHA-256 hash. Copy this Bearer key or
                       copy the pre-filled client config on the right before
                       closing.
+                      {freshSecret.rotated &&
+                      typeof freshSecret.graceMinutes === "number" &&
+                      freshSecret.graceMinutes > 0
+                        ? ` Your previous key stays valid for ${freshSecret.graceMinutes} minutes so you can update clients with zero downtime.`
+                        : ""}
                     </p>
                   </div>
                 </div>
@@ -519,7 +781,11 @@ export function McpConnectPage() {
                           )
                         }
                       >
-                        Copy {MCP_CLIENT_TABS.find((t) => t.id === clientTab)?.label} config
+                        Copy{" "}
+                        {
+                          MCP_CLIENT_TABS.find((t) => t.id === clientTab)?.label
+                        }{" "}
+                        config
                       </button>
                     )}
                     <button
@@ -619,7 +885,10 @@ export function McpConnectPage() {
                           checked={hasAnySelectedMutation}
                           disabled={creating || !overview.enabled}
                           onChange={(e) =>
-                            handleToggleWorkflowActions(e.target.checked)
+                            handleToggleWorkflowActions(
+                              e.target.checked,
+                              setSelectedPermissions,
+                            )
                           }
                         />
                         <span>
@@ -628,9 +897,8 @@ export function McpConnectPage() {
                           </strong>
                           <small>
                             Allow connected AI agents to execute authorized
-                            GatorHats (Stage 0–5, Products, Reviews), Etsy Spy
-                            (Pick/Later, keywords, drafts), and Asset Explorer
-                            (tags, ratings, folder notes) actions.
+                            GatorHats, Etsy Spy, Asset Explorer, Review Board
+                            &amp; Shares, and AI Job Queue actions.
                           </small>
                         </span>
                       </label>
@@ -644,7 +912,13 @@ export function McpConnectPage() {
                             Read Scopes
                           </div>
                           {readPermissions.map((perm) =>
-                            renderPermissionOption(perm, false),
+                            renderPermissionOption(
+                              perm,
+                              false,
+                              selectedPermissions,
+                              creating || !overview.enabled,
+                              setSelectedPermissions,
+                            ),
                           )}
                         </div>
                       )}
@@ -654,7 +928,13 @@ export function McpConnectPage() {
                             Workflow Action Scopes (Write)
                           </div>
                           {writePermissions.map((perm) =>
-                            renderPermissionOption(perm, true),
+                            renderPermissionOption(
+                              perm,
+                              true,
+                              selectedPermissions,
+                              creating || !overview.enabled,
+                              setSelectedPermissions,
+                            ),
                           )}
                         </div>
                       )}
@@ -687,8 +967,8 @@ export function McpConnectPage() {
                     <h2 id="mcp-connect-heading">Quick connect configuration</h2>
                     <p>
                       Stateless JSON-RPC 2.0 over HTTP POST (`2025-06-18` &amp;
-                      `2025-03-26`) with multimodal WebP vision, pre-signed 24h
-                      media URLs, and MCP Prompts.
+                      `2025-03-26`) with Tools, Resources, Prompts, Completions,
+                      inline WebP vision, and pre-signed 24h media URLs.
                     </p>
                   </div>
                   <span
@@ -717,7 +997,95 @@ export function McpConnectPage() {
                   <li>Transport: Streamable HTTP (POST)</li>
                   <li>Max concurrent: {overview.max_concurrent} slots</li>
                   <li>In-app burst queue: {overview.queue_wait_seconds}s</li>
+                  {typeof overview.prompts_count === "number" && (
+                    <li>Workflow prompts: {overview.prompts_count}</li>
+                  )}
                 </ul>
+
+                <div className="mcp-diagnostics-bar">
+                  <div className="mcp-diagnostics-actions">
+                    <button
+                      type="button"
+                      disabled={diagRunning}
+                      onClick={() => void handleRunDiagnostics()}
+                    >
+                      {diagRunning
+                        ? "Testing MCP…"
+                        : showTokenVerifier && diagTokenInput.trim()
+                          ? "Verify Bearer key"
+                          : "Test MCP connection"}
+                    </button>
+                    <button
+                      type="button"
+                      className="mcp-diag-toggle-btn"
+                      onClick={() => {
+                        setShowTokenVerifier((prev) => !prev);
+                        setDiagError("");
+                      }}
+                    >
+                      {showTokenVerifier
+                        ? "Hide token verifier"
+                        : "Verify an existing key…"}
+                    </button>
+                  </div>
+
+                  {showTokenVerifier && (
+                    <div className="mcp-diagnostics-token-row">
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder="Paste cam_mcp_… Bearer key to verify scopes & quota"
+                        value={diagTokenInput}
+                        onChange={(e) => setDiagTokenInput(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  {diagError && (
+                    <p className="mcp-form-error" role="alert">
+                      {diagError}
+                    </p>
+                  )}
+
+                  {diagResult && (
+                    <div
+                      className={`mcp-diagnostics-panel ${
+                        diagResult.ok ? "ok" : "warn"
+                      }`}
+                      role="status"
+                    >
+                      <div className="mcp-diagnostics-headline">
+                        <strong>
+                          {diagResult.ok
+                            ? `MCP Healthy · ${diagResult.latency_ms} ms`
+                            : diagResult.token_check?.message ||
+                              "MCP Diagnostics Warning"}
+                        </strong>
+                        <span>
+                          {diagResult.authorized_tools_count}/
+                          {diagResult.total_tools_count} tools ·{" "}
+                          {diagResult.resources_count} resources ·{" "}
+                          {diagResult.resource_templates_count} templates ·{" "}
+                          {diagResult.prompts_count} prompts
+                        </span>
+                      </div>
+                      {diagResult.token_check?.valid && (
+                        <small>
+                          Verified key{" "}
+                          <code>{diagResult.token_check.key_prefix}…</code> (
+                          {diagResult.token_check.allow_mutations
+                            ? "Read + Workflow Actions"
+                            : "Read-only"}
+                          ) · Traffic:{" "}
+                          {diagResult.token_check.requests_current_minute ?? 0}/
+                          {diagResult.token_check.rate_limit_per_minute} req/min
+                          · {diagResult.token_check.requests_last_hour ?? 0} req
+                          (1h)
+                        </small>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <div
                   className="mcp-client-tabs"
@@ -778,9 +1146,9 @@ export function McpConnectPage() {
                 <div>
                   <h2 id="mcp-keys-list-heading">Issued MCP keys</h2>
                   <p>
-                    Revoking a key takes effect immediately on the next request
-                    and invalidates all pre-signed media links issued for that
-                    key.
+                    Edit scopes or rate limits in place, rotate keys with an
+                    optional grace window for zero downtime, or revoke
+                    immediately (invalidating all pre-signed media links).
                   </p>
                 </div>
                 {overview.can_manage_tenant_keys && (
@@ -822,12 +1190,12 @@ export function McpConnectPage() {
                           <th>Key prefix</th>
                           {scope === "tenant" && <th>Owner</th>}
                           <th>Permissions</th>
-                          <th>Rate limit</th>
+                          <th>Traffic &amp; Limit</th>
                           <th>Created</th>
                           <th>Last used</th>
                           <th>Expires</th>
                           <th>Status</th>
-                          <th>Action</th>
+                          <th>Actions</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -847,6 +1215,7 @@ export function McpConnectPage() {
                                       ? "Read + Workflow Actions"
                                       : "Read-only"}
                                   </span>
+                                  {renderExpiringSubBadge(item)}
                                 </div>
                               </td>
                               <td>
@@ -868,7 +1237,12 @@ export function McpConnectPage() {
                                   ))}
                                 </div>
                               </td>
-                              <td>{item.rate_limit_per_minute}/min</td>
+                              <td>
+                                <div>{item.rate_limit_per_minute}/min</div>
+                                <small className="mcp-traffic-sub">
+                                  {item.requests_last_hour ?? 0} req (1h)
+                                </small>
+                              </td>
                               <td>{formatShortDate(item.created_at)}</td>
                               <td>{formatShortDate(item.last_used_at)}</td>
                               <td>{formatShortDate(item.expires_at)}</td>
@@ -877,25 +1251,7 @@ export function McpConnectPage() {
                                   {badge.label}
                                 </span>
                               </td>
-                              <td>
-                                {item.status === "active" ? (
-                                  <button
-                                    type="button"
-                                    className="mcp-revoke-btn"
-                                    aria-haspopup="dialog"
-                                    onClick={(e) => {
-                                      lastTriggerRef.current = e.currentTarget;
-                                      setRevokeTarget(item);
-                                      setRevokeReason("");
-                                      setRevokeError("");
-                                    }}
-                                  >
-                                    Revoke
-                                  </button>
-                                ) : (
-                                  <small>—</small>
-                                )}
-                              </td>
+                              <td>{renderKeyActions(item, false)}</td>
                             </tr>
                           );
                         })}
@@ -927,6 +1283,7 @@ export function McpConnectPage() {
                                     ? "Read + Workflow Actions"
                                     : "Read-only"}
                                 </span>
+                                {renderExpiringSubBadge(item)}
                               </div>
                             </div>
                             <span className={`mcp-key-badge ${badge.kind}`}>
@@ -950,9 +1307,10 @@ export function McpConnectPage() {
                               </div>
                             )}
                             <div>
-                              Rate limit
+                              Traffic &amp; Limit
                               <strong>
-                                {item.rate_limit_per_minute} req/min
+                                {item.requests_last_hour ?? 0} (1h) ·{" "}
+                                {item.rate_limit_per_minute}/min
                               </strong>
                             </div>
                             <div>
@@ -968,21 +1326,7 @@ export function McpConnectPage() {
                               </strong>
                             </div>
                           </div>
-                          {item.status === "active" && (
-                            <button
-                              type="button"
-                              className="mcp-revoke-btn"
-                              aria-haspopup="dialog"
-                              onClick={(e) => {
-                                lastTriggerRef.current = e.currentTarget;
-                                setRevokeTarget(item);
-                                setRevokeReason("");
-                                setRevokeError("");
-                              }}
-                            >
-                              Revoke
-                            </button>
-                          )}
+                          {renderKeyActions(item, true)}
                         </article>
                       );
                     })}
@@ -997,7 +1341,8 @@ export function McpConnectPage() {
                   <h2 id="mcp-tools-heading">Available CAM MCP tools</h2>
                   <p>
                     Read and workflow action tools across Asset Explorer,
-                    GatorHats, and Etsy Spy. Detail tools accept{" "}
+                    GatorHats, Etsy Spy, Review Board &amp; Shares, and AI
+                    Operations &amp; Job Queue. Detail tools accept{" "}
                     <code>include_inline_image: true</code> for direct
                     multimodal vision inspection.
                   </p>
@@ -1034,6 +1379,263 @@ export function McpConnectPage() {
               </div>
             </section>
           </div>
+
+          {editTarget && (
+            <div
+              className="mcp-dialog-backdrop"
+              onMouseDown={(e) => {
+                if (e.target === e.currentTarget && !editing) {
+                  setEditTarget(null);
+                  lastTriggerRef.current?.focus();
+                }
+              }}
+            >
+              <form
+                className="mcp-dialog mcp-dialog--wide"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="mcp-edit-dialog-title"
+                onSubmit={(e) => void handleConfirmEdit(e)}
+              >
+                <h2 id="mcp-edit-dialog-title">
+                  Edit MCP key “{editTarget.name}”
+                </h2>
+                <p>
+                  Updates scopes, rate limit, or expiration in place without
+                  changing <code>{editTarget.key_prefix}…</code>.
+                </p>
+
+                <label className="mcp-field">
+                  <span>Key name</span>
+                  <input
+                    required
+                    maxLength={120}
+                    disabled={editing}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                  />
+                </label>
+
+                <div className="mcp-form-row">
+                  <label className="mcp-field">
+                    <span>Expiration</span>
+                    <select
+                      value={editExpiresMode}
+                      disabled={editing}
+                      onChange={(e) => setEditExpiresMode(e.target.value)}
+                    >
+                      <option value="keep">
+                        Keep current ({formatShortDate(editTarget.expires_at)})
+                      </option>
+                      <option value="30">Extend to 30 days from now</option>
+                      <option value="90">Extend to 90 days from now</option>
+                      <option value="365">Extend to 365 days from now</option>
+                      <option value="never">Remove expiration</option>
+                    </select>
+                  </label>
+
+                  <label className="mcp-field">
+                    <span>Rate limit</span>
+                    <select
+                      value={String(editRateLimit)}
+                      disabled={editing}
+                      onChange={(e) => setEditRateLimit(Number(e.target.value))}
+                    >
+                      <option value="30">30 req / min</option>
+                      <option value="60">60 req / min</option>
+                      <option value="120">120 req / min</option>
+                      {overview.max_rate_limit_per_minute >= 300 && (
+                        <option value="300">300 req / min</option>
+                      )}
+                    </select>
+                  </label>
+                </div>
+
+                {grantableMutationKeys.length > 0 && (
+                  <label className="mcp-action-mode-toggle">
+                    <input
+                      type="checkbox"
+                      checked={grantableMutationKeys.some((k) =>
+                        editPermissions.has(k),
+                      )}
+                      disabled={editing}
+                      onChange={(e) =>
+                        handleToggleWorkflowActions(
+                          e.target.checked,
+                          setEditPermissions,
+                        )
+                      }
+                    />
+                    <span>
+                      <strong>Enable Workflow Actions (Read &amp; Write)</strong>
+                      <small>
+                        Toggle all grantable workflow action scopes for this key.
+                      </small>
+                    </span>
+                  </label>
+                )}
+
+                <fieldset className="mcp-permissions-fieldset">
+                  <legend>Allowed MCP scopes</legend>
+                  {readPermissions.length > 0 && (
+                    <div className="mcp-perm-group">
+                      <div className="mcp-perm-group-title">Read Scopes</div>
+                      {readPermissions.map((perm) =>
+                        renderPermissionOption(
+                          perm,
+                          false,
+                          editPermissions,
+                          editing,
+                          setEditPermissions,
+                        ),
+                      )}
+                    </div>
+                  )}
+                  {writePermissions.length > 0 && (
+                    <div className="mcp-perm-group mcp-perm-group--write">
+                      <div className="mcp-perm-group-title">
+                        Workflow Action Scopes (Write)
+                      </div>
+                      {writePermissions.map((perm) =>
+                        renderPermissionOption(
+                          perm,
+                          true,
+                          editPermissions,
+                          editing,
+                          setEditPermissions,
+                        ),
+                      )}
+                    </div>
+                  )}
+                </fieldset>
+
+                {editError && (
+                  <p className="mcp-form-error" role="alert">
+                    {editError}
+                  </p>
+                )}
+
+                <div className="mcp-dialog-actions">
+                  <button
+                    type="button"
+                    disabled={editing}
+                    onClick={() => {
+                      setEditTarget(null);
+                      lastTriggerRef.current?.focus();
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={editing || editPermissions.size === 0}
+                  >
+                    {editing ? "Saving…" : "Save changes"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {rotateTarget && (
+            <div
+              className="mcp-dialog-backdrop"
+              onMouseDown={(e) => {
+                if (e.target === e.currentTarget && !rotating) {
+                  setRotateTarget(null);
+                  lastTriggerRef.current?.focus();
+                }
+              }}
+            >
+              <div
+                className="mcp-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="mcp-rotate-dialog-title"
+              >
+                <h2 id="mcp-rotate-dialog-title">
+                  Rotate MCP key “{rotateTarget.name}”?
+                </h2>
+                <p>
+                  Generates a replacement Bearer key with identical scopes and
+                  rate limit. Choose a grace window to keep{" "}
+                  <code>{rotateTarget.key_prefix}…</code> active while you
+                  update connected AI clients.
+                </p>
+
+                <div className="mcp-form-row">
+                  <label className="mcp-field">
+                    <span>Old key grace period</span>
+                    <select
+                      value={String(rotateGraceMinutes)}
+                      disabled={rotating}
+                      onChange={(e) =>
+                        setRotateGraceMinutes(Number(e.target.value))
+                      }
+                    >
+                      <option value="0">0 min (revoke immediately)</option>
+                      <option value="15">15 minutes</option>
+                      <option value="60">1 hour (recommended)</option>
+                      <option value="1440">24 hours</option>
+                    </select>
+                  </label>
+
+                  <label className="mcp-field">
+                    <span>New key expiration</span>
+                    <select
+                      value={rotateExpiresDays}
+                      disabled={rotating}
+                      onChange={(e) => setRotateExpiresDays(e.target.value)}
+                    >
+                      <option value="30">30 days</option>
+                      <option value="90">90 days</option>
+                      <option value="365">365 days</option>
+                      <option value="never">No expiration</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label className="mcp-field">
+                  <span>Reason (optional)</span>
+                  <input
+                    maxLength={300}
+                    placeholder="e.g. Scheduled 90-day key rotation"
+                    disabled={rotating}
+                    value={rotateReason}
+                    onChange={(e) => setRotateReason(e.target.value)}
+                  />
+                </label>
+
+                {rotateError && (
+                  <p className="mcp-form-error" role="alert">
+                    {rotateError}
+                  </p>
+                )}
+
+                <div className="mcp-dialog-actions">
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    onClick={() => {
+                      setRotateTarget(null);
+                      lastTriggerRef.current?.focus();
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={rotating}
+                    onClick={() => void handleConfirmRotate()}
+                  >
+                    {rotating ? "Rotating…" : "Confirm rotate"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {revokeTarget && (
             <div

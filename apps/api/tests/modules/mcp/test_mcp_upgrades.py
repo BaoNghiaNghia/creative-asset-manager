@@ -589,7 +589,7 @@ class McpUpgradesTest(unittest.TestCase):
             prompt_names = {p["name"] for p in prompts_list}
             self.assertEqual(
                 prompt_names,
-                {"gatorhats-keyword-to-stage2", "etsy-spy-winning-hunt", "visual-design-qa"},
+                {"gatorhats-keyword-to-stage2", "etsy-spy-winning-hunt", "visual-design-qa", "review-board-triage", "ai-job-queue-triage"},
             )
 
             got_prompt = client.post(

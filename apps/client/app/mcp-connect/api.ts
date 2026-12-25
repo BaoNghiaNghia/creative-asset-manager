@@ -31,6 +31,9 @@ export type McpCredentialItem = {
   allowed_permissions: string[];
   allow_mutations: boolean;
   rate_limit_per_minute: number;
+  requests_last_hour?: number;
+  requests_current_minute?: number;
+  expires_in_days_remaining?: number | null;
   status: "active" | "revoked" | string;
   is_expired: boolean;
   expires_at: string | null;
@@ -57,6 +60,7 @@ export type McpKeysOverview = {
   default_permissions: string[];
   mutation_permissions?: string[];
   tools: McpToolSummary[];
+  prompts_count?: number;
   credentials: McpCredentialItem[];
 };
 
@@ -69,10 +73,66 @@ export type CreateMcpKeyPayload = {
   reason?: string;
 };
 
+export type UpdateMcpKeyPayload = {
+  name?: string;
+  allowed_permissions?: string[];
+  allow_mutations?: boolean;
+  rate_limit_per_minute?: number;
+  expires_in_days?: number | null;
+  update_expiration?: boolean;
+  reason?: string;
+};
+
+export type RotateMcpKeyPayload = {
+  name?: string;
+  expires_in_days?: number | null;
+  clear_expiration?: boolean;
+  grace_period_minutes?: number;
+  reason?: string;
+};
+
 export type CreatedMcpKeyResponse = {
   endpoint_url: string;
   api_key: string;
   credential: McpCredentialItem;
+};
+
+export type RotatedMcpKeyResponse = CreatedMcpKeyResponse & {
+  previous_credential: McpCredentialItem;
+  grace_period_minutes: number;
+};
+
+export type McpTokenCheckResult = {
+  valid: boolean;
+  reason?: string;
+  message?: string;
+  credential_id?: string;
+  key_prefix?: string;
+  allow_mutations?: boolean;
+  rate_limit_per_minute?: number;
+  requests_current_minute?: number;
+  requests_last_hour?: number;
+  effective_permissions?: string[];
+};
+
+export type McpDiagnosticsResponse = {
+  ok: boolean;
+  enabled: boolean;
+  mode: "account" | "token" | string;
+  endpoint_url: string;
+  protocol_versions: string[];
+  capabilities: string[];
+  max_concurrent: number;
+  queue_wait_seconds: number;
+  latency_ms: number;
+  total_tools_count: number;
+  authorized_tools_count: number;
+  authorized_tools: string[];
+  resources_count: number;
+  resource_templates_count: number;
+  prompts_count: number;
+  prompt_names: string[];
+  token_check: McpTokenCheckResult | null;
 };
 
 type Fetcher = typeof fetch;
@@ -141,6 +201,28 @@ export const createMcpKey = (
     fetcher,
   );
 
+export const updateMcpKey = (
+  credentialId: string,
+  body: UpdateMcpKeyPayload,
+  fetcher: Fetcher = fetch,
+): Promise<{ credential: McpCredentialItem }> =>
+  mcpRequest<{ credential: McpCredentialItem }>(
+    `/api/v1/mcp/keys/${encodeURIComponent(credentialId)}`,
+    { method: "PATCH", body: JSON.stringify(body) },
+    fetcher,
+  );
+
+export const rotateMcpKey = (
+  credentialId: string,
+  body: RotateMcpKeyPayload,
+  fetcher: Fetcher = fetch,
+): Promise<RotatedMcpKeyResponse> =>
+  mcpRequest<RotatedMcpKeyResponse>(
+    `/api/v1/mcp/keys/${encodeURIComponent(credentialId)}/rotate`,
+    { method: "POST", body: JSON.stringify(body) },
+    fetcher,
+  );
+
 export const revokeMcpKey = (
   credentialId: string,
   reason = "",
@@ -149,6 +231,19 @@ export const revokeMcpKey = (
   mcpRequest<{ credential: McpCredentialItem }>(
     `/api/v1/mcp/keys/${encodeURIComponent(credentialId)}/revoke`,
     { method: "POST", body: JSON.stringify({ reason }) },
+    fetcher,
+  );
+
+export const runMcpDiagnostics = (
+  apiKey?: string | null,
+  fetcher: Fetcher = fetch,
+): Promise<McpDiagnosticsResponse> =>
+  mcpRequest<McpDiagnosticsResponse>(
+    "/api/v1/mcp/diagnostics",
+    {
+      method: "POST",
+      body: JSON.stringify({ api_key: apiKey?.trim() || null }),
+    },
     fetcher,
   );
 

@@ -83,6 +83,7 @@ INLINE_VISION_TOOL_NAMES = frozenset(
         "cam_get_asset",
         "cam_gatorhats_get_item",
         "cam_etsy_spy_get_listing",
+        "cam_review_board_query",
     }
 )
 
@@ -896,6 +897,15 @@ def _push_url(acc: list[str], candidate: Any) -> None:
 
 def _extract_candidate_image_urls(tool_name: str, payload: dict[str, Any]) -> list[str]:
     urls: list[str] = []
+    if tool_name == "cam_review_board_query":
+        issue = payload.get("issue")
+        if isinstance(issue, dict):
+            asset = issue.get("asset")
+            if isinstance(asset, dict):
+                _push_url(urls, asset.get("preview_url"))
+                _push_url(urls, asset.get("image_url"))
+        return urls
+
     if tool_name == "cam_get_asset":
         asset = payload.get("asset")
         if isinstance(asset, dict):
@@ -1021,6 +1031,39 @@ async def build_inline_image_content_blocks(
         max_images = raw_max
 
     blocks: list[dict[str, str]] = []
+
+    if tool_name == "cam_review_board_query":
+        principal = context.principal
+        can_read_assets = "assets.read" in principal.effective_permissions and (
+            principal.platform_admin
+            or principal.navigation_modules is None
+            or "assets" in principal.navigation_modules
+        )
+        issue_obj = signed_output.get("issue")
+        asset_obj = issue_obj.get("asset") if isinstance(issue_obj, dict) else None
+        direct_aid = asset_obj.get("asset_id") if isinstance(asset_obj, dict) else None
+        direct_mime = str((asset_obj or {}).get("media_type") or "").lower()
+        if (
+            can_read_assets
+            and isinstance(direct_aid, str)
+            and direct_aid
+            and (not direct_mime or direct_mime.startswith("image/"))
+        ):
+            try:
+                with mcp_tools.SessionLocal() as db_sess:
+                    raw_bytes, _, _ = await load_tenant_asset_bytes(
+                        db_sess,
+                        tenant=context.tenant_id,
+                        principal=principal,
+                        asset_id=direct_aid,
+                        max_bytes=MAX_INLINE_IMAGE_FETCH_BYTES,
+                    )
+                b64_webp = encode_webp_inline_thumbnail(raw_bytes)
+                blocks.append({"type": "image", "data": b64_webp, "mimeType": "image/webp"})
+                if len(blocks) >= max_images:
+                    return blocks
+            except (Exception, UnidentifiedImageError):
+                pass
 
     if tool_name == "cam_get_asset":
         asset_obj = signed_output.get("asset")
