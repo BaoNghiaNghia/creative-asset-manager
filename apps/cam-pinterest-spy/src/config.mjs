@@ -136,6 +136,8 @@ export function loadSpyConfig(root, customConfigPath = '') {
     pace,
     profileScope,
     pairedExtensionId: String(saved.pairedExtensionId || '').trim(),
+    managedBrowserHost: Boolean(saved.managedBrowserHost),
+    managedChromeProfileDir: String(saved.managedChromeProfileDir || '').trim(),
     pushResearchSignals: saved.pushResearchSignals !== false,
     pinOverlayEnabled: saved.pinOverlayEnabled !== false,
     keywordSettings: {
@@ -228,6 +230,12 @@ export function saveSpyConfigPatch(root, patch = {}, customConfigPath = '') {
   }
   if (typeof patch.pairedExtensionId === 'string') {
     disk.pairedExtensionId = patch.pairedExtensionId.trim();
+  }
+  if (typeof patch.managedBrowserHost === 'boolean') {
+    disk.managedBrowserHost = patch.managedBrowserHost;
+  }
+  if (typeof patch.managedChromeProfileDir === 'string') {
+    disk.managedChromeProfileDir = patch.managedChromeProfileDir.trim();
   }
   if (typeof patch.pushResearchSignals === 'boolean') {
     disk.pushResearchSignals = patch.pushResearchSignals;

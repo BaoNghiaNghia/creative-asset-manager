@@ -56,6 +56,8 @@ export function discoverTrademarkDbPath(root) {
   const candidates = [
     process.env.CAM_TM_DB_PATH,
     path.join(root, 'data', 'trademark.sqlite'),
+    path.resolve(root, '..', 'CAM-Etsy-Spy', 'data', 'trademark.sqlite'),
+    path.resolve(root, '..', 'CAM Etsy Spy Product', 'data', 'trademark.sqlite'),
     'D:\\CAM Etsy Spy Product\\data\\trademark.sqlite'
   ].filter(Boolean);
   for (const p of candidates) {

@@ -7,10 +7,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { loadSpyConfig } from '../src/config.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = path.join(ROOT, 'data');
 const LOG_FILE = path.join(DATA, 'logs', 'cam-pinterest-supervisor.log');
 const CONTROL_PORT = Number(process.env.CAM_PINTEREST_SUPERVISOR_PORT || 4338);
+const HOST_PORT = Number(process.env.CAM_PINTEREST_HOST_SENTINEL_PORT || 4339);
 const HTTP_PORT = Number(process.env.PORT || 4337);
 
 fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
@@ -50,8 +53,56 @@ log('supervisor', `Started PID=${process.pid} node=${process.execPath}`);
 console.log(`CAM Pinterest Spy Supervisor active -> http://127.0.0.1:${HTTP_PORT}/`);
 
 let child = null;
+let hostChild = null;
 let closing = false;
 let failStreak = 0;
+
+function isPortListening(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: '127.0.0.1', port });
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      sock.destroy();
+      resolve(v);
+    };
+    sock.setTimeout(1200, () => finish(false));
+    sock.once('connect', () => finish(true));
+    sock.once('error', () => finish(false));
+  });
+}
+
+async function ensureManagedBrowserHost() {
+  if (hostChild || closing) return;
+  let cfg;
+  try {
+    cfg = loadSpyConfig(ROOT);
+  } catch {
+    return;
+  }
+  if (!cfg?.managedBrowserHost) return;
+  if (await isPortListening(HOST_PORT)) return;
+
+  const proc = spawn(
+    process.execPath,
+    [path.join(ROOT, 'scripts', 'chrome-extension-host.mjs'), '--auto-start'],
+    {
+      cwd: ROOT,
+      windowsHide: true,
+      env: { ...process.env },
+      stdio: ['ignore', 'pipe', 'pipe']
+    }
+  );
+  hostChild = proc;
+  log('host_start', `PID=${proc.pid}`);
+  proc.stdout?.on('data', (d) => log('host_stdout', d));
+  proc.stderr?.on('data', (d) => log('host_stderr', d));
+  proc.once('exit', (code, sig) => {
+    if (hostChild === proc) hostChild = null;
+    log('host_exit', `code=${code} signal=${sig}`);
+  });
+}
 
 function spawnServer() {
   if (child || closing) return;
@@ -90,6 +141,9 @@ async function probeHealth() {
 }
 
 spawnServer();
+setTimeout(() => {
+  void ensureManagedBrowserHost();
+}, 2500);
 
 const watchTimer = setInterval(async () => {
   if (closing) return;
@@ -100,6 +154,7 @@ const watchTimer = setInterval(async () => {
   const ok = await probeHealth();
   if (ok) {
     failStreak = 0;
+    await ensureManagedBrowserHost();
   } else {
     failStreak++;
     if (failStreak >= 3 && child) {
@@ -118,6 +173,11 @@ function shutdown() {
   try {
     sentinel.close();
   } catch {}
+  if (hostChild) {
+    try {
+      hostChild.kill();
+    } catch {}
+  }
   if (child) {
     try {
       child.kill();
