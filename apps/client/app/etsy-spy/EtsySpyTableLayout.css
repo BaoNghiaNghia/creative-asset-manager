@@ -37,7 +37,7 @@
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout] col.etsy-col-pageTitle {width:auto!important;}
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout][data-etsy-layout="eligible"] {
     --etsy-eligible-slack:max(0px,calc(100cqw - var(--etsy-min-table-width) - 12px));
-    --etsy-eligible-title-growth:min(180px,calc(var(--etsy-eligible-slack) * .5));
+    --etsy-eligible-title-growth:min(180px,calc(var(--etsy-eligible-slack) * .45));
     --etsy-eligible-other-growth:calc(var(--etsy-eligible-slack) - var(--etsy-eligible-title-growth));
   }
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout][data-etsy-layout="eligible"] col.etsy-col-pageTitle {width:calc(var(--etsy-product-min) + var(--etsy-eligible-title-growth))!important;}
