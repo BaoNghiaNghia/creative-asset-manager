@@ -235,6 +235,7 @@ export type Listing = {
     keywordSms?: string[]; keywordSmsQuery?: string; keywordSmsStatus?: string;
     thumbnailUrl?: string | null; fullImageUrl?: string | null;
     reviewAssessment?: ReviewAssessment | null;} | null;
+  tmSms?: { code: string; asOf: string };
   tm: string; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;
   tmSourceAsOf: string | null; tmMatches?: Mark[] | null;
 };

@@ -1,0 +1,12 @@
+.etsy-title-tm{margin-top:4px;max-width:100%;text-align:left;white-space:normal}
+.etsy-title-tm>button{display:flex;gap:5px;align-items:center;flex-wrap:wrap;max-width:100%;min-height:26px;text-align:left;padding:0;border:none;background:none;cursor:pointer;font:inherit}
+.etsy-title-tm>button>span{border-radius:6px;padding:3px 7px;font-size:12px;font-weight:650;line-height:1.5;color:#435574;background:#eef2f8}
+.etsy-title-tm[data-state="no_match"]>button>span:first-child{color:#17614e;background:#e4f5ee}
+.etsy-title-tm[data-state="LIVE"]>button>span:first-child{color:#9e2923;background:#ffebe9}
+.etsy-title-tm:is([data-state="review"],[data-state="unverified"])>button>span:first-child,.etsy-title-tm>button>span.etsy-title-sms-risk{color:#854505;background:#fff1d5}
+.etsy-title-tm>button:focus-visible,.etsy-title-tm-filter select:focus-visible{outline:2px solid #2665ac;outline-offset:2px}
+.etsy-title-tm-info{margin-top:4px;color:#445568;font-size:12px;line-height:1.55;overflow-wrap:anywhere;white-space:normal;max-width:100%;background:#f6f8fb;padding:8px;border-radius:6px}
+.etsy-title-tm-info a{color:#145ba3;text-decoration:underline}
+.etsy-title-tm-filter{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600;font-size:13px;color:#354459;background:white;max-width:100%;padding:6px 12px}
+.etsy-title-tm-filter select{font:inherit;color:inherit;border:1px solid #ccd7e2;background:white;border-radius:7px;min-height:34px;max-width:100%;padding:4px 8px}
+@media(max-width:1024px),(pointer:coarse){.etsy-title-tm>button,.etsy-title-tm-filter select{min-height:44px}.etsy-title-tm-info a{display:inline-flex;align-items:center;min-height:44px}}

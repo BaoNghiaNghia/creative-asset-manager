@@ -915,7 +915,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(deadListing.inCarts).toBeNull();
   });
 
-  it("renders Etsy demand badges without TMHunt status or evidence", async () => {
+  it("keeps Etsy demand independent of the inline title check", async () => {
     await start();
     const stacks = container?.querySelectorAll(".etsy-product-row .etsy-badge-stack");
     expect(stacks).toHaveLength(3);
@@ -926,7 +926,15 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular")?.textContent).toBe("Popular now");
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular svg.etsy-demand-icon")).toBeTruthy();
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular")?.getAttribute("aria-label")).toBe("Etsy: Popular now");
-    expect(container?.querySelectorAll(".etsy-tm-badge, .etsy-tm-disclaimer, .etsy-mark-items")).toHaveLength(0);
+    expect(container?.querySelectorAll(".etsy-title-tm")).toHaveLength(3);
+    const signal = container?.querySelector<HTMLButtonElement>(".etsy-title-tm button");
+    expect(signal?.textContent).toContain("LIVE");
+    await act(async () => signal?.click());
+    expect(container?.querySelector(".etsy-title-tm-info")?.textContent).toContain("Rudolph");
+    expect(container?.querySelector(".etsy-title-tm-info a")?.getAttribute("href")).toContain("caseNumber=12345678");
+    const menu = container!.querySelector<HTMLSelectElement>('select[aria-label="Lọc Trademark"]')!;
+    await act(async () => { menu.value = "attention"; menu.dispatchEvent(new Event("change", {bubbles:true})); });
+    expect(observed.some(url => url.includes("tm=attention"))).toBe(true);
     expect(container?.textContent).not.toContain("TM DEAD");
     expect(container?.textContent).not.toContain("TM: No match");
     expect(observed.some(url => url.includes("/trademarks"))).toBe(false);
