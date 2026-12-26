@@ -16,6 +16,7 @@ const rest = [
   { id: "observedAt", text: "Observed" },
   { id: "listingIdeas", text: "Listing Ideas" },
 ];
+const eligible = [common[0], { id: "trademark", text: "Trademark" }, ...common.slice(1), ...rest];
 const picked = [
   ...common,
   { id: "tiktokListing", text: "TikTok SEO" },
@@ -27,7 +28,7 @@ const picked = [
 describe("Etsy product table loading skeleton", () => {
   for (const scope of ["eligible", "picked"] as const) {
     it("preserves the " + scope + " column layout with bounded inert placeholders", () => {
-      const columns = scope === "picked" ? picked : [...common, ...rest];
+      const columns = scope === "picked" ? picked : eligible;
       const host = document.createElement("div");
       host.innerHTML = renderToStaticMarkup(
         <EtsyProductTableSkeleton columns={columns} scope={scope} selectable />
@@ -46,6 +47,7 @@ describe("Etsy product table loading skeleton", () => {
         expect(row.querySelectorAll("td")).toHaveLength(columns.length + 2);
         expect(row.querySelectorAll("[data-etsy-col=occasion] .is-pill").length).toBeLessThanOrEqual(4);
       }
+      expect(table.querySelectorAll('td[data-etsy-col="trademark"] .is-pill')).toHaveLength(scope === "eligible" ? 12 : 0);
       expect(table.querySelector("button, input, a, img, select")).toBeNull();
       expect(Boolean(table.querySelector("[data-etsy-col=listingImage]"))).toBe(scope === "picked");
     });
@@ -53,7 +55,7 @@ describe("Etsy product table loading skeleton", () => {
   it("omits the checkbox column when selection is unavailable", () => {
     const host = document.createElement("div");
     host.innerHTML = renderToStaticMarkup(
-      <EtsyProductTableSkeleton columns={[...common, ...rest]} scope="eligible" selectable={false} />
+      <EtsyProductTableSkeleton columns={eligible} scope="eligible" selectable={false} />
     );
     expect(host.querySelector(".etsy-col-select, .etsy-select-header, .etsy-select-cell")).toBeNull();
   });

@@ -607,6 +607,15 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(input?.value).toBe("6");
   });
 
+  it("drops obsolete Trademark filters from bookmarked URLs without losing other filters", async () => {
+    await start({ initialUrl: "/etsy-spy?tab=products&tm=common_word&observed_day=all&q=shirt" });
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("q")).toBe("shirt");
+    expect(params.has("tm")).toBe(false);
+    expect(observed.some(url => url.includes("tm=common_word"))).toBe(false);
+    expect(container?.querySelector('td[data-etsy-col="trademark"] button')).toBeTruthy();
+  });
+
   it("shows an accurate zero range for a page that has moved beyond the last page", async () => {
     await start({ initialUrl: "/etsy-spy?tab=products&observed_day=all&page=5", listingPages: 3 });
     expect(container?.querySelector(".etsy-page-range")?.textContent).toContain("0–0 / 150");
@@ -873,10 +882,10 @@ describe("Etsy Spy native CAM dashboard", () => {
       .map(x => x.getAttribute("data-etsy-col") === "metrics" ? "Demand" : x.querySelector(".etsy-column-sort-label")?.textContent ??
         (x.textContent || "").trim());
     expect(headings).toEqual([
-      "Product / Etsy", "Design", "Redesign", "Keyword SMS", "Occasion", "Etsy Badge",
+      "Product / Etsy", "Trademark", "Design", "Redesign", "Keyword SMS", "Occasion", "Etsy Badge",
       "Demand", "Observed", "Listing Ideas", "Action",
     ]);
-    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(11);
+    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(12);
     const occasion = container?.querySelector(".etsy-product-row td[data-etsy-col='occasion']");
     expect(occasion?.querySelector(".etsy-occasion-badge.is-primary")?.textContent).toBe("Christmas");
     expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge") || [], badge => badge.textContent)).toEqual(["Christmas", "Animals", "Sports", "Gaming"]);
@@ -915,7 +924,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(deadListing.inCarts).toBeNull();
   });
 
-  it("keeps Etsy demand independent of the inline title check", async () => {
+  it("keeps Trademark in one compact Eligible column separate from Etsy demand and titles", async () => {
     await start();
     const stacks = container?.querySelectorAll(".etsy-product-row .etsy-badge-stack");
     expect(stacks).toHaveLength(3);
@@ -926,16 +935,31 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular")?.textContent).toBe("Popular now");
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular svg.etsy-demand-icon")).toBeTruthy();
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular")?.getAttribute("aria-label")).toBe("Etsy: Popular now");
-    expect(container?.querySelectorAll(".etsy-title-tm")).toHaveLength(3);
+    expect(container?.querySelector("select[aria-label='Lọc Trademark']")).toBeNull();
+    expect(container?.querySelector(".etsy-title .etsy-title-tm")).toBeNull();
+    expect(container?.querySelectorAll('th[data-etsy-col="trademark"]')).toHaveLength(1);
+    expect(container?.querySelector('th[data-etsy-col="trademark"] :is(select,button)')).toBeNull();
+    expect(container?.querySelectorAll('td.etsy-title + td[data-etsy-col="trademark"] .etsy-title-tm')).toHaveLength(3);
+    expect(container?.querySelector(".etsy-col-pageTitle + .etsy-col-trademark + .etsy-col-design")).toBeTruthy();
     const signal = container?.querySelector<HTMLButtonElement>(".etsy-title-tm button");
     expect(signal?.textContent).toContain("LIVE");
-    expect(container!.querySelector('option[value="common_word"]')?.textContent).toContain("Từ phổ biến");
+    expect(signal?.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(container?.querySelector("dialog.etsy-title-tm-info")).toBeNull();
     await act(async () => signal?.click());
     expect(container?.querySelector(".etsy-title-tm-info")?.textContent).toContain("Rudolph");
     expect(container?.querySelector(".etsy-title-tm-info a")?.getAttribute("href")).toContain("caseNumber=12345678");
-    const menu = container!.querySelector<HTMLSelectElement>('select[aria-label="Lọc Trademark"]')!;
-    await act(async () => { menu.value = "attention"; menu.dispatchEvent(new Event("change", {bubbles:true})); });
-    expect(observed.some(url => url.includes("tm=attention"))).toBe(true);
+    const dialog = container!.querySelector("dialog.etsy-title-tm-info")!;
+    expect(dialog.textContent).toContain(listing.pageTitle);
+    expect(signal?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { dialog.dispatchEvent(new Event("close")); });
+    expect(container?.querySelector("dialog.etsy-title-tm-info")).toBeNull();
+    expect(signal?.getAttribute("aria-expanded")).toBe("false");
+    const second = container!.querySelectorAll<HTMLButtonElement>(".etsy-title-tm > button")[1];
+    await act(async () => second.click());
+    const next = container!.querySelector("dialog.etsy-title-tm-info")!;
+    expect(next.textContent).toContain("Chưa thấy trùng");
+    expect(next.textContent).not.toContain("Rudolph");
+    expect(next.querySelector("a")).toBeNull();
     expect(container?.textContent).not.toContain("TM DEAD");
     expect(container?.textContent).not.toContain("TM: No match");
     expect(observed.some(url => url.includes("/trademarks"))).toBe(false);
@@ -983,7 +1007,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-pager button[aria-label='Next page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='First page']")).toBeNull();
     expect(container?.querySelector(".etsy-pager button[aria-label='Last page']")).toBeNull();
-    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(11);
+    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(12);
     expect(container?.querySelector(".etsy-product-glyph")?.textContent).toBe("E");
     expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeNull();
     expect(container?.querySelector(".etsy-title-meta a[href*='etsy.com/listing']")).toBeTruthy();
@@ -1223,6 +1247,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
     expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(14);
+    expect(pickedTable?.querySelector('[data-etsy-col="trademark"]')).toBeNull();
     expect(pickedTable?.querySelector("col.etsy-col-tiktokListing + col.etsy-col-listingImage")).toBeTruthy();
     expect(pickedTable?.querySelector("th[data-etsy-col=tiktokListing] + th[data-etsy-col=listingImage]")).toBeTruthy();
     expect(pickedTable?.querySelector("tbody tr:first-child td.etsy-tiktok-listing-cell + td.etsy-listing-image-cell")).toBeTruthy();

@@ -61,6 +61,7 @@ function CellContent({ id, index, scope }: { id: string; index: number; scope: P
         <div className="etsy-occasion-badge-row"><Shape kind="pill" width="74px" /><Shape kind="pill" width="61px" /></div>
         {index % 3 === 1 && <div className="etsy-occasion-badge-row"><Shape kind="pill" width="64px" /><Shape kind="pill" width="72px" /></div>}
       </div>;
+    case "trademark":
     case "badge":
       return <Shape kind="pill" width="90px" />;
     case "metrics":

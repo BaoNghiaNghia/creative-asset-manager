@@ -11,11 +11,11 @@ assert(cssNames.some(n => n.startsWith("EtsySpyPage-")), "Build frontend before 
 const css = (await Promise.all(cssNames.map(n => readFile(resolve(assets,n),"utf8")))).join("\n");
 const base = ["keywordSms","occasion","badge","metrics","observedAt","listingIdeas","action"];
 const scopeColumns = {
-  eligible:["pageTitle","design","redesign",...base],
+  eligible:["pageTitle","trademark","design","redesign",...base],
   picked:["pageTitle","design","redesign","tiktokListing","listingImage","videoUgc",...base],
   later:["pageTitle",...base],
 };
-const labels = {pageTitle:"Product / Etsy",design:"Design",redesign:"Redesign",tiktokListing:"TikTok SEO",listingImage:"Media",videoUgc:"Video UGC",keywordSms:"Keyword SMS",occasion:"Occasion",badge:"Etsy Badge",metrics:"Demand",observedAt:"Observed",listingIdeas:"Listing Ideas",action:"Action"};
+const labels = {pageTitle:"Product / Etsy",trademark:"Trademark",design:"Design",redesign:"Redesign",tiktokListing:"TikTok SEO",listingImage:"Media",videoUgc:"Video UGC",keywordSms:"Keyword SMS",occasion:"Occasion",badge:"Etsy Badge",metrics:"Demand",observedAt:"Observed",listingIdeas:"Listing Ideas",action:"Action"};
 function badge(label) { return '<span class="etsy-occasion-badge"><span class="etsy-occasion-icon">•</span><span>'+label+'</span></span>'; }
 function rowContents(id,single) {
   if(id==="pageTitle") return '<div class="etsy-product-identity"><a class="etsy-product-thumbnail-link" style="background:#d9e1ea"></a><div class="etsy-product-copy"><button class="etsy-v2-inspect-trigger etsy-product-title-trigger"><strong>Just a Love Goose Shirt, Cute Valentine Goose Tee, Valentines Day Shirt, Duck Valentine Tee, Valentine Gift, Retro Goose Heart Shirt</strong></button><div class="etsy-title-meta"><small>#4604742957</small><a>View on Etsy ↗</a></div></div></div>';
@@ -57,6 +57,7 @@ try {
       const textRange=document.createRange();textRange.selectNodeContents(productTitle);
       const fragments=[...textRange.getClientRects()].filter(r=>r.width>0&&r.height>0);
       const lineCount=new Set(fragments.map(r=>Math.round(r.top))).size;
+      result.trademarkWidth=row.querySelector('[data-etsy-col="trademark"]')?.getBoundingClientRect().width ?? 0;
       result.keywordWidth=rect(row.querySelector('[data-etsy-col="keywordSms"]')).width;
       result.designWidth=row.querySelector('[data-etsy-col="design"]')?rect(row.querySelector('[data-etsy-col="design"]')).width:0;
       result.titleTrailingSpace=rect(title).right-rect(copy).right;
@@ -72,6 +73,7 @@ try {
     assert(m.wrap<=width+2&&m.document<=width+2,label+" page overflow "+JSON.stringify(m));
     assert(m.grid==="flex"&&m.tags.length===4&&Math.abs(m.tags[0].y-m.tags[1].y)<1&&Math.abs(m.tags[2].y-m.tags[0].y-28)<1&&Math.abs(m.tags[2].y-m.tags[3].y)<1&&Math.abs(m.tags[1].x-m.tags[0].right-6)<1&&Math.abs(m.tags[3].x-m.tags[2].right-6)<1&&Math.abs(m.tags[0].x-m.tags[2].x)<1,label+" compact badge rows "+JSON.stringify(m.tags));
     assert(m.singleFits,label+" single occasion text clipped");
+    assert(scope==="eligible" ? m.trademarkWidth>=124 && m.trademarkWidth<=128 : !m.trademarkWidth,label+" trademark width "+m.trademarkWidth);
     if(scope==="eligible") {
       const g=m.titleGeometry;
       assert(m.title<=482&&m.titleTrailingSpace<=14,label+" product column has excess space "+JSON.stringify({title:m.title,gap:m.titleTrailingSpace}));

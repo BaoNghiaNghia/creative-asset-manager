@@ -30,7 +30,7 @@ import "./EtsySpyReviewAudit.css";
 import "./EtsySpyWorkspaceV2.css";
 import "./EtsySpyCommandBar.css";
 import "./EtsySpyEtsyBadges.css";
-import { TrademarkSignal, trademarkFilters } from "./TrademarkSignal";
+import { TrademarkSignal } from "./TrademarkSignal";
 import "./EtsySpyQuickInspect.css";
 import "./EtsySpyDesktopFit.css";
 import "./EtsySpyDemandMetrics.css";
@@ -133,7 +133,7 @@ type Options = {
   listingIdeas: ListingIdeaView;
   blacklistView: boolean; winKeywordsView: boolean; galleryMode?: boolean;
   observedDay: string; group: string;
-  sessionId: string; source: string; badge: string; tm?: string;
+  sessionId: string; source: string; badge: string;
   status: string; level: string; phase: string; sort: string; dir: "asc" | "desc";
 };
 export function titleKeywordFallback(title: string | null | undefined): string {
@@ -191,8 +191,6 @@ function fromLocation(): Options {
     pageSize: [200, 400, 1000].includes(Number(p.get("page_size"))) ? Number(p.get("page_size")) : 200,
     q: wasLogsTab ? "" : p.get("q") || "", sessionId: p.get("session_id") || "",
     source: p.get("source") || "", badge: p.get("badge") || "",
-    tm: !wasLogsTab && (!p.get("pick_state") || p.get("pick_state") === "eligible") && Object.prototype.hasOwnProperty.call(trademarkFilters, p.get("tm") || "")
-      ? p.get("tm") || "" : "",
     status: p.get("status") || "",
     level: p.get("level") || "", phase: p.get("phase") || "",
     sort: wasLogsTab ? "observedAt" : p.get("sort") || (tab === "products" ? "observedAt" : "updatedAt"),
@@ -211,7 +209,6 @@ function queryFor(o: Options): URLSearchParams {
     if (gallery) query.set("image_gallery", "true");
     else if (o.pickState === "picked") query.set("listing_ideas", o.listingIdeas);
     query.set("observed_day", gallery ? "all" : o.observedDay);
-    if (o.pickState === "eligible" && o.tm) query.set("tm", o.tm);
     if (!gallery && o.group) query.set("group", o.group);
   }
   if (o.tab === "products" && o.blacklistView) query.set("panel", "blacklist");
@@ -569,7 +566,6 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             <small>#{item.listingKey}</small>
             {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
           </div>
-          {showTrademark && <TrademarkSignal item={item} />}
           {item.picked && ["pending", "backfill_waiting", "retry_wait", "sending",
             "blocked_auth", "needs_review", "failed", "needs_source"].includes(item.smsPush?.status || "") && <span
             className={"etsy-sms-push-status status-" + item.smsPush?.status}
@@ -615,7 +611,8 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
         </div>
       </div>
     </td>
-    {showDesign && <td className="etsy-design-cell"><DesignCell item={item}
+    {showTrademark && <td data-etsy-col="trademark"><TrademarkSignal item={item} /></td>}
+    {showDesign && <td className="etsy-design-cell" data-etsy-col="design"><DesignCell item={item}
       canRetry={canPick && item.picked} onRetryQueued={onListingQueued}
       onPreviewStart={() => setImagePreview(null)} />
       <ImageProgress key={item.listingKey} item={item} /></td>}
@@ -1496,7 +1493,8 @@ export function EtsySpyPage() {
          { id: "listingImage", text: "Media" },
          { id: "videoUgc", text: "Video UGC" }, ...SORTS.products.slice(1)]
       : options.pickState === "eligible"
-        ? [SORTS.products[0], { id: "design", text: "Design" }, { id: "redesign", text: "Redesign" }, ...SORTS.products.slice(1)]
+        ? [SORTS.products[0], { id: "trademark", text: "Trademark" },
+           { id: "design", text: "Design" }, { id: "redesign", text: "Redesign" }, ...SORTS.products.slice(1)]
         : SORTS.products;
     if (options.tab === "keywords") return SORTS.keywords;
     return SORTS.logs;
@@ -1537,7 +1535,6 @@ export function EtsySpyPage() {
       activeProductFilters.push("Nhóm: " + (groupName || options.group));
     }
     if (options.q.trim()) activeProductFilters.push("Tìm: " + options.q.trim());
-    if (options.tm && options.pickState === "eligible") activeProductFilters.push("TM · " + options.tm);
     if (options.badge) activeProductFilters.push("Badge: " + options.badge);
     if (options.source) activeProductFilters.push("Nguồn: " + options.source);
     if (options.sessionId) activeProductFilters.push("Session: " + options.sessionId);
@@ -1559,7 +1556,7 @@ export function EtsySpyPage() {
   const clearProductFilters = () => {
     cancelPendingSearch();
     setTypedSearch("");
-    update({ q: "", observedDay: "all", group: "", badge: "", tm: "",
+    update({ q: "", observedDay: "all", group: "", badge: "",
       source: "", sessionId: "", listingIdeas: "active" });
   };
   // Render only buckets actually returned while upgrading 10-, 14-, and
@@ -1582,7 +1579,7 @@ export function EtsySpyPage() {
     cancelPendingSearch();
     setTypedSearch("");
     update({
-      tab, q: "", sessionId: "", source: "", badge: "", tm: "", group: "",
+      tab, q: "", sessionId: "", source: "", badge: "", group: "",
       status: "", level: "", phase: "", pickState: "eligible", listingIdeas: "active",
       blacklistView: false, winKeywordsView: false, galleryMode: false,
       // Each product KPI card starts at Today + All groups, not the previous date/theme.
@@ -1824,15 +1821,6 @@ export function EtsySpyPage() {
     </section>}
         {showProductFacets && <section className="etsy-facet-explorer"
           aria-label="Bộ lọc ngày và nhóm sản phẩm">
-          {options.pickState === "eligible" && <label className="etsy-title-tm-filter">
-            Trademark
-            <select aria-label="Lọc Trademark" value={options.tm || ""}
-              onChange={event => update({ tm: event.currentTarget.value })}>
-              <option value="">Tất cả trạng thái</option>
-              {Object.entries(trademarkFilters).map(([value, label]) =>
-                <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>}
           <div className="etsy-adaptive-controls">
             <button type="button" id="etsy-facet-toggle"
               className="etsy-facet-toggle" aria-controls="etsy-facet-details"
@@ -2130,7 +2118,7 @@ export function EtsySpyPage() {
                   {MEDIA_SORTS.map(mode => <option key={mode.id} value={mode.id}>{mode.label}</option>)}
                 </select>
               </div>
-            </th> : col.id === "redesign" || col.id === "occasion" ? <th key={col.id} data-etsy-col={col.id}>{col.text}</th> : <th key={col.id}
+            </th> : col.id === "trademark" || col.id === "redesign" || col.id === "occasion" ? <th scope="col" key={col.id} data-etsy-col={col.id}>{col.text}</th> : <th key={col.id}
               data-etsy-col={col.id}
               className={options.sort === col.id ? "etsy-header-sorted" : undefined}
               aria-sort={options.sort === col.id ? (options.dir === "asc" ? "ascending" : "descending") : undefined}>
