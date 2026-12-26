@@ -1797,3 +1797,160 @@ def test_direct_master_design_and_partial_pack_render_without_ten_images(state, 
     done_direct = db.get(op.Job, (tenant, lid_direct))
     assert video_ugc_view(done_direct)["count"] == 1
 
+
+
+
+def test_check_content_multipart_contract_and_sanitization():
+    seen = []
+
+    def fake_http(method, path, headers, body, limit, **kw):
+        seen.append((method, path, headers, body, limit))
+        return {}, fake_reply[0]
+
+    fake_reply = [b'{"allowed":true}']
+    api = mcp.Jenca("secret_test_key", transport=fake_http)
+    ok_res = api.check_content(prompt="A ceramic cup", image=b"webp-bytes", mime="image/webp")
+    assert ok_res == {"allowed": True, "source": None, "category": None}
+    method, path, headers, body, limit = seen[-1]
+    assert method == "POST" and path == "/v1/check-content" and limit == 65536
+    assert headers["Authorization"] == "Bearer secret_test_key"
+    assert b'name="prompt"' in body and b"A ceramic cup" in body
+    assert b'name="image"; filename="reference.webp"' in body
+    assert b"Content-Type: image/webp" in body and b"webp-bytes" in body
+
+    fake_reply[0] = b'{"data":{"allowed":false,"source":"IMAGE!!","category":" Identity / Document (Unsafe!) "}}'
+    verdict = api.check_content(prompt="check only", raise_on_reject=False)
+    assert verdict == {"allowed": False, "source": "image", "category": "identity_document_unsafe"}
+    with pytest.raises(mcp.ContentRejected) as rejected:
+        api.check_content(image=b"jpg-bytes", mime="image/jpeg")
+    assert (rejected.value.source, rejected.value.category) == ("image", "identity_document_unsafe")
+
+    for bad_kwargs in (
+        {},
+        {"prompt": ""},
+        {"prompt": "   "},
+        {"prompt": "x" * (mcp.MAX_PROMPT_CHARS + 1)},
+        {"image": b""},
+        {"image": b"x" * (mcp.MAX_REFERENCE + 1)},
+        {"image": b"ok", "mime": "image/gif"},
+    ):
+        with pytest.raises(mcp.Refusal):
+            api.check_content(**bad_kwargs)
+
+    for bad_body in (b"not-json", b"[]", b'{"allowed":"yes"}', b'{"error":"bad"}'):
+        fake_reply[0] = bad_body
+        with pytest.raises(mcp.Refusal):
+            api.check_content(prompt="valid prompt")
+
+
+def test_content_policy_rejection_holds_only_offending_listing_and_unblocks_on_new_artwork(state, setup, monkeypatch):
+    from datetime import timedelta
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    monkeypatch.setenv("CAM_MUSE_STORY_V33_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_CONTINUOUS_GENERATION_ENABLED", "true")
+    first_job = db.get(op.Job, (tenant, a.listing))
+    first_cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+
+    # Seal pilot on a separate listing so non-pilot queue routing is active
+    pilot_entry = sealed_pilot()
+    p_lid = pilot_entry["listing"]
+    p_art = "9" * 64
+    pilot_entry.update(artwork=p_art, hero="8" * 64, reserved=480, at="2026-12-23T00:00:00+00:00")
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=p_lid, picked_at=first_job.picked_at - timedelta(seconds=30),
+        status="pending", source_state="ready_for_muse", attempts=0, artwork_sha256=p_art,
+        title="Pilot", keyword="k", output_receipts={op.v.JOURNAL: {op.RATIO: pilot_entry}},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="cmd-pilot-policy", listing_key=p_lid,
+        action="create_video", request_id="req-pilot-policy", artwork_sha256=p_art,
+        status="pending", phase="create_video", attempts=0,
+        details={op.MARK: {
+            "campaign": auto.CAMPAIGN, "listing": p_lid, "artwork": p_art,
+            "hero": "8" * 64, "pilot": True, "main": pilot_entry["main"], "reserved": 480,
+        }},
+    ))
+
+    # Add a second eligible listing behind first_job
+    lid2 = "4599887766"
+    art2 = "5" * 64
+    _seed_ten_photos(db, tenant, lid2, first_job.picked_at + timedelta(seconds=20), art2, pack="pack-second")
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=lid2, picked_at=first_job.picked_at + timedelta(seconds=20),
+        status="pending", source_state="ready_for_muse", attempts=0, artwork_sha256=art2,
+        title="Safe Outdoor Hiking Shirt", keyword="hiking", output_receipts={},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="cmd-second-safe", listing_key=lid2,
+        action="create_video", phase="create_video", request_id="req-second-safe",
+        artwork_sha256=art2, status="pending", attempts=0,
+        details={"requiredVideoAspectRatios": ["9:16"]},
+    ))
+    db.commit()
+
+    main_bytes = b"main-photo-bytes"
+    main_sha = auto.sha256(main_bytes).hexdigest()
+    second_job = db.get(op.Job, (tenant, lid2))
+    opening2 = SimpleNamespace(
+        png=base.png,
+        source_sha="c" * 64,
+        opening_sha=batch.plan_for(second_job, automatic=True, tenant=tenant, main_sha=main_sha)["openingSha"],
+    )
+
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", "c" * 64)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"worn-photo"))
+    monkeypatch.setattr(
+        batch,
+        "get_settings",
+        lambda: SimpleNamespace(CODEX_IMAGE_GENERATION_ENABLED=False, IMAGE_GENERATION_ENABLED=False),
+    )
+    gen_mock = AsyncMock(return_value=opening2)
+    monkeypatch.setattr(batch.jenca_opening, "generate", gen_mock)
+    base.client.funded_quote.return_value = ({}, 480)
+
+    # 1. First listing fails early prompt policy check -> skips $imagegen, writes artwork-scoped hold, 0 reservations
+    base.client.preflight_content.side_effect = [
+        mcp.ContentRejected(source="prompt", category="restricted_content"),
+        {"allowed": True, "source": None, "category": None},
+    ]
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    status1 = batch.previous()
+    assert status1["state"] == "content_rejected" and status1["listing"] == a.listing
+    assert status1["reason"] == "content"
+    assert status1["policySource"] == "prompt" and status1["policyCategory"] == "restricted_content"
+    assert batch.delay() == 15
+    gen_mock.assert_not_awaited()
+    base.client.create.assert_not_called()
+    assert op.MARK not in (db.get(op.Command, (tenant, first_cmd.command_id)).details or {})
+    assert batch.opening_blocked(a.listing)
+    assert batch.opening_blocked(a.listing, first_job.artwork_sha256)
+    assert not batch.opening_blocked(a.listing, "1" * 64)
+
+    # 2. Next queue tick skips held first listing; if image+prompt check in prepare rejects lid2, no reservation or create occurs
+    base.client.prepare.side_effect = [
+        mcp.ContentRejected(source="image", category="identity_document"),
+        ({}, 480),
+    ]
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    status2 = batch.previous()
+    assert status2["state"] == "content_rejected" and status2["listing"] == lid2
+    assert status2["policySource"] == "image" and status2["policyCategory"] == "identity_document"
+    gen_mock.assert_awaited_once()
+    base.client.create.assert_not_called()
+    assert batch.opening_blocked(lid2, art2)
+    assert not batch.opening_blocked(lid2, "2" * 64)
+
+    # 3. Once hold is cleared, lid2 reuses cached opening frame and submits cleanly
+    batch.hold_name(lid2).unlink()
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "accepted" and batch.previous()["listing"] == lid2
+    gen_mock.assert_awaited_once()
+    base.client.create.assert_called_once()

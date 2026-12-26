@@ -11,7 +11,7 @@ import warnings
 API = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(API))
 from app.modules.muse_bridge import jenca_control as control, jenca_story as story
-from app.modules.muse_bridge.jenca_mcp import Rejected, request, catalog_price
+from app.modules.muse_bridge.jenca_mcp import CONTENT_MIMES, MAX_REFERENCE, Jenca, Rejected, request, catalog_price
 from app.modules.muse_bridge.jenca_video import MODEL, configured, contract
 
 
@@ -78,7 +78,7 @@ def status(env):
     except FileNotFoundError:
         return
     print("Batch:", result.get("state"), "| age:", int(time.time()) - result["at"], "s")
-    for k in ("listing", "job", "starts", "issues", "quote", "error", "phase", "candidates"):
+    for k in ("listing", "job", "starts", "issues", "quote", "error", "phase", "candidates", "policySource", "policyCategory"):
         if result.get(k) is not None:
             print(k, result[k])
     if "nextCheck" in result:
@@ -106,12 +106,51 @@ def check():
     raise ValueError("Unexpected anonymous response")
 
 
+def check_content_cli(key, *, prompt_text=None, image_path=None):
+    if prompt_text is None and image_path is None:
+        raise SystemExit("Provide --prompt and/or --image with --check-content.")
+    image_bytes = None
+    mime = "image/png"
+    if image_path is not None:
+        import stat
+        target = Path(image_path)
+        if target.is_symlink() or not target.exists():
+            raise SystemExit("Image file must be an existing regular file.")
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_REFERENCE:
+            raise SystemExit("Image file must be between 1 byte and 8 MiB.")
+        ext = target.suffix.lower().lstrip(".")
+        ext_map = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+        if ext not in ext_map or ext_map[ext] not in CONTENT_MIMES:
+            raise SystemExit("Image file must be PNG, JPEG, or WebP.")
+        mime = ext_map[ext]
+        image_bytes = target.read_bytes()
+    verdict = Jenca(key).check_content(
+        prompt=prompt_text,
+        image=image_bytes,
+        mime=mime,
+        raise_on_reject=False,
+    )
+    if verdict["allowed"]:
+        print("CONTENT OK | allowed: True | free check")
+    else:
+        print(
+            "CONTENT REJECTED | allowed: False | source:",
+            verdict["source"],
+            "| category:",
+            verdict["category"],
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--setup", action="store_true", help="Test a new key and store only on success.")
     group.add_argument("--status", action="store_true", help="Show local monitor state.")
     group.add_argument("--test", action="store_true", help="Test the stored key without any generation.")
+    group.add_argument("--check-content", action="store_true", help="Free policy check for prompt and/or image.")
+    parser.add_argument("--prompt", dest="content_prompt", default=None, help="Prompt text for --check-content.")
+    parser.add_argument("--image", dest="content_image", default=None, help="Local PNG/JPEG/WebP path for --check-content.")
     args = parser.parse_args()
     if args.setup:
         setup(production())
@@ -122,6 +161,11 @@ def main():
         if not key:
             raise SystemExit("No key installed. Use --setup in an interactive SSH terminal.")
         summary(control.inspect_key(key))
+    elif args.check_content:
+        key = control.read_key(production())
+        if not key:
+            raise SystemExit("No key installed. Use --setup in an interactive SSH terminal.")
+        check_content_cli(key, prompt_text=args.content_prompt, image_path=args.content_image)
     else:
         check()
 

@@ -234,6 +234,8 @@ def advance(db, request, tenant, listing, aspect, image):
         try:
             args, cost = api.prepare(MODEL, ratio, int(os.environ["CAM_JENCA_MAX_CREDITS"]),
                                      image, mime, prompt)
+        except mcp.ContentRejected:
+            raise HTTPException(409, "jenca_content_policy_rejected") from None
         except (mcp.Rejected, mcp.Unavailable) as exc:
             args = None
             delay = max(delay, getattr(exc, "delay", 60))

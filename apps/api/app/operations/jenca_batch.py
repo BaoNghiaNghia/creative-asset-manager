@@ -171,12 +171,17 @@ def hold_name(l):
     return folder().joinpath(op.BATCH + "-hold-" + l + ".json")
 
 
-def opening_blocked(listing):
+def opening_blocked(listing, artwork=None):
     path = hold_name(listing)
     if not path.exists():
         return False
     record = control.read_private(path)
     if record.get("reason") == "already_on_drive":
+        return True
+    if record.get("reason") == "content_policy_rejected":
+        saved_art = record.get("artwork")
+        if artwork and isinstance(saved_art, str) and saved_art and saved_art != artwork:
+            return False
         return True
     if record.get("reason") == "opening_unavailable" and type(record.get("retryAt")) is int:
         return time.time() < record["retryAt"]
@@ -211,19 +216,43 @@ def defer_start(listing, exc):
     report(exc.reason, listing, wait=seconds, quote=exc.cost, phase=exc.phase)
 
 
+def hold_content_rejected(listing, artwork, exc):
+    control.write_private(
+        hold_name(listing),
+        {
+            "reason": "content_policy_rejected",
+            "artwork": artwork or "",
+            "source": exc.source,
+            "category": exc.category,
+            "at": int(time.time()),
+        },
+    )
+    report(
+        "content_rejected",
+        listing,
+        reason="content",
+        policySource=exc.source,
+        policyCategory=exc.category,
+    )
+
+
 async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
     if remaining(previous(), int(time.time())):
         return
     listing = job.listing_key
     try:
         await _start(db, tenant, auth, job, automatic=automatic, model=model, retry_of=retry_of)
+    except v.mcp.ContentRejected as exc:
+        if db is not None:
+            db.rollback()
+        hold_content_rejected(listing, getattr(job, "artwork_sha256", "") or "", exc)
     except v.mcp.PreflightHold as exc:
         # Covers both the initial free check and a balance change while preparing the opening.
         defer_start(listing, exc)
     except (ValueError, TimeoutError, HTTPException, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         last = previous()
         if not automatic or last.get("listing") != listing or last.get("state") not in (
-                "reading_sources", "story_planning", "opening", "opening_qa"):
+                "reading_sources", "story_planning", "content_check", "opening", "opening_qa"):
             raise
         db.rollback()
         # No paid request yet. Give other listings a turn without clearing any receipt.
@@ -322,6 +351,9 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         opening = prechecked.read_bytes()
         _check(sha256(opening).hexdigest() == meta["sha256"])
     elif opening is None:
+        report("content_check", listing)
+        v.mcp.Jenca(v.render_key()).preflight_content(prompt=plan["prompt"])
+        report("opening", listing)
         generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png

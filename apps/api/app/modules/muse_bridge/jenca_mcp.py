@@ -16,6 +16,9 @@ from .jenca_story import ASPECT, DURATION, RESOLUTION
 HOST = "studio-worker.jenca.dev"
 BASE = "https://" + HOST
 MAX_REFERENCE = 8 * 1024 * 1024
+MAX_PROMPT_CHARS = 8000
+CONTENT_CHECK_PATH = "/v1/check-content"
+CONTENT_MIMES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 VERSIONS = ("2025-06-18", "2025-03-26", "2025-11-25")
 TOOLS = ("quote_standard_media", "create_video_job", "get_job", "get_wallet")
 EXT_TOOLS = ("quote_extended_job", "create_extended_job")
@@ -64,6 +67,35 @@ class FailedJob(Refusal):
     def __init__(self, kind="unknown"):
         super().__init__()
         self.kind = kind
+
+
+def _clean_content_source(value):
+    if not isinstance(value, str):
+        return "unknown"
+    token = re.sub(r"[^a-z0-9_-]+", "_", value.strip().lower()).strip("_")[:32]
+    if token in ("prompt", "text"):
+        return "prompt"
+    if token in ("image", "file", "reference", "reference_image", "media"):
+        return "image"
+    if token == "both":
+        return "both"
+    return "unknown"
+
+
+def _clean_content_category(value):
+    if not isinstance(value, str):
+        return "policy"
+    token = re.sub(r"[^a-z0-9_-]+", "_", value.strip().lower()).strip("_")[:48]
+    return token or "policy"
+
+
+class ContentRejected(Refusal):
+    """Free /v1/check-content verdict allowed=false. Never upload, spend or switch providers."""
+
+    def __init__(self, source="unknown", category="policy"):
+        self.source = _clean_content_source(source)
+        self.category = _clean_content_category(category)
+        super().__init__(f"{self.source}:{self.category}")
 
 
 REFUNDED_ERRORS = (
@@ -341,11 +373,93 @@ class Jenca:
             raise PreflightHold.provider(exc) from None
         return params, cost
 
+    def check_content(self, *, prompt=None, image=None, mime="image/png", raise_on_reject=True):
+        if prompt is None and image is None:
+            raise Refusal()
+        parts = []
+        boundary = secrets.token_hex(24)
+        if prompt is not None:
+            if (not isinstance(prompt, str) or not prompt.strip()
+                    or len(prompt) > MAX_PROMPT_CHARS):
+                raise Refusal()
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n'.encode()
+                + prompt.encode("utf-8")
+                + b"\r\n"
+            )
+        if image is not None:
+            if (not isinstance(image, (bytes, bytearray))
+                    or not 0 < len(image) <= MAX_REFERENCE
+                    or mime not in CONTENT_MIMES):
+                raise Refusal()
+            ext = CONTENT_MIMES[mime]
+            parts.append(
+                (
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="image"; '
+                    f'filename="reference.{ext}"\r\nContent-Type: {mime}\r\n\r\n'
+                ).encode()
+                + bytes(image)
+                + b"\r\n"
+            )
+        parts.append(f"--{boundary}--\r\n".encode())
+        body = b"".join(parts)
+        options = {"timeout": 30} if self._http is request else {}
+        _, raw = self._http(
+            "POST",
+            CONTENT_CHECK_PATH,
+            {
+                **self._auth,
+                "Content-Type": "multipart/form-data; boundary=" + boundary,
+                "Accept": "application/json",
+            },
+            body,
+            65536,
+            **options,
+        )
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            raise Refusal() from None
+        if not isinstance(parsed, dict):
+            raise Refusal()
+        verdict = (
+            parsed["data"]
+            if isinstance(parsed.get("data"), dict) and "allowed" in parsed["data"]
+            else parsed
+        )
+        allowed = verdict.get("allowed")
+        if type(allowed) is not bool:
+            raise Refusal()
+        if allowed:
+            return {"allowed": True, "source": None, "category": None}
+        source = _clean_content_source(verdict.get("source"))
+        category = _clean_content_category(verdict.get("category"))
+        if raise_on_reject:
+            raise ContentRejected(source=source, category=category)
+        return {"allowed": False, "source": source, "category": category}
+
+    def preflight_content(self, *, prompt=None, image=None, mime="image/png"):
+        try:
+            return self.check_content(prompt=prompt, image=image, mime=mime, raise_on_reject=True)
+        except ContentRejected:
+            raise
+        except PreflightHold:
+            raise
+        except Rejected as exc:
+            raise PreflightHold.provider(exc) from None
+        except (Unavailable, Refusal) as exc:
+            kind = "refused" if isinstance(exc, Refusal) else "unavailable"
+            if exc.args == ("timeout",):
+                kind = "timeout"
+            raise PreflightHold("provider_wait", phase="content_check_" + kind) from None
+
     def prepare(self, model, ratio, cap, image, mime, prompt):
         if cap is None:
             raise Refusal()
         params, cost = self.funded_quote(model, ratio, cap)
         if not 0 < len(image) <= MAX_REFERENCE or mime not in ("image/png", "image/jpeg"):
+            raise Refusal()
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
             raise Refusal()
         # Reject incompatible tool schemas before any customer image leaves CAM.
         if model != SERVER2:
@@ -353,6 +467,8 @@ class Jenca:
             args = self.args(TOOLS[1], values)
             if not values.keys() <= args.keys():
                 raise Refusal()
+        # Free, no-strike policy check of both prompt and opening frame before upload or billing.
+        self.preflight_content(prompt=prompt, image=image, mime=mime)
         boundary = secrets.token_hex(24)
         ext = "png" if mime == "image/png" else "jpg"
         prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '

@@ -36,8 +36,27 @@ class Simulator:
         self.downloads = 0
         self.ref = False
         self.job_id = 123
+        self.content_allowed = True
+        self.content_source = "image"
+        self.content_category = "identity_document"
+        self.content_error = None
+        self.content_checks = 0
 
     def __call__(self, method, path, headers, body, limit):
+        if path == "/v1/check-content":
+            assert method == "POST" and "Authorization" in headers
+            assert b'name="prompt"' in body and b'name="image"' in body and b"PNG" in body
+            assert not self.ref
+            self.content_checks += 1
+            if self.content_error:
+                raise self.content_error
+            if not self.content_allowed:
+                return {}, json.dumps({
+                    "allowed": False,
+                    "source": self.content_source,
+                    "category": self.content_category,
+                }).encode()
+            return {}, b'{"allowed":true}'
         if path == "/v1/media/upload":
             assert method == "POST" and b'name="file"' in body and b"PNG" in body
             assert "Authorization" in headers
@@ -316,6 +335,26 @@ class RouteTests(TestCase):
         with self.assertRaises(runner.Reconcile):
             self.step()
         self.muse.assert_not_called()
+
+    def test_content_policy_rejection_blocks_upload_billing_and_muse_fallback(self):
+        self.sim.content_allowed = False
+        self.sim.content_source = "image"
+        self.sim.content_category = "identity_document"
+        with self.assertRaises(runner.Reconcile):
+            self.step()
+        self.assertEqual(self.reply.status_code, 409)
+        self.assertEqual(self.sim.content_checks, 1)
+        self.assertFalse(self.sim.ref)
+        self.assertNotIn("create_video_job", self.sim.calls)
+        self.assertFalse(v.pending(self.saved()))
+        self.muse.assert_not_called()
+
+    def test_content_check_unavailable_holds_without_uploading_reference(self):
+        self.sim.content_error = p.Unavailable()
+        self.assertEqual(self.step().state, "muse_callback")
+        self.assertEqual(self.sim.content_checks, 1)
+        self.assertFalse(self.sim.ref)
+        self.assertNotIn("create_video_job", self.sim.calls)
 
     def test_wrong_job_expired_and_failed_are_held(self):
         self.step()

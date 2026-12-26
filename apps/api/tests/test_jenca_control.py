@@ -144,3 +144,28 @@ def test_console_rejects_non_interactive(monkeypatch):
     monkeypatch.setattr(console.sys.stdin, "isatty", lambda: False)
     with pytest.raises(SystemExit, match="interactive"):
         console.prompt()
+
+
+def test_console_check_content_free_verdicts(env, token, tmp_path, monkeypatch, capsys):
+    control.enroll(env, token, probe=ok)
+    img = tmp_path / "sample.png"
+    img.write_bytes(b"png-bytes")
+    calls = []
+
+    def fake_check(self, *, prompt=None, image=None, mime="image/png", raise_on_reject=True):
+        calls.append((prompt, image, mime, raise_on_reject))
+        if prompt == "safe cup":
+            return {"allowed": True, "source": None, "category": None}
+        return {"allowed": False, "source": "image", "category": "identity_document"}
+
+    monkeypatch.setattr(console.Jenca, "check_content", fake_check)
+    console.check_content_cli(token, prompt_text="safe cup", image_path=str(img))
+    console.check_content_cli(token, image_path=str(img))
+    out, err = capsys.readouterr()
+    assert token not in out + err and "safe cup" not in out + err
+    assert "CONTENT OK | allowed: True" in out
+    assert "CONTENT REJECTED | allowed: False | source: image | category: identity_document" in out
+    assert calls == [
+        ("safe cup", b"png-bytes", "image/png", False),
+        (None, b"png-bytes", "image/png", False),
+    ]

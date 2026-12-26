@@ -12,7 +12,13 @@ def server(price=598, charge=598):
     api = mcp.Jenca("fixture")
     api.connect = Mock()
     api.balance = Mock(return_value=800)
-    api._http = Mock(return_value=({}, b'{"url":"/media/fixture"}'))
+
+    def transport(method, path, headers, body, limit, **kw):
+        if path == "/v1/check-content":
+            return {}, b'{"allowed":true}'
+        return {}, b'{"url":"/media/fixture"}'
+
+    api._http = Mock(side_effect=transport)
     api.schemas = {name: {"properties": dict.fromkeys(fields), "required": fields}
                    for name, fields in zip(mcp.EXT_TOOLS, (["model", "inputs"], ["model", "inputs", "expectedCost"]))}
     api.call = Mock(side_effect=[dict(cost=price, charge=charge), {"job": {"jobId": "42"}}])
@@ -139,3 +145,31 @@ def test_extended_requests_receive_more_time_but_no_extra_calls():
                 api.rpc("tools/call", {"name": tool})
             assert http.call_args.kwargs.get("timeout", 15) == (15 if tool == "get_wallet" else 60)
         assert http.call_count == 3
+
+
+
+def test_content_check_runs_before_upload_and_blocks_extended_server2():
+    api = server()
+    args, amount = prepare(api)
+    assert [c.args[1] for c in api._http.call_args_list] == ["/v1/check-content", "/v1/media/upload"]
+    assert amount == 598 and args["expectedCost"] == 598
+
+    rejected_api = server()
+    rejected_api._http = Mock(return_value=({}, b'{"allowed":false,"source":"image","category":"identity_document"}'))
+    with pytest.raises(mcp.ContentRejected) as err:
+        prepare(rejected_api)
+    assert (err.value.source, err.value.category) == ("image", "identity_document")
+    assert [c.args[1] for c in rejected_api._http.call_args_list] == ["/v1/check-content"]
+    rejected_api.call.assert_not_called()
+
+    for failure, phase in [
+        (mcp.Unavailable(), "content_check_unavailable"),
+        (mcp.Unavailable("timeout"), "content_check_timeout"),
+    ]:
+        down_api = server()
+        down_api._http = Mock(side_effect=failure)
+        with pytest.raises(mcp.PreflightHold) as hold:
+            prepare(down_api)
+        assert hold.value.reason == "provider_wait" and hold.value.phase == phase
+        assert [c.args[1] for c in down_api._http.call_args_list] == ["/v1/check-content"]
+        down_api.call.assert_not_called()

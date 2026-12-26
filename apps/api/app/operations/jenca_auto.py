@@ -1282,7 +1282,7 @@ def refunded_candidate(db, tenant, listings):
         old = batch.item(job)
         if (len(_prior_refunds(job.output_receipts)) >= MAX_REFUND_RETRIES
                 or old.get("failureKind") not in (None, "unknown", "refunded")
-                or batch.opening_blocked(job.listing_key) or not preview_refund(db, tenant, job, old)):
+                or batch.opening_blocked(job.listing_key, job.artwork_sha256) or not preview_refund(db, tenant, job, old)):
             continue
         when = old.get("failedAt") or int(datetime.fromisoformat(old["at"]).timestamp())
         if time.time() - when < CREDIT_SECONDS:
@@ -1425,7 +1425,7 @@ async def advance(db, tenant, auth):
     ready_rows = []
     for idx, row in enumerate(rows):
         if (row.listing_key in listings or row.artwork_sha256 in artwork or
-                batch.opening_blocked(row.listing_key) or not batch.eligible(db, tenant, row, automatic=True)):
+                batch.opening_blocked(row.listing_key, row.artwork_sha256) or not batch.eligible(db, tenant, row, automatic=True)):
             continue
         tier = source_tier(db, tenant, row) if isinstance(db, Session) else 0
         ready_rows.append((tier, idx, row))
