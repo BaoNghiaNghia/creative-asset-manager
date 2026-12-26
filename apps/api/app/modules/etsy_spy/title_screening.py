@@ -206,9 +206,13 @@ def save(db, cfg, tenant, stamp, asof, updates):
         index_elements=[T.tenant_id, T.agent_id, T.check_id],
         set_={k: getattr(stmt.excluded, k) for k in updates[0]
               if k not in {"tenant_id", "agent_id", "check_id", "kind"}},
-        where=and_(T.kind == "product", or_(T.checked_at.is_(None), T.checked_at < stamp))))
+        where=and_(T.kind == "product", or_(T.checked_at.is_(None), T.checked_at < stamp))
+    ).returning(T.check_id))
+    # PostgreSQL can report -1 for rowcount on a multi-value upsert.
+    # Count the returned keys, excluding any rows a concurrent writer won.
+    saved = len(result.scalars().all())
     db.commit()
-    return result.rowcount
+    return saved
 
 
 def sweep(factory, cfg):
