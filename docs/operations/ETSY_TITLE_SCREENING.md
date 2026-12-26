@@ -17,3 +17,9 @@ Before the snapshot reaches 90 days, refresh and validate coverage and serial ex
 ## Rollback
 
 Disable the worker by setting enabled to false in the operator feed. This also hides SMS flags. Restore the prior UI and API with their standard rollback scripts if needed. Existing derived checks remain tenant-scoped. Do not delete listings, source data or migration history.
+
+## Eligible review priority
+
+The LIVE filter includes all LIVE results. The common word filter shows only titles whose LIVE hits are all on the descriptive words list and have no unknown hits. These remain evidence, not a clearance. Attention prioritizes other LIVE results, unknown or incomplete checks and every exact SMS rejection, including rejections on common words. A listing without a client TM key gets a stable, title-derived key at ingestion. Existing agent keys are preserved.
+
+Verification covers title fallback, repeated filings, pending and uncertain states, exact manual rejections across tenants, inactive pairings, filter totals and repeat sweeps. Deploy with the standard backend script and --no-migrate against the current schema, followed by the frontend release. Confirm anonymous health, tenant-scoped totals and evidence before closing.

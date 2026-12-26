@@ -247,6 +247,10 @@ def _payload_fields(section: str, row: dict, tenant: str, agent: str) -> tuple[t
         tm_key = text(row.get("tmKey"), 64)
         if tm_key and not re.fullmatch(r"[0-9a-f]{64}", tm_key):
             raise HTTPException(422, "Invalid TM identity")
+        # Older Spy clients may omit the title key. Keep a stable fallback
+        # so a fresh title gets its own check without any remote call.
+        if not tm_key:
+            tm_key = hashlib.sha256(("cam-title-v1:" + title).encode()).hexdigest()
         raw_kinds = row.get("sourceKinds")
         if raw_kinds is not None and not isinstance(raw_kinds, list):
             raise HTTPException(422, "Invalid listing sourceKinds")

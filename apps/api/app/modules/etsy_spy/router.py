@@ -690,7 +690,10 @@ def _listings_query(
         "LIVE", "DEAD", "no_match", "pending", "unverified", "review"} else None
     # Apply TM only to the chosen observation. Earlier results must not resurrect an old row.
     if tm == "attention":
-        tm_condition = status.in_(["LIVE", "review", "unverified"])
+        tm_condition = and_(status.in_(["LIVE", "review", "unverified"]),
+                            Trademark.risk.is_distinct_from("common_word"))
+    if tm == "common_word":
+        tm_condition = and_(status == "LIVE", Trademark.risk == "common_word")
     if tm_condition is not None and pick_state not in {"eligible", "later", "picked"}:
         condition.append(tm_condition)
 
@@ -939,6 +942,7 @@ def _listing_item(
         "keywordSmsStatus": sms_status,
         "keywordSmsCheckedAt": sms_checked_at,
         "tm": _tm_label(check), "tmStatus": check.status if check else "pending",
+        "tmCommonWord": bool(check and check.risk == "common_word"),
         "tmSource": check.source if check else None,
         "tmCheckedAt": check.checked_at if check else None,
         "tmSourceAsOf": check.source_as_of if check else None,

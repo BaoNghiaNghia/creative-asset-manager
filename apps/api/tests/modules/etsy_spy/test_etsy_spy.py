@@ -4632,10 +4632,11 @@ def test_offline_screen_then_sms_scoped_and_idempotent(scenario, tmp_path, monke
     data = batch()
     data["records"]["trademarks"] = []
     listings = data["records"]["listings"]
-    titles = ["Rudolph T-Shirt", "Pine grove Tee", "Blue bird tee", "River rocks tee", "Comfort Colors Shirt"]
+    titles = ["Rudolph T-Shirt", "Pine grove Tee", "Blue bird tee", "River rocks tee", "Comfort Colors Shirt", "Love Mom Shirt"]
     for n, title in enumerate(titles):
         if n:
             listings.append(dict(product(title=title), listingKey=str(1234567890+n), tmKey="abcdef"[n]*64))
+    listings[-1].pop("tmKey")
     assert sync(c, agent, headers, data).status_code == 200
     assert sync(c, other, headers2, data).status_code == 200
     idx = tmp_path.joinpath("marks.sqlite")
@@ -4644,7 +4645,12 @@ def test_offline_screen_then_sms_scoped_and_idempotent(scenario, tmp_path, monke
         sql.execute("insert into meta values(?,?)", (tm.now().date().isoformat(), 500000))
         sql.executemany("insert into marks values(?,?,?,?,?)", [
             ("rudolph", "12345678", "LIVE","700",1),("pine grove", "12345679", "DEAD","710",1),
-            ("bird","12345670","UNKNOWN","625",0),("river rock","12345672","LIVE","700",1)])
+            ("bird","12345670","UNKNOWN","625",0),("river rock","12345672","LIVE","700",1),
+            ("love","12345673","LIVE","700",1),("mom","12345674","LIVE","700",1)])
+        sql.executemany("insert into marks values(?,?,?,?,?)",
+            [("love",str(20000000+n),"LIVE","700",1) for n in range(60)])
+        _, risk, marks = tm.match_index(sql, "Love Rudolph Tee")
+        assert risk == "potential_conflict" and marks[0]["markText"] == "rudolph"
     monkeypatch.setattr(tm,"INDEX",idx)
     config = dict(enabled=True,agent_id=agent.id,as_of=tm.now().isoformat(),dropped={"1234567893":"R-652"})
     path=tmp_path.joinpath("feed.json")
@@ -4653,14 +4659,16 @@ def test_offline_screen_then_sms_scoped_and_idempotent(scenario, tmp_path, monke
     path.chmod(0o600)
     assert tm.feed()==config
     factory=sessionmaker(bind=db.get_bind(),expire_on_commit=False)
-    assert tm.sweep(factory,config)==5
+    assert tm.sweep(factory,config)==6
     assert tm.sweep(factory,config)==0
     db.expire_all()
     url="/api/v1/etsy-spy/listings?pick_state=eligible"
     items={x["listingKey"]:x for x in c.get(url).json()["items"]}
     assert [items[str(1234567890+i)]["tm"] for i in range(5)]==["LIVE","DEAD","review","no_match","unverified"]
     assert items["1234567893"]["tmSms"]["code"]=="R-652"
-    for key,n in {"sms":1,"attention":4,"LIVE":1,"DEAD":1,"no_match":1,"review":1,"pending":0}.items():
+    assert items["1234567895"]["tmCommonWord"] and items["1234567895"]["tm"]=="LIVE"
+    assert len(items["1234567895"]["tmMatches"])==2
+    for key,n in {"sms":1,"attention":4,"LIVE":2,"common_word":1,"DEAD":1,"no_match":1,"review":1,"pending":0}.items():
         assert c.get(url+"&tm="+key).json()["total"]==n
     principal.active_tenant_id="other"
     assert c.get(url+"&tm=sms").json()["total"]==0

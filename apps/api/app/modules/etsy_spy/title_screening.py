@@ -88,6 +88,18 @@ oversized cotton christmas holiday matching youth adult adults embroidered perso
 black white red blue pink green brown yellow gray get were our some these them but now new only here me tell all""".split())
 
 
+# A common single word can be an actual registered mark. Preserve its status,
+# evidence and LIVE filter. Only de-emphasize it when no other signal is present.
+COMMON = frozenset("""love heart mom dad mama mother father grandma grandpa son daughter
+sister brother boyfriend girlfriend girl boy man cat cats dog dogs bird animal bear
+winter fall summer spring cozy ugly party game sports sport team ball gamer dance
+music art vacation trip crew jumper bow floral stars gold dark moon nature light
+hand face sky sun school teacher sunday favorite cute happy anniversary year time
+day night life big little small baby one two just you not from what can we their
+mine your them they about have be do been more out when who how why where like
+no off so up will us go way too idea inspired vibes funny gift""".split())
+
+
 def terms(title):
     """Only contiguous title words. Drop supplier names and generic apparel phrases."""
     if not title or not BLANK.sub(" ", norm(title)).strip():
@@ -114,24 +126,31 @@ def match_index(index, title):
         return "needs_review", "insufficient", []
     marks = []
     # Index lookup only. Cap evidence before returning it to the web API.
+    # Select one representative per phrase and state *before* capping the
+    # evidence. Otherwise a common word with many filings buries other marks.
     rows = index.execute(
-        "SELECT phrase, serial, state, code, registered FROM marks WHERE phrase IN ("
-        + ",".join("?" for _ in phrases) + ") ORDER BY (state='LIVE') DESC,"
-        " (state='UNKNOWN') DESC, length(phrase) DESC, registered DESC, serial DESC LIMIT 48",
-        phrases,
+        "SELECT phrase, serial, state, code, registered FROM ("
+        "SELECT *, row_number() OVER (PARTITION BY phrase, state "
+        "ORDER BY registered DESC, serial DESC) AS rn FROM marks WHERE phrase IN ("
+        + ",".join("?" for _ in phrases) + ")) WHERE rn=1 "
+        "ORDER BY (state='LIVE') DESC, (state='UNKNOWN') DESC, "
+        "length(phrase) DESC, registered DESC, serial DESC", phrases,
     )
-    seen = set()
     for phrase, serial, state, code, registered in rows:
-        if (phrase, state) in seen or not re.fullmatch(r"\d{8}", serial):
+        if not re.fullmatch(r"[0-9]{8}", serial):
             continue
-        seen.add((phrase, state))
         marks.append({"markText": phrase, "serialNumber": serial, "liveStatus": state,
                       "source": SOURCE, "statusCode": code, "class": "025"})
-        if len(marks) == 10:
-            break
-    risk = "potential_conflict" if any(m["liveStatus"] == "LIVE" for m in marks) else (
-        "warning" if any(m["liveStatus"] == "UNKNOWN" for m in marks) else
-        "dead_only" if marks else "no_match")
+    live = [m for m in marks if m["liveStatus"] == "LIVE"]
+    unknown = any(m["liveStatus"] == "UNKNOWN" for m in marks)
+    if live:
+        risk = "common_word" if not unknown and all(
+            m["markText"] in COMMON for m in live
+        ) else "potential_conflict"
+        marks.sort(key=lambda m: (m["liveStatus"] != "LIVE", m["markText"] in COMMON))
+    else:
+        risk = "warning" if unknown else "dead_only" if marks else "no_match"
+    marks = marks[:10]
     return "complete", risk, marks
 
 
@@ -217,8 +236,8 @@ def sweep(factory, cfg):
                 dead_count=counts.count("DEAD"), unknown_count=counts.count("UNKNOWN")))
     if updates:
         with factory() as db:
-            save(db, cfg, tenant, stamp, asof, updates)
-    return len(updates)
+            return save(db, cfg, tenant, stamp, asof, updates)
+    return 0
 
 
 async def _loop(factory):
