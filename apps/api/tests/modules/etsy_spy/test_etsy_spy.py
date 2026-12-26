@@ -4620,3 +4620,72 @@ def test_later_index_preserves_best_seed_ties_and_theme_only_hits(scenario, monk
         else:
             assert (row.seed_listing_key, row.score, row.reason) == (
                 str(9000000 + best[0]), best[1].score, best[1].reason)
+
+
+def test_offline_screen_then_sms_scoped_and_idempotent(scenario, tmp_path, monkeypatch):
+    from app.modules.etsy_spy import title_screening as tm
+    from sqlalchemy.orm import sessionmaker
+    import sqlite3
+    c, db, principal = scenario
+    agent, headers = pair(c, db)
+    other, headers2 = pair(c, db, "other")
+    data = batch()
+    data["records"]["trademarks"] = []
+    listings = data["records"]["listings"]
+    titles = ["Rudolph T-Shirt", "Pine grove Tee", "Blue bird tee", "River rocks tee", "Comfort Colors Shirt"]
+    for n, title in enumerate(titles):
+        if n:
+            listings.append(dict(product(title=title), listingKey=str(1234567890+n), tmKey="abcdef"[n]*64))
+    assert sync(c, agent, headers, data).status_code == 200
+    assert sync(c, other, headers2, data).status_code == 200
+    idx = tmp_path.joinpath("marks.sqlite")
+    with sqlite3.connect(idx) as sql:
+        sql.executescript("create table marks(phrase,serial,state,code,registered);create table meta(asof,total);")
+        sql.execute("insert into meta values(?,?)", (tm.now().date().isoformat(), 500000))
+        sql.executemany("insert into marks values(?,?,?,?,?)", [
+            ("rudolph", "12345678", "LIVE","700",1),("pine grove", "12345679", "DEAD","710",1),
+            ("bird","12345670","UNKNOWN","625",0),("river rock","12345672","LIVE","700",1)])
+    monkeypatch.setattr(tm,"INDEX",idx)
+    config = dict(enabled=True,agent_id=agent.id,as_of=tm.now().isoformat(),dropped={"1234567893":"R-652"})
+    path=tmp_path.joinpath("feed.json")
+    monkeypatch.setattr(tm,"FEED",path)
+    path.write_text(json.dumps(config))
+    path.chmod(0o600)
+    assert tm.feed()==config
+    factory=sessionmaker(bind=db.get_bind(),expire_on_commit=False)
+    assert tm.sweep(factory,config)==5
+    assert tm.sweep(factory,config)==0
+    db.expire_all()
+    url="/api/v1/etsy-spy/listings?pick_state=eligible"
+    items={x["listingKey"]:x for x in c.get(url).json()["items"]}
+    assert [items[str(1234567890+i)]["tm"] for i in range(5)]==["LIVE","DEAD","review","no_match","unverified"]
+    assert items["1234567893"]["tmSms"]["code"]=="R-652"
+    for key,n in {"sms":1,"attention":4,"LIVE":1,"DEAD":1,"no_match":1,"review":1,"pending":0}.items():
+        assert c.get(url+"&tm="+key).json()["total"]==n
+    principal.active_tenant_id="other"
+    assert c.get(url+"&tm=sms").json()["total"]==0
+    assert all(i["tm"]=="pending" and "tmSms" not in i for i in c.get(url).json()["items"])
+    agent.active=False
+    db.commit()
+    assert not tm.sms_flags(db,"boostgame",["1234567893"])
+    assert tm.sweep(factory,config)==0
+
+
+def test_screening_data_guardrails(tmp_path, monkeypatch):
+    from app.modules.etsy_spy import title_screening as tm
+    import sqlite3
+    p=tmp_path.joinpath("feed.json")
+    monkeypatch.setattr(tm,"FEED",p)
+    assert tm.feed() is None
+    p.write_text('{"enabled":true}')
+    assert tm.feed() is None
+    p.write_text("malformed")
+    assert tm.feed() is None
+    assert "cat" not in tm.terms("Caterpillar Shirt")
+    assert "sky bird" in tm.terms("Sky-Bird Tee")
+    assert not tm.terms("Comfort Colors 1717 shirt")
+    assert len(tm.terms(" ".join(["words"+str(i) for i in range(200)])))<=180
+    monkeypatch.setattr(tm,"INDEX",tmp_path.joinpath("absent.sqlite"))
+    with pytest.raises(sqlite3.OperationalError):
+        tm.open_index()
+    assert not tm.INDEX.exists()

@@ -79,6 +79,7 @@ from .service import (
 )
 
 from .scout_dispatch import assignment, dashboard
+from .title_screening import sms_flags
 
 router = APIRouter(prefix="/api/v1/etsy-spy", tags=["etsy-spy"])
 READ = require_permission("etsy_spy.read")
@@ -141,6 +142,8 @@ def _tm_label(check: Trademark | None) -> str:
         return "pending" if check.status in {"pending", "running"} else "unverified"
     if check.live_count > 0:
         return "LIVE"
+    if check.unknown_count or check.risk == "warning":
+        return "review"
     if check.dead_count > 0:
         return "DEAD"
     return "no_match"
@@ -684,8 +687,11 @@ def _listings_query(
                   Trademark.kind == "product")
     status = _tm_expression()
     tm_condition = status == tm if tm in {
-        "LIVE", "DEAD", "no_match", "pending", "unverified"} else None
-    if tm_condition is not None and pick_state not in {"later", "picked"}:
+        "LIVE", "DEAD", "no_match", "pending", "unverified", "review"} else None
+    # Apply TM only to the chosen observation. Earlier results must not resurrect an old row.
+    if tm == "attention":
+        tm_condition = status.in_(["LIVE", "review", "unverified"])
+    if tm_condition is not None and pick_state not in {"eligible", "later", "picked"}:
         condition.append(tm_condition)
 
     # Rank current Eligible observations after search/source/tenant filters,
@@ -709,8 +715,6 @@ def _listings_query(
                 order_by=order,
             ).label(rank_label),
         )
-        if pick_state == "eligible" and tm_condition is not None:
-            ranked = ranked.outerjoin(Trademark, joined)
         ranked = ranked.where(*condition).subquery(f"etsy_{pick_state}_ranked")
         root = aliased(Listing, ranked)
         rank_filter = ranked.c[rank_label] == 1
@@ -816,6 +820,15 @@ def _listings_query(
         if group_keys is not None:
             query = query.where(root.listing_key.in_(group_keys))
             total = total.where(root.listing_key.in_(group_keys))
+        if pick_state == "eligible" and tm in ("sms", "attention"):
+            from .title_screening import feed
+            config = feed()
+            sms_filter = literal(False)
+            if config and config["dropped"]:
+                allowed = select(Agent.id).where(Agent.tenant_id == tenant,
+                    Agent.id == config["agent_id"], Agent.active.is_(True)).exists()
+                sms_filter = and_(allowed, root.listing_key.in_(list(config["dropped"])))
+            tm_condition = sms_filter if tm == "sms" else or_(tm_condition, sms_filter)
         if tm_condition is not None:
             query = query.where(tm_condition)
             total = total.where(tm_condition)
@@ -860,8 +873,9 @@ def _tm_expression():
     return case(
         (Trademark.check_id.is_(None), "pending"),
         (Trademark.status.in_(["pending", "running"]), "pending"),
-        (Trademark.status.notin_(["complete", "cached", "checked"]), "unverified"),
+        (or_(Trademark.status.is_(None), Trademark.status.notin_(["complete", "cached", "checked"])), "unverified"),
         (Trademark.live_count > 0, "LIVE"),
+        (or_(Trademark.unknown_count > 0, Trademark.risk == "warning"), "review"),
         (Trademark.dead_count > 0, "DEAD"),
         else_="no_match",
     )
@@ -928,7 +942,7 @@ def _listing_item(
         "tmSource": check.source if check else None,
         "tmCheckedAt": check.checked_at if check else None,
         "tmSourceAsOf": check.source_as_of if check else None,
-        "tmMatches": check.matched_json if check and _tm_label(check) in {"LIVE", "DEAD"} else [],
+        "tmMatches": check.matched_json if check and _tm_label(check) in {"LIVE", "DEAD", "review", "unverified"} else [],
     }
 
 
@@ -1325,8 +1339,10 @@ def listings(
         ).order_by(desc(ProcessingJobModel.created_at),
                    desc(ProcessingJobModel.id))).all():
             tiktok_by_key.setdefault(job.entity_id, project_tiktok_skill(job))
+    flags = sms_flags(db, tenant, {item.listing_key for item, _ in rows}) if pick_state == "eligible" and rows else {}
     response = _response([
-        {**_listing_item(listing, tmcheck, picked=pick_state == "picked",
+        {**({"tmSms": flags[listing.listing_key]} if listing.listing_key in flags else {}),
+         **_listing_item(listing, tmcheck, picked=pick_state == "picked",
                        later_match=later_by_key.get(listing.listing_key),
                        later_manual=listing.listing_key in seed_ids,
                        auto_later_keyword=auto_by_key.get(listing.listing_key)),
