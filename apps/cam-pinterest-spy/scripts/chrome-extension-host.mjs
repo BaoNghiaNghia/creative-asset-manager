@@ -552,6 +552,14 @@ async function main() {
   process.on('SIGTERM', () => void cleanup());
 }
 
+process.on('unhandledRejection', (reason) => {
+  const msg = String(reason?.message || reason || '');
+  if (msg.includes('aborted') || msg.includes('AbortError') || msg.includes('fetch failed')) {
+    return;
+  }
+  console.warn('CAM_PINTEREST_HOST_UNHANDLED_REJECTION:', msg.slice(0, 300));
+});
+
 void main().catch((err) => {
   console.error('CAM_PINTEREST_HOST_FATAL:', String(err?.stack || err));
   process.exit(1);

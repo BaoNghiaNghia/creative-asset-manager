@@ -699,15 +699,16 @@ export function createPinterestSpyDb(root, customDbPath = '') {
     });
   }
 
-  // --- Diagnostics Queries & Stats (memoize 5M+ pin_history count for instant /health) ---
+  // --- Diagnostics Queries & Stats (O(log N) MAX(rowid) fast-path for 5M+ pin_history) ---
   let cachedHistoryPins = { value: 0, at: 0 };
+  const maxHistoryRowidStmt = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS n FROM pin_history');
+  const exactHistoryCountStmt = db.prepare('SELECT COUNT(*) AS n FROM pin_history');
   function getStats() {
     const now = Date.now();
     if (!cachedHistoryPins.at || now - cachedHistoryPins.at > 60_000) {
-      cachedHistoryPins = {
-        value: Number(db.prepare('SELECT COUNT(*) AS n FROM pin_history').get()?.n || 0),
-        at: now
-      };
+      const approx = Number(maxHistoryRowidStmt.get()?.n || 0);
+      const count = approx >= 50_000 ? approx : Number(exactHistoryCountStmt.get()?.n || 0);
+      cachedHistoryPins = { value: count, at: now };
     }
     const counts = {
       historyPins: cachedHistoryPins.value,
