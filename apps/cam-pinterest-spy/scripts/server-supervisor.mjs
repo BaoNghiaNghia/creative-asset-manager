@@ -1,7 +1,7 @@
 /* Single-instance Windows supervisor for CAM Pinterest Spy Local Server (port 4337).
  * Holds sentinel port 4338 on 127.0.0.1, restarts server on crashes, never touches Chrome or deletes SQLite.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -51,6 +51,30 @@ try {
 
 log('supervisor', `Started PID=${process.pid} node=${process.execPath}`);
 console.log(`CAM Pinterest Spy Supervisor active -> http://127.0.0.1:${HTTP_PORT}/`);
+
+function ensureWindowsAntiSleep() {
+  if (process.platform !== 'win32') return;
+  const UNATTEND_SLEEP_GUID = '7bc4a2f9-d8fc-4469-b07b-33eb785aaca0';
+  const cmds = [
+    ['/change', 'standby-timeout-ac', '0'],
+    ['/change', 'standby-timeout-dc', '0'],
+    ['/change', 'hibernate-timeout-ac', '0'],
+    ['/change', 'hibernate-timeout-dc', '0'],
+    ['/setacvalueindex', 'SCHEME_CURRENT', 'SUB_SLEEP', UNATTEND_SLEEP_GUID, '0'],
+    ['/setdcvalueindex', 'SCHEME_CURRENT', 'SUB_SLEEP', UNATTEND_SLEEP_GUID, '0'],
+    ['/setactive', 'SCHEME_CURRENT']
+  ];
+  let applied = 0;
+  for (const args of cmds) {
+    try {
+      execFileSync('powercfg.exe', args, { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      applied++;
+    } catch {}
+  }
+  log('anti_sleep', `Applied ${applied}/${cmds.length} Windows powercfg keep-awake rules`);
+}
+
+ensureWindowsAntiSleep();
 
 let child = null;
 let hostChild = null;

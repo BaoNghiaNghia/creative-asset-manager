@@ -73,9 +73,30 @@ export function createPinterestSpyServer({
   const getConfig = () => loadSpyConfig(root, configPath);
   const camClient = createCamRelayClient(getConfig, (evt) => spyDb.logEvent(evt));
 
-  // Active work units & lane scheduler state
+  // Active work units & lane scheduler state (persist round-robin cursor across restarts)
   const activeWorks = new Map();
-  let roundRobinCursor = 0;
+  const getSavedCursor = () => {
+    try {
+      const row = spyDb.db
+        .prepare("SELECT value FROM spy_meta WHERE key = 'scheduler_rr_cursor'")
+        .get();
+      const n = Number(row?.value);
+      return Number.isInteger(n) && n >= 0 ? n % 4 : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const saveCursor = (val) => {
+    try {
+      spyDb.db
+        .prepare(
+          `INSERT INTO spy_meta (key, value) VALUES ('scheduler_rr_cursor', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        )
+        .run(String(val));
+    } catch {}
+  };
+  let roundRobinCursor = getSavedCursor();
   let keywordCycleCount = 0;
   let capStackEnabledCache = { checkedAt: 0, enabled: false };
   let keywordCapacityPauseUntil = 0;
@@ -91,6 +112,7 @@ export function createPinterestSpyServer({
       ordered.push(all[(roundRobinCursor + i) % all.length]);
     }
     roundRobinCursor = (roundRobinCursor + 1) % all.length;
+    saveCursor(roundRobinCursor);
 
     return ordered.filter((lane) => {
       if (!cfg.enabledLanes[lane]) return false;
