@@ -236,7 +236,7 @@ export type Listing = {
     thumbnailUrl?: string | null; fullImageUrl?: string | null;
     reviewAssessment?: ReviewAssessment | null;} | null;
   tmSms?: { code: string; asOf: string };
-  tm: string; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;
+  tm: string; tmCommonWord?: boolean; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;
   tmSourceAsOf: string | null; tmMatches?: Mark[] | null;
 };
 export type Keyword = {

@@ -929,6 +929,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelectorAll(".etsy-title-tm")).toHaveLength(3);
     const signal = container?.querySelector<HTMLButtonElement>(".etsy-title-tm button");
     expect(signal?.textContent).toContain("LIVE");
+    expect(container!.querySelector('option[value="common_word"]')?.textContent).toContain("Từ phổ biến");
     await act(async () => signal?.click());
     expect(container?.querySelector(".etsy-title-tm-info")?.textContent).toContain("Rudolph");
     expect(container?.querySelector(".etsy-title-tm-info a")?.getAttribute("href")).toContain("caseNumber=12345678");
