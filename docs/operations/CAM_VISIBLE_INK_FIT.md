@@ -24,3 +24,11 @@ The native master was read in memory. The fitted pixels matched the correspondin
 2. Ship the separate Etsy DesignCell client change with the same API. Old clients still receive original bytes. Confirm a fitted full preview, a late or failed image load, and the unchanged source resolution.
 3. On the Windows host use the existing paired agent installation with the approved supplier files and codecs. Wait for any pending stock dispatch to finish. Stage ink-bounds.mjs, stock-main-1221.mjs and stock-proof-1221.mjs together under workers/picked-fleet-v2, with backups. Keep the installed dispatcher, stock pipeline, file bindings, schedule and local journals intact. Verify a private offline render and the independent server pixel check before activating the group. The earlier dispatcher in the Linux source tree is not the current Windows dispatcher.
 4. For rollback drain V2 dispatches and galleries first. Restore all three worker files as a group. Keep the compatible API for any V2 receipts and anchors still in use. Removing the client change restores the original preview. No database migration, new dependency, change to access rules or bulk rewrite is required.
+
+## Top-aligned 68% fit (`C1717_STOCK_INK_3`)
+
+`C1717_STOCK_INK_3` keeps the same visible-ink detector (`visible_ink_bounds` and `visibleInkRect`) while reducing the printed graphic by 15% from the `C1717_STOCK_INK_2` footprint (`0.8 * 0.85 = 0.68`, capped at `0.85` so smaller masters also shrink by 15% without upscaling) and locking top-edge vertical alignment:
+
+- **Front envelope**: max `595 × 765 px` on the `2000 × 2000` canvas, horizontally centered around `x = 1000` (`x = floor(1000 - W/2 + 0.5)`) and top-aligned at `y = 416` on standard stock (`y = 435` on Ivory), giving a uniform `81 px` collar-to-first-ink clearance across tall, square, and wide designs.
+- **Left and right chest envelope**: max `218 × 245 px`, horizontally centered around `x = 1260` (`left_chest`) or `x = 740` (`right_chest`) and top-aligned at `y = 482` on standard stock (`y = 501` on Ivory).
+- **Compatibility**: the API continues validating legacy `C1717_STOCK_INK_1` and `C1717_STOCK_INK_2` receipts against their original geometry and propagates `stock_renderer` through `picked_main_anchor.grant()` for both `C1717_STOCK_INK_2` and `C1717_STOCK_INK_3`.

@@ -49,6 +49,7 @@ class AutoSource:
     source_sha: str
     source_kind: str
     garment_color: str = ""
+    stock_renderer: str = ""
 
 
 def plan(
@@ -60,6 +61,7 @@ def plan(
     placement="front",
     source_kind="drive_slot4",
     garment_color="",
+    stock_renderer="",
 ):
     return design_story.plan_for_job(
         job,
@@ -69,7 +71,26 @@ def plan(
         placement=placement,
         source_kind=source_kind,
         garment_color=garment_color,
+        stock_renderer=stock_renderer,
     )
+
+
+def pack_stock_renderer(db, tenant, listing, artwork, *, lock=False) -> str:
+    if not isinstance(db, Session) or not (tenant and listing and artwork):
+        return ""
+    try:
+        query = picked_fleet.rows(tenant).where(picked_fleet.Job.entity_id == listing)
+        if lock:
+            query = query.with_for_update(read=True)
+        plan_row = db.scalars(query.execution_options(populate_existing=True)).one_or_none()
+    except Exception:
+        return ""
+    data = plan_row.payload_json if (plan_row and isinstance(plan_row.payload_json, dict)) else None
+    if not data or data.get("design") != artwork:
+        return ""
+    stock = data.get("stock_main")
+    return str(stock.get("renderer") or "") if isinstance(stock, dict) else ""
+
 
 
 def grant(tenant):
@@ -170,6 +191,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
                     source_remote=s4.drive_file_id,
                     source_sha=s4.output_sha256,
                     source_kind="drive_slot4",
+                    stock_renderer=pack_stock_renderer(db, tenant, listing, artwork, lock=lock),
                 )
 
     # Tier 2: Partial C1717 pack when 10-image fleet generation is paused.
@@ -203,6 +225,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
                 and by_slot[1].placement == by_slot[4].placement
                 and by_slot[4].output_sha256 != artwork):
             s1, s4 = by_slot[1], by_slot[4]
+            stock_obj = plan_data.get("stock_main") if isinstance(plan_data.get("stock_main"), dict) else {}
             return AutoSource(
                 mode="c1717_partial",
                 pack=pack_id,
@@ -213,6 +236,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
                 source_remote=s4.drive_file_id,
                 source_sha=s4.output_sha256,
                 source_kind="drive_slot4",
+                stock_renderer=str(stock_obj.get("renderer") or ""),
             )
         if 1 in by_slot and by_slot[1].output_sha256 != artwork:
             slot1_candidate = by_slot[1]

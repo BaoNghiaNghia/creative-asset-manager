@@ -284,14 +284,14 @@ def _vision_instruction(placement: str, *, source_kind: str = "drive_slot4") -> 
         orientation = (
             "The artwork is printed on the BACK of the garment (placement: back). "
             "Stage the wearer walking forward or interacting ahead while filmed from behind "
-            "so the back print remains large and readable, finishing with a warm over-the-shoulder "
+            "so the compact top-aligned back print remains crisp, centered, and unobstructed, finishing with a warm over-the-shoulder "
             "glance while keeping the back artwork in full view."
         )
     else:
         orientation = (
             f"The artwork is printed on the FRONT of the garment (placement: {norm}). "
             "Keep the wearer torso facing toward the handheld phone camera throughout the "
-            "walk and prop interaction so the front print remains large and readable."
+            "walk and prop interaction so the compact top-aligned front print remains crisp, centered, and unobstructed."
         )
     return (
         "You are a UGC creative director planning a 15-second vertical 9:16 handheld phone video "
@@ -477,12 +477,16 @@ def _clean_color_hint(garment_color: str | None) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()[:32]
 
 
+TOP_FIT_STOCK_RENDERER = "C1717_STOCK_INK_3"
+
+
 def compose_prompts(
     story: dict,
     *,
     placement: str = "front",
     source_kind: str = "drive_slot4",
     garment_color: str = "",
+    stock_renderer: str = "",
 ) -> tuple[str, str]:
     norm = _normalize_placement(placement)
     motif = story["design_motif"]
@@ -498,31 +502,49 @@ def compose_prompts(
         pose_opening = (
             "One clearly adult wearer viewed from behind as in the first photo so the back print "
             f"faces the lens cleanly, naturally staged in {setting} with {prop} kept low and clear "
-            "so the entire back design stays 100% unobstructed with generous fabric margins."
+            "so the entire compact top-aligned back design stays 100% unobstructed with generous fabric margins."
         )
         pose_video = (
-            "Keep the back print of the shirt facing the following phone camera, sharply legible "
-            "and identical to frame one throughout, preserving all lettering, artwork, placement, "
-            f"neckline and garment color. Hands and {prop} stay low or ahead and never cover the print."
+            "Keep the compact top-aligned back print facing the following camera, legible and "
+            "locked to frame one's reduced size, horizontal center, and uniform collar-to-ink gap "
+            f"without enlargement or drift, keeping all lettering, art, collar and dye. Hands and {prop} stay low clear of print."
         )
     else:
         pose_opening = (
             "One clearly adult wearer facing the camera in a natural candid posture, staged in "
-            f"{setting} with {prop} positioned low below waist or to the side so the entire printed "
-            "design stays 100% unobstructed with generous fabric margins."
+            f"{setting} with {prop} positioned low below waist or to the side so the entire compact "
+            "top-aligned printed design stays 100% unobstructed with generous fabric margins."
         )
         pose_video = (
-            "Keep the printed front of the shirt facing the phone camera, sharply legible and "
-            "identical to frame one throughout, preserving all lettering, artwork, placement, "
-            f"neckline and garment color. Hands and {prop} stay low below or beside the print "
-            "and never cross over the artwork."
+            "Keep the compact top-aligned shirt print facing the camera, legible and locked to "
+            "frame one's reduced size, horizontal center, and uniform collar-to-ink gap without "
+            f"enlargement or drift, keeping all lettering, art, collar and dye. Hands and {prop} stay low clear of print."
         )
 
     if source_kind == "drive_slot4":
+        if stock_renderer == TOP_FIT_STOCK_RENDERER:
+            scale_clause = (
+                "Keep the exact ink pixels, text, graphic details, already-reduced compact print scale, "
+                "horizontal centering, and uniform top-aligned collar-to-first-ink clearance intact "
+                "(topmost visible ink uniformly ~4-5 cm below the lower ribbed collar edge, never enlarged "
+                "and never shifted lower toward the stomach)."
+            )
+        else:
+            align_clause = (
+                f"centered horizontally on the {norm.replace('_', ' ')} upper-chest zone and top-aligned at a uniform upper-chest clearance below the lower ribbed collar edge"
+                if norm in ("left_chest", "right_chest")
+                else "centered horizontally across the shirt torso panel and top-aligned so the topmost visible ink starts at a uniform ~4-5 cm (two-to-three finger widths) below the lower ribbed collar edge regardless of design height"
+            )
+            scale_clause = (
+                "Preserve all ink pixels, text, colors, graphic details, and aspect ratio while scaling the "
+                "complete printed design on the shirt as one proportional unit to 85% of its width and 85% of "
+                f"its height in the first photo (15% smaller on the garment), {align_clause} "
+                "(never vertically centered on the stomach, leaving clean unprinted shirt fabric around and below the print)."
+            )
         opening = (
             "Extend the first on-body photo vertically into a native 9:16 candid phone still. "
-            "Use its exact wearer and shirt unchanged. Keep the ink pixels, text, graphic details, "
-            "placement and scale intact. The second image is a close reference for ink detail only. "
+            f"Use its exact wearer and shirt color and fit unchanged. {scale_clause} "
+            "The second image is a close reference for ink detail only. "
             "Never copy its garment color or pose. Keep the head through hem in frame, torso large, "
             "print sharply in focus. No extra text, labels or objects in front. "
             f"{pose_opening} {v.story.BODY}{v.story.RULE}"
@@ -536,13 +558,29 @@ def compose_prompts(
         )
         place_label = "back" if norm == "back" else norm.replace("_", " ")
         view_clause = "viewed from behind" if norm == "back" else "facing the camera"
+        if norm in ("left_chest", "right_chest"):
+            direct_scale_clause = (
+                "Scale the complete artwork as one proportional unit to a compact 15%-reduced pocket-crest "
+                f"footprint (~10-12% of chest torso width between underarms), centered horizontally on the {place_label} "
+                "zone and top-aligned at a uniform upper-chest clearance below the lower ribbed collar edge "
+                "(never oversized; ignore any oversized mockup print scale in the first image)."
+            )
+        else:
+            direct_scale_clause = (
+                "Scale the complete artwork as one proportional unit to a compact 15%-reduced commercial tee "
+                "footprint (~28-33% of shirt torso width between the underarms, never filling armpit-to-armpit; "
+                "ignore any oversized mockup print scale in the first image), centered horizontally across the "
+                f"{place_label} torso panel and top-aligned so the topmost visible ink starts at a uniform ~4-5 cm "
+                "(two-to-three finger widths) below the lower ribbed collar edge regardless of design height "
+                "(never vertically centered on the stomach, leaving generous clean fabric margins around and below the print)."
+            )
         opening = (
             f"Create a native 9:16 candid vertical smartphone photo of one clearly adult wearer {view_clause} "
             f"wearing a heavy Comfort Colors C1717 relaxed crew-neck cotton tee{color_clause}, "
             f"printed on the {place_label} with the exact artwork from the second image. Keep all ink pixels, "
-            "text, graphic details, placement and scale intact; ignore any flat-lay background, hangers, "
-            "props, overlays or non-garment elements from the first image. Keep the head through hem in frame, "
-            "torso large, print sharply in focus. No extra text, labels or objects in front. "
+            f"text, colors, graphic details, and aspect ratio intact. {direct_scale_clause} Ignore any flat-lay "
+            "background, hangers, props, overlays or non-garment elements from the first image. Keep the head "
+            "through hem in frame, torso large, print sharply in focus. No extra text, labels or objects in front. "
             f"{pose_opening} {v.story.BODY}{v.story.RULE}"
         )
     prompt = (
@@ -568,8 +606,10 @@ def plan_for_job(
     placement: str = "front",
     source_kind: str = "drive_slot4",
     garment_color: str = "",
+    stock_renderer: str = "",
 ) -> dict:
     norm = _normalize_placement(placement)
+    photo_source_kind = str(source_kind or "drive_slot4").strip() or "drive_slot4"
     topic, occasion, scene, cue, det_story = fallback_story(job, theme, placement=norm)
     vision_story = load_cached_story(
         tenant,
@@ -579,8 +619,14 @@ def plan_for_job(
         norm,
     )
     active_story = vision_story if vision_story is not None else det_story
-    source_kind = VISION_SOURCE if vision_story is not None else FALLBACK_SOURCE
-    opening, prompt = compose_prompts(active_story, placement=norm, source_kind=source_kind, garment_color=garment_color)
+    story_origin = VISION_SOURCE if vision_story is not None else FALLBACK_SOURCE
+    opening, prompt = compose_prompts(
+        active_story,
+        placement=norm,
+        source_kind=photo_source_kind,
+        garment_color=garment_color,
+        stock_renderer=stock_renderer,
+    )
     return {
         "motion": MOTION,
         "topic": topic,
@@ -590,7 +636,7 @@ def plan_for_job(
         "treatment": TREATMENT,
         "cue": cue,
         "placement": norm,
-        "storySource": source_kind,
+        "storySource": story_origin,
         "designMotif": active_story["design_motif"],
         "storyMood": active_story["story_mood"],
         "storySetting": active_story["setting"],

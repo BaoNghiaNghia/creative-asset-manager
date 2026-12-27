@@ -141,6 +141,7 @@ def plan_for(
     placement="front",
     source_kind="drive_slot4",
     garment_color="",
+    stock_renderer="",
 ):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
@@ -153,6 +154,7 @@ def plan_for(
             placement=placement,
             source_kind=source_kind,
             garment_color=garment_color,
+            stock_renderer=stock_renderer,
         )
     plan = v.story.plan(job, candidate["storyTheme"])
     prompt, direction = single.brief(job, candidate["storyTheme"])
@@ -275,6 +277,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     )
     s_kind = bundle.source_kind if bundle is not None else "drive_slot4"
     g_color = bundle.garment_color if bundle is not None else ""
+    s_renderer = bundle.stock_renderer if bundle is not None else ""
     main_ref = auto.main_photo(db, tenant, job) if automatic else None
     plan = plan_for(
         job,
@@ -284,6 +287,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         placement=placement,
         source_kind=s_kind,
         garment_color=g_color,
+        stock_renderer=s_renderer,
     )
     db.rollback()
     if automatic:
@@ -323,6 +327,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             placement=placement,
             source_kind=s_kind,
             garment_color=g_color,
+            stock_renderer=s_renderer,
         )
     report("opening", listing)
     key = opening = None

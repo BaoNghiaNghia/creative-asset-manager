@@ -171,3 +171,55 @@ def test_stock_receipt_must_identify_renderer():
     for bad in (None, st.VERSION, "unknown"):
         with pytest.raises(HTTPException):
             st.parse(listing, item, dict(stock_main=dict(proof, renderer=bad)))
+
+
+def test_stock_ink_v3_reduces_by_15_percent_and_top_aligns_uniformly():
+    import base64
+    from app.modules.etsy_spy import picked_stock as st, picked_main_anchor
+
+    # Cabin visible ink is 841 x 629 -> 15% smaller than 700 x 524 is 595 x 445, top-aligned at y=435 (Ivory) or y=416 (standard)
+    assert st.geometry(841, 629, True, "front", renderer=st.TOP_FIT_VERSION) == (703, 435, 595, 445)
+    assert st.geometry(841, 629, False, "front", renderer=st.TOP_FIT_VERSION) == (703, 416, 595, 445)
+    # Tall 3:4, square 1:1, wide 3:1, and small 500x300 designs all share the exact same top y below the collar
+    for w, h in ((900, 1200), (1000, 1000), (1500, 500), (500, 300)):
+        x_std, y_std, W_std, H_std = st.geometry(w, h, False, "front", renderer=st.TOP_FIT_VERSION)
+        x_iv, y_iv, W_iv, H_iv = st.geometry(w, h, True, "front", renderer=st.TOP_FIT_VERSION)
+        assert y_std == 416 and y_iv == 435
+        assert (x_std, W_std, H_std) == (x_iv, W_iv, H_iv)
+        assert abs((x_std + W_std / 2) - 1000) <= 0.5
+        _, _, W_v2, H_v2 = st.geometry(w, h, False, "front", renderer=st.FIT_VERSION)
+        assert abs(W_std - round(W_v2 * 0.85)) <= 1
+        assert abs(H_std - round(H_v2 * 0.85)) <= 1
+
+    # Chest placements also shrink 15% and top-align uniformly at y=482 (standard) or y=501 (Ivory)
+    assert st.geometry(841, 629, False, "left_chest", renderer=st.TOP_FIT_VERSION) == (1151, 482, 218, 163)
+    assert st.geometry(841, 629, True, "left_chest", renderer=st.TOP_FIT_VERSION) == (1151, 501, 218, 163)
+    assert st.geometry(841, 629, False, "right_chest", renderer=st.TOP_FIT_VERSION) == (631, 482, 218, 163)
+
+    # Full pixel verification + main_anchor grant + receipt binding for C1717_STOCK_INK_3
+    master = Image.new("RGBA", (864, 1152))
+    master.paste((0, 0, 0, 255), (11, 263, 852, 892))
+    raw = png(master)
+    stock = png(Image.new("RGBA", (1888, 1843), "white"))
+    payload = dict(master_base64=base64.b64encode(raw).decode(),
+                   stock_base64=base64.b64encode(stock).decode())
+    output = Image.new("RGBA", (2000, 2000), "white")
+    output.paste((0, 0, 0, 255), (703, 435, 703 + 595, 435 + 445))
+    renderer = dict(shade="Ivory", stock=st.digest(stock), renderer=st.TOP_FIT_VERSION)
+    item = dict(stock_main=renderer, slot=1, placement="front", design_sha256=st.digest(raw),
+                output_sha256=st.digest(png(output)), pack_id="pack", source_job_id="job")
+    st.verify("12345", item, dict(payload), png(output))
+    assert item["neck_review"]["policy"] == st.TOP_FIT_VERSION
+    assert item["neck_review"]["box"] == [703, 435, 595, 445]
+    assert picked_main_anchor.grant(item)["stock_renderer"] == st.TOP_FIT_VERSION
+
+    listing = "12345"
+    p_item = dict(placement="front", pack_id="pack", source_sha256="a"*64,
+                  design_sha256="b"*64, output_sha256="c"*64)
+    pin_iv = st.PINS["Ivory"]
+    job_v3 = "sg-" + st.fingerprint(st.TOP_FIT_VERSION, listing, "pack", "a"*64, "b"*64,
+                                    "front", "Ivory", pin_iv, "c"*64)[:40]
+    p_item["source_job_id"] = job_v3
+    proof_v3 = dict(dispatch=job_v3, shade="Ivory", stock=pin_iv, renderer=st.TOP_FIT_VERSION)
+    st.parse(listing, p_item, dict(stock_main=proof_v3))
+    assert p_item["stock_main"] == proof_v3

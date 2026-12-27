@@ -1954,3 +1954,53 @@ def test_content_policy_rejection_holds_only_offending_listing_and_unblocks_on_n
     assert batch.previous()["state"] == "accepted" and batch.previous()["listing"] == lid2
     gen_mock.assert_awaited_once()
     base.client.create.assert_called_once()
+
+
+def test_jenca_opening_and_video_prompts_enforce_15_percent_reduction_and_top_alignment():
+    from app.operations import jenca_design_story as ds
+
+    job = SimpleNamespace(
+        title="Funny Retro Cat Coffee Shirt",
+        keyword="coffee",
+        listing_key="1234567890",
+        artwork_sha256="a" * 64,
+    )
+
+    # 1. Existing 80% Slot 4 packs (drive_slot4 without C1717_STOCK_INK_3):
+    #    must actually hit the drive_slot4 branch (not overwritten by storySource) and shrink print by 15% + top-align
+    p_legacy_slot4 = auto.plan(job, "coffee", placement="front", source_kind="drive_slot4")
+    assert p_legacy_slot4["storySource"] == ds.FALLBACK_SOURCE
+    assert "Extend the first on-body photo vertically into a native 9:16 candid phone still." in p_legacy_slot4["referenceImagePrompt"]
+    assert "85% of its width and 85% of its height" in p_legacy_slot4["referenceImagePrompt"]
+    assert "15% smaller" in p_legacy_slot4["referenceImagePrompt"]
+    assert "top-aligned" in p_legacy_slot4["referenceImagePrompt"]
+    assert "centered horizontally" in p_legacy_slot4["referenceImagePrompt"]
+    assert "locked to frame one's reduced size, horizontal center, and uniform collar-to-ink gap" in p_legacy_slot4["prompt"]
+    assert len(p_legacy_slot4["prompt"]) <= 1650
+
+    # 2. Newly generated C1717_STOCK_INK_3 Slot 4 packs: preserve already-reduced 68% top-aligned scale without double-shrinking
+    p_v3_slot4 = auto.plan(
+        job,
+        "coffee",
+        placement="front",
+        source_kind="drive_slot4",
+        stock_renderer="C1717_STOCK_INK_3",
+    )
+    assert "Extend the first on-body photo vertically into a native 9:16 candid phone still." in p_v3_slot4["referenceImagePrompt"]
+    assert "already-reduced compact print scale, horizontal centering, and uniform top-aligned collar-to-first-ink clearance intact" in p_v3_slot4["referenceImagePrompt"]
+    assert "85% of its width" not in p_v3_slot4["referenceImagePrompt"]
+
+    # 3. Direct master design (etsy_cdn / drive_slot1): compact 15%-reduced footprint + horizontal center + top-aligned below collar
+    for sk in ("etsy_cdn", "drive_slot1"):
+        p_direct = auto.plan(job, "coffee", placement="front", source_kind=sk, garment_color="pepper")
+        assert "Create a native 9:16 candid vertical smartphone photo" in p_direct["referenceImagePrompt"]
+        assert "15%-reduced commercial tee footprint" in p_direct["referenceImagePrompt"]
+        assert "top-aligned" in p_direct["referenceImagePrompt"]
+        assert "centered horizontally" in p_direct["referenceImagePrompt"]
+
+    # 4. Every cue across all placements stays within the 1650-char provider prompt cap
+    for cue in ds.CUE_STORIES:
+        for pl in ("front", "back", "left_chest", "right_chest"):
+            _, _, _, _, st_dict = ds.fallback_story(job, cue, placement=pl)
+            _, pr = ds.compose_prompts(st_dict, placement=pl, source_kind="drive_slot4")
+            assert len(pr) <= 1650

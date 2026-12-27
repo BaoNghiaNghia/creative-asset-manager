@@ -90,11 +90,18 @@ def _photo(db, tenant, a):
 
 def _photo_source(db, tenant, a):
     from . import jenca_auto as auto
-    if a.campaign != auto.CAMPAIGN or jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True):
-        return _photo(db, tenant, a), "drive_slot4", ""
+    if a.campaign != auto.CAMPAIGN:
+        return _photo(db, tenant, a), "drive_slot4", "", ""
+    if jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True):
+        return (
+            _photo(db, tenant, a),
+            "drive_slot4",
+            "",
+            auto.pack_stock_renderer(db, tenant, a.listing, a.artwork, lock=True),
+        )
     bundle = auto.resolve_auto_source(db, tenant, a.listing, a.artwork, lock=True)
     _check(bundle is not None and bundle.placement in PLACEMENTS and bundle.source_sha == a.source)
-    return bundle.placement, bundle.source_kind, bundle.garment_color
+    return bundle.placement, bundle.source_kind, bundle.garment_color, bundle.stock_renderer
 
 
 def _candidate(db, tenant, a, quote):
@@ -142,7 +149,7 @@ def _candidate(db, tenant, a, quote):
         and not bridge._fresh_action_story_v1(job))
     circuit = bridge.renderer_circuit(db, tenant)
     _check(not circuit["open"] and not circuit.get("probeRequired"))
-    placement, source_kind, garment_color = _photo_source(db, tenant, a)
+    placement, source_kind, garment_color, stock_renderer = _photo_source(db, tenant, a)
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
     from . import jenca_auto as auto
@@ -157,6 +164,7 @@ def _candidate(db, tenant, a, quote):
             placement=placement,
             source_kind=source_kind,
             garment_color=garment_color,
+            stock_renderer=stock_renderer,
         )
         prompt = direction.pop("prompt")
         direction.pop("referenceImagePrompt")

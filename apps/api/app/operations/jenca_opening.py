@@ -87,6 +87,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
         placement = bundle.placement
         s_kind = bundle.source_kind
         g_color = bundle.garment_color
+        s_renderer = bundle.stock_renderer
         pack, remote, digest = bundle.pack, bundle.source_remote, bundle.source_sha
         plan = auto.plan(
             job,
@@ -96,6 +97,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
             placement=placement,
             source_kind=s_kind,
             garment_color=g_color,
+            stock_renderer=s_renderer,
         )
         db.rollback()
         source = await drive.original(tenant, pack, remote, digest)
