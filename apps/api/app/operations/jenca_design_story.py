@@ -674,6 +674,8 @@ def _clean_color_hint(garment_color: str | None) -> str:
 
 
 TOP_FIT_STOCK_RENDERER = "C1717_STOCK_INK_3"
+COLLAR_CLEAR_STOCK_RENDERER = "C1717_STOCK_INK_4"
+TOP_FIT_STOCK_RENDERERS = (TOP_FIT_STOCK_RENDERER, COLLAR_CLEAR_STOCK_RENDERER)
 
 
 def compose_prompts(
@@ -718,18 +720,22 @@ def compose_prompts(
         )
 
     if source_kind == "drive_slot4":
-        if stock_renderer == TOP_FIT_STOCK_RENDERER:
+        if stock_renderer in TOP_FIT_STOCK_RENDERERS:
+            gap_note = (
+                "(topmost visible ink uniformly ~6-6.5 cm / three-to-four finger widths below the lower ribbed collar edge, never enlarged, never crowding the collar, and never shifted lower toward the stomach)."
+                if stock_renderer == COLLAR_CLEAR_STOCK_RENDERER
+                else "(topmost visible ink uniformly ~4-5 cm below the lower ribbed collar edge, never enlarged and never shifted lower toward the stomach)."
+            )
             scale_clause = (
                 "Keep the exact ink pixels, text, graphic details, already-reduced compact print scale, "
                 "horizontal centering, and uniform top-aligned collar-to-first-ink clearance intact "
-                "(topmost visible ink uniformly ~4-5 cm below the lower ribbed collar edge, never enlarged "
-                "and never shifted lower toward the stomach)."
+                + gap_note
             )
         else:
             align_clause = (
                 f"centered horizontally on the {norm.replace('_', ' ')} upper-chest zone and top-aligned at a uniform upper-chest clearance below the lower ribbed collar edge"
                 if norm in ("left_chest", "right_chest")
-                else "centered horizontally across the shirt torso panel and top-aligned so the topmost visible ink starts at a uniform ~4-5 cm (two-to-three finger widths) below the lower ribbed collar edge regardless of design height"
+                else "centered horizontally across the shirt torso panel and top-aligned so the topmost visible ink starts at a uniform ~6-6.5 cm (three-to-four finger widths) below the lower ribbed collar edge regardless of design height"
             )
             scale_clause = (
                 "Preserve all ink pixels, text, colors, graphic details, and aspect ratio while scaling the "
@@ -767,8 +773,8 @@ def compose_prompts(
                 "Scale the complete artwork as one proportional unit to a compact 15%-reduced commercial tee "
                 "footprint (~28-33% of shirt torso width between the underarms, never filling armpit-to-armpit; "
                 "ignore any oversized mockup print scale in the first image), centered horizontally across the "
-                f"{place_label} torso panel and top-aligned so the topmost visible ink starts at a uniform ~4-5 cm "
-                "(two-to-three finger widths) below the lower ribbed collar edge regardless of design height "
+                f"{place_label} torso panel and top-aligned so the topmost visible ink starts at a uniform ~6-6.5 cm "
+                "(three-to-four finger widths) below the lower ribbed collar edge regardless of design height "
                 "(never vertically centered on the stomach, leaving generous clean fabric margins around and below the print)."
             )
         opening = (

@@ -223,3 +223,49 @@ def test_stock_ink_v3_reduces_by_15_percent_and_top_aligns_uniformly():
     proof_v3 = dict(dispatch=job_v3, shade="Ivory", stock=pin_iv, renderer=st.TOP_FIT_VERSION)
     st.parse(listing, p_item, dict(stock_main=proof_v3))
     assert p_item["stock_main"] == proof_v3
+
+
+def test_stock_ink_v4_expands_collar_clearance_and_preserves_pixel_parity():
+    import base64
+    from app.modules.etsy_spy import picked_stock as st, picked_main_anchor
+
+    # Cabin visible ink 841 x 629 -> 595 x 445, top-aligned at y=488 (standard) or y=507 (Ivory)
+    assert st.geometry(841, 629, False, "front", renderer=st.COLLAR_CLEAR_VERSION) == (703, 488, 595, 445)
+    assert st.geometry(841, 629, True, "front", renderer=st.COLLAR_CLEAR_VERSION) == (703, 507, 595, 445)
+    for w, h in ((900, 1200), (1000, 1000), (1500, 500), (500, 300)):
+        x_std, y_std, W_std, H_std = st.geometry(w, h, False, "front", renderer=st.COLLAR_CLEAR_VERSION)
+        x_iv, y_iv, W_iv, H_iv = st.geometry(w, h, True, "front", renderer=st.COLLAR_CLEAR_VERSION)
+        assert y_std == 488 and y_iv == 507
+        assert (x_std, W_std, H_std) == (x_iv, W_iv, H_iv)
+        assert y_iv + H_iv <= 1650
+
+    assert st.geometry(841, 629, False, "left_chest", renderer=st.COLLAR_CLEAR_VERSION) == (1151, 554, 218, 163)
+    assert st.geometry(841, 629, True, "left_chest", renderer=st.COLLAR_CLEAR_VERSION) == (1151, 573, 218, 163)
+    assert st.geometry(841, 629, False, "right_chest", renderer=st.COLLAR_CLEAR_VERSION) == (631, 554, 218, 163)
+
+    master = Image.new("RGBA", (864, 1152))
+    master.paste((0, 0, 0, 255), (11, 263, 852, 892))
+    raw = png(master)
+    stock = png(Image.new("RGBA", (1888, 1843), "white"))
+    payload = dict(master_base64=base64.b64encode(raw).decode(),
+                   stock_base64=base64.b64encode(stock).decode())
+    output = Image.new("RGBA", (2000, 2000), "white")
+    output.paste((0, 0, 0, 255), (703, 507, 703 + 595, 507 + 445))
+    renderer = dict(shade="Ivory", stock=st.digest(stock), renderer=st.COLLAR_CLEAR_VERSION)
+    item = dict(stock_main=renderer, slot=1, placement="front", design_sha256=st.digest(raw),
+                output_sha256=st.digest(png(output)), pack_id="pack", source_job_id="job")
+    st.verify("12345", item, dict(payload), png(output))
+    assert item["neck_review"]["policy"] == st.COLLAR_CLEAR_VERSION
+    assert item["neck_review"]["box"] == [703, 507, 595, 445]
+    assert picked_main_anchor.grant(item)["stock_renderer"] == st.COLLAR_CLEAR_VERSION
+
+    listing = "12345"
+    p_item = dict(placement="front", pack_id="pack", source_sha256="a"*64,
+                  design_sha256="b"*64, output_sha256="c"*64)
+    pin_iv = st.PINS["Ivory"]
+    job_v4 = "sg-" + st.fingerprint(st.COLLAR_CLEAR_VERSION, listing, "pack", "a"*64, "b"*64,
+                                    "front", "Ivory", pin_iv, "c"*64)[:40]
+    p_item["source_job_id"] = job_v4
+    proof_v4 = dict(dispatch=job_v4, shade="Ivory", stock=pin_iv, renderer=st.COLLAR_CLEAR_VERSION)
+    st.parse(listing, p_item, dict(stock_main=proof_v4))
+    assert p_item["stock_main"] == proof_v4

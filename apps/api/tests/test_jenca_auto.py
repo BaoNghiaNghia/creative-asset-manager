@@ -1990,6 +1990,19 @@ def test_jenca_opening_and_video_prompts_enforce_15_percent_reduction_and_top_al
     assert "already-reduced compact print scale, horizontal centering, and uniform top-aligned collar-to-first-ink clearance intact" in p_v3_slot4["referenceImagePrompt"]
     assert "85% of its width" not in p_v3_slot4["referenceImagePrompt"]
 
+    # 2b. Newly generated C1717_STOCK_INK_4 Slot 4 packs: preserve 68% scale + expanded ~6-6.5 cm collar clearance
+    p_v4_slot4 = auto.plan(
+        job,
+        "coffee",
+        placement="front",
+        source_kind="drive_slot4",
+        stock_renderer="C1717_STOCK_INK_4",
+    )
+    assert "already-reduced compact print scale, horizontal centering, and uniform top-aligned collar-to-first-ink clearance intact" in p_v4_slot4["referenceImagePrompt"]
+    assert "~6-6.5 cm" in p_v4_slot4["referenceImagePrompt"]
+    assert "three-to-four finger widths" in p_v4_slot4["referenceImagePrompt"]
+    assert "85% of its width" not in p_v4_slot4["referenceImagePrompt"]
+
     # 3. Direct master design (etsy_cdn / drive_slot1): compact 15%-reduced footprint + horizontal center + top-aligned below collar
     for sk in ("etsy_cdn", "drive_slot1"):
         p_direct = auto.plan(job, "coffee", placement="front", source_kind=sk, garment_color="pepper")

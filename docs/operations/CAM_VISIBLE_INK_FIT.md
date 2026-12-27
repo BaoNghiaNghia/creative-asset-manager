@@ -32,3 +32,11 @@ The native master was read in memory. The fitted pixels matched the correspondin
 - **Front envelope**: max `595 × 765 px` on the `2000 × 2000` canvas, horizontally centered around `x = 1000` (`x = floor(1000 - W/2 + 0.5)`) and top-aligned at `y = 416` on standard stock (`y = 435` on Ivory), giving a uniform `81 px` collar-to-first-ink clearance across tall, square, and wide designs.
 - **Left and right chest envelope**: max `218 × 245 px`, horizontally centered around `x = 1260` (`left_chest`) or `x = 740` (`right_chest`) and top-aligned at `y = 482` on standard stock (`y = 501` on Ivory).
 - **Compatibility**: the API continues validating legacy `C1717_STOCK_INK_1` and `C1717_STOCK_INK_2` receipts against their original geometry and propagates `stock_renderer` through `picked_main_anchor.grant()` for both `C1717_STOCK_INK_2` and `C1717_STOCK_INK_3`.
+
+## Expanded collar clearance (`C1717_STOCK_INK_4`)
+
+`C1717_STOCK_INK_4` retains the exact `68%` visible-ink footprint (`scale = min(0.85, 0.68 * ...)`) and horizontal centering of `C1717_STOCK_INK_3` while lowering the top-aligned anchor so printed designs sit at standard commercial POD collar clearance (`~6.3 cm` / `~2.5 in`, `14%` of shirt torso width) instead of crowding the ribbed collar seam:
+
+- **Front envelope**: max `595 × 765 px` on the `2000 × 2000` canvas, horizontally centered around `x = 1000` and top-aligned at `y = 488` on standard stock (`y = 507` on Ivory), providing a uniform `153 px` (`~14%` torso-width) gap below the lower collar rib (`y = 335` standard / `354` Ivory) while keeping tall `765 px` designs at `y + H <= 1272` (well above the `1650` hem guard).
+- **Left and right chest envelope**: max `218 × 245 px`, horizontally centered around `x = 1260` (`left_chest`) or `x = 740` (`right_chest`) and top-aligned at `y = 554` on standard stock (`y = 573` on Ivory).
+- **Compatibility**: `RENDERERS` and `picked_main_anchor.grant()` continue supporting `C1717_STOCK_INK_1`, `C1717_STOCK_INK_2`, `C1717_STOCK_INK_3`, and `C1717_STOCK_INK_4` so in-flight packs finish without pixel mismatch.

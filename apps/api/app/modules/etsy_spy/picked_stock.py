@@ -13,7 +13,8 @@ from . import picked_neck as neck
 VERSION = "C1717_STOCK_INK_1"
 FIT_VERSION = "C1717_STOCK_INK_2"
 TOP_FIT_VERSION = "C1717_STOCK_INK_3"
-RENDERERS = (VERSION, FIT_VERSION, TOP_FIT_VERSION)
+COLLAR_CLEAR_VERSION = "C1717_STOCK_INK_4"
+RENDERERS = (VERSION, FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION)
 REQUIRED = "creative-assets-prod"
 PINS = {
     "Moss": "0f77af113ae0baaa2d82841e85a61238e27183cd8e7e3a0582c03b8658ef3a00",
@@ -111,11 +112,14 @@ def verify_input(encoded, limit, expected):
 def geometry(w, h, ivory, placement, *, renderer=FIT_VERSION):
     full = placement == "front"
     center = 1000 if full else (1260 if placement == "left_chest" else 740)
-    if renderer == TOP_FIT_VERSION:
+    if renderer in (TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
         scale = min(0.85, 0.68 * min((875 if full else 320)/w, (1125 if full else 360)/h))
         W, H = math.floor(w * scale + .5), math.floor(h * scale + .5)
         x = math.floor(center - W/2 + .5)
-        y = (435 if ivory else 416) if full else (501 if ivory else 482)
+        if renderer == COLLAR_CLEAR_VERSION:
+            y = (507 if ivory else 488) if full else (573 if ivory else 554)
+        else:
+            y = (435 if ivory else 416) if full else (501 if ivory else 482)
     else:
         scale = min(1, .8 * min((875 if full else 320)/w, (1125 if full else 360)/h))
         W, H = math.floor(w * scale + .5), math.floor(h * scale + .5)
@@ -172,7 +176,7 @@ def verify(listing, item, data, png):
         cols = np.flatnonzero(alpha.any(axis=0))
         if min(len(rows), len(cols)) < 2 or alpha.min() != 0:
             raise ValueError
-        if p["renderer"] in (FIT_VERSION, TOP_FIT_VERSION):
+        if p["renderer"] in (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
             from app.common.utils.ink_bounds import visible_ink_bounds
             bounds = visible_ink_bounds(Image.fromarray(alpha))
             if not bounds:

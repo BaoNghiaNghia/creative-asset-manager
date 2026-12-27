@@ -21,10 +21,10 @@ def grant(d):
     names = palette(d)
     if names is not None and not valid(names):
         raise ValueError("template_palette_changed")
-    from .picked_stock import FIT_VERSION, TOP_FIT_VERSION
+    from .picked_stock import FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION
     stock = d.get("stock_main", {})
     result = dict(choices=list(AVAILABLE), shades=names, stock=stock.get("shade"))
-    if stock.get("renderer") in (FIT_VERSION, TOP_FIT_VERSION):
+    if stock.get("renderer") in (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
         result["stock_renderer"] = stock["renderer"]
     return result
 
