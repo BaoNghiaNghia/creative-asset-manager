@@ -24,7 +24,7 @@ def digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def inspect_batch(db, tenant, phase, selected):
+def inspect_batch(db, tenant, phase, selected, *, allow_skill_only=False):
     if phase not in ("partial", "retired") or not selected or len(selected) > 100:
         raise ValueError("invalid scope")
     picked, history, gallery, muse, deleted = pf.snapshot(db, tenant)
@@ -51,8 +51,10 @@ def inspect_batch(db, tenant, phase, selected):
             holds[key] = "scope_or_reservation"
             continue
         d, images = row.payload_json, gallery[key]
-        if (row.status != "completed" or row.lease_expires_at or d.get("renewal")
-                or d.get("render_policy") or d.get("legacy_images") or d.get("legacy_review")
+        if (row.status != "completed" or row.lease_expires_at
+                or (not allow_skill_only and (d.get("renewal") or d.get("render_policy")))
+                or (allow_skill_only and d.get("render_policy") not in (None, pf.SKILL_ONLY))
+                or d.get("legacy_images") or d.get("legacy_review")
                 or d.get("picked_at") != pf.when(picked[key].picked_at).isoformat()
                 or d.get("state") in ("reserved", "started")
                 or not pf.receipts_match(images, d) or not pf.usable_images(images, d)):
@@ -107,7 +109,7 @@ def inspect_batch(db, tenant, phase, selected):
     return batch, holds
 
 
-def install(db, tenant, batch, proof):
+def install(db, tenant, batch, proof, *, expedite=False):
     if not batch or digest([tenant, batch]) != proof:
         raise ValueError("changed inventory")
     for key, event in batch.items():
@@ -126,11 +128,14 @@ def install(db, tenant, batch, proof):
         identity = {a:d[a] for a in ("job", "asset", "design", "source", "placement", "picked_at")}
         if d.get("handoff"):
             identity.update(handoff=d["handoff"], legacy_unsent_transfer=True)
+        prior_kids = sorted(set((d.get("renewal") or {}).get("children") or []) | {s for s, _ in event["events"]})
+        extra_anchor = dict(anchor_version=pf.anchor.VERSION) if d.get("anchor_version") == pf.anchor.VERSION or expedite else {}
+        prio = -2 if expedite else (0 if event["phase"] == "partial" else 1)
         row.payload_json = dict(identity, title="C1717", pack=pack, slot=1, state="available",
             saved={}, qa={}, visual_passes={}, child=None, retry_at=0, visual_policy=pf.VISUAL,
-            render_policy=pf.SKILL_ONLY, require_ten_colors=True,
-            renewal=dict(previous=d["pack"], children=[s for s, _ in event["events"]],
-                         priority=0 if event["phase"] == "partial" else 1, fingerprint=proof))
+            render_policy=pf.SKILL_ONLY, require_ten_colors=True, **extra_anchor,
+            renewal=dict(previous=d["pack"], children=prior_kids,
+                         priority=prio, fingerprint=proof))
         row.claimed_by = row.claimed_at = None
     db.flush()
     db.expire_all()
@@ -155,6 +160,8 @@ def main():
     p.add_argument("keys", nargs="+")
     p.add_argument("--proof")
     p.add_argument("--mode", choices=("check", "test", "apply"), default="check")
+    p.add_argument("--allow-skill-only", action="store_true")
+    p.add_argument("--expedite", action="store_true")
     args = p.parse_args()
     keys = set(args.keys)
     if len(keys) != len(args.keys) or not all(pf.ID.fullmatch(k) for k in keys):
@@ -168,7 +175,7 @@ def main():
             if not ia.design_storage_capacity()["ready"] or pf.admission_mode(TENANT, pf.VISUAL) != "live":
                 raise ValueError("not live")
             pf.lock(db, TENANT)
-        batch, holds = inspect_batch(db, TENANT, args.phase, keys)
+        batch, holds = inspect_batch(db, TENANT, args.phase, keys, allow_skill_only=args.allow_skill_only)
         proof = digest([TENANT, batch])
         print(json.dumps(dict(ready=len(batch), previous=sum(len(e["images"]) for e in batch.values()),
               phase=args.phase, holds=holds, proof=proof, mode=args.mode)), flush=True)
@@ -176,13 +183,13 @@ def main():
             if (not args.proof or args.proof != proof or not batch or holds
                     or ia.claimed_today(db, TENANT) >= ia.daily_cap()):
                 raise ValueError("review required")
-            install(db, TENANT, batch, proof)
+            install(db, TENANT, batch, proof, expedite=args.expedite)
             if args.mode == "apply":
                 db.commit()
                 print("committed", len(batch))
             else:
                 db.rollback()
-                before, holds = inspect_batch(db, TENANT, args.phase, keys)
+                before, holds = inspect_batch(db, TENANT, args.phase, keys, allow_skill_only=args.allow_skill_only)
                 if holds or digest([TENANT, before]) != proof:
                     raise ValueError("rollback changed")
                 print("rollback verified")

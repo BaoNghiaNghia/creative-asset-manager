@@ -222,11 +222,11 @@ def test_fleet_lanes_and_bounded_hint():
         worker = device("DESKTOP-KLNUCK8-ChatGPT-" + n)
         assert pf.codex_slot(worker) == n
         assert pf.lane(worker) == "listing"
-    for n in ("05", "06"):
+    for n in ("05", "06", "09"):
         worker = device("DESKTOP-KLNUCK8-ChatGPT-" + n)
         assert pf.codex_slot(worker) == n
         assert pf.lane(worker) == "shared"
-    for n in ("01", "00", "09", "7", "08-extra", "007"):
+    for n in ("01", "00", "10", "7", "08-extra", "007"):
         assert pf.codex_slot(device("DESKTOP-KLNUCK8-ChatGPT-" + n)) is None
     for n in ("07", "08"):
         other = device("DESKTOP-KLNUCK8-ChatGPT-" + n, "other")

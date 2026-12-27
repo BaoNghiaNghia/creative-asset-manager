@@ -53,7 +53,9 @@ class Command(BaseModel):
     op: Literal["scan", "claim", "start", "defer", "status", "offer", "confirm", "capacity", "colors", "empty_role"]
     skill_only: bool = False
     quota_signal: Literal["", "CAM_limited", "CAM_no_credits"] = ""
-    empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing", "quota_exhausted"] = ""
+    empty_reason: Literal["", "reference_conflict", "unverified", "reference_missing", "policy",
+                          "generation_error", "tool_unavailable", "text_only", "empty_response",
+                          "qa_without_image", "quota_exhausted"] = ""
     evidence: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
     colors: list[colors10.Report] = Field(default_factory=list, max_length=12)
     apply_colors: bool = False
@@ -640,7 +642,7 @@ def maybe_yield(db, tenant, agent, now):
 # still use the paired device ID. Other installations retain shared scheduling.
 _CODEX_SLOTS = {
     "DESKTOP-3FR0LF0": "01",  # Original paired identity, now hosted on machine 2.
-    **{f"DESKTOP-KLNUCK8-ChatGPT-{i:02d}": f"{i:02d}" for i in range(2, 9)},
+    **{f"DESKTOP-KLNUCK8-ChatGPT-{i:02d}": f"{i:02d}" for i in range(2, 10)},
 }
 
 
@@ -925,7 +927,7 @@ def empty_repair(db, row, slot):
                 return None
         elif len(prior) != 1 or not quota_closure(tenant, listing, d, repair["child"], repair["evidence"]):
             return None
-    if (not 1 <= len(prior) <= 2 or sorted(x.entity_id for x in prior) != repair["sends"]
+    if (not 1 <= len(prior) <= 3 or sorted(x.entity_id for x in prior) != repair["sends"]
             or any(x.cancellation_requested or x.payload_json.get("plan") != row.id for x in prior)
             or not any(x.entity_id == repair["child"] and x.claimed_by == repair["worker"] for x in prior)):
         return None
@@ -960,7 +962,7 @@ def report_empty(db, device, body, now):
             and when(current.claimed_at) <= now - timedelta(minutes=10)
             and all(s.claimed_at and when(s.claimed_at) <= when(current.claimed_at) for s in prior),
             "empty_role_not_settled")
-    require(len(prior) <= 2, "empty_retry_exhausted")
+    require(len(prior) <= 3, "empty_retry_exhausted")
     require(d.get("pack") and all(s.payload_json["slot"] == slot for s in prior),
             "invalid_empty_report")
     if body.quota_signal:
@@ -1128,7 +1130,8 @@ def command(db, device, body):
         if assigned in picked and assigned not in deleted:
             return True
         return any(k in picked and k not in deleted and r.payload_json.get("state") == "available"
-                   and backfill.priority(r) for k, r in plans.items())
+                   and (backfill.priority(r) or 0 < len(gallery[k]) < len(ORDER))
+                   for k, r in plans.items())
 
     if body.op in ("offer","confirm"):
         require(worker and worker.payload_json.get("seen",0) > now.timestamp()-240, "scan_required")
@@ -1372,7 +1375,10 @@ def command(db, device, body):
         return bool(target and k in plans and plans[k].payload_json.get("operator_retry") == target[2])
     def rank(k):
         expedited = finish_ten and backfill.priority(plans.get(k))
-        return (k != preferred, not expedited, priority(k), not approved_priority(k),
+        in_progress = 0 < len(gallery[k]) < len(ORDER)
+        urgent = priority(k) < 0
+        return (k != preferred, not expedited, not urgent, not in_progress,
+                priority(k), not approved_priority(k),
                 k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)
 
     for k in sorted(candidates, key=rank):

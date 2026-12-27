@@ -25,13 +25,15 @@ def dispatched(post, db, tenant, task, child):
 def test_two_new_attempts_then_hold(scenario, monkeypatch, tmp_path):
     post, db, device, job = setup(scenario, monkeypatch, tmp_path)
     t = job.tenant_id
-    for attempt in range(3):
+    for attempt in range(4):
         task = post("claim", visual_policy=pf.VISUAL, skill_only=True)["task"]
         assert task["slot"] == 1 and task.get("recovery_attempt", 0) == attempt
         assert "source_reference" not in task
         report = dispatched(post, db, t, task, "sg-"+str(attempt)*40)
+        if attempt == 1:
+            report["empty_reason"] = "policy"
         assert not post("claim", visual_policy=pf.VISUAL, skill_only=True)["task"]
-        if attempt == 2:
+        if attempt == 3:
             with pytest.raises(HTTPException) as exc:
                 pf.command(db, device, pf.Command(op="empty_role", **report))
             assert exc.value.detail == "empty_retry_exhausted"
@@ -42,7 +44,7 @@ def test_two_new_attempts_then_hold(scenario, monkeypatch, tmp_path):
         with pytest.raises(HTTPException):
             pf.command(db, device, pf.Command(op="empty_role", **report))
         db.rollback()
-    assert len(pf.slot_dispatches(db, t, job.entity_id, 1)) == 3
+    assert len(pf.slot_dispatches(db, t, job.entity_id, 1)) == 4
     assert db.query(pf.Image).count() == 0
 
 
