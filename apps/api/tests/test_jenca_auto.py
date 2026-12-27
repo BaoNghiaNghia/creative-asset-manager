@@ -2004,3 +2004,358 @@ def test_jenca_opening_and_video_prompts_enforce_15_percent_reduction_and_top_al
             _, _, _, _, st_dict = ds.fallback_story(job, cue, placement=pl)
             _, pr = ds.compose_prompts(st_dict, placement=pl, source_kind="drive_slot4")
             assert len(pr) <= 1650
+
+
+def test_physical_logic_validator_and_negative_vision_fallback_marker(state):
+    from contextlib import nullcontext
+    from pathlib import Path
+    from app.operations import jenca_design_story as ds
+
+    base_good = {
+        "design_motif": "funny retro dachshund dog and cat coffee tee",
+        "story_mood": "grounded",
+        "setting": "a sunlit wooden kitchen counter corner in morning daylight",
+        "prop_detail": "a plain ceramic mug resting low on the counter edge",
+        "beat1_hook": "shifts weight naturally beside the sunlit counter with calm everyday posture",
+        "beat2_action": "turns the ceramic mug slightly on the low wooden counter with one hand",
+        "beat3_payoff": "settles comfortably facing the steady handheld phone with hands kept low",
+        "reaction": "a calm natural half-smile",
+        "ambient_audio": "soft ceramic mug contact on wood and quiet room tone",
+    }
+    assert ds.validate_story_payload(base_good) is not None
+
+    for illogical in (
+        {**base_good, "prop_detail": "a braided dog leash and treat pouch held low"},
+        {**base_good, "beat2_action": "pets a cute puppy curling beside the bench"},
+        {**base_good, "ambient_audio": "a faint collar jingle and soft barking"},
+        {**base_good, "beat2_action": "takes a slow sip from the hot coffee mug"},
+        {**base_good, "beat2_action": "inhales the aroma deeply near the cup"},
+        {**base_good, "beat2_action": "hugs the gift box tightly against the chest"},
+        {**base_good, "beat2_action": "puts on a hoodie and crosses arms"},
+        {**base_good, "prop_detail": "a glass beaker and microscope on the study desk"},
+        {**base_good, "prop_detail": "a foam pennant waved beside empty bleachers"},
+        {**base_good, "setting": "a lonely ceremony under a wedding arch"},
+    ):
+        assert ds.validate_story_payload(illogical) is None
+
+    # Negative fallback marker prevents repeated 120s Codex Vision stalls when Vision outputs an illogical story
+    fake_settings = SimpleNamespace(
+        CODEX_IMAGE_GENERATION_ENABLED=True,
+        IMAGE_GENERATION_ENABLED=True,
+        CODEX_IMAGE_HOME=state,
+        CODEX_IMAGE_BINARY="codex",
+        IMAGE_GENERATION_STAGING_ROOT=state,
+    )
+    job = SimpleNamespace(listing_key="4512345678", artwork_sha256="a" * 64, title="Funny Dog Tee", keyword="")
+    calls = []
+
+    def bad_codex_run(cmd, **kw):
+        import json
+        calls.append(1)
+        out_p = Path(cmd[cmd.index("-o") + 1])
+        out_p.write_text(
+            json.dumps({**base_good, "prop_detail": "a braided dog leash held low"}),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0)
+
+    with (
+        patch.object(ds, "acquire_worker_profile", lambda *a, **k: nullcontext((None, state))),
+        patch.object(ds, "_isolated_job_codex_home", lambda _p, _f: state),
+        patch.object(ds.subprocess, "run", side_effect=bad_codex_run),
+    ):
+        res1 = ds.ensure_design_story(
+            None, fake_settings, "t1", job,
+            main_bytes=b"m", main_sha="b" * 64, source_bytes=b"s",
+        )
+        res2 = ds.ensure_design_story(
+            None, fake_settings, "t1", job,
+            main_bytes=b"m", main_sha="b" * 64, source_bytes=b"s",
+        )
+        assert res1 is None and res2 is None
+        assert len(calls) == 1
+        assert ds.load_cached_story("t1", job.listing_key, job.artwork_sha256, "b" * 64) is None
+
+
+def test_backup_story_ladder_rotates_on_content_rejection_and_seals_after_exhaustion(state, setup, monkeypatch):
+    from datetime import timedelta
+    from app.operations import jenca_design_story as ds
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    monkeypatch.setenv("CAM_MUSE_STORY_V33_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_CONTINUOUS_GENERATION_ENABLED", "true")
+
+    target_job = db.get(op.Job, (tenant, a.listing))
+    target_job.title = "Mahjong Club Funny Shirt"
+    pilot_entry = sealed_pilot()
+    p_lid = pilot_entry["listing"]
+    p_art = "9" * 64
+    pilot_entry.update(artwork=p_art, hero="8" * 64, reserved=480, at="2026-12-23T00:00:00+00:00")
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=p_lid, picked_at=target_job.picked_at - timedelta(seconds=30),
+        status="pending", source_state="ready_for_muse", attempts=0, artwork_sha256=p_art,
+        title="Pilot", keyword="k", output_receipts={op.v.JOURNAL: {op.RATIO: pilot_entry}},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="cmd-pilot-bkp", listing_key=p_lid,
+        action="create_video", request_id="req-pilot-bkp", artwork_sha256=p_art,
+        status="pending", phase="create_video", attempts=0,
+        details={op.MARK: {
+            "campaign": auto.CAMPAIGN, "listing": p_lid, "artwork": p_art,
+            "hero": "8" * 64, "pilot": True, "main": pilot_entry["main"], "reserved": 480,
+        }},
+    ))
+    db.commit()
+
+    main_bytes = b"main-mahjong-bytes"
+    main_sha = auto.sha256(main_bytes).hexdigest()
+    ds.save_cached_story(
+        tenant,
+        a.listing,
+        target_job.artwork_sha256,
+        main_sha,
+        {
+            "design_motif": "humorous mahjong club tile graphic",
+            "story_mood": "playful",
+            "setting": "a sunlit wooden game table corner with stacked mahjong tiles",
+            "prop_detail": "one ceramic mahjong tile resting low on the tabletop",
+            "beat1_hook": "shifts weight casually beside the wooden game table scanning the low tiles",
+            "beat2_action": "picks up one ceramic mahjong tile low with one hand and sets it neatly back",
+            "beat3_payoff": "settles naturally toward the steady handheld phone keeping the torso clear",
+            "reaction": "a wry relaxed half-smile",
+            "ambient_audio": "crisp ceramic tile click on wood and room tone",
+        },
+        placement="front",
+    )
+
+    # All 5 tiers (0..4) produce strictly distinct openingSha and promptSha, ending in prop-free candid
+    plans = [
+        batch.plan_for(target_job, automatic=True, tenant=tenant, main_sha=main_sha, story_variant=v_idx)
+        for v_idx in range(auto.MAX_STORY_VARIANT + 1)
+    ]
+    assert len({p["openingSha"] for p in plans}) == auto.MAX_STORY_VARIANT + 1
+    assert len({p["promptSha"] for p in plans}) == auto.MAX_STORY_VARIANT + 1
+    assert plans[0]["storySource"] == ds.VISION_SOURCE
+    assert plans[1]["storySource"] == ds.BACKUP_CUE_SOURCE
+    assert plans[-1]["storySource"] == "backup_propfree_candid_v1"
+
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", a.source)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"worn-photo"))
+    monkeypatch.setattr(
+        batch,
+        "get_settings",
+        lambda: SimpleNamespace(CODEX_IMAGE_GENERATION_ENABLED=False, IMAGE_GENERATION_ENABLED=False),
+    )
+    base.client.funded_quote.return_value = ({}, 480)
+
+    seen_variants = []
+
+    async def dynamic_opening_gen(db_s, cfg, auth_h, lid, art, *, reviewed_scene=None, automatic=False, main=None, story_variant=None):
+        v_now = 0 if story_variant is None else story_variant
+        seen_variants.append(v_now)
+        p_now = batch.plan_for(target_job, automatic=True, tenant=tenant, main_sha=main_sha, story_variant=v_now)
+        return SimpleNamespace(png=base.png, source_sha=a.source, opening_sha=p_now["openingSha"], hero_sha=a.hero)
+
+    monkeypatch.setattr(batch.jenca_opening, "generate", dynamic_opening_gen)
+
+    # Variant 0 and Variant 1 fail content check; Variant 2 succeeds!
+    base.client.preflight_content.side_effect = [
+        mcp.ContentRejected(source="prompt", category="restricted_content"),
+        mcp.ContentRejected(source="prompt", category="restricted_content"),
+        {"allowed": True, "source": None, "category": None},
+    ]
+
+    t0 = 50_000
+    with patch.object(batch.time, "time", return_value=t0):
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        st0 = batch.previous()
+        assert st0["state"] == "content_rejected" and st0["storyVariant"] == 0 and st0["nextStoryVariant"] == 1
+        assert st0["backupExhausted"] is False
+        assert batch.opening_blocked(a.listing, target_job.artwork_sha256)
+
+    t1 = t0 + batch.CONTENT_BACKUP_RETRY_SECONDS + 1
+    with patch.object(batch.time, "time", return_value=t1):
+        assert not batch.opening_blocked(a.listing, target_job.artwork_sha256)
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        st1 = batch.previous()
+        assert st1["state"] == "content_rejected" and st1["storyVariant"] == 1 and st1["nextStoryVariant"] == 2
+        assert st1["backupExhausted"] is False
+
+    t2 = t1 + batch.CONTENT_BACKUP_RETRY_SECONDS + 1
+    with patch.object(batch.time, "time", return_value=t2):
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        st2 = batch.previous()
+        assert st2["state"] == "accepted" and st2["storyVariant"] == 2
+        assert seen_variants == [2]
+        rec = db.get(op.Job, (tenant, a.listing)).output_receipts[op.v.JOURNAL][op.RATIO]
+        assert rec["direction"]["storyVariant"] == 2
+        assert rec["direction"]["openingSha"] == plans[2]["openingSha"]
+
+    # Completing Drive delivery clears the transient backup hold file automatically
+    monkeypatch.setattr(batch.drive, "stage_cache", AsyncMock())
+    monkeypatch.setattr(
+        batch.vision,
+        "verify_mp4_media",
+        lambda mp4_bytes, *, main_sha="": {
+            "sha256": auto.sha256(mp4_bytes).hexdigest(),
+            "main": main_sha,
+            "samples": 90,
+            "issues": [],
+            "warnings": [],
+            "method": "cam_auto_mp4_v1",
+        },
+    )
+    monkeypatch.setattr(
+        batch.drive,
+        "save",
+        AsyncMock(side_effect=lambda t, appr, mp4: _full_drive_receipt(appr.listing, appr.artwork, mp4)),
+    )
+    with patch.object(batch.time, "time", return_value=t2 + 30):
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        assert batch.previous()["state"] == "drive_verified"
+        assert not batch.hold_name(a.listing).exists()
+
+    # Exhausting final variant (MAX_STORY_VARIANT) seals permanent hold for offending artwork only
+    lid_ban = "4588776655"
+    art_ban = "7" * 64
+    with patch.object(batch.time, "time", return_value=t0):
+        batch.hold_content_rejected(
+            lid_ban,
+            art_ban,
+            mcp.ContentRejected(source="image", category="policy_violation"),
+            story_variant=auto.MAX_STORY_VARIANT,
+        )
+    with patch.object(batch.time, "time", return_value=t0 + 86_400):
+        assert batch.opening_blocked(lid_ban, art_ban)
+        assert not batch.opening_blocked(lid_ban, "8" * 64)
+
+
+def test_opening_unavailable_and_refunded_grok_retries_advance_to_backup_stories(state, setup, monkeypatch):
+    from datetime import timedelta
+
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    monkeypatch.setenv("CAM_MUSE_STORY_V33_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_CONTINUOUS_GENERATION_ENABLED", "true")
+
+    target_job = db.get(op.Job, (tenant, a.listing))
+    target_cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    pilot_entry = sealed_pilot()
+    p_lid = pilot_entry["listing"]
+    p_art = "9" * 64
+    pilot_entry.update(artwork=p_art, hero="8" * 64, reserved=480, at="2026-12-23T00:00:00+00:00")
+    db.add(op.Job(
+        tenant_id=tenant, listing_key=p_lid, picked_at=target_job.picked_at - timedelta(seconds=30),
+        status="pending", source_state="ready_for_muse", attempts=0, artwork_sha256=p_art,
+        title="Pilot", keyword="k", output_receipts={op.v.JOURNAL: {op.RATIO: pilot_entry}},
+    ))
+    db.add(op.Command(
+        tenant_id=tenant, command_id="cmd-pilot-rfd", listing_key=p_lid,
+        action="create_video", request_id="req-pilot-rfd", artwork_sha256=p_art,
+        status="pending", phase="create_video", attempts=0,
+        details={op.MARK: {
+            "campaign": auto.CAMPAIGN, "listing": p_lid, "artwork": p_art,
+            "hero": "8" * 64, "pilot": True, "main": pilot_entry["main"], "reserved": 480,
+        }},
+    ))
+    db.commit()
+
+    main_bytes = b"main-refund-bytes"
+    main_sha = auto.sha256(main_bytes).hexdigest()
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", a.source)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"worn-photo"))
+    monkeypatch.setattr(
+        batch,
+        "get_settings",
+        lambda: SimpleNamespace(CODEX_IMAGE_GENERATION_ENABLED=False, IMAGE_GENERATION_ENABLED=False),
+    )
+    base.client.funded_quote.return_value = ({}, 480)
+    base.client.preflight_content.return_value = {"allowed": True, "source": None, "category": None}
+
+    # 1. Frame-0 $imagegen TimeoutError rotates storyVariant 0 -> 1 instead of repeating broken prompt
+    gen_calls = []
+
+    async def flaky_opening_gen(db_s, cfg, auth_h, lid, art, *, reviewed_scene=None, automatic=False, main=None, story_variant=None):
+        v_now = 0 if story_variant is None else story_variant
+        gen_calls.append(v_now)
+        if v_now == 0:
+            raise TimeoutError("imagegen stalled on complex prop")
+        p_now = batch.plan_for(target_job, automatic=True, tenant=tenant, main_sha=main_sha, story_variant=v_now)
+        return SimpleNamespace(png=base.png, source_sha=a.source, opening_sha=p_now["openingSha"], hero_sha=a.hero)
+
+    monkeypatch.setattr(batch.jenca_opening, "generate", flaky_opening_gen)
+
+    t0 = 100_000
+    with patch.object(batch.time, "time", return_value=t0):
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        st_def = batch.previous()
+        assert st_def["state"] == "opening_deferred"
+        assert st_def["storyVariant"] == 0 and st_def["nextStoryVariant"] == 1
+        assert batch.opening_blocked(a.listing, target_job.artwork_sha256)
+
+    t1 = t0 + batch.OPENING_BACKUP_RETRY_SECONDS + 1
+    with patch.object(batch.time, "time", return_value=t1):
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        assert batch.previous()["state"] == "accepted"
+        assert batch.previous()["storyVariant"] == 1
+        assert gen_calls == [0, 1]
+
+    # 2. If Grok later fails & refunds that job (id "123"), the refund retry automatically advances to Backup Story 2
+    batch.hold_name(a.listing).unlink(missing_ok=True)
+    refreshed = db.get(op.Job, (tenant, a.listing))
+    cur_item = dict(batch.item(refreshed))
+    cur_item.update(
+        state="operator_failed",
+        failure="provider_failed",
+        failureKind="refunded",
+        failedAt=t1 + 60,
+        quotedCredits=480,
+    )
+    # Also simulate 1 prior archived refund so this retry is the 2nd refund retry -> storyVariant == 2
+    prior_rfd = {**cur_item, "id": "101"}
+    refreshed.output_receipts = {
+        **(refreshed.output_receipts or {}),
+        auto.REFUND: prior_rfd,
+        op.v.JOURNAL: {op.RATIO: cur_item},
+    }
+    target_cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    target_cmd.details = {
+        **(target_cmd.details or {}),
+        auto.REFUND: {**(target_cmd.details[op.MARK]), "id": "101", "failureKind": "refunded"},
+    }
+    db.commit()
+
+    base.client.job_status.return_value = {
+        "id": 123,
+        "model": op.v.MODEL,
+        "status": "failed",
+        "outputs": [],
+        "cost_credits": 480,
+        "error": "Nội dung yêu cầu vi phạm chính sách của Grok nên không thể tạo video. Số dư đã được hoàn lại. Vui lòng chỉnh sửa prompt hoặc ảnh rồi thử lại.",
+    }
+    base.client.create.return_value = "456"
+
+    t2 = t1 + 60 + auto.CREDIT_SECONDS + 5
+    with patch.object(batch.time, "time", return_value=t2):
+        asyncio.run(auto.advance(db, tenant, base.auth))
+        st_rfd = batch.previous()
+        assert st_rfd["state"] == "accepted"
+        assert st_rfd["storyVariant"] == 2
+        assert st_rfd["reusedOpening"] is False
+        assert gen_calls == [0, 1, 2]
+        replaced = batch.item(db.get(op.Job, (tenant, a.listing)))
+        assert replaced["id"] == "456"
+        assert replaced["direction"]["storyVariant"] == 2

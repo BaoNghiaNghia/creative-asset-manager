@@ -42,6 +42,7 @@ class Approval:
     main: str = ""
     model: str = v.MODEL
     retry_of: str = ""
+    story_variant: int = 0
 
 
 def _check(ok):
@@ -165,6 +166,7 @@ def _candidate(db, tenant, a, quote):
             source_kind=source_kind,
             garment_color=garment_color,
             stock_renderer=stock_renderer,
+            story_variant=a.story_variant,
         )
         prompt = direction.pop("prompt")
         direction.pop("referenceImagePrompt")

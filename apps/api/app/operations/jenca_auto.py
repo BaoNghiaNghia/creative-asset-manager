@@ -31,6 +31,7 @@ BOTH_SECONDS = 3600
 AMBIGUOUS_SUBMIT_SECONDS = 900
 STALE_RENDER_SECONDS = 4 * 3600
 FRAME = design_story.DEFAULT_FRAME
+MAX_STORY_VARIANT = design_story.MAX_STORY_VARIANT
 
 
 RETIRED_TRIAL_CAMPAIGNS = ("cam-picked-portrait-20261222",)
@@ -62,6 +63,7 @@ def plan(
     source_kind="drive_slot4",
     garment_color="",
     stock_renderer="",
+    story_variant=0,
 ):
     return design_story.plan_for_job(
         job,
@@ -72,6 +74,7 @@ def plan(
         source_kind=source_kind,
         garment_color=garment_color,
         stock_renderer=stock_renderer,
+        story_variant=story_variant,
     )
 
 
@@ -1228,6 +1231,17 @@ def _prior_refunds(container) -> list[dict]:
         if not lid or all(r.get("id") != lid for r in items):
             items.append(latest)
     return items
+
+
+def refund_story_variant(job, artwork: str = "", *, retry_of: str = "") -> int:
+    if not retry_of:
+        return 0
+    receipts = getattr(job, "output_receipts", None) if job is not None else None
+    prior = [
+        r for r in _prior_refunds(receipts)
+        if not artwork or not r.get("artwork") or r.get("artwork") == artwork
+    ]
+    return min(MAX_STORY_VARIANT, len(prior) + 1)
 
 
 def refund_matches(it, remote):

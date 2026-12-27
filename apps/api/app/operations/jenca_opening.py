@@ -63,7 +63,7 @@ def _edit(settings, profile, source, instruction, *, main=None, direct_wearer=Fa
             input=raw, timeout=25)
 
 
-async def generate(db, settings, authorization, listing, artwork, *, reviewed_scene=None, automatic=False, main=None):
+async def generate(db, settings, authorization, listing, artwork, *, reviewed_scene=None, automatic=False, main=None, story_variant=None):
     """Run locally outside the API on an operator session. This never creates video."""
     tenant = bridge._operator(authorization)
     _check(settings.CODEX_IMAGE_GENERATION_ENABLED and settings.IMAGE_GENERATION_ENABLED)
@@ -78,7 +78,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     s_kind = "drive_slot4"
     g_color = ""
     if automatic:
-        from . import jenca_auto as auto, jenca_delivery as drive
+        from . import jenca_auto as auto, jenca_batch as batch, jenca_delivery as drive
         auto.grant(tenant)
         main_sha = hashlib.sha256(main).hexdigest() if main else ""
         _check(main and main_sha == auto.main_photo(db, tenant, job)[2])
@@ -89,6 +89,11 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
         g_color = bundle.garment_color
         s_renderer = bundle.stock_renderer
         pack, remote, digest = bundle.pack, bundle.source_remote, bundle.source_sha
+        resolved_variant = (
+            batch.active_story_variant(listing, artwork, job=job)
+            if story_variant is None
+            else int(story_variant or 0)
+        )
         plan = auto.plan(
             job,
             candidate["storyTheme"],
@@ -98,6 +103,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
             source_kind=s_kind,
             garment_color=g_color,
             stock_renderer=s_renderer,
+            story_variant=resolved_variant,
         )
         db.rollback()
         source = await drive.original(tenant, pack, remote, digest)

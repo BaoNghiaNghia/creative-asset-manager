@@ -7,39 +7,39 @@ PROFILE = "occasion_v1"
 # Keep props well away from the print. All action comes from the adult and the location.
 # Each cue is (background, ambient sound, reaction).
 CUES = {
-    "remembrance": ("a still garden with a distant white flower", "a soft breeze", "a quiet reflective gaze"),
-    "mothers_day": ("a Mother's Day brunch porch with a small bouquet", "birds and distant dishes", "a tender smile"),
-    "fathers_day": ("a Father's Day backyard cookout with a distant picnic table", "gentle grill sizzle", "a proud grin"),
-    "valentine": ("a Valentine's flower shop with pink and red roses", "a soft door chime", "a shy smile"),
-    "birthday": ("a birthday table with blurred pastel balloons", "a soft party chime", "a surprised smile"),
-    "graduation": ("a campus courtyard with a graduation cap on a bench", "leaves rustling", "a proud smile"),
-    "wedding": ("a garden celebration with an ivory floral arch", "soft garden birds", "a fond smile"),
-    "christmas": ("a cozy Christmas room with warm tree lights", "a distant bell", "a warm grin"),
-    "halloween": ("an autumn porch with carved pumpkins", "crunching leaves", "a playful smirk"),
-    "easter": ("a spring garden with a pastel Easter basket", "songbirds", "a cheerful smile"),
-    "thanksgiving": ("a fall dining room with a harvest centerpiece", "soft dish sounds", "a grateful smile"),
-    "independence": ("a summer picnic with red, white and blue bunting", "a light breeze", "a proud grin"),
-    "family": ("a sunlit family kitchen with wildflowers", "birds outside", "a fond smile"),
-    "marina": ("a marina with softly blurred sailboats", "water lapping", "a knowing smile"),
-    "golf": ("a sunny green with a distant flag", "a distant golf swing", "a wry smile"),
-    "moon": ("a blue-hour porch with a rising moon and soft front light", "evening crickets", "an amused glance up"),
-    "pets": ("a dog-friendly park with a distant bench", "a faint collar jingle", "an affectionate grin"),
-    "art": ("a sunlit art studio with brushes on a shelf", "a brush tapping a jar", "an inspired smile"),
-    "tea": ("a quiet tea house with a warm ceramic teapot", "a cup settling on a saucer", "a calm smile"),
-    "science": ("a bright study with a microscope on a shelf", "a clock ticking", "a curious eyebrow lift"),
-    "books": ("a cozy bookshop with blurred shelves", "turning pages", "a delighted smile"),
-    "faith": ("a quiet garden with sunbeams through trees", "distant bells", "a peaceful smile"),
-    "wildlife": ("a nature trail beside a pond", "reeds rustling", "a curious glance"),
-    "school": ("an empty classroom with pencils on a distant desk", "a school bell", "an encouraging smile"),
-    "music": ("a rehearsal room with a guitar on a stand", "a soft guitar chord", "a small rhythmic nod"),
-    "coffee": ("a cafe with a distant espresso machine", "soft espresso steam", "a relaxed grin"),
-    "outdoors": ("a sunny woodland trail", "rustling foliage", "a refreshed smile"),
-    "ride": ("a park path with a bicycle parked behind", "a bicycle bell", "an eager look"),
-    "gaming": ("a softly lit game room with a controller on a shelf", "a subtle arcade chime", "a playful grin"),
-    "sports": ("an empty sideline with distant bleachers", "a bouncing ball", "a confident grin"),
-    "retro": ("a vintage record corner", "soft vinyl crackle", "a nostalgic smile"),
-    "humor": ("a quiet neighborhood cafe", "a soft cup clink", "a deadpan look that turns into a grin"),
-    "everyday": ("the original setting with gentle daylight", "soft local ambience", "a relaxed smile"),
+    "remembrance": ("a quiet sunlit garden path beside a stone bench", "gentle garden breeze and leaves", "a calm reflective gaze"),
+    "mothers_day": ("a sunlit brunch patio beside a linen side table", "morning birds and soft ribbon rustle", "a warm gentle half-smile"),
+    "fathers_day": ("a sunlit backyard patio beside a wooden prep table", "warm outdoor breeze and wood tap", "a composed proud nod"),
+    "valentine": ("a bright sunlit floral counter with soft greenery", "subtle paper wrap rustle", "a soft understated half-smile"),
+    "birthday": ("a sunlit wooden console table with a wrapped gift box", "crisp paper and ribbon rustle", "a light warm expression"),
+    "graduation": ("a sunlit campus courtyard path beside a low stone wall", "breeze rustling courtyard leaves", "a quiet proud nod"),
+    "wedding": ("a sunlit garden patio beside a linen-draped side table", "soft garden birds and card rustle", "a quiet fond expression"),
+    "christmas": ("a warm daylight living room corner with soft pine accents", "crisp kraft paper and twine rustle", "a warm relaxed look"),
+    "halloween": ("a crisp autumn porch in natural daylight with small pumpkins", "dry autumn leaves rustling", "a wry playful smirk"),
+    "easter": ("a sunny spring garden patio beside a wooden bench", "spring songbirds and wicker rustle", "a bright relaxed half-smile"),
+    "thanksgiving": ("a warm sunlit dining table edge with folded linen", "soft linen cloth and dish contact", "a calm appreciative nod"),
+    "independence": ("a sunlit backyard picnic table in clear summer daylight", "warm summer breeze and glass clink", "an easy confident nod"),
+    "family": ("a sunlit kitchen counter corner with fresh wildflowers", "morning birds outside and ceramic tap", "a warm grounded half-smile"),
+    "marina": ("a sunlit wooden marina boardwalk beside calm water", "gentle water lapping against wood", "a relaxed knowing half-smile"),
+    "golf": ("a sunny practice green walkway in crisp daylight", "light outdoor breeze on turf", "a wry understated nod"),
+    "moon": ("a quiet early-evening porch in soft natural twilight", "gentle evening crickets and ceramic clink", "a calm upward glance that settles"),
+    "pets": ("a sunlit home entryway beside a low wooden bench", "canvas strap rustle and soft room ambience", "a warm affectionate half-smile"),
+    "art": ("a sunlit creative workbench with closed sketchbooks", "wood pencil tap on paper", "a thoughtful focused nod"),
+    "tea": ("a quiet sunlit wooden tea counter with ceramic ware", "soft ceramic cup settling on wood", "a calm peaceful expression"),
+    "science": ("a bright sunlit study corner beside a wooden desk", "crisp notebook page rustle and pen click", "a curious eyebrow lift"),
+    "books": ("a sunlit reading corner beside blurred wooden bookshelves", "soft paperback page rustle", "a quiet pleased half-smile"),
+    "faith": ("a quiet sun-dappled garden walkway in soft daylight", "gentle breeze and distant leaves", "a serene grounded expression"),
+    "wildlife": ("a sunny nature trail beside calm water and reeds", "reeds rustling in a light breeze", "a curious observant glance"),
+    "school": ("a sunlit wooden study desk corner with stacked notebooks", "soft notebook slide on wood", "a warm encouraging nod"),
+    "music": ("a sunlit listening corner with a wooden record shelf", "soft vinyl sleeve rustle", "a subtle rhythmic nod"),
+    "coffee": ("a sunlit wooden cafe counter in natural morning light", "soft ceramic cup clink on wood", "a relaxed morning half-smile"),
+    "outdoors": ("a sunny woodland trail in clear natural daylight", "breeze through trail foliage", "a refreshed calm look"),
+    "ride": ("a sunny park path beside a parked bicycle", "light outdoor breeze and leather tap", "an easy ready-to-roll nod"),
+    "gaming": ("a sunlit wooden tabletop game corner in warm daylight", "crisp tile click on wood", "a wry playful nod"),
+    "sports": ("a sunlit park walkway near an open recreation field", "crisp outdoor breeze and canvas rustle", "a calm confident nod"),
+    "retro": ("a sunlit vintage record corner with warm wood shelves", "soft cardboard sleeve rustle", "a warm nostalgic half-smile"),
+    "humor": ("a sunlit neighborhood cafe counter in casual daylight", "soft ceramic clink on wood", "a deadpan look that softens slightly"),
+    "everyday": ("the original natural daylight setting with clean backdrop", "soft cotton rustle and room ambience", "a calm natural expression"),
 }
 MOTIFS = (
     ("marina", "boat boating docking dockfather sailing marina"),
@@ -73,8 +73,8 @@ def cue_for(job, theme):
     if topic == "memorial":
         return topic, "remembrance", scene, "remembrance"
     # Generic gift terms in SEO tails should not displace a specific event or title motif.
-    if re.search(r"\b(mother|father)['’]?s?[- ]+day\b", title, re.I):
-        occasion = "mothers_day" if re.search(r"\bmother['’]?s?[- ]+day\b", title, re.I) else "fathers_day"
+    if re.search(r"\b(mother|father)['\u2019]?s?[- ]+day\b", title, re.I):
+        occasion = "mothers_day" if re.search(r"\bmother['\u2019]?s?[- ]+day\b", title, re.I) else "fathers_day"
     elif "thanksgiving" in words:
         occasion = "thanksgiving"
     elif "july" in words and words.intersection({"4th", "fourth"}):

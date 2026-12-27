@@ -132,6 +132,10 @@ def eligible(db, tenant, job, *, automatic=False):
                      else jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256)))
 
 
+CONTENT_BACKUP_RETRY_SECONDS = 300
+OPENING_BACKUP_RETRY_SECONDS = 600
+
+
 def plan_for(
     job,
     *,
@@ -142,6 +146,7 @@ def plan_for(
     source_kind="drive_slot4",
     garment_color="",
     stock_renderer="",
+    story_variant=0,
 ):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
@@ -155,22 +160,56 @@ def plan_for(
             source_kind=source_kind,
             garment_color=garment_color,
             stock_renderer=stock_renderer,
+            story_variant=story_variant,
         )
     plan = v.story.plan(job, candidate["storyTheme"])
     prompt, direction = single.brief(job, candidate["storyTheme"])
     return {**plan, **direction, "prompt": prompt}
 
 
-def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main="", model=v.MODEL, retry_of=""):
+def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main="", model=v.MODEL, retry_of="", story_variant=0):
     # Used only after pixel review or to poll a previously approved recorded task.
     return op.Approval(campaign, listing, artwork, source_sha, hero_sha, adult=True,
                        print_matches=True, opening_sha=opening_sha, scene_matches=True,
-                       collar_clear=True, limbs_natural=True, main=main, model=model, retry_of=retry_of)
+                       collar_clear=True, limbs_natural=True, main=main, model=model,
+                       retry_of=retry_of, story_variant=story_variant)
 
 
 def hold_name(l):
     _check(bridge.LISTING_ID.fullmatch(l))
     return folder().joinpath(op.BATCH + "-hold-" + l + ".json")
+
+
+def active_story_variant(listing, artwork="", *, job=None, retry_of="") -> int:
+    hold_variant = 0
+    if "STATE_DIRECTORY" in os.environ and bridge.LISTING_ID.fullmatch(str(listing or "")):
+        try:
+            path = hold_name(listing)
+            if path.exists():
+                record = control.read_private(path)
+                saved_art = record.get("artwork")
+                same_art = not (artwork and isinstance(saved_art, str) and saved_art and saved_art != artwork)
+                nxt = record.get("nextStoryVariant")
+                if same_art and type(nxt) is int and 0 <= nxt <= auto.MAX_STORY_VARIANT:
+                    hold_variant = nxt
+        except (KeyError, ValueError, FileNotFoundError, OSError):
+            hold_variant = 0
+    refund_variant = auto.refund_story_variant(job, artwork, retry_of=retry_of) if retry_of else 0
+    return min(auto.MAX_STORY_VARIANT, max(hold_variant, refund_variant))
+
+
+def clear_transient_hold(listing):
+    if "STATE_DIRECTORY" not in os.environ or not bridge.LISTING_ID.fullmatch(str(listing or "")):
+        return
+    try:
+        path = hold_name(listing)
+        if not path.exists():
+            return
+        record = control.read_private(path)
+        if isinstance(record, dict) and record.get("reason") in ("content_policy_rejected", "opening_unavailable"):
+            path.unlink(missing_ok=True)
+    except (KeyError, ValueError, FileNotFoundError, OSError):
+        return
 
 
 def opening_blocked(listing, artwork=None):
@@ -184,8 +223,13 @@ def opening_blocked(listing, artwork=None):
         saved_art = record.get("artwork")
         if artwork and isinstance(saved_art, str) and saved_art and saved_art != artwork:
             return False
+        if record.get("exhausted") is False and type(record.get("retryAt")) is int:
+            return time.time() < record["retryAt"]
         return True
     if record.get("reason") == "opening_unavailable" and type(record.get("retryAt")) is int:
+        saved_art = record.get("artwork")
+        if artwork and isinstance(saved_art, str) and saved_art and saved_art != artwork:
+            return False
         return time.time() < record["retryAt"]
     # Pre-submit visual review holds never block automatic 24/7 rendering.
     return False
@@ -218,15 +262,67 @@ def defer_start(listing, exc):
     report(exc.reason, listing, wait=seconds, quote=exc.cost, phase=exc.phase)
 
 
-def hold_content_rejected(listing, artwork, exc):
+def hold_content_rejected(listing, artwork, exc, *, story_variant=None):
+    now = int(time.time())
+    permanent_default = story_variant is None
+    cur_v = auto.MAX_STORY_VARIANT if permanent_default else max(0, min(int(story_variant or 0), auto.MAX_STORY_VARIANT))
+    prior_history = []
+    path = hold_name(listing)
+    if path.exists():
+        try:
+            prev_rec = control.read_private(path)
+            if isinstance(prev_rec, dict) and prev_rec.get("artwork") == (artwork or ""):
+                prior_history = [h for h in (prev_rec.get("history") or []) if isinstance(h, dict)][-7:]
+        except (ValueError, FileNotFoundError, OSError):
+            prior_history = []
+    entry_hist = [
+        *prior_history,
+        {
+            "storyVariant": cur_v,
+            "source": exc.source,
+            "category": exc.category,
+            "at": now,
+        },
+    ]
+    exhausted = cur_v >= auto.MAX_STORY_VARIANT
+    if exhausted:
+        control.write_private(
+            path,
+            {
+                "reason": "content_policy_rejected",
+                "artwork": artwork or "",
+                "source": exc.source,
+                "category": exc.category,
+                "at": now,
+                "storyVariant": cur_v,
+                "exhausted": True,
+                "history": entry_hist,
+            },
+        )
+        report(
+            "content_rejected",
+            listing,
+            reason="content",
+            policySource=exc.source,
+            policyCategory=exc.category,
+            storyVariant=cur_v,
+            backupExhausted=True,
+        )
+        return
+    next_v = cur_v + 1
     control.write_private(
-        hold_name(listing),
+        path,
         {
             "reason": "content_policy_rejected",
             "artwork": artwork or "",
             "source": exc.source,
             "category": exc.category,
-            "at": int(time.time()),
+            "at": now,
+            "storyVariant": cur_v,
+            "nextStoryVariant": next_v,
+            "retryAt": now + CONTENT_BACKUP_RETRY_SECONDS,
+            "exhausted": False,
+            "history": entry_hist,
         },
     )
     report(
@@ -235,19 +331,51 @@ def hold_content_rejected(listing, artwork, exc):
         reason="content",
         policySource=exc.source,
         policyCategory=exc.category,
+        storyVariant=cur_v,
+        nextStoryVariant=next_v,
+        backupExhausted=False,
     )
+
+
+def hold_opening_unavailable(listing, artwork="", *, story_variant=0, phase=""):
+    now = int(time.time())
+    cur_v = max(0, min(int(story_variant or 0), auto.MAX_STORY_VARIANT))
+    if phase == "reading_sources":
+        next_v = cur_v
+        wait_s = 900
+    else:
+        next_v = (cur_v + 1) if cur_v < auto.MAX_STORY_VARIANT else 1
+        wait_s = OPENING_BACKUP_RETRY_SECONDS
+    control.write_private(
+        hold_name(listing),
+        {
+            "reason": "opening_unavailable",
+            "artwork": artwork or "",
+            "at": now,
+            "phase": phase or "",
+            "storyVariant": cur_v,
+            "nextStoryVariant": next_v,
+            "retryAt": now + wait_s,
+        },
+    )
+    report("opening_deferred", listing, storyVariant=cur_v, nextStoryVariant=next_v)
 
 
 async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
     if remaining(previous(), int(time.time())):
         return
     listing = job.listing_key
+    art = getattr(job, "artwork_sha256", "") or ""
+    cur_variant = active_story_variant(listing, art, job=job, retry_of=retry_of) if automatic else 0
     try:
         await _start(db, tenant, auth, job, automatic=automatic, model=model, retry_of=retry_of)
     except v.mcp.ContentRejected as exc:
         if db is not None:
             db.rollback()
-        hold_content_rejected(listing, getattr(job, "artwork_sha256", "") or "", exc)
+        if automatic:
+            hold_content_rejected(listing, art, exc, story_variant=cur_variant)
+        else:
+            hold_content_rejected(listing, art, exc)
     except v.mcp.PreflightHold as exc:
         # Covers both the initial free check and a balance change while preparing the opening.
         defer_start(listing, exc)
@@ -257,13 +385,16 @@ async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_
                 "reading_sources", "story_planning", "content_check", "opening", "opening_qa"):
             raise
         db.rollback()
-        # No paid request yet. Give other listings a turn without clearing any receipt.
-        control.write_private(hold_name(listing), {"reason": "opening_unavailable", "retryAt": int(time.time()) + 1800})
-        report("opening_deferred", listing)
+        # No paid request yet. Rotate to the next backup story and give other listings a turn.
+        hold_opening_unavailable(listing, art, story_variant=cur_variant, phase=str(last.get("state") or ""))
 
 
-async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
+async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of="", story_variant=None):
     listing, art = job.listing_key, job.artwork_sha256
+    active_variant = (
+        (active_story_variant(listing, art, job=job, retry_of=retry_of) if story_variant is None else int(story_variant or 0))
+        if automatic else 0
+    )
     if automatic:
         if not auto.has_auto_source(db, tenant, job):
             return report("waiting_for_ten_images", listing)
@@ -288,12 +419,13 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         source_kind=s_kind,
         garment_color=g_color,
         stock_renderer=s_renderer,
+        story_variant=active_variant,
     )
     db.rollback()
     if automatic:
         auto.grant(tenant)
         _check(listing != PILOT)
-        report("preflight", listing)
+        report("preflight", listing, storyVariant=active_variant)
     cap = None if automatic else min(RESERVATION, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
     _check(model == v.MODEL or (automatic and model == auto.BACKUP))
     _, cost = v.mcp.Jenca(v.render_key()).funded_quote(model, op.RATIO, cap)
@@ -302,23 +434,24 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     elif not await drive.available(tenant, listing):
         control.write_private(hold_name(listing), {"reason": "already_on_drive"})
         return report("already_on_drive", listing)
-    report("reading_sources", listing)
+    report("reading_sources", listing, storyVariant=active_variant)
     main = await auto.main_bytes(tenant, main_ref) if automatic else None
     data = await drive.original(tenant, pack, remote, digest)
     settings = get_settings()
     if automatic:
-        report("story_planning", listing)
-        auto.ensure_story(
-            db,
-            settings,
-            tenant,
-            job,
-            main_bytes=main,
-            main_sha=main_ref[2],
-            source_bytes=data,
-            placement=placement,
-            source_kind=s_kind,
-        )
+        if active_variant == 0:
+            report("story_planning", listing, storyVariant=0)
+            auto.ensure_story(
+                db,
+                settings,
+                tenant,
+                job,
+                main_bytes=main,
+                main_sha=main_ref[2],
+                source_bytes=data,
+                placement=placement,
+                source_kind=s_kind,
+            )
         plan = plan_for(
             job,
             automatic=True,
@@ -328,8 +461,9 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             source_kind=s_kind,
             garment_color=g_color,
             stock_renderer=s_renderer,
+            story_variant=active_variant,
         )
-    report("opening", listing)
+    report("opening", listing, storyVariant=active_variant)
     key = opening = None
     reused = False
     if automatic:
@@ -338,8 +472,11 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             old = item(job)
             _check(old.get("id") == retry_of and old.get("campaign") == auto.CAMPAIGN)
             db.rollback()
-            if (old.get("artwork") == art and old.get("source") == digest and old.get("main") == main_ref[2]
-                    and old.get("direction", {}).get("openingSha") == plan["openingSha"] and old.get("hero")):
+            opening = jenca_frames.load(folder(), key)
+            if (opening is None and old.get("artwork") == art and old.get("source") == digest
+                    and old.get("main") == main_ref[2]
+                    and old.get("direction", {}).get("openingSha") == plan["openingSha"]
+                    and old.get("hero")):
                 opening = jenca_frames.load(folder(), key, old["hero"])
                 if opening is None:
                     prior = v.mcp.Jenca(v.render_key()).job_status(retry_of, old["model"])
@@ -356,10 +493,11 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         opening = prechecked.read_bytes()
         _check(sha256(opening).hexdigest() == meta["sha256"])
     elif opening is None:
-        report("content_check", listing)
+        report("content_check", listing, storyVariant=active_variant)
         v.mcp.Jenca(v.render_key()).preflight_content(prompt=plan["prompt"])
-        report("opening", listing)
-        generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main)
+        report("opening", listing, storyVariant=active_variant)
+        gen_extra = {"story_variant": active_variant} if active_variant else {}
+        generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main, **gen_extra)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png
     if automatic:
@@ -382,15 +520,16 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             control.write_private(hold_name(listing), evidence)
             return report("opening_rejected", listing, issues=evidence["issues"])
     approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"],
-                        campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""), model=model, retry_of=retry_of)
+                        campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""),
+                        model=model, retry_of=retry_of, story_variant=active_variant)
     submit = single.submit if listing == PILOT else op.submit
     direction = submit(db, auth, approval, opening)
     _check(direction["promptSha"] == plan["promptSha"])
     if listing != PILOT:
         _check(await drive.available(tenant, listing))
-    report("reserving", listing)
+    report("reserving", listing, storyVariant=active_variant)
     submit(db, auth, approval, opening, execute=True, **({"live_quote": cost} if automatic else {}))
-    report("accepted", listing, model=model, reusedOpening=reused)
+    report("accepted", listing, model=model, reusedOpening=reused, storyVariant=active_variant)
 
 
 def _started_at(it):
@@ -556,6 +695,7 @@ async def finish(db, tenant, auth, job):
         saved = await drive.save(tenant, a, mp4)
         await drive.stage_cache(tenant, saved["sha256"], mp4)
         auto.attach_finished(db, tenant, a, current, visual=evidence, review_drive=saved)
+        clear_transient_hold(listing)
         return report("drive_verified", listing, job=it["id"],
                       issues=evidence.get("issues", []), warnings=evidence.get("warnings", []))
     original = await drive.original(tenant, pack, remote, digest)
