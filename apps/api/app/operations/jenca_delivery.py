@@ -35,10 +35,10 @@ async def original(tenant, pack, remote, digest):
     return data
 
 
-async def _query(client, query):
+async def _query(client, query, fields="incompleteSearch,nextPageToken,files(id,appProperties,videoMediaMetadata,mimeType)"):
     result = await drive_io.get(client, "https://www.googleapis.com/drive/v3/files", params={
         "q": "trashed = false and " + query, "pageSize": "100",
-        "fields": "incompleteSearch,nextPageToken,files(id,appProperties,videoMediaMetadata,mimeType)",
+        "fields": fields,
         "supportsAllDrives": "true", "includeItemsFromAllDrives": "true"})
     result.raise_for_status()
     data = result.json()
@@ -53,7 +53,16 @@ def blocks_start(meta):
     return not (type(w) is int and type(h) is int and w > h > 0)
 
 
-async def available(tenant, listing):
+def _folder_matches_artwork(tags, artwork):
+    if not (isinstance(artwork, str) and re.fullmatch(r"[0-9a-f]{64}", artwork)):
+        return True
+    folder_art = (tags or {}).get("cam_design_sha")
+    if isinstance(folder_art, str) and re.fullmatch(r"[0-9a-f]{64}", folder_art):
+        return folder_art == artwork
+    return True
+
+
+async def available(tenant, listing, *, artwork=""):
     _check(re.fullmatch(r"[0-9]{5,20}", listing))
     provider, folder = storage.provider_and_folder()
     _check(folder == storage.ROOT_FOLDER_ID)
@@ -66,11 +75,111 @@ async def available(tenant, listing):
             tags = item["appProperties"]
             _check(tags["cam_tenant"] == tenant and tags["cam_listing"] == listing
                    and tags["cam_imagegen_node"] == "video-ugc-v1" and re.fullmatch("[A-Za-z0-9_-]{10,128}", item["id"]))
+            if not _folder_matches_artwork(tags, artwork):
+                continue
             rows = await _query(client, "'" + item["id"] + "' in parents")
             if any(blocks_start(row.get("videoMediaMetadata") or {}) for row in rows
                    if row["mimeType"].startswith("video/") or row["mimeType"] == "application/octet-stream"):
                 return False
         return True
+
+
+async def existing_vertical_receipt(tenant, listing, artwork):
+    if not (re.fullmatch(r"[0-9]{5,20}", str(listing or ""))
+            and isinstance(artwork, str) and re.fullmatch(r"[0-9a-f]{64}", artwork)):
+        return None
+    provider, folder = storage.provider_and_folder()
+    _check(folder == storage.ROOT_FOLDER_ID)
+    await storage.verify_private_drive_destination(provider, folder)
+    minimum, maximum = BOUNDS
+    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + await provider.get_access_token()},
+            transport=drive_io.transport(), timeout=25) as client:
+        folders = await _query(
+            client,
+            "name='video_ugc' and mimeType='application/vnd.google-apps.folder' "
+            "and appProperties has { key='cam_listing' and value='" + listing + "' }",
+            fields="incompleteSearch,nextPageToken,files(id,parents,appProperties)",
+        )
+        candidates = []
+        for item in folders:
+            tags = item.get("appProperties") or {}
+            if (tags.get("cam_tenant") != tenant or tags.get("cam_listing") != listing
+                    or tags.get("cam_imagegen_node") != "video-ugc-v1"
+                    or tags.get("cam_design_sha") != artwork
+                    or not re.fullmatch("[A-Za-z0-9_-]{10,128}", str(item.get("id") or ""))):
+                continue
+            placement = "front"
+            listing_folder_id = ""
+            design_parents = item.get("parents") or []
+            if design_parents and re.fullmatch("[A-Za-z0-9_-]{10,128}", str(design_parents[0])):
+                pr = await drive_io.get(
+                    client,
+                    f"https://www.googleapis.com/drive/v3/files/{design_parents[0]}",
+                    params={"fields": "id,name,parents,appProperties", "supportsAllDrives": "true"},
+                )
+                if pr.status_code == 200:
+                    pdata = pr.json()
+                    p_props = pdata.get("appProperties") or {}
+                    if p_props.get("cam_placement") in ("front", "back", "left_chest", "right_chest"):
+                        placement = p_props["cam_placement"]
+                    l_parents = pdata.get("parents") or []
+                    if l_parents and re.fullmatch("[A-Za-z0-9_-]{10,128}", str(l_parents[0])):
+                        listing_folder_id = str(l_parents[0])
+            rows = await _query(
+                client,
+                "'" + item["id"] + "' in parents",
+                fields="incompleteSearch,nextPageToken,files(id,name,mimeType,size,sha256Checksum,createdTime,appProperties,videoMediaMetadata)",
+            )
+            for row in rows:
+                if row.get("mimeType") != "video/mp4":
+                    continue
+                fid = str(row.get("id") or "")
+                sha = str(row.get("sha256Checksum") or "").lower()
+                fprops = row.get("appProperties") or {}
+                content_hash = str(fprops.get("cam_content_hash") or "").lower()
+                if (not re.fullmatch("[A-Za-z0-9_-]{10,128}", fid)
+                        or not re.fullmatch(r"[0-9a-f]{64}", sha)
+                        or (content_hash and content_hash != sha)
+                        or (fprops.get("cam_tenant_id") and fprops.get("cam_tenant_id") != tenant)):
+                    continue
+                try:
+                    size_b = int(row.get("size") or 0)
+                    meta = row.get("videoMediaMetadata") or {}
+                    w = int(meta.get("width") or 0)
+                    h = int(meta.get("height") or 0)
+                    dur_ms = int(meta.get("durationMillis") or 0)
+                except (TypeError, ValueError):
+                    continue
+                dur_s = round(dur_ms / 1000.0, 3)
+                if (not storage.MIN_VIDEO_BYTES <= size_b <= storage.MAX_VIDEO_BYTES
+                        or not (h > w > 0 and abs(w / h - 9 / 16) <= 0.07)
+                        or not (minimum <= dur_s <= maximum)):
+                    continue
+                receipt = {
+                    "aspectRatio": "9:16",
+                    "sha256": sha,
+                    "bytes": size_b,
+                    "contentType": "video/mp4",
+                    "storage_provider": "google_drive_managed",
+                    "drive_file_id": fid,
+                    "drive_folder_id": item["id"],
+                    "relativeFolder": f"listing_{listing}/design_{artwork[:16]}_{placement}/video_ugc",
+                    "storageVerified": True,
+                    "qaStatus": "pending_review",
+                    "mediaProcessing": "none",
+                    "nativeBytesPreserved": True,
+                    "storageRevision": sha[:32],
+                    "width": w,
+                    "height": h,
+                    "durationSeconds": dur_s,
+                }
+                if listing_folder_id:
+                    receipt["listingFolderId"] = listing_folder_id
+                candidates.append((str(row.get("createdTime") or ""), receipt))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        return candidates[0][1]
 
 
 async def save(tenant, approval, mp4):

@@ -9,6 +9,7 @@ import subprocess
 import time
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from fastapi import HTTPException
 
 from app.core.config import get_settings
@@ -218,6 +219,9 @@ def opening_blocked(listing, artwork=None):
         return False
     record = control.read_private(path)
     if record.get("reason") == "already_on_drive":
+        saved_art = record.get("artwork")
+        if artwork and isinstance(saved_art, str) and saved_art and saved_art != artwork:
+            return False
         return True
     if record.get("reason") == "content_policy_rejected":
         saved_art = record.get("artwork")
@@ -431,8 +435,13 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     _, cost = v.mcp.Jenca(v.render_key()).funded_quote(model, op.RATIO, cap)
     if listing == PILOT:
         _check(single.allowed(item(job)))
-    elif not await drive.available(tenant, listing):
-        control.write_private(hold_name(listing), {"reason": "already_on_drive"})
+    elif not await drive.available(tenant, listing, **({"artwork": art} if automatic and art else {})):
+        if automatic and isinstance(db, Session) and art:
+            reconciled = await drive.existing_vertical_receipt(tenant, listing, art)
+            if reconciled and auto.reconcile_existing_drive_video(db, tenant, listing, art, reconciled):
+                hold_name(listing).unlink(missing_ok=True)
+                return report("drive_reconciled", listing)
+        control.write_private(hold_name(listing), {"reason": "already_on_drive", **({"artwork": art} if art else {})})
         return report("already_on_drive", listing)
     report("reading_sources", listing, storyVariant=active_variant)
     main = await auto.main_bytes(tenant, main_ref) if automatic else None
@@ -526,7 +535,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     direction = submit(db, auth, approval, opening)
     _check(direction["promptSha"] == plan["promptSha"])
     if listing != PILOT:
-        _check(await drive.available(tenant, listing))
+        _check(await drive.available(tenant, listing, **({"artwork": art} if automatic and art else {})))
     report("reserving", listing, storyVariant=active_variant)
     submit(db, auth, approval, opening, execute=True, **({"live_quote": cost} if automatic else {}))
     report("accepted", listing, model=model, reusedOpening=reused, storyVariant=active_variant)
@@ -821,7 +830,7 @@ def delay():
     if state in PREFLIGHT_DELAYS:
         return max(1, remaining(status, int(time.time())))
     return {"safe_wait": 300, "budget_reached": 3600, "pilot_hold": 1800, "pilot_blocked": 900,
-            "waiting_for_sources": 600, "wallet_or_price_hold": 600, "reconciliation_required": 900,
+            "waiting_for_sources": 120, "wallet_or_price_hold": 600, "reconciliation_required": 900,
             "poll": 25}.get(state, 15)
 
 

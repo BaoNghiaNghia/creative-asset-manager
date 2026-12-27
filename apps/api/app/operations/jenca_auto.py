@@ -944,6 +944,37 @@ def _close_video_command(db, tenant, listing_key, entry, job, now):
     return True
 
 
+def reconcile_existing_drive_video(db, tenant, listing_key, artwork_sha256, saved):
+    if not isinstance(db, Session) or not isinstance(saved, dict) or saved.get("storageVerified") is not True:
+        return False
+    op.bridge._serialize_video_command_claim(db, tenant)
+    job = db.scalar(
+        select(Job)
+        .where(Job.tenant_id == tenant, Job.listing_key == listing_key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if job is None or job.artwork_sha256 != artwork_sha256:
+        return False
+    now = op.bridge._utc()
+    receipts = dict(job.output_receipts or {})
+    synthetic_entry = {
+        "campaign": CAMPAIGN,
+        "direction": {"motion": MOTION},
+        "reviewDrive": saved,
+    }
+    changed = _apply_verified_upload(receipts, synthetic_entry)
+    if changed:
+        job.output_receipts = receipts
+        job.updated_at = now
+    closed = _close_video_command(db, tenant, listing_key, {}, job, now)
+    if changed or closed:
+        db.commit()
+    else:
+        db.rollback()
+    return bool(changed or closed or ((receipts.get("drive_uploads") or {}).get(op.RATIO) or {}).get("storageVerified") is True)
+
+
 def attach_finished(db, tenant, a, expected, *, visual, review_drive):
     job, item = op._locked(db, tenant, a)
     _check(item == expected)

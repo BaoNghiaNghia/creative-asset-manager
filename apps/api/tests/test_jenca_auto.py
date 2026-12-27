@@ -2359,3 +2359,109 @@ def test_opening_unavailable_and_refunded_grok_retries_advance_to_backup_stories
         replaced = batch.item(db.get(op.Job, (tenant, a.listing)))
         assert replaced["id"] == "456"
         assert replaced["direction"]["storyVariant"] == 2
+
+
+def test_artwork_scoped_drive_availability_and_waiting_for_sources_delay(state, monkeypatch):
+    lid = "4568955835"
+    old_art = "26421fc124f1a54738de1d09c5ab9eda286221ff535e5ab20cea69742a73d0d0"
+    new_art = "a0dd01ea1db95806cc03b7fafcded91887bd93ad1e14f0336c05067450b11ca6"
+
+    # 1. waiting_for_sources now polls every 120s instead of 600s, and drive_reconciled polls in 15s
+    batch.report("waiting_for_sources", starts=1, candidates=0)
+    assert batch.delay() == 120
+    batch.report("drive_reconciled", lid)
+    assert batch.delay() == 15
+
+    # 2. Artwork-tagged already_on_drive hold blocks same artwork, unblocks superseded artwork, legacy untagged still blocks
+    path = batch.hold_name(lid)
+    batch.control.write_private(path, {"reason": "already_on_drive", "artwork": old_art})
+    assert batch.opening_blocked(lid, old_art) is True
+    assert batch.opening_blocked(lid, new_art) is False
+    assert batch.opening_blocked(lid) is True
+
+    # 3. drive.available ignores superseded artwork video_ugc folder when artwork=new_art, blocks when artwork=old_art or ""
+    fake_provider = SimpleNamespace(get_access_token=AsyncMock(return_value="tok"))
+    monkeypatch.setattr(batch.drive.storage, "provider_and_folder", lambda: (fake_provider, batch.drive.storage.ROOT_FOLDER_ID))
+    monkeypatch.setattr(batch.drive.storage, "verify_private_drive_destination", AsyncMock())
+
+    async def fake_query(_client, q, fields=""):
+        if "name='video_ugc'" in q:
+            return [{
+                "id": "1UstM0pot75gJ5SR6DAX-k3ai5bKH8x5E",
+                "appProperties": {
+                    "cam_tenant": "creative-assets-prod",
+                    "cam_listing": lid,
+                    "cam_imagegen_node": "video-ugc-v1",
+                    "cam_design_sha": old_art,
+                },
+            }]
+        return [{
+            "id": "1nG3QwfhImge2qpoedTlsaitH2JNsOMZD",
+            "mimeType": "video/mp4",
+            "videoMediaMetadata": {"width": 704, "height": 1248},
+        }]
+
+    monkeypatch.setattr(batch.drive, "_query", fake_query)
+    assert asyncio.run(batch.drive.available("creative-assets-prod", lid, artwork=new_art)) is True
+    assert asyncio.run(batch.drive.available("creative-assets-prod", lid, artwork=old_art)) is False
+    assert asyncio.run(batch.drive.available("creative-assets-prod", lid)) is False
+
+
+def test_same_artwork_drive_video_auto_reconciles_and_closes_command(state, setup, monkeypatch):
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    monkeypatch.setenv("CAM_MUSE_STORY_V33_ENABLED", "true")
+    monkeypatch.setenv("CAM_MUSE_CONTINUOUS_GENERATION_ENABLED", "true")
+    full_art = "83630f3a5d150bd88f741141476b10310715f372b58dce62c0c129314a57c3c3"
+    video_sha = "fa3bd1355c9c553c9e8c483b3d13b264c7f6c46bbaf656bee07d99a4f886c1b0"
+
+    job = db.get(op.Job, (tenant, a.listing))
+    job.artwork_sha256 = full_art
+    target_cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    target_cmd.artwork_sha256 = full_art
+    for p in db.scalars(batch.select(op.Photo).where(op.Photo.tenant_id == tenant, op.Photo.listing_key == a.listing)).all():
+        p.design_sha256 = full_art
+    db.commit()
+
+    saved_receipt = {
+        "aspectRatio": "9:16",
+        "sha256": video_sha,
+        "bytes": 23184854,
+        "contentType": "video/mp4",
+        "storage_provider": "google_drive_managed",
+        "drive_file_id": "1tDA8iS08_41zPjP-TP04okRW_pQYHuGy",
+        "drive_folder_id": "1Ytrn5_l80qugIwKkTzxP70RcHfMr9zdB",
+        "listingFolderId": "1ListingFolderId12345",
+        "relativeFolder": f"listing_{a.listing}/design_{full_art[:16]}_front/video_ugc",
+        "storageVerified": True,
+        "qaStatus": "pending_review",
+        "mediaProcessing": "none",
+        "nativeBytesPreserved": True,
+        "storageRevision": video_sha[:32],
+        "width": 720,
+        "height": 1280,
+        "durationSeconds": 15.041,
+    }
+
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "has_auto_source", Mock(return_value=True))
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", "1" * 64)))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", a.source)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=False))
+    monkeypatch.setattr(batch.drive, "existing_vertical_receipt", AsyncMock(return_value=saved_receipt))
+    base.client.funded_quote.return_value = ({}, 480)
+
+    asyncio.run(batch.start(db, tenant, base.auth, job, automatic=True))
+
+    assert batch.previous()["state"] == "drive_reconciled"
+    assert not batch.hold_name(a.listing).exists()
+    base.client.create.assert_not_called()
+
+    updated_job = db.get(op.Job, (tenant, a.listing))
+    up916 = ((updated_job.output_receipts or {}).get("drive_uploads") or {}).get("9:16")
+    assert up916 and up916["storageVerified"] is True and up916["sha256"] == video_sha
+    cmd = db.get(op.Command, (tenant, regular.fixture.CID))
+    assert cmd.status == "receipt_submitted"
+    assert "9:16" in (cmd.details or {}).get("completedVideoAspectRatios", [])
