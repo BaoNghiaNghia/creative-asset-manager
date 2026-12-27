@@ -28,7 +28,7 @@ parts = [part.strip().split() for part in matches[0].split(";")]
 sources = next((part[1:] for part in parts if part and part[0] == "img-src"), None)
 if not sources:
     raise SystemExit("Missing img-src directive in CAM CSP.")
-required = {"https://i.etsystatic.com", "https://img.etsystatic.com"}
+required = {"https://i.etsystatic.com", "https://img.etsystatic.com", "https://m.media-amazon.com"}
 missing = sorted(required - set(sources))
 if missing:
     raise SystemExit("Missing approved Etsy origins: " + ", ".join(missing))
@@ -71,7 +71,7 @@ if len(image_directives) != 1:
     raise SystemExit("Expected exactly one img-src directive.")
 i = image_directives[0]
 items = directives[i].split()
-required = ["https://i.etsystatic.com", "https://img.etsystatic.com"]
+required = ["https://i.etsystatic.com", "https://img.etsystatic.com", "https://m.media-amazon.com"]
 missing = [origin for origin in required if origin not in items]
 if missing:
     directives[i] = directives[i].rstrip() + " " + " ".join(missing)
