@@ -26,7 +26,8 @@ from app.modules.authorization.navigation_scope import (
     NAVIGATION_MODULES,
     navigation_for_api_path,
 )
-from app.modules.authorization.principal import CurrentPrincipal, require_authenticated_principal
+from fastapi import Request
+from app.modules.authorization.principal import CurrentPrincipal, _require_navigation_access, require_authenticated_principal
 from app.modules.branding_dna import evidence_model as _brand_snapshot_models  # noqa: F401
 from app.modules.etsy_spy import picked_fleet
 from app.modules.etsy_spy.extraction import (
@@ -80,7 +81,10 @@ class AmazonSpyModuleTests(unittest.TestCase):
                 yield s
 
         self.app.dependency_overrides[get_db] = _override_db
-        self.app.dependency_overrides[require_authenticated_principal] = lambda: self.active_principal
+        def _override_principal(request: Request):
+            _require_navigation_access(self.active_principal, request.url.path)
+            return self.active_principal
+        self.app.dependency_overrides[require_authenticated_principal] = _override_principal
         self.client = TestClient(self.app, base_url="http://testserver")
 
     def tearDown(self):
