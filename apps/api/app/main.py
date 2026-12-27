@@ -62,6 +62,7 @@ from app.modules.explorer.router import router as explorer_router
 from app.modules.external_ingestion.router import router as external_ingestion_router
 from app.modules.mcp.router import router as mcp_router
 from app.modules.etsy_spy.router import router as etsy_spy_router
+from app.modules.amazon_spy.router import router as amazon_spy_router
 from app.modules.muse_bridge.router import router as muse_bridge_router
 from app.modules.muse_bridge import model as muse_bridge_model
 from app.modules.image_orchestrator.central_read_api import router as image_orchestrator_read_router
@@ -512,6 +513,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(external_ingestion_router)
     api.include_router(mcp_router)
     api.include_router(etsy_spy_router)
+    api.include_router(amazon_spy_router)
     api.include_router(muse_bridge_router)
     api.include_router(image_orchestrator_read_router)
     # V6.1 candidate: literal batch routes precede dynamic role upload paths.

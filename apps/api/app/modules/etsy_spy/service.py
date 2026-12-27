@@ -137,8 +137,11 @@ def verified_url(value: Any, hosts: set[str] | None = None) -> str | None:
     return url
 
 
+_AMAZON_PICKED_IMAGE_PATH_RE = re.compile(r"^/images/I/[A-Za-z0-9._%+-]+\.(?:jpg|jpeg|png|webp|gif)$", re.I)
+
+
 def verified_image_url(value: Any) -> str | None:
-    """Allow only Etsy's HTTPS image CDN; never fetch or store image bytes."""
+    """Allow only Etsy's HTTPS image CDN (and Picked-only Amazon media CDN); never fetch bytes."""
     if not isinstance(value, str):
         return None
     url = value.strip()
@@ -146,14 +149,17 @@ def verified_image_url(value: Any) -> str | None:
         return None
     try:
         parsed = urlsplit(url)
-        allowed = {"i.etsystatic.com", "img.etsystatic.com"}
-        if (parsed.scheme != "https" or parsed.hostname not in allowed
+        if (parsed.scheme != "https"
                 or parsed.username or parsed.password or parsed.port is not None
                 or parsed.query or parsed.fragment):
             return None
+        if parsed.hostname in {"i.etsystatic.com", "img.etsystatic.com"}:
+            return url
+        if parsed.hostname == "m.media-amazon.com" and _AMAZON_PICKED_IMAGE_PATH_RE.fullmatch(parsed.path or ""):
+            return url
+        return None
     except ValueError:
         return None
-    return url
 
 
 def create_agent(db: Session, tenant_id: str, name: str) -> tuple[EtsySpyAgent, str]:

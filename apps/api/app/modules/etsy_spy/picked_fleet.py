@@ -263,8 +263,18 @@ def design(history):
 
 
 def latest_listing(db, t, k):
-    return db.scalar(select(Listing).where(Listing.tenant_id == t, Listing.listing_key == k)
-                     .order_by(Listing.observed_at.desc().nullslast(), Listing.agent_id).limit(1))
+    row = db.scalar(select(Listing).where(Listing.tenant_id == t, Listing.listing_key == k)
+                    .order_by(Listing.observed_at.desc().nullslast(), Listing.agent_id).limit(1))
+    if row is not None:
+        return row
+    from app.modules.amazon_spy.model import AmazonSpyListing
+    from app.modules.amazon_spy.redesign_bridge import redesign_key_to_asin, virtual_listing_for_amazon
+    asin = redesign_key_to_asin(k)
+    if asin:
+        amz = db.get(AmazonSpyListing, (t, asin))
+        if amz is not None:
+            return virtual_listing_for_amazon(amz, k)
+    return None
 
 
 def catalog_titles(db,t,picked):
@@ -273,7 +283,21 @@ def catalog_titles(db,t,picked):
             order_by=(Listing.observed_at.desc().nullslast(),Listing.agent_id,
                 Listing.source_session_id,Listing.keyword)).label("pos")).where(
         Listing.tenant_id==t, Listing.listing_key.in_(picked)).subquery()
-    return dict(db.execute(select(latest.c.lid,latest.c.title).where(latest.c.pos==1)).all())
+    titles = dict(db.execute(select(latest.c.lid,latest.c.title).where(latest.c.pos==1)).all())
+    missing = [k for k in picked if k not in titles]
+    if missing:
+        from app.modules.amazon_spy.model import AmazonSpyListing
+        from app.modules.amazon_spy.redesign_bridge import redesign_key_to_asin
+        asin_to_rkey = {asin: k for k in missing if (asin := redesign_key_to_asin(k))}
+        if asin_to_rkey:
+            for asin, title in db.execute(
+                select(AmazonSpyListing.listing_key, AmazonSpyListing.title).where(
+                    AmazonSpyListing.tenant_id == t,
+                    AmazonSpyListing.listing_key.in_(set(asin_to_rkey)),
+                )
+            ):
+                titles[asin_to_rkey[asin]] = title
+    return titles
 
 
 def recover(db, t, picked, history):
