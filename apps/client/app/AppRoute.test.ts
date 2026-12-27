@@ -4,6 +4,8 @@ import { requiredPermissionForApplicationRoute, routeForPath, usesDesktopWorkspa
 describe("responsive workspace routing", () => {
   it("keeps Etsy Spy mounted during backend updates but still gates failed authorization", () => {
     expect(shouldUnmountForMaintenance("etsy-spy", "allowed", true)).toBe(false);
+    expect(shouldUnmountForMaintenance("amazon-spy", "allowed", true)).toBe(false);
+    expect(shouldUnmountForMaintenance("amazon-spy", "maintenance", true)).toBe(true);
     expect(shouldUnmountForMaintenance("etsy-spy", "allowed", false)).toBe(false);
     expect(shouldUnmountForMaintenance("etsy-spy", "maintenance", true)).toBe(true);
     expect(shouldUnmountForMaintenance("inventory", "allowed", true)).toBe(true);
@@ -19,12 +21,14 @@ describe("responsive workspace routing", () => {
     expect(workspaceRouteForApplicationRoute("realistic-review-ugc")).toBe("realistic-review-ugc");
     expect(workspaceRouteForApplicationRoute("tiktokshop-scout-ugc")).toBe("tiktokshop");
     expect(workspaceRouteForApplicationRoute("etsy-spy")).toBe("etsy-spy");
+    expect(workspaceRouteForApplicationRoute("amazon-spy")).toBe("amazon-spy");
     expect(workspaceRouteForApplicationRoute("review-board")).toBe("review-board");
     expect(workspaceRouteForApplicationRoute("access-management")).toBe("access");
   });
 
   it("uses the existing permission-aware desktop sidebar on Etsy Spy, Inventory and Branding", () => {
     expect(usesDesktopWorkspaceSidebar("etsy-spy")).toBe(true);
+    expect(usesDesktopWorkspaceSidebar("amazon-spy")).toBe(true);
     expect(usesDesktopWorkspaceSidebar("inventory")).toBe(true);
     expect(usesDesktopWorkspaceSidebar("branding-dna")).toBe(true);
     expect(usesDesktopWorkspaceSidebar("explorer")).toBe(false);
@@ -32,6 +36,7 @@ describe("responsive workspace routing", () => {
     expect(usesDesktopWorkspaceSidebar("public-review")).toBe(false);
     expect(workspaceRouteForApplicationRoute("etsy-spy")).toBe("etsy-spy");
     expect(requiredPermissionForApplicationRoute("etsy-spy")).toBe("etsy_spy.read");
+    expect(requiredPermissionForApplicationRoute("amazon-spy")).toBe("etsy_spy.read");
   });
 
   it("does not show workspace navigation on public or legal routes", () => {
@@ -54,6 +59,8 @@ describe("responsive workspace routing", () => {
     expect(routeForPath("/tiktokshop/scout-ugc")).toBe("tiktokshop-scout-ugc");
     expect(routeForPath("/etsy-spy")).toBe("etsy-spy");
     expect(routeForPath("/etsy-spy/")).toBe("etsy-spy");
+    expect(routeForPath("/amazon-spy")).toBe("amazon-spy");
+    expect(routeForPath("/amazon-spy/")).toBe("amazon-spy");
     expect(routeForPath("/under-construction")).toBe("under-construction");
     expect(routeForPath("/under-construction/")).toBe("under-construction");
   });

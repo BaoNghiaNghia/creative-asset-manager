@@ -7,7 +7,7 @@ describe("CAM Rounded Color Icon V2 navigation assets", () => {
     const folder = new URL("../../assets/navigation/", import.meta.url);
     const icons = (readdirSync(folder) as string[]).filter(name => name.endsWith(".svg")).sort();
     const expected = [
-      "access-management", "ai-analysis", "ai-operations", "asset-explorer",
+      "access-management", "ai-analysis", "ai-operations", "amazon-spy", "asset-explorer",
       "branding-dna", "configuration", "cost-usage", "creative-pipeline",
       "embroly", "etsy-spy", "gatorhats-products", "gatorhats-reviews",
       "inventory-daily", "job-queue", "pipeline-overview", "pod-extract",

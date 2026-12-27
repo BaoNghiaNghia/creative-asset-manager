@@ -15,6 +15,7 @@ const ALL_MOBILE_DESTINATIONS: readonly MobileDestination[] = [
   { id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "Shopify Assets", shortTitle: "Shopify Assets" },
   { id: "tiktokshop", href: "/tiktokshop/scout-ugc", title: "Tiktokshop · Scout & UGC", shortTitle: "TikTok" },
   { id: "etsy-spy", href: "/etsy-spy", title: "Etsy Spy", shortTitle: "Etsy" },
+  { id: "amazon-spy", href: "/amazon-spy", title: "Amazon Spy", shortTitle: "Amazon" },
   { id: "pod-production", href: "/pod-production/orders", title: "POD Production", shortTitle: "POD" },
   { id: "branding-dna", href: "/branding-dna", title: "Branding DNA", shortTitle: "Brand" },
   { id: "review-board", href: "/review-board", title: "Review Board", shortTitle: "Reviews" },
@@ -31,7 +32,7 @@ export function availableMobileDestinations(permissions: readonly string[], navi
     if (item.id === "inventory") return permissions.includes("inventory.read");
     if (item.id === "realistic-review-ugc") return permissions.includes("realistic_review_ugc.read");
     if (item.id === "tiktokshop") return permissions.includes("realistic_review_ugc.read");
-    if (item.id === "etsy-spy") return permissions.includes("etsy_spy.read");
+    if (item.id === "etsy-spy" || item.id === "amazon-spy") return permissions.includes("etsy_spy.read");
     if (item.id === "pod-production") return permissions.includes("pod_production.read");
     if (item.id === "review-board") return mayViewReviewBoard(permissions);
     if (item.id === "access") return permissions.includes("tenant_members.read");
