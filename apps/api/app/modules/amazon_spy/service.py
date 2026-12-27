@@ -286,12 +286,13 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
     if total_rows > MAX_BATCH_ROWS:
         raise HTTPException(422, "Sync batch exceeds maximum row limit")
 
+    seen_sessions: dict[str, AmazonSpySession] = {}
     for s_row in records.get("sessions") or []:
         if not isinstance(s_row, dict):
             raise HTTPException(422, "Invalid session record")
         sid = clean_text(s_row.get("sessionId"), 150, required=True)
         assert sid is not None
-        current = db.get(AmazonSpySession, (agent.tenant_id, agent.id, sid))
+        current = seen_sessions.get(sid) or db.get(AmazonSpySession, (agent.tenant_id, agent.id, sid))
         if current is None:
             current = AmazonSpySession(
                 tenant_id=agent.tenant_id,
@@ -299,6 +300,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
                 source_session_id=sid,
             )
             db.add(current)
+        seen_sessions[sid] = current
         current.mode = clean_text(s_row.get("mode"), 40)
         current.status = clean_text(s_row.get("status"), 50)
         current.phase = clean_text(s_row.get("phase"), 80)
@@ -307,6 +309,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         current.started_at = clean_moment(s_row.get("startedAt"))
         current.updated_at = clean_moment(s_row.get("updatedAt")) or now
 
+    seen_keywords: dict[tuple[str, str], AmazonSpyKeyword] = {}
     for k_row in records.get("keywords") or []:
         if not isinstance(k_row, dict):
             raise HTTPException(422, "Invalid keyword record")
@@ -314,7 +317,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         nid = clean_text(k_row.get("id"), 150, required=True)
         kw = clean_text(k_row.get("keyword"), 220, required=True)
         assert sid is not None and nid is not None and kw is not None
-        current_kw = db.get(AmazonSpyKeyword, (agent.tenant_id, agent.id, sid, nid))
+        current_kw = seen_keywords.get((sid, nid)) or db.get(AmazonSpyKeyword, (agent.tenant_id, agent.id, sid, nid))
         if current_kw is None:
             current_kw = AmazonSpyKeyword(
                 tenant_id=agent.tenant_id,
@@ -325,6 +328,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
                 updated_at=now,
             )
             db.add(current_kw)
+        seen_keywords[(sid, nid)] = current_kw
         current_kw.keyword = kw
         current_kw.parent_id = clean_text(k_row.get("parentId"), 150)
         current_kw.depth = clean_int(k_row.get("depth")) or 0
@@ -335,6 +339,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         current_kw.tm_risk = clean_text(k_row.get("tmRisk"), 40)
         current_kw.updated_at = now
 
+    seen_listings: dict[str, AmazonSpyListing] = {}
     for l_row in records.get("listings") or []:
         if not isinstance(l_row, dict):
             raise HTTPException(422, "Invalid listing record")
@@ -353,7 +358,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         prod_url = verified_amazon_product_url(l_row.get("url")) or f"https://www.amazon.com/dp/{rep_asin}"
         shop_url = verified_amazon_product_url(l_row.get("sourceShopUrl"))
 
-        current_listing = db.get(AmazonSpyListing, (agent.tenant_id, asin))
+        current_listing = seen_listings.get(asin) or db.get(AmazonSpyListing, (agent.tenant_id, asin))
         if current_listing is None:
             current_listing = AmazonSpyListing(
                 tenant_id=agent.tenant_id,
@@ -366,6 +371,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
                 updated_at=now,
             )
             db.add(current_listing)
+        seen_listings[asin] = current_listing
 
         current_listing.representative_asin = rep_asin
         current_listing.agent_id = agent.id
@@ -409,13 +415,14 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         current_listing.observed_at = clean_moment(l_row.get("observedAt")) or now
         current_listing.updated_at = clean_moment(l_row.get("updatedAt")) or now
 
+    seen_trademarks: dict[str, AmazonSpyTrademark] = {}
     for t_row in records.get("trademarks") or []:
         if not isinstance(t_row, dict):
             raise HTTPException(422, "Invalid trademark record")
         cid = clean_text(t_row.get("checkId"), 180)
         if not cid:
             continue
-        current_tm = db.get(AmazonSpyTrademark, (agent.tenant_id, agent.id, cid))
+        current_tm = seen_trademarks.get(cid) or db.get(AmazonSpyTrademark, (agent.tenant_id, agent.id, cid))
         if current_tm is None:
             current_tm = AmazonSpyTrademark(
                 tenant_id=agent.tenant_id,
@@ -424,6 +431,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
                 kind=clean_text(t_row.get("kind"), 32) or "product",
             )
             db.add(current_tm)
+        seen_trademarks[cid] = current_tm
         current_tm.keyword = clean_text(t_row.get("keyword"), 220)
         current_tm.title = clean_text(t_row.get("title"), 1000)
         current_tm.status = clean_text(t_row.get("status"), 32)
