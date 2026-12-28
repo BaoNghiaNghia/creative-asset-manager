@@ -15,7 +15,7 @@ from app.modules.auth_persistence.model import (
 from app.modules.auth_persistence.tenant_membership import TenantMembershipService
 from app.modules.authorization.principal_cache import principal_cache
 from app.modules.authorization.platform_admin import PlatformAdminService
-from app.modules.authorization.navigation_scope import NAVIGATION_MODULES, permissions_for_modules
+from app.modules.authorization.navigation_scope import NAVIGATION_MODULES, normalize_navigation_modules, permissions_for_modules
 from app.modules.authorization.model import (
     MembershipRoleModel,
     PermissionModel,
@@ -121,7 +121,11 @@ class TenantAccessAdminService:
                     "avatar_url": user.avatar_url,
                     "status": membership.status,
                     "roles": role_map[membership.id],
-                    "navigation_modules": membership.navigation_modules_json,
+                    "navigation_modules": (
+                        normalize_navigation_modules(membership.navigation_modules_json)
+                        if membership.navigation_modules_json is not None
+                        else None
+                    ),
                     "joined_at": membership.joined_at,
                     "last_login_at": user.last_login_at,
                 }

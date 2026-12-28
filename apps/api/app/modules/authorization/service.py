@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.modules.auth_persistence.model import AuthAuditEventModel, TenantMembershipModel
 from app.modules.auth_persistence.tenant_membership import TenantAccessError, TenantMembershipService
 from app.modules.authorization.principal_cache import principal_cache
-from app.modules.authorization.navigation_scope import NAVIGATION_MODULES, permissions_for_modules
+from app.modules.authorization.navigation_scope import NAVIGATION_MODULES, normalize_navigation_modules, permissions_for_modules
 from app.modules.authorization.model import MembershipRoleModel, PermissionModel, RoleModel, RolePermissionModel
 
 _KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{1,127}$")
@@ -60,7 +60,7 @@ class TenantAuthorizationService:
         roles = frozenset(row[0] for row in rows)
         assigned = membership.navigation_modules_json
         if assigned is not None and "tenant_admin" not in roles:
-            modules = frozenset(key for key in assigned if key in NAVIGATION_MODULES)
+            modules = frozenset(normalize_navigation_modules(assigned))
             active_permission_keys = frozenset(self.session.scalars(
                 select(PermissionModel.permission_key).where(PermissionModel.status == "active")
             ))

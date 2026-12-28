@@ -33,7 +33,6 @@ NAVIGATION_MODULES: dict[str, frozenset[str]] = {
         "realistic_review_ugc.configure", "assets.read", "assets.generate",
     }),
     "etsy-spy": frozenset({"etsy_spy.read", "etsy_spy.manage"}),
-    "amazon-spy": frozenset({"etsy_spy.read", "etsy_spy.manage"}),
     "pod-production": frozenset({"pod_production.read", "pod_production.run"}),
     "queue": frozenset({
         "ai_operations.read", "ai_jobs.retry", "ai_jobs.cancel",
@@ -55,14 +54,26 @@ NAVIGATION_LABELS = {
     "branding-dna": "Branding DNA",
     "realistic-review-ugc": "Realistic Review UGC",
     "tiktokshop": "TikTokShop · Scout & UGC",
-    "etsy-spy": "Etsy Spy",
-    "amazon-spy": "Amazon Spy",
+    "etsy-spy": "Tiktok Spy",
     "pod-production": "POD Production",
     "queue": "Job Queue",
     "generation": "Video Generation",
     "review-board": "Review Board",
     "access": "Access Management",
 }
+
+
+_RETIRED_NAVIGATION_MODULE_ALIASES: dict[str, str] = {
+    "amazon-spy": "etsy-spy",
+}
+
+
+def normalize_navigation_modules(modules: list[str] | set[str] | frozenset[str]) -> list[str]:
+    normalized = {
+        _RETIRED_NAVIGATION_MODULE_ALIASES.get(key, key)
+        for key in modules
+    }
+    return sorted(key for key in normalized if key in NAVIGATION_MODULES)
 
 
 def permissions_for_modules(modules: set[str] | frozenset[str]) -> frozenset[str]:
@@ -110,7 +121,7 @@ def navigation_for_api_path(path: str, workspace: str | None = None) -> str | No
             return "tiktokshop"
     prefixes = (
         ("/api/v1/etsy-spy", "etsy-spy"),
-        ("/api/v1/amazon-spy", "amazon-spy"),
+        ("/api/v1/amazon-spy", "etsy-spy"),
         ("/api/v1/pod-production", "pod-production"),
         ("/api/v1/branding-dna", "branding-dna"),
         ("/api/v1/admin/ai-operations", "operations"),
