@@ -54,8 +54,13 @@ SUPERSEDED = {
 }
 
 
-def front(tenant, slot, placement):
-    return tenant == TENANT and slot == 1 and placement in ("front", "left_chest", "right_chest")
+def front(tenant, slot, placement, garment_code="C1717"):
+    return (
+        (garment_code or "C1717") == "C1717"
+        and tenant == TENANT
+        and slot == 1
+        and placement in ("front", "left_chest", "right_chest")
+    )
 
 
 def verified(listing, item):
@@ -82,6 +87,8 @@ def verified(listing, item):
 
 
 def target(tenant, listing, d):
+    if (d.get("garment_code") or "C1717") != "C1717":
+        return None
     saved = d.get("saved", {}).get("1")
     if (tenant != TENANT or d.get("placement") != "front" or d.get("neck_previous")
             or d.get("render_policy") != "C1717_SKILL_ONLY_V1" or d.get("visual_policy") != "C1717_SOURCE_V4"

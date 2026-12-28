@@ -62,19 +62,22 @@ def _folder_matches_artwork(tags, artwork):
     return True
 
 
-async def available(tenant, listing, *, artwork=""):
-    _check(re.fullmatch(r"[0-9]{5,20}", listing))
+async def available(tenant, listing, *, artwork="", garment_code="C1717"):
+    sku = str(garment_code or "C1717").strip().upper()
+    _check(re.fullmatch(r"[0-9]{5,20}", listing) and sku in ("C1717", "G180", "G185", "G500"))
+    vfolder = "video_ugc" if sku == "C1717" else f"video_ugc_{sku.lower()}"
     provider, folder = storage.provider_and_folder()
     _check(folder == storage.ROOT_FOLDER_ID)
     await storage.verify_private_drive_destination(provider, folder)
     async with httpx.AsyncClient(headers={"Authorization": "Bearer " + await provider.get_access_token()},
             transport=drive_io.transport(), timeout=25) as client:
-        folders = await _query(client, "name='video_ugc' and mimeType='application/vnd.google-apps.folder' "
+        folders = await _query(client, f"name='{vfolder}' and mimeType='application/vnd.google-apps.folder' "
             "and appProperties has { key='cam_listing' and value='" + listing + "' }")
         for item in folders:
             tags = item["appProperties"]
             _check(tags["cam_tenant"] == tenant and tags["cam_listing"] == listing
-                   and tags["cam_imagegen_node"] == "video-ugc-v1" and re.fullmatch("[A-Za-z0-9_-]{10,128}", item["id"]))
+                   and tags["cam_imagegen_node"] == "video-ugc-v1" and re.fullmatch("[A-Za-z0-9_-]{10,128}", item["id"])
+                   and (sku == "C1717" or tags.get("cam_target") in (None, sku)))
             if not _folder_matches_artwork(tags, artwork):
                 continue
             rows = await _query(client, "'" + item["id"] + "' in parents")
@@ -84,10 +87,13 @@ async def available(tenant, listing, *, artwork=""):
         return True
 
 
-async def existing_vertical_receipt(tenant, listing, artwork):
+async def existing_vertical_receipt(tenant, listing, artwork, *, garment_code="C1717"):
+    sku = str(garment_code or "C1717").strip().upper()
     if not (re.fullmatch(r"[0-9]{5,20}", str(listing or ""))
-            and isinstance(artwork, str) and re.fullmatch(r"[0-9a-f]{64}", artwork)):
+            and isinstance(artwork, str) and re.fullmatch(r"[0-9a-f]{64}", artwork)
+            and sku in ("C1717", "G180", "G185", "G500")):
         return None
+    vfolder = "video_ugc" if sku == "C1717" else f"video_ugc_{sku.lower()}"
     provider, folder = storage.provider_and_folder()
     _check(folder == storage.ROOT_FOLDER_ID)
     await storage.verify_private_drive_destination(provider, folder)
@@ -96,7 +102,7 @@ async def existing_vertical_receipt(tenant, listing, artwork):
             transport=drive_io.transport(), timeout=25) as client:
         folders = await _query(
             client,
-            "name='video_ugc' and mimeType='application/vnd.google-apps.folder' "
+            f"name='{vfolder}' and mimeType='application/vnd.google-apps.folder' "
             "and appProperties has { key='cam_listing' and value='" + listing + "' }",
             fields="incompleteSearch,nextPageToken,files(id,parents,appProperties)",
         )
@@ -163,7 +169,8 @@ async def existing_vertical_receipt(tenant, listing, artwork):
                     "storage_provider": "google_drive_managed",
                     "drive_file_id": fid,
                     "drive_folder_id": item["id"],
-                    "relativeFolder": f"listing_{listing}/design_{artwork[:16]}_{placement}/video_ugc",
+                    "relativeFolder": f"listing_{listing}/design_{artwork[:16]}_{placement}/{vfolder}",
+                    **({"garmentCode": sku} if sku != "C1717" else {}),
                     "storageVerified": True,
                     "qaStatus": "pending_review",
                     "mediaProcessing": "none",
@@ -185,9 +192,11 @@ async def existing_vertical_receipt(tenant, listing, artwork):
 async def save(tenant, approval, mp4):
     digest = sha256(mp4).hexdigest()
     revision = digest[:32]
+    sku = str(getattr(approval, "garment_code", "C1717") or "C1717").strip().upper()
     saved = await storage.store_muse_video(tenant_id=tenant, listing_id=approval.listing,
         artwork_sha256=approval.artwork, aspect="vertical", mp4=mp4, required_duration_seconds=BOUNDS,
-        storage_revision=revision, drive_only=True)
+        storage_revision=revision, drive_only=True,
+        **({"garment_code": sku} if sku != "C1717" else {}))
     _check(saved["storageVerified"] is True and saved["sha256"] == digest
            and saved["bytes"] == len(mp4) and saved["qaStatus"] == "pending_review")
     return saved

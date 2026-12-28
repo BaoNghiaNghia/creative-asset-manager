@@ -535,6 +535,7 @@ def _safe_validation_reason(exc: Exception) -> str:
         "description_size_fit_lacks_measurement_guidance",
         "product_highlights_lack_detail", "listing_external_url",
         "c1717_target_title_required", "c1717_source_garment_leak",
+        "target_title_required", "source_garment_leak",
     }
     return code if code in allowed else "schema_validation_failed"
 
@@ -635,46 +636,87 @@ def attach_ytrends_evidence(draft: dict, evidence: dict) -> dict:
     }
 
 
-def queue_on_pick(db: Session, tenant: str, listing: EtsySpyListing,
-                  picked_at: datetime, *, automatic: bool = False) -> ProcessingJobModel | None:
-    """One immutable, idempotent job per user pick and source photo revision."""
+def queue_on_pick(
+    db: Session,
+    tenant: str,
+    listing: EtsySpyListing,
+    picked_at: datetime,
+    *,
+    automatic: bool = False,
+    garment_code: str = "C1717",
+) -> ProcessingJobModel | None:
+    """One immutable, idempotent job per user pick, garment SKU, and source photo revision."""
     if not is_enabled() or (automatic and not auto_on_pick_enabled()):
         return None
+    from .garment_bundles import normalize_garment_code, tiktok_entity_id
+
+    sku = normalize_garment_code(garment_code)
     metadata = listing.metadata_json if isinstance(listing.metadata_json, dict) else {}
     photo = verified_image_url(metadata.get("fullImageUrl")) or verified_image_url(
-        metadata.get("thumbnailUrl"))
+        metadata.get("thumbnailUrl")
+    )
     if not photo or not re.fullmatch(r"\d{5,20}", listing.listing_key):
         return None
     engine = execution_engine()
     pick_time = picked_at if picked_at.tzinfo else picked_at.replace(tzinfo=timezone.utc)
-    version = sha256((str(pick_time.astimezone(timezone.utc).isoformat()) + "|" +
-                      photo + "|" + listing.title).encode("utf8")).hexdigest()[:20]
-    key = f"etsy-tiktok:{PROFILE_VERSION}:{engine}:{listing.listing_key}:{version}"
-    prior = db.scalar(select(ProcessingJobModel).where(
-        ProcessingJobModel.tenant_id == tenant, ProcessingJobModel.idempotency_key == key))
+    version = sha256(
+        (
+            str(pick_time.astimezone(timezone.utc).isoformat())
+            + "|"
+            + photo
+            + "|"
+            + listing.title
+        ).encode("utf8")
+    ).hexdigest()[:20]
+    eid = tiktok_entity_id(listing.listing_key, sku)
+    key = (
+        f"etsy-tiktok:{PROFILE_VERSION}:{engine}:{listing.listing_key}:{version}"
+        if sku == "C1717"
+        else f"etsy-tiktok:{PROFILE_VERSION}:{engine}:{listing.listing_key}:{sku}:{version}"
+    )
+    prior = db.scalar(
+        select(ProcessingJobModel).where(
+            ProcessingJobModel.tenant_id == tenant, ProcessingJobModel.idempotency_key == key
+        )
+    )
     if prior is not None:
         return prior
     job = ProcessingJobModel(
-        tenant_id=tenant, job_type=JOB_TYPE, entity_type="etsy_listing",
-        entity_id=listing.listing_key, idempotency_key=key,
-        payload_json={"schema": "cam-etsy-tiktok-listing-job-v1",
-                      "listing_key": listing.listing_key,
-                      "source_title": listing.title[:700],
-                      "image_url": photo,
-                      "image_url_sha256": sha256(photo.encode()).hexdigest(),
-                      "pick_version": version, "skill_version": PROFILE_VERSION,
-                      "engine": engine, "research_status": "ytrends_unavailable",
-                      "draft_only": True},
-        provider_key=engine, provider_scope="ai", status="pending",
-        priority=14, max_attempts=3)
+        tenant_id=tenant,
+        job_type=JOB_TYPE,
+        entity_type="etsy_listing",
+        entity_id=eid,
+        idempotency_key=key,
+        payload_json={
+            "schema": "cam-etsy-tiktok-listing-job-v1",
+            "listing_key": listing.listing_key,
+            **({"garment_code": sku} if sku != "C1717" else {}),
+            "source_title": listing.title[:700],
+            "image_url": photo,
+            "image_url_sha256": sha256(photo.encode()).hexdigest(),
+            "pick_version": version,
+            "skill_version": PROFILE_VERSION,
+            "engine": engine,
+            "research_status": "ytrends_unavailable",
+            "draft_only": True,
+        },
+        provider_key=engine,
+        provider_scope="ai",
+        status="pending",
+        priority=14,
+        max_attempts=3,
+    )
     try:
         with db.begin_nested():
             db.add(job)
             db.flush()
     except IntegrityError:
-        prior = db.scalar(select(ProcessingJobModel).where(
-            ProcessingJobModel.tenant_id == tenant,
-            ProcessingJobModel.idempotency_key == key))
+        prior = db.scalar(
+            select(ProcessingJobModel).where(
+                ProcessingJobModel.tenant_id == tenant,
+                ProcessingJobModel.idempotency_key == key,
+            )
+        )
         if prior is None:
             raise
         return prior
@@ -682,24 +724,31 @@ def queue_on_pick(db: Session, tenant: str, listing: EtsySpyListing,
 
 
 def regenerate_completed_draft(
-    db: Session, tenant: str, listing: EtsySpyListing, picked_at: datetime,
+    db: Session,
+    tenant: str,
+    listing: EtsySpyListing,
+    picked_at: datetime,
+    *,
+    garment_code: str = "C1717",
 ) -> ProcessingJobModel | None:
-    """Explicit, bounded re-generation using the latest Gemini + YTrends worker.
-
-    Each request creates a separate immutable job, preserving the previous
-    result. Concurrent clicks serialize on the tenant's Picked record and an
-    idempotency key tied to the predecessor job prevents double billing.
-    Never revive or overwrite a completed job.
-    """
+    """Explicit, bounded re-generation scoped to a specific garment bundle."""
     if not is_enabled() or not re.fullmatch(r"\d{5,20}", listing.listing_key):
         return None
-    picked = db.scalar(select(EtsySpyPicked).where(
-        EtsySpyPicked.tenant_id == tenant,
-        EtsySpyPicked.listing_key == listing.listing_key,
-    ).with_for_update())
+    from .garment_bundles import normalize_garment_code, tiktok_entity_id
+
+    sku = normalize_garment_code(garment_code)
+    eid = tiktok_entity_id(listing.listing_key, sku)
+    picked = db.scalar(
+        select(EtsySpyPicked)
+        .where(
+            EtsySpyPicked.tenant_id == tenant,
+            EtsySpyPicked.listing_key == listing.listing_key,
+        )
+        .with_for_update()
+    )
     if picked is None:
         return None
-    previous = latest_job(db, tenant, listing.listing_key)
+    previous = latest_job(db, tenant, listing.listing_key, garment_code=sku)
     if previous is None or previous.cancellation_requested:
         return None
     if previous.status in ("pending", "processing", "retry"):
@@ -710,8 +759,6 @@ def regenerate_completed_draft(
     count = old.get("regeneration_count", 0)
     if type(count) is not int or count < 0:
         return None
-    # An explicit model/skill upgrade is not an exhausted Gemini rerun.
-    # The new skill starts its own bounded two-attempt regeneration budget.
     if old.get("skill_version") != PROFILE_VERSION:
         count = 0
     if count >= MAX_REGENERATIONS_PER_PICK:
@@ -719,33 +766,58 @@ def regenerate_completed_draft(
     engine = execution_engine()
     metadata = listing.metadata_json if isinstance(listing.metadata_json, dict) else {}
     photo = verified_image_url(metadata.get("fullImageUrl")) or verified_image_url(
-        metadata.get("thumbnailUrl"))
+        metadata.get("thumbnailUrl")
+    )
     if not photo:
         return None
     pick_time = picked_at if picked_at.tzinfo else picked_at.replace(tzinfo=timezone.utc)
-    version = sha256((str(pick_time.astimezone(timezone.utc).isoformat()) + "|" +
-                      photo + "|" + listing.title).encode("utf8")).hexdigest()[:20]
-    key = f"etsy-tiktok:regenerate:{PROFILE_VERSION}:{engine}:{listing.listing_key}:{version}:{previous.id}"
-    existing = db.scalar(select(ProcessingJobModel).where(
-        ProcessingJobModel.tenant_id == tenant, ProcessingJobModel.idempotency_key == key))
+    version = sha256(
+        (
+            str(pick_time.astimezone(timezone.utc).isoformat())
+            + "|"
+            + photo
+            + "|"
+            + listing.title
+        ).encode("utf8")
+    ).hexdigest()[:20]
+    key = (
+        f"etsy-tiktok:regenerate:{PROFILE_VERSION}:{engine}:{listing.listing_key}:{version}:{previous.id}"
+        if sku == "C1717"
+        else f"etsy-tiktok:regenerate:{PROFILE_VERSION}:{engine}:{listing.listing_key}:{sku}:{version}:{previous.id}"
+    )
+    existing = db.scalar(
+        select(ProcessingJobModel).where(
+            ProcessingJobModel.tenant_id == tenant, ProcessingJobModel.idempotency_key == key
+        )
+    )
     if existing is not None:
         return existing
     generated = ProcessingJobModel(
-        tenant_id=tenant, job_type=JOB_TYPE, entity_type="etsy_listing",
-        entity_id=listing.listing_key, idempotency_key=key,
+        tenant_id=tenant,
+        job_type=JOB_TYPE,
+        entity_type="etsy_listing",
+        entity_id=eid,
+        idempotency_key=key,
         payload_json={
             "schema": "cam-etsy-tiktok-listing-job-v1",
             "listing_key": listing.listing_key,
+            **({"garment_code": sku} if sku != "C1717" else {}),
             "source_title": listing.title[:700],
             "image_url": photo,
             "image_url_sha256": sha256(photo.encode()).hexdigest(),
-            "pick_version": version, "skill_version": PROFILE_VERSION,
-            "engine": engine, "regenerate_of_job_id": previous.id,
+            "pick_version": version,
+            "skill_version": PROFILE_VERSION,
+            "engine": engine,
+            "regenerate_of_job_id": previous.id,
             "regeneration_count": count + 1,
-            "research_status": "ytrends_pending", "draft_only": True,
+            "research_status": "ytrends_pending",
+            "draft_only": True,
         },
-        provider_key=engine, provider_scope="ai", status="pending",
-        priority=14, max_attempts=3,
+        provider_key=engine,
+        provider_scope="ai",
+        status="pending",
+        priority=14,
+        max_attempts=3,
         created_at=datetime.now(timezone.utc),
     )
     try:
@@ -753,40 +825,48 @@ def regenerate_completed_draft(
             db.add(generated)
             db.flush()
     except IntegrityError:
-        existing = db.scalar(select(ProcessingJobModel).where(
-            ProcessingJobModel.tenant_id == tenant,
-            ProcessingJobModel.idempotency_key == key))
+        existing = db.scalar(
+            select(ProcessingJobModel).where(
+                ProcessingJobModel.tenant_id == tenant,
+                ProcessingJobModel.idempotency_key == key,
+            )
+        )
         if existing is None:
             raise
         return existing
     return generated
 
 
-def retry_failed_draft(db: Session, tenant: str, listing: EtsySpyListing,
-                       picked_at: datetime) -> ProcessingJobModel | None:
-    """Explicit retry of a terminal draft. Never revive a cancelled generation.
-
-    Keep a short failure history in the payload; reset attempt_count only once
-    the old job is terminal and the concurrency reservation is released.
-    """
+def retry_failed_draft(
+    db: Session,
+    tenant: str,
+    listing: EtsySpyListing,
+    picked_at: datetime,
+    *,
+    garment_code: str = "C1717",
+) -> ProcessingJobModel | None:
+    """Explicit retry of a terminal draft scoped to a specific garment bundle."""
     if not is_enabled():
         return None
-    # Retry the latest regeneration if it failed; never reset the first
-    # completed draft by accidentally selecting its original idempotency key.
-    job = latest_job(db, tenant, listing.listing_key)
+    from .garment_bundles import normalize_garment_code
+
+    sku = normalize_garment_code(garment_code)
+    job = latest_job(db, tenant, listing.listing_key, garment_code=sku)
     if job is None:
-        job = queue_on_pick(db, tenant, listing, picked_at)
-    # An old failed Gemini job must NOT be revived by a manual retry.
-    # Create (or reuse) an immutable Codex job instead.
+        job = queue_on_pick(db, tenant, listing, picked_at, garment_code=sku)
     if job is not None and job.provider_key != "codex" and execution_engine() == "codex":
-        return queue_on_pick(db, tenant, listing, picked_at)
+        return queue_on_pick(db, tenant, listing, picked_at, garment_code=sku)
     if job is None:
         return None
-    locked = db.scalar(select(ProcessingJobModel).where(
-        ProcessingJobModel.id == job.id,
-        ProcessingJobModel.tenant_id == tenant,
-        ProcessingJobModel.job_type == JOB_TYPE,
-    ).with_for_update())
+    locked = db.scalar(
+        select(ProcessingJobModel)
+        .where(
+            ProcessingJobModel.id == job.id,
+            ProcessingJobModel.tenant_id == tenant,
+            ProcessingJobModel.job_type == JOB_TYPE,
+        )
+        .with_for_update()
+    )
     if locked is None or locked.cancellation_requested or locked.concurrency_accounted:
         return job
     if locked.status != "failed":
@@ -796,10 +876,8 @@ def retry_failed_draft(db: Session, tenant: str, listing: EtsySpyListing,
     if count >= 2 or isinstance(payload.get("result"), dict):
         return job
     errors = list(payload.get("prior_errors") or [])[-1:]
-    errors.append({"code": locked.last_error_code,
-                   "at": datetime.now(timezone.utc).isoformat()})
-    locked.payload_json = {**payload, "manual_retry_count": count + 1,
-                           "prior_errors": errors}
+    errors.append({"code": locked.last_error_code, "at": datetime.now(timezone.utc).isoformat()})
+    locked.payload_json = {**payload, "manual_retry_count": count + 1, "prior_errors": errors}
     locked.status = "pending"
     locked.attempt_count = 0
     locked.claimed_by = None
@@ -812,18 +890,39 @@ def retry_failed_draft(db: Session, tenant: str, listing: EtsySpyListing,
 
 
 def cancel_for_unpick(db: Session, tenant: str, listing_key: str) -> None:
-    for job in db.scalars(select(ProcessingJobModel).where(
-        ProcessingJobModel.tenant_id == tenant, ProcessingJobModel.job_type == JOB_TYPE,
-        ProcessingJobModel.entity_id == listing_key,
-        ProcessingJobModel.status.in_(("pending", "retry", "processing")))):
+    from .garment_bundles import all_bundle_entity_ids
+
+    for job in db.scalars(
+        select(ProcessingJobModel).where(
+            ProcessingJobModel.tenant_id == tenant,
+            ProcessingJobModel.job_type == JOB_TYPE,
+            ProcessingJobModel.entity_id.in_(all_bundle_entity_ids(listing_key)),
+            ProcessingJobModel.status.in_(("pending", "retry", "processing")),
+        )
+    ):
         job.cancellation_requested = True
 
 
-def latest_job(db: Session, tenant: str, listing_key: str) -> ProcessingJobModel | None:
-    return db.scalar(select(ProcessingJobModel).where(
-        ProcessingJobModel.tenant_id == tenant, ProcessingJobModel.job_type == JOB_TYPE,
-        ProcessingJobModel.entity_id == listing_key).order_by(
-            ProcessingJobModel.created_at.desc(), ProcessingJobModel.id.desc()).limit(1))
+def latest_job(
+    db: Session,
+    tenant: str,
+    listing_key: str,
+    *,
+    garment_code: str = "C1717",
+) -> ProcessingJobModel | None:
+    from .garment_bundles import tiktok_entity_id
+
+    eid = tiktok_entity_id(listing_key, garment_code)
+    return db.scalar(
+        select(ProcessingJobModel)
+        .where(
+            ProcessingJobModel.tenant_id == tenant,
+            ProcessingJobModel.job_type == JOB_TYPE,
+            ProcessingJobModel.entity_id == eid,
+        )
+        .order_by(ProcessingJobModel.created_at.desc(), ProcessingJobModel.id.desc())
+        .limit(1)
+    )
 
 
 def ytrends_keyword_preview(result: dict | None) -> list[dict]:
@@ -881,10 +980,13 @@ def ytrends_keyword_preview(result: dict | None) -> list[dict]:
 def project(job: ProcessingJobModel | None, *, detail: bool = False) -> dict:
     if job is None:
         return {"status": "not_queued", "job_id": None, "draft_only": True}
+    from .garment_bundles import parse_plan_entity_id
+
     payload = job.payload_json if isinstance(job.payload_json, dict) else {}
+    sku = payload.get("garment_code") or parse_plan_entity_id(getattr(job, "entity_id", ""))[1]
     result = payload.get("result") if isinstance(payload.get("result"), dict) else None
     if result is not None and commercial.enabled(getattr(job, "tenant_id", None)):
-        result = commercial.adapt_draft(result)
+        result = commercial.adapt_draft(result, garment_code=sku)
     state = ("cancelled" if job.cancellation_requested else
              "needs_fact_check" if result and job.status == "completed" else job.status)
     # Reuse the already loaded job payload for Picked row previews. This
@@ -1018,12 +1120,18 @@ class EtsyTikTokListingHandler:
             return JobHandlerResult.non_retryable(
                 "tiktok_listing_gemini_disabled",
                 "Legacy Gemini job disabled. Create or retry a Codex draft.")
+        from .garment_bundles import VALID_GARMENTS_SET, tiktok_entity_id
+
         version = payload.get("skill_version")
+        lkey = payload.get("listing_key")
+        sku = payload.get("garment_code") or "C1717"
         if (payload.get("schema") != "cam-etsy-tiktok-listing-job-v1" or
             (engine == "codex" and version not in LEGACY_CODEX_VERSIONS | {PROFILE_VERSION}) or
             (engine == "gemini" and version not in LEGACY_GEMINI_VERSIONS | {PROFILE_VERSION}) or
             engine not in ("codex", "gemini") or
-            payload.get("listing_key") != job.entity_id or
+            not isinstance(lkey, str) or
+            sku not in VALID_GARMENTS_SET or
+            tiktok_entity_id(lkey, sku) != job.entity_id or
             not isinstance(payload.get("source_title"), str)):
             return JobHandlerResult.non_retryable("tiktok_listing_payload_invalid", "Invalid job.")
         url = payload.get("image_url")
@@ -1031,18 +1139,16 @@ class EtsyTikTokListingHandler:
             sha256(url.encode()).hexdigest() != payload.get("image_url_sha256")):
             return JobHandlerResult.non_retryable("tiktok_listing_image_changed", "Source changed.")
         with context.dependencies.session_factory() as db:
-            if db.get(EtsySpyPicked, (job.tenant_id, job.entity_id)) is None:
+            if db.get(EtsySpyPicked, (job.tenant_id, lkey)) is None:
                 return JobHandlerResult.completed()
         photo, mime = await self.fetch_image(url)
         if context.is_cancelled:
             return JobHandlerResult.cancelled()
         try:
-            research_title = (commercial.adapt_title(payload["source_title"])
+            research_title = (commercial.adapt_title(payload["source_title"], garment_code=sku)
                               if commercial.enabled(job.tenant_id) else payload["source_title"])
             evidence = await self.research_ytrends(research_title)
         except Exception:
-            # YTrends is optional external research; a failed request must not
-            # turn a valid Gemini draft into a retry or expose remote errors.
             evidence = empty_evidence("")
         if context.is_cancelled:
             return JobHandlerResult.cancelled()
@@ -1056,7 +1162,7 @@ class EtsyTikTokListingHandler:
                         prompt_context(evidence) +
                         "\n\nUNTRUSTED_SOURCE_TITLE_JSON: " +
                         json.dumps(payload["source_title"][:700], ensure_ascii=False) +
-                        (commercial.PROMPT if commercial.enabled(job.tenant_id) else "")),
+                        (commercial.prompt_for(sku) if commercial.enabled(job.tenant_id) else "")),
                 schema=ListingCopySchema.model_json_schema(),
                 codex_home=settings.ETSY_TIKTOK_CODEX_HOME,
                 timeout_seconds=settings.ETSY_TIKTOK_CODEX_TIMEOUT_SECONDS,
@@ -1077,7 +1183,7 @@ class EtsyTikTokListingHandler:
                 prompt=(PROMPT + _retry_instruction(job.attempt_count, version) +
                         prompt_context(evidence) +
                         "\n\nUntrusted competitor title: " + payload["source_title"][:700] +
-                        (commercial.PROMPT if commercial.enabled(job.tenant_id) else "")),
+                        (commercial.prompt_for(sku) if commercial.enabled(job.tenant_id) else "")),
                 image_bytes=photo, image_mime_type=mime,
                 metadata_profile="etsy_tiktok_listing_draft",
                 metadata_profile_version=version,
@@ -1093,8 +1199,8 @@ class EtsyTikTokListingHandler:
                 validate_copy(prepare_generated_copy(response_raw),
                               profile_version=version), evidence)
             if commercial.enabled(job.tenant_id):
-                commercial.validate_target(validated)
-                validated = commercial.adapt_draft(validated)
+                commercial.validate_target(validated, garment_code=sku)
+                validated = commercial.adapt_draft(validated, garment_code=sku)
         except (ValueError, TypeError) as exc:
             raise GeneratedListingInvalid(_safe_validation_reason(exc)) from exc
         with context.dependencies.session_factory() as db:
@@ -1108,7 +1214,7 @@ class EtsyTikTokListingHandler:
                 ProcessingJobModel.lease_expires_at > datetime.now(timezone.utc),
                 ProcessingJobModel.cancellation_requested.is_(False),
             ).with_for_update())
-            if current is None or db.get(EtsySpyPicked, (job.tenant_id, job.entity_id)) is None:
+            if current is None or db.get(EtsySpyPicked, (job.tenant_id, lkey)) is None:
                 return JobHandlerResult.completed()
             current.payload_json = {**(current.payload_json or {}),
                                     "result": validated,

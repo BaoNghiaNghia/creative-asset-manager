@@ -86,8 +86,17 @@ def enqueue_amazon_picked_redesign(
     tenant_id: str,
     listing: AmazonSpyListing,
     picked_at: datetime,
+    *,
+    garments: list[str] | None = None,
 ) -> tuple[str, ProcessingJobModel | None]:
     """Bridge an explicitly Picked Amazon listing into Picked AI Redesign."""
+    from app.modules.etsy_spy.garment_bundles import (
+        merge_target_garments,
+        normalize_garments,
+        picked_garments,
+    )
+
+    target_garments = normalize_garments(garments)
     redesign_key = asin_to_redesign_key(listing.listing_key)
     bridged = db.get(EtsySpyPicked, (tenant_id, redesign_key))
     if bridged is None:
@@ -95,8 +104,14 @@ def enqueue_amazon_picked_redesign(
             tenant_id=tenant_id,
             listing_key=redesign_key,
             picked_at=picked_at,
+            target_garments=target_garments,
         )
         db.add(bridged)
+        db.flush()
+    elif garments is not None:
+        bridged.target_garments = merge_target_garments(
+            picked_garments(bridged), target_garments, mode="append"
+        )
         db.flush()
     virtual_listing = virtual_listing_for_amazon(listing, redesign_key)
     job = create_extraction_on_pick(

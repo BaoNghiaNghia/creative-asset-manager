@@ -126,20 +126,23 @@ def delivery(jobs):
 
 def reconciliation(db, tenant):
     """Re-evaluate original child, owner, gallery and saved receipt together."""
+    from .garment_bundles import parse_plan_entity_id
     plans = [r for r in db.scalars(pf.rows(tenant))
              if r.payload_json.get("state") == "review" and r.payload_json.get("reason") == "unconfirmed"]
     if not plans:
         return []
     dispatches = {s.entity_id: s for s in db.scalars(pf.rows(tenant, pf.SEND).where(
         pf.Job.entity_id.in_([r.payload_json.get("child") for r in plans])))}
+    lkeys = list({parse_plan_entity_id(r.entity_id)[0] for r in plans})
     gallery = {(i.listing_key, i.pack_id, i.slot): i for i in db.scalars(select(pf.Image).where(
-        pf.Image.tenant_id == tenant, pf.Image.listing_key.in_([r.entity_id for r in plans])))}
+        pf.Image.tenant_id == tenant, pf.Image.listing_key.in_(lkeys)))}
     report = []
     for row in plans:
         d = row.payload_json
         slot, child = d.get("slot"), d.get("child")
         s = dispatches.get(child)
-        image = gallery.get((row.entity_id, d.get("pack"), slot))
+        lkey = parse_plan_entity_id(row.entity_id)[0]
+        image = gallery.get((lkey, d.get("pack"), slot))
         state = "conflict"
         if (child and row.claimed_by and s and s.claimed_by == row.claimed_by and
                 s.payload_json.get("plan") == row.id and s.payload_json.get("listing") == row.entity_id and

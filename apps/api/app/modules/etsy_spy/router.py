@@ -1404,11 +1404,21 @@ def listings(
         db, tenant, {listing.listing_key for listing, _ in rows}
     ) if pick_state == "picked" and rows else {}
     video_ugc_by_key = {}
+    bundle_proj_by_key: dict[str, dict[str, Any]] = {}
     if pick_state == "picked" and rows:
+        from .garment_bundles import project_picked_garment_bundles
         ids = {listing.listing_key for listing, _ in rows}
-        video_ugc_by_key = video_ugc_views(db, tenant, db.scalars(
+        muse_jobs = list(db.scalars(
             select(CamMuseJob).where(CamMuseJob.tenant_id == tenant,
                                      CamMuseJob.listing_key.in_(ids))).all())
+        video_ugc_by_key = video_ugc_views(db, tenant, muse_jobs)
+        bundle_proj_by_key = project_picked_garment_bundles(
+            db,
+            tenant,
+            ids,
+            listing_image_badges=listing_image_badges,
+            muse_jobs_by_key={j.listing_key: j for j in muse_jobs},
+        )
     # Single tenant-scoped query across the current Picked page; never N+1.
     tiktok_by_key: dict[str, dict] = {}
     if pick_state == "picked" and rows:
@@ -1457,12 +1467,28 @@ def listings(
                 if is_amz
                 else (listing.listing_key in auto_by_key or listing.listing_key in later_by_key)
             )} if image_gallery else {}),
-            **({"tiktokListing": tiktok_by_key.get(listing.listing_key, {"status": "not_queued", "draft_only": True}),
+            **((lambda bp: {
+                "targetGarments": bp.get("targetGarments", ["C1717"]),
+                "activeBundleGarment": bp.get("activeBundleGarment", "C1717"),
+                "garmentBundles": bp.get("garmentBundles", []),
+                "tiktokListingByGarment": bp.get("tiktokListingByGarment", {}),
+                "videoUgcByGarment": bp.get("videoUgcByGarment", {}),
+                "tiktokListing": (
+                    tiktok_by_key.get(listing.listing_key)
+                    or (bp.get("tiktokListingByGarment") or {}).get(bp.get("activeBundleGarment", "C1717"))
+                    or {"status": "not_queued", "draft_only": True}
+                ),
                 "smsPush": sms_by_key.get(listing.listing_key),
                 "listingImages": listing_image_badges.get(listing.listing_key, []),
-                "videoUgc": video_ugc_by_key.get(listing.listing_key,
-                    {"status": "not_queued", "count": 0, "videos": []}),
-               }
+                "videoUgc": (
+                    video_ugc_by_key.get(listing.listing_key)
+                    if "C1717" in bp.get("targetGarments", ["C1717"]) and listing.listing_key in video_ugc_by_key
+                    else (bp.get("videoUgcByGarment") or {}).get(
+                        bp.get("activeBundleGarment", "C1717"),
+                        video_ugc_by_key.get(listing.listing_key, {"status": "not_queued", "count": 0, "videos": []}),
+                    )
+                ),
+            })(bundle_proj_by_key.get(listing.listing_key, {}))
                if pick_state == "picked" else {}),
             **({"internalReview": review_by_key.get(listing.listing_key, []),
                 "designs": designs_by_key.get(listing.listing_key, []),
@@ -1602,6 +1628,17 @@ def list_design_color_feedback(
     return {"latest": latest, "counts": tally, "sample_limit": 200}
 
 
+@router.get("/garment-options")
+def list_garment_options(principal: CurrentPrincipal = Depends(READ)):
+    """Available apparel models for Eligible Pick & Picked sequential garment bundles."""
+    from .garment_bundles import DEFAULT_GARMENTS, GARMENT_CATALOG
+
+    return {
+        "defaultGarments": list(DEFAULT_GARMENTS),
+        "garments": [dict(item) for item in GARMENT_CATALOG],
+    }
+
+
 @router.put("/listings/{listing_key}/pick")
 async def set_listing_pick(
     listing_key: str, request: Request,
@@ -1616,20 +1653,31 @@ async def set_listing_pick(
         raise HTTPException(422, "JSON object required") from None
     if not isinstance(payload, dict) or not isinstance(payload.get("picked"), bool):
         raise HTTPException(422, "picked must be true or false")
+    from .garment_bundles import normalize_garments
+    if payload["picked"] and "garments" in payload:
+        normalize_garments(payload.get("garments"))
     return await run_in_threadpool(_write_pick, db, principal.active_tenant_id, listing_key, payload)
 
 
 def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
+    from .garment_bundles import merge_target_garments, normalize_garments, picked_garments
+
+    requested_garments = normalize_garments(payload.get("garments")) if payload["picked"] else []
     amz_id = resolve_amazon_identity(db, tenant, listing_key)
     if amz_id is not None:
         return write_unified_amazon_pick(
-            db, tenant, listing_key, amz_id[0], amz_id[1], picked=payload["picked"]
+            db,
+            tenant,
+            listing_key,
+            amz_id[0],
+            amz_id[1],
+            picked=payload["picked"],
+            garments=requested_garments if payload["picked"] else None,
         )
     lock_extraction_queue(db, tenant)
     target = db.get(Picked, (tenant, listing_key))
     extraction_job = None
     if payload["picked"]:
-        # Pick and the external-only extraction job are committed atomically.
         eligible = db.scalar(select(Listing).where(
             Listing.tenant_id == tenant,
             Listing.listing_key == listing_key,
@@ -1643,13 +1691,27 @@ def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
         if db.scalar(_auto_later_ids(tenant, [listing_key])) is not None:
             raise HTTPException(409, "Listing is automatically classified Later by seasonal keyword")
         if target is None:
-            target = Picked(tenant_id=tenant, listing_key=listing_key,
-                            picked_at=utcnow())
+            target = Picked(
+                tenant_id=tenant,
+                listing_key=listing_key,
+                picked_at=utcnow(),
+                target_garments=requested_garments,
+            )
             db.add(target)
+        elif "garments" in payload and payload.get("garments") is not None:
+            target.target_garments = merge_target_garments(
+                picked_garments(target), requested_garments, mode="append"
+            )
+        final_garments = picked_garments(target)
         extraction_job = create_extraction_on_pick(db, tenant, eligible, target.picked_at)
-        queue_tiktok_skill_on_pick(db, tenant, eligible, target.picked_at,
-                                   automatic=True)
-        # Pick has priority over Later: a picked seed must stop grouping.
+        queue_tiktok_skill_on_pick(
+            db,
+            tenant,
+            eligible,
+            target.picked_at,
+            automatic=True,
+            garment_code=final_garments[0],
+        )
         if db.get(LaterSeed, (tenant, listing_key)) is not None:
             _lock_later_edits(db, tenant)
             release_seed_for_pick(db, tenant, [listing_key])
@@ -1659,7 +1721,212 @@ def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
         cancel_pending_extractions(db, tenant, listing_key)
         cancel_tiktok_skill_on_unpick(db, tenant, listing_key)
     db.commit()
-    return {"listingKey": listing_key, "picked": payload["picked"]}
+    if payload["picked"]:
+        return {
+            "listingKey": listing_key,
+            "picked": True,
+            "targetGarments": picked_garments(target),
+        }
+    return {"listingKey": listing_key, "picked": False}
+
+
+def _resolve_picked_listing_key(db: Session, tenant: str, raw_key: str) -> str:
+    if re.fullmatch(r"[0-9]{5,20}", raw_key) and db.get(Picked, (tenant, raw_key)) is not None:
+        return raw_key
+    amz_id = resolve_amazon_identity(db, tenant, raw_key)
+    if amz_id is not None and db.get(Picked, (tenant, amz_id[1])) is not None:
+        return amz_id[1]
+    raise HTTPException(404, "Picked listing not found")
+
+
+@router.put("/listings/{listing_key}/garments")
+async def update_picked_listing_garments(
+    listing_key: str,
+    request: Request,
+    principal: CurrentPrincipal = Depends(MANAGE),
+    db: Session = Depends(get_db),
+):
+    """Update or append sequential garment bundles on an already-Picked listing."""
+    if not (re.fullmatch(r"[0-9]{5,20}", listing_key) or re.fullmatch(r"[A-Za-z0-9]{10}", listing_key)):
+        raise HTTPException(422, "Invalid Listing ID")
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(422, "JSON object required") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(422, "JSON object required")
+    from .garment_bundles import normalize_garments
+
+    requested = normalize_garments(payload.get("garments"), allow_none=False)
+    mode = str(payload.get("mode") or "set").strip().lower()
+    if mode not in ("set", "append"):
+        raise HTTPException(422, "mode must be set or append")
+    return await run_in_threadpool(
+        _write_picked_garments, db, principal.active_tenant_id, listing_key, requested, mode
+    )
+
+
+def _write_picked_garments(
+    db: Session, tenant: str, raw_key: str, requested: list[str], mode: str
+) -> dict[str, Any]:
+    from . import picked_fleet as pf
+    from .garment_bundles import (
+        garment_has_verified_vertical_video,
+        merge_target_garments,
+        picked_garments,
+        plan_entity_id,
+        project_picked_garment_bundles,
+    )
+
+    lock_extraction_queue(db, tenant)
+    rkey = _resolve_picked_listing_key(db, tenant, raw_key)
+    picked = db.scalar(
+        select(Picked)
+        .where(Picked.tenant_id == tenant, Picked.listing_key == rkey)
+        .with_for_update()
+    )
+    if picked is None:
+        raise HTTPException(404, "Picked listing not found")
+
+    existing = picked_garments(picked)
+    mjob = db.get(CamMuseJob, (tenant, rkey))
+    started_skus: set[str] = set()
+    for sku in db.scalars(
+        select(ListingImage.garment_code)
+        .where(ListingImage.tenant_id == tenant, ListingImage.listing_key == rkey)
+        .distinct()
+    ).all():
+        started_skus.add(sku)
+    for sku in existing:
+        if pf.tracked(db, tenant, plan_entity_id(rkey, sku)) is not None:
+            started_skus.add(sku)
+        if garment_has_verified_vertical_video(mjob, sku):
+            started_skus.add(sku)
+
+    updated = merge_target_garments(existing, requested, mode=mode, protected=started_skus)
+    picked.target_garments = updated
+    db.flush()
+
+    proj = project_picked_garment_bundles(
+        db,
+        tenant,
+        {rkey},
+        listing_image_badges=listing_badges(db, tenant, {rkey}),
+        muse_jobs_by_key={rkey: mjob} if mjob is not None else {},
+    ).get(rkey, {})
+
+    active_sku = proj.get("activeBundleGarment", updated[0])
+    listing = db.scalar(
+        select(Listing)
+        .where(Listing.tenant_id == tenant, Listing.listing_key == rkey, Listing.is_current.is_(True))
+        .order_by(desc(Listing.observed_at), desc(Listing.updated_at))
+        .limit(1)
+    )
+    if listing is None:
+        listing = resolve_amazon_virtual_listing(db, tenant, rkey)  # type: ignore[assignment]
+    if listing is not None:
+        queue_tiktok_skill_on_pick(
+            db, tenant, listing, picked.picked_at, automatic=True, garment_code=active_sku
+        )
+
+    db.commit()
+    proj = project_picked_garment_bundles(
+        db,
+        tenant,
+        {rkey},
+        listing_image_badges=listing_badges(db, tenant, {rkey}),
+        muse_jobs_by_key={rkey: mjob} if mjob is not None else {},
+    ).get(rkey, {})
+    return {"ok": True, "listingKey": rkey, **proj}
+
+
+@router.post("/listings/{listing_key}/bundles/{garment_code}/advance")
+async def advance_picked_garment_bundle(
+    listing_key: str,
+    garment_code: str,
+    request: Request,
+    principal: CurrentPrincipal = Depends(MANAGE),
+    db: Session = Depends(get_db),
+):
+    """Operator safety valve: unlock the next garment bundle when current bundle is held."""
+    if not (re.fullmatch(r"[0-9]{5,20}", listing_key) or re.fullmatch(r"[A-Za-z0-9]{10}", listing_key)):
+        raise HTTPException(422, "Invalid Listing ID")
+    from .garment_bundles import normalize_garment_code
+
+    sku = normalize_garment_code(garment_code, default="")
+    reason = "operator_advance"
+    raw = await request.body()
+    if raw:
+        try:
+            body = json.loads(raw)
+            if isinstance(body, dict) and isinstance(body.get("reason"), str) and body["reason"].strip():
+                reason = body["reason"].strip()[:120]
+        except ValueError:
+            raise HTTPException(422, "Invalid JSON body") from None
+    return await run_in_threadpool(
+        _write_bundle_advance, db, principal.active_tenant_id, listing_key, sku, reason
+    )
+
+
+def _write_bundle_advance(
+    db: Session, tenant: str, raw_key: str, sku: str, reason: str
+) -> dict[str, Any]:
+    from .garment_bundles import (
+        picked_garments,
+        project_picked_garment_bundles,
+        record_bundle_advance,
+    )
+
+    lock_extraction_queue(db, tenant)
+    rkey = _resolve_picked_listing_key(db, tenant, raw_key)
+    picked = db.scalar(
+        select(Picked)
+        .where(Picked.tenant_id == tenant, Picked.listing_key == rkey)
+        .with_for_update()
+    )
+    if picked is None:
+        raise HTTPException(404, "Picked listing not found")
+    garments = picked_garments(picked)
+    if sku not in garments:
+        raise HTTPException(404, "Garment bundle is not enabled on this listing")
+    if garments[-1] == sku:
+        raise HTTPException(409, "No subsequent garment bundle to advance to")
+
+    record_bundle_advance(picked, sku, reason=reason)
+    db.flush()
+
+    mjob = db.get(CamMuseJob, (tenant, rkey))
+    proj = project_picked_garment_bundles(
+        db,
+        tenant,
+        {rkey},
+        listing_image_badges=listing_badges(db, tenant, {rkey}),
+        muse_jobs_by_key={rkey: mjob} if mjob is not None else {},
+    ).get(rkey, {})
+    next_sku = proj.get("activeBundleGarment", garments[-1])
+
+    listing = db.scalar(
+        select(Listing)
+        .where(Listing.tenant_id == tenant, Listing.listing_key == rkey, Listing.is_current.is_(True))
+        .order_by(desc(Listing.observed_at), desc(Listing.updated_at))
+        .limit(1)
+    )
+    if listing is None:
+        listing = resolve_amazon_virtual_listing(db, tenant, rkey)  # type: ignore[assignment]
+    if listing is not None:
+        queue_tiktok_skill_on_pick(
+            db, tenant, listing, picked.picked_at, automatic=True, garment_code=next_sku
+        )
+
+    db.commit()
+    proj = project_picked_garment_bundles(
+        db,
+        tenant,
+        {rkey},
+        listing_image_badges=listing_badges(db, tenant, {rkey}),
+        muse_jobs_by_key={rkey: mjob} if mjob is not None else {},
+    ).get(rkey, {})
+    return {"ok": True, "listingKey": rkey, "advancedGarment": sku, **proj}
 
 def _enqueue_missing_picked(db: Session, tenant: str, max_jobs: int, preview: bool) -> dict:
     """Shared idempotent SQL selection for API and explicit production backfill.
@@ -1998,6 +2265,7 @@ def tiktok_skill_overview(
 @router.get("/listings/{listing_key}/tiktok-listing")
 def listing_tiktok_skill_detail(
     listing_key: str,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
@@ -2005,9 +2273,15 @@ def listing_tiktok_skill_detail(
     if not re.fullmatch(r"[0-9]{5,20}", listing_key):
         raise HTTPException(422, "Invalid Etsy Listing ID")
     tenant = principal.active_tenant_id
-    if db.get(Picked, (tenant, listing_key)) is None:
+    picked = db.get(Picked, (tenant, listing_key))
+    if picked is None:
         raise HTTPException(404, "Picked listing not found")
-    current = latest_tiktok_skill_job(db, tenant, listing_key)
+    from .garment_bundles import normalize_garment_code, picked_garments, tiktok_entity_id
+
+    default_sku = picked_garments(picked)[0]
+    sku = normalize_garment_code(garment, default=default_sku)
+    eid = tiktok_entity_id(listing_key, sku)
+    current = latest_tiktok_skill_job(db, tenant, listing_key, garment_code=sku)
     view = project_tiktok_skill(current, detail=True)
     if current is not None:
         payload = current.payload_json if isinstance(current.payload_json, dict) else {}
@@ -2017,18 +2291,16 @@ def listing_tiktok_skill_detail(
                 ProcessingJobModel.id == parent_id,
                 ProcessingJobModel.tenant_id == tenant,
                 ProcessingJobModel.job_type == TIKTOK_LISTING_JOB_TYPE,
-                ProcessingJobModel.entity_id == listing_key,
+                ProcessingJobModel.entity_id == eid,
                 ProcessingJobModel.status == "completed",
                 ProcessingJobModel.cancellation_requested.is_(False),
             ))
             old = previous.payload_json if previous is not None else None
             if isinstance(old, dict) and isinstance(old.get("result"), dict):
-                # Project the explicit merchant-approved *draft-only* placeholder
-                # without mutating immutable historical generation results.
                 view["previous_draft"] = project_tiktok_skill(
                     previous, detail=True).get("result", old["result"])
                 view["previous_job_id"] = previous.id
-    return {"listingKey": listing_key, "enabled": tiktok_skill_enabled(), **view}
+    return {"listingKey": listing_key, "garmentCode": sku, "enabled": tiktok_skill_enabled(), **view}
 
 
 def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, draft_override=None) -> dict:
@@ -2066,8 +2338,9 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
             image_rows, active = [], None
     draft = picked.listing_idea_draft if draft_override is None else draft_override
     draft = draft if isinstance(draft, dict) else {}
+    from .garment_bundles import BUNDLE_OVERRIDES_KEY
     from .sms_mockup_incremental import KEY as mockup_progress_key, POLICY as incremental_policy
-    legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key)}
+    legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key,BUNDLE_OVERRIDES_KEY)}
     view = compose(listing_key=key, source=source, seo=seo, designs=designs,
                    video_ugc=video, listing_image_count=len(image_rows), table_links=table_links,
                    saved=legacy_draft)
@@ -2134,10 +2407,11 @@ async def save_listing_idea_preflight(
         data = validate_draft(json.loads(raw))
     except (ValueError, TypeError, RecursionError):
         raise HTTPException(422, "Invalid listing idea draft")
+    from .garment_bundles import BUNDLE_OVERRIDES_KEY
     from .listing_sms_sync import RECEIPT_KEY
     previous = picked.listing_idea_draft
     from .sms_mockup_incremental import KEY as mockup_progress_key
-    for internal_key in (RECEIPT_KEY,mockup_progress_key):
+    for internal_key in (RECEIPT_KEY,mockup_progress_key,BUNDLE_OVERRIDES_KEY):
         if isinstance(previous,dict) and isinstance(previous.get(internal_key),dict):
             data[internal_key]=previous[internal_key]
     view = _listing_idea_preflight_view(db, tenant, picked, draft_override=data)
@@ -2545,6 +2819,7 @@ async def sms_video_share(listing_key: str, request: Request, response: Response
 @router.post("/listings/{listing_key}/tiktok-listing/queue")
 def queue_listing_tiktok_skill(
     listing_key: str,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(MANAGE),
     db: Session = Depends(get_db),
 ):
@@ -2557,6 +2832,9 @@ def queue_listing_tiktok_skill(
     picked = db.get(Picked, (tenant, listing_key))
     if picked is None:
         raise HTTPException(404, "Picked listing not found")
+    from .garment_bundles import normalize_garment_code, picked_garments
+
+    sku = normalize_garment_code(garment, default=picked_garments(picked)[0])
     listing = db.scalar(select(Listing).where(
         Listing.tenant_id == tenant, Listing.listing_key == listing_key,
         Listing.is_current.is_(True)).order_by(
@@ -2565,16 +2843,17 @@ def queue_listing_tiktok_skill(
         listing = resolve_amazon_virtual_listing(db, tenant, listing_key)  # type: ignore[assignment]
     if listing is None:
         raise HTTPException(409, "Listing photo source unavailable")
-    job = queue_tiktok_skill_on_pick(db, tenant, listing, picked.picked_at)
+    job = queue_tiktok_skill_on_pick(db, tenant, listing, picked.picked_at, garment_code=sku)
     if job is None:
         raise HTTPException(409, "Verified source image unavailable")
     db.commit()
-    return {"listingKey": listing_key, **project_tiktok_skill(job)}
+    return {"listingKey": listing_key, "garmentCode": sku, **project_tiktok_skill(job)}
 
 
 @router.post("/listings/{listing_key}/tiktok-listing/retry")
 def retry_listing_tiktok_skill(
     listing_key: str,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(MANAGE),
     db: Session = Depends(get_db),
 ):
@@ -2587,6 +2866,9 @@ def retry_listing_tiktok_skill(
     picked = db.get(Picked, (tenant, listing_key))
     if picked is None:
         raise HTTPException(404, "Picked listing not found")
+    from .garment_bundles import normalize_garment_code, picked_garments
+
+    sku = normalize_garment_code(garment, default=picked_garments(picked)[0])
     listing = db.scalar(select(Listing).where(
         Listing.tenant_id == tenant, Listing.listing_key == listing_key,
         Listing.is_current.is_(True)).order_by(
@@ -2595,18 +2877,19 @@ def retry_listing_tiktok_skill(
         listing = resolve_amazon_virtual_listing(db, tenant, listing_key)  # type: ignore[assignment]
     if listing is None:
         raise HTTPException(409, "Listing photo source unavailable")
-    job = retry_tiktok_failed_draft(db, tenant, listing, picked.picked_at)
+    job = retry_tiktok_failed_draft(db, tenant, listing, picked.picked_at, garment_code=sku)
     if job is None:
         raise HTTPException(409, "Verified source image unavailable")
     if job.status == "failed":
         raise HTTPException(409, "Manual retry limit reached")
     db.commit()
-    return {"listingKey": listing_key, **project_tiktok_skill(job)}
+    return {"listingKey": listing_key, "garmentCode": sku, **project_tiktok_skill(job)}
 
 
 @router.post("/listings/{listing_key}/tiktok-listing/regenerate")
 def regenerate_listing_tiktok_skill(
     listing_key: str,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(MANAGE),
     db: Session = Depends(get_db),
 ):
@@ -2619,6 +2902,9 @@ def regenerate_listing_tiktok_skill(
     picked = db.get(Picked, (tenant, listing_key))
     if picked is None:
         raise HTTPException(404, "Picked listing not found")
+    from .garment_bundles import normalize_garment_code, picked_garments
+
+    sku = normalize_garment_code(garment, default=picked_garments(picked)[0])
     listing = db.scalar(select(Listing).where(
         Listing.tenant_id == tenant,
         Listing.listing_key == listing_key,
@@ -2628,17 +2914,18 @@ def regenerate_listing_tiktok_skill(
         listing = resolve_amazon_virtual_listing(db, tenant, listing_key)  # type: ignore[assignment]
     if listing is None:
         raise HTTPException(409, "Listing photo source unavailable")
-    job = regenerate_tiktok_completed_draft(db, tenant, listing, picked.picked_at)
+    job = regenerate_tiktok_completed_draft(db, tenant, listing, picked.picked_at, garment_code=sku)
     if job is None:
         raise HTTPException(409, "Completed draft, verified image, or regeneration quota unavailable")
     db.commit()
-    return {"listingKey": listing_key, "enabled": True,
+    return {"listingKey": listing_key, "garmentCode": sku, "enabled": True,
             **project_tiktok_skill(job)}
 
 
 @router.post("/listings/{listing_key}/tiktok-listing/ytrends/refresh")
 async def refresh_listing_tiktok_ytrends(
     listing_key: str,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(MANAGE),
     db: Session = Depends(get_db),
 ):
@@ -2649,9 +2936,13 @@ async def refresh_listing_tiktok_ytrends(
     if not tiktok_skill_enabled() or not settings.ETSY_TIKTOK_YTRENDS_ENABLED:
         raise HTTPException(503, "YTrends research is disabled")
     tenant = principal.active_tenant_id
-    if db.get(Picked, (tenant, listing_key)) is None:
+    picked = db.get(Picked, (tenant, listing_key))
+    if picked is None:
         raise HTTPException(404, "Picked listing not found")
-    current = latest_tiktok_skill_job(db, tenant, listing_key)
+    from .garment_bundles import normalize_garment_code, picked_garments
+
+    sku = normalize_garment_code(garment, default=picked_garments(picked)[0])
+    current = latest_tiktok_skill_job(db, tenant, listing_key, garment_code=sku)
     payload = current.payload_json if current is not None else None
     if (current is None or current.status != "completed" or
             current.cancellation_requested or not isinstance(payload, dict) or
@@ -2661,7 +2952,7 @@ async def refresh_listing_tiktok_ytrends(
     if not isinstance(source_title, str):
         raise HTTPException(409, "Source title unavailable")
     evidence = await research_etsy_keyword_set(
-        commercial.adapt_title(source_title) if commercial.enabled(tenant) else source_title, enabled=True,
+        commercial.adapt_title(source_title, garment_code=sku) if commercial.enabled(tenant) else source_title, enabled=True,
         bearer_token=settings.ETSY_TIKTOK_YTRENDS_BEARER_TOKEN.get_secret_value(),
         timeout_seconds=settings.ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS,
         force_refresh=True,  # a user click must query the source, not 6h cache
@@ -2872,10 +3163,22 @@ async def bulk_listing_decision(
         re.fullmatch(r"[0-9]{5,20}", item) or re.fullmatch(r"[A-Za-z0-9]{10}", item)
     ) for item in ids) or len(set(ids)) != len(ids):
         raise HTTPException(422, "Invalid or duplicate listing ID")
-    return await run_in_threadpool(_write_bulk, db, principal.active_tenant_id, action, ids)
+    from .garment_bundles import normalize_garments
+    target_garments = normalize_garments(payload.get("garments")) if action == "pick" else None
+    return await run_in_threadpool(
+        _write_bulk, db, principal.active_tenant_id, action, ids, target_garments
+    )
 
 
-def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
+def _write_bulk(
+    db: Session,
+    tenant: str,
+    action: str,
+    ids: list[str],
+    garments: list[str] | None = None,
+):
+    from .garment_bundles import normalize_garments
+    target_garments = normalize_garments(garments) if action == "pick" else []
     if action == "later":
         _lock_later_edits(db, tenant)
     else:
@@ -2889,7 +3192,9 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
         else:
             etsy_ids.append(item)
     amz_applied, amz_skipped = (
-        apply_unified_amazon_bulk(db, tenant, action, amz_pairs) if amz_pairs else ([], [])
+        apply_unified_amazon_bulk(db, tenant, action, amz_pairs, garments=target_garments)
+        if amz_pairs
+        else ([], [])
     )
     if not etsy_ids:
         db.commit()
@@ -2897,6 +3202,7 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
             "ok": True, "action": action, "requested": len(ids),
             "applied": len(amz_applied), "appliedListingKeys": amz_applied,
             "skippedCount": len(amz_skipped), "skipped": amz_skipped,
+            **({"targetGarments": target_garments} if action == "pick" else {}),
         }
     total_requested = len(ids)
     ids = etsy_ids
@@ -2929,11 +3235,22 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
             skipped.append({"listingKey": listing_id, "reason": reason})
             continue
         if action == "pick":
-            decision = Picked(tenant_id=tenant, listing_key=listing_id, picked_at=utcnow())
+            decision = Picked(
+                tenant_id=tenant,
+                listing_key=listing_id,
+                picked_at=utcnow(),
+                target_garments=target_garments,
+            )
             db.add(decision)
             create_extraction_on_pick(db, tenant, source, decision.picked_at)
-            queue_tiktok_skill_on_pick(db, tenant, source, decision.picked_at,
-                                       automatic=True)
+            queue_tiktok_skill_on_pick(
+                db,
+                tenant,
+                source,
+                decision.picked_at,
+                automatic=True,
+                garment_code=target_garments[0],
+            )
         else:
             db.add(LaterSeed(
                 tenant_id=tenant, listing_key=listing_id,
@@ -2954,7 +3271,8 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
     db.commit()
     return {"ok": True, "action": action, "requested": total_requested,
             "applied": len(all_applied), "appliedListingKeys": all_applied,
-            "skippedCount": len(all_skipped), "skipped": all_skipped}
+            "skippedCount": len(all_skipped), "skipped": all_skipped,
+            **({"targetGarments": target_garments} if action == "pick" else {})}
 
 
 @router.get("/keywords")
@@ -3669,6 +3987,7 @@ def set_muse_worker_admission(
 @router.post("/video-ugc/{listing_id}/regenerate", status_code=202)
 async def regenerate_muse_ugc_video(
     listing_id: str, expected: dict[str, str],
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(MANAGE), db: Session = Depends(get_db),
 ):
     """Delete selected verified outputs and queue new Muse work (manage only)."""
@@ -3676,12 +3995,13 @@ async def regenerate_muse_ugc_video(
     tenant = principal.active_tenant_id
     if not db.get(Picked, (tenant, listing_id)):
         raise HTTPException(404, "Picked listing not found")
-    return await regenerate(db, tenant, listing_id, expected)
+    return await regenerate(db, tenant, listing_id, expected, **({"garment_code": garment} if garment else {}))
 
 
 @router.get("/video-ugc/{listing_id}/{aspect}")
 async def read_muse_ugc_video(
     listing_id: str, aspect: str, request: Request,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
     """Private CAM-authenticated playback; never expose Muse/Drive credentials.
@@ -3698,21 +4018,33 @@ async def read_muse_ugc_video(
     tenant = principal.active_tenant_id
     if not db.get(Picked, (tenant, listing_id)):
         raise HTTPException(404, "Listing no longer Picked")
+    from .garment_bundles import garment_bundle_receipt, job_active_garment, normalize_garment_code
     job = db.get(CamMuseJob, (tenant, listing_id))
-    receipt = job.output_receipts if job and isinstance(job.output_receipts, dict) else {}
+    if garment:
+        sku = normalize_garment_code(garment)
+        receipt = garment_bundle_receipt(job, sku)
+    else:
+        sku = ""
+        receipt = job.output_receipts if job and isinstance(job.output_receipts, dict) else {}
     uploads = receipt.get("drive_uploads") or {}
     ratio = "9:16" if aspect == "vertical" else "16:9"
     video = uploads.get(ratio) if isinstance(uploads, dict) else None
+    artwork_sha = str((receipt.get("artworkSha256") if garment else None) or (job.artwork_sha256 if job else "") or "")
     if (not isinstance(video, dict) or video.get("storageVerified") is not True
             or video.get("storage_provider") != "google_drive_managed"
-            or not job or not job.artwork_sha256):
+            or not job or not artwork_sha):
         raise HTTPException(404, "CAM-verified MP4 unavailable")
+    if not sku:
+        sku = str(video.get("garmentCode") or job_active_garment(job) or "C1717").strip().upper()
     remote_id = str(video.get("drive_file_id") or "")
     folder_id = str(video.get("drive_folder_id") or "")
     sha = str(video.get("sha256") or "")
     from app.modules.muse_bridge.video_asset_identity import video_asset_id
     try:
-        expected_asset_id = video_asset_id(listing_id, job.artwork_sha256, aspect, video.get("storageRevision"))
+        expected_asset_id = video_asset_id(
+            listing_id, artwork_sha, aspect, video.get("storageRevision"),
+            **({"garment_code": sku} if sku != "C1717" else {}),
+        )
     except ValueError as exc:
         raise HTTPException(404, "Video metadata invalid") from exc
     if (not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", remote_id)
@@ -3804,6 +4136,7 @@ async def read_muse_ugc_video(
 @router.get("/video-ugc/{listing_id}/{aspect}/poster/{size}")
 async def read_muse_ugc_poster(
     listing_id: str, aspect: str, size: int, request: Request,
+    garment: str = Query(""),
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
     """Private cached WebP from a Drive-verified MP4; never expose originals.
@@ -3817,14 +4150,24 @@ async def read_muse_ugc_poster(
     tenant = principal.active_tenant_id
     if not db.get(Picked, (tenant, listing_id)):
         raise HTTPException(404, "Video poster unavailable")
+    from .garment_bundles import garment_bundle_receipt, job_active_garment, normalize_garment_code
     job = db.get(CamMuseJob, (tenant, listing_id))
-    uploads = (job.output_receipts or {}).get("drive_uploads") if job else {}
+    if garment:
+        sku = normalize_garment_code(garment)
+        receipt = garment_bundle_receipt(job, sku)
+    else:
+        sku = ""
+        receipt = (job.output_receipts or {}) if job else {}
+    uploads = receipt.get("drive_uploads") if isinstance(receipt, dict) else {}
     ratio = "9:16" if aspect == "vertical" else "16:9"
     video = uploads.get(ratio) if isinstance(uploads, dict) else None
+    resolved_art_sha = str((receipt.get("artworkSha256") if garment else None) or (job.artwork_sha256 if job else "") or "")
     if (not isinstance(video, dict) or video.get("storageVerified") is not True
             or video.get("storage_provider") != "google_drive_managed"
-            or not job or not job.artwork_sha256):
+            or not job or not resolved_art_sha):
         raise HTTPException(404, "Video poster unavailable")
+    if not sku:
+        sku = str(video.get("garmentCode") or job_active_garment(job) or "C1717").strip().upper()
     sha = str(video.get("sha256") or "")
     remote_id = str(video.get("drive_file_id") or "")
     folder_id = str(video.get("drive_folder_id") or "")
@@ -3838,7 +4181,7 @@ async def read_muse_ugc_poster(
         worker_ready, read_poster,
     )
     config = config_for_tenant(tenant)
-    artwork_sha = job.artwork_sha256
+    artwork_sha = resolved_art_sha
     db.rollback()
     kind = f"poster{size}"
     poster_cached = bool(config and await available(config, tenant=tenant, sha=sha, kind=kind))
@@ -3870,6 +4213,7 @@ async def read_muse_ugc_poster(
             tenant=tenant, listing_id=listing_id, artwork_sha=artwork_sha,
             sha=sha, aspect=aspect, remote_id=remote_id, folder_id=folder_id, size=size,
             **({"storage_revision": video["storageRevision"]} if "storageRevision" in video else {}),
+            **({"garment_code": sku} if sku != "C1717" else {}),
         )
         if payload is None:
             raise HTTPException(404, "Video poster unavailable")

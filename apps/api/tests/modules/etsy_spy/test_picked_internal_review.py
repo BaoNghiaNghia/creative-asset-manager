@@ -35,10 +35,10 @@ def test_picked_hold_private_original_and_replay(scenario, monkeypatch, tmp_path
     post("defer", reason="unconfirmed", **grant)
     for field, val in (("source_job_id", "sg-"+"4"*40), ("source_sha256","8"*64),
             ("design_sha256","9"*64), ("slot",2), ("pack_id","sp-"+"9"*40),
-            ("placement","back"), ("fleet_ticket","5"*48), ("fleet_ticket",None)):
+            ("placement","back"), ("garment_code","G180"), ("fleet_ticket","5"*48), ("fleet_ticket",None)):
         deny(dict(body, **{field:val}),409)
     for field, val in (("slot",True),("slot",11),("print_ready",True),("review_only",False),
-                       ("garment_code","G180"),("source_job_id",None),("png_base64","!")):
+                       ("garment_code","995M"),("source_job_id",None),("png_base64","!")):
         deny(dict(body, **{field:val}),422)
     row = pf.tracked(db, job.tenant_id, job.entity_id)
     before = dict(row.payload_json)

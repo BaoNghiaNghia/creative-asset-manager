@@ -87,7 +87,69 @@ def safe_render_title(source_title: str | None) -> str:
     return "Original approved print artwork"
 
 
-def render_context(*, title: str, artwork_sha256: str | None) -> dict:
+_GARMENT_SPECS = {
+    "G500": {
+        "name": "Gildan 5000",
+        "type": "short_sleeve_crew_neck_tshirt",
+        "construction": "classic heavy-cotton short-sleeve crew-neck T-shirt, regular unisex fit; two visible SHORT sleeves, straight hem, no hood, drawstrings, kangaroo pocket, or sweatshirt ribbed cuffs",
+        "reject": GARMENT_REJECT,
+    },
+    "G180": {
+        "name": "Gildan 18000",
+        "type": "long_sleeve_crewneck_sweatshirt",
+        "construction": "Heavy Blend long-sleeve crewneck fleece sweatshirt, ribbed crew collar, full-length long sleeves with ribbed cuffs and ribbed waistband hem; NO hood, drawstrings, or kangaroo pocket",
+        "reject": ("hoodie", "hooded sweatshirt", "hood", "drawstrings", "kangaroo pocket", "short-sleeve t-shirt", "tank top", "zip hoodie"),
+    },
+    "G185": {
+        "name": "Gildan 18500",
+        "type": "long_sleeve_pullover_hoodie",
+        "construction": "Heavy Blend pullover fleece hoodie with attached hood, matching drawstrings kept clear of chest print, front lower kangaroo pouch pocket below the print, full-length long sleeves with ribbed cuffs and ribbed waistband hem",
+        "reject": ("short-sleeve t-shirt", "tank top", "zip-front hoodie", "full-zip jacket", "button shirt"),
+    },
+}
+
+
+def render_context(*, title: str, artwork_sha256: str | None, garment_code: str = "C1717") -> dict:
+    sku = str(garment_code or "C1717").strip().upper()
+    if sku in _GARMENT_SPECS:
+        spec = _GARMENT_SPECS[sku]
+        render_title = safe_render_title(title)
+        mismatch_risk = bool(_CONFLICTING_APPAREL.search(title or ""))
+        return {
+            "policyVersion": f"CAM_VIDEO_{sku}_GARMENT_LOCK_V1",
+            "garmentSku": sku,
+            "garmentName": spec["name"],
+            "garmentType": spec["type"],
+            "construction": spec["construction"],
+            "designTheme": render_title,
+            "renderTitle": render_title,
+            "titleSource": "sanitized_marketplace_theme_only",
+            "originalTitleRole": "seo_metadata_only_kept_in_CAM_not_in_render_prompt",
+            "marketplaceTitleHasGarmentConflict": mismatch_risk,
+            "garmentVisualQaPriority": "HIGH" if mismatch_risk else "NORMAL",
+            "sourceOfTruth": f"approved_CAM_{sku}_garment_and_native_master",
+            "artworkSource": "cam_approved_native_master_png",
+            "artworkSha256": artwork_sha256,
+            "marketplaceProductImageRole": "design_comparison_only_not_start_frame",
+            "approvedStartFrameRole": f"{sku}_worn_hero_or_separately_generated_{sku}_photo",
+            "startFrameMustShowApprovedGarment": True,
+            "colorPolicy": f"approved_{sku}_base_color_or_design_contrast_color",
+            "decorationMethod": "flat_ink_print_only",
+            "printPosition": "front_center",
+            "firstInkBelowLowerCollarMm": 150,
+            "rejectGarmentTypes": list(spec["reject"]),
+            "preUploadVisualQaRequired": True,
+            "preUploadVisualQaChecks": [
+                f"The upper body wears ONLY a real-looking {spec['name']} ({sku}) matching {spec['construction']}",
+                "Native Master artwork matches the approved SHA, original printed wording and flat ink",
+            ],
+            "preUploadVisualQaExecutor": "Muse_worker_visual_review_before_upload",
+            "camServerCannotVerifyGarmentFromCodecAlone": True,
+            "independentPostUploadVisualReviewStatus": "pending_review",
+            "onGarmentMismatch": "GARMENT_MISMATCH_HOLD_do_not_upload_or_complete",
+            "reRenderPolicy": "only_missing_aspect_after_new_authorized_canary",
+            "renderInstruction": f"Create a real adult wearing exactly one {spec['name']} ({sku}) — {spec['construction']} — with the exact approved Native Master print.",
+        }
     """Machine-readable authoritative garment and pre-upload QA contract."""
     render_title = safe_render_title(title)
     mismatch_risk = bool(_CONFLICTING_APPAREL.search(title or ""))

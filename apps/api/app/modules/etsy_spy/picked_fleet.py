@@ -62,6 +62,7 @@ class Command(BaseModel):
     availability: Literal["", "ready", "quota", "busy", "paused"] = ""
     retry_seconds: int = Field(default=0, ge=0, le=604800)
     listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
+    garment_code: Literal["", "C1717", "G180", "G185", "G500"] = ""
     ticket: str = Field(default="", pattern=r"^([0-9a-f]{48})?$")
     child: str = Field(default="", pattern=r"^(sg-[a-f0-9]{40})?$")
     reason: Literal["", "busy", "source_check", "missing_reference", "qa_hold", "unconfirmed"] = ""
@@ -114,10 +115,78 @@ def active_image(tenant):
     return ~previous.exists()
 
 
+def _plan_identity(row) -> tuple[str, str]:
+    from .garment_bundles import parse_plan_entity_id
+    lkey, sku = parse_plan_entity_id(row.entity_id)
+    d = row.payload_json if row and isinstance(row.payload_json, dict) else {}
+    return lkey, (d.get("garment_code") or sku)
+
+
+def _resolve_active_bundle_garments(db, t, picked, gallery) -> dict[str, str]:
+    """Resolve the single currently active garment SKU per Picked listing."""
+    if not picked:
+        return {}
+    from app.modules.muse_bridge.model import CamMuseJob
+    from .garment_bundles import active_bundle_garment, picked_garments
+
+    fast: dict[str, str] = {}
+    need_lookup: set[str] = set()
+    for k, p in picked.items():
+        gs = picked_garments(p)
+        if len(gs) == 1:
+            fast[k] = gs[0]
+        else:
+            need_lookup.add(k)
+
+    if not need_lookup:
+        return fast
+
+    muse_by_key = {
+        m.listing_key: m
+        for m in db.scalars(
+            select(CamMuseJob).where(
+                CamMuseJob.tenant_id == t,
+                CamMuseJob.listing_key.in_(need_lookup),
+            )
+        ).all()
+    }
+    for k in need_lookup:
+        slots_by_sku = defaultdict(set)
+        for img in gallery.get(k, ()):
+            if isinstance(img.slot, int) and 1 <= img.slot <= 10:
+                slots_by_sku[img.garment_code].add(img.slot)
+        fast[k] = active_bundle_garment(
+            picked[k],
+            image_slots_by_sku=slots_by_sku,
+            muse_job=muse_by_key.get(k),
+        )
+    return fast
+
+
+def _resolve_plan_row(db, t, listing_key: str, garment_code: str = "", ticket: str = ""):
+    from .garment_bundles import VALID_GARMENTS, plan_entity_id
+    if garment_code:
+        return tracked(db, t, plan_entity_id(listing_key, garment_code))
+    primary = tracked(db, t, listing_key)
+    if not ticket:
+        return primary
+    wanted = proof(ticket)
+    if primary and secrets.compare_digest((primary.payload_json or {}).get("token_hash", ""), wanted):
+        return primary
+    for sku in VALID_GARMENTS:
+        if sku == "C1717":
+            continue
+        candidate = tracked(db, t, plan_entity_id(listing_key, sku))
+        if candidate and secrets.compare_digest((candidate.payload_json or {}).get("token_hash", ""), wanted):
+            return candidate
+    return primary
+
+
 def new_output(db, plan, sha):
+    lkey, _ = _plan_identity(plan)
     if plan.payload_json.get("renewal"):
         require(not db.scalar(select(Image.slot).where(
-            Image.tenant_id == plan.tenant_id, Image.listing_key == plan.entity_id,
+            Image.tenant_id == plan.tenant_id, Image.listing_key == lkey,
             Image.pack_id == plan.payload_json["renewal"]["previous"],
             Image.output_sha256 == sha).limit(1)), "previous_generation_output")
 
@@ -126,7 +195,7 @@ def prior_children(row):
     """Only a server-side renewal can separate the previous generation's dispatches."""
     d = row.payload_json if row else {}
     prior = list(d["renewal"]["children"]) if d.get("renewal") and d.get("render_policy") == SKILL_ONLY else []
-    if d.get("neck_revision") and neck.active(row.tenant_id, row.entity_id, d):
+    if row and d.get("neck_revision") and neck.active(row.tenant_id, _plan_identity(row)[0], d):
         prior.append(d["saved"]["1"][2])
         if older := neck.SUPERSEDED.get(d["neck_revision"]):
             prior.append(older)
@@ -415,7 +484,8 @@ def safe_release(db, m, master, *, prior=False, adopted=False):
 
 
 def usable_images(saved, plan):
-    return all(i.pack_id == plan["pack"] and i.garment_code == "C1717"
+    sku = plan.get("garment_code") or "C1717"
+    return all(i.pack_id == plan["pack"] and i.garment_code == sku
                and i.design_sha256 == plan["design"] and i.source_sha256 == plan["source"]
                and i.placement == plan["placement"] and i.slot in ORDER for i in saved)
 
@@ -597,17 +667,20 @@ def visual_receipt(d, payload):
 
 def details(plan, images, ticket):
     d = plan.payload_json
+    lkey, sku = _plan_identity(plan)
     needed = references(d["slot"])
     refs = {str(i.slot): i.output_sha256 for i in images if i.slot in needed}
     require(len(refs) == len(needed), "reference_missing")
     label = ({"render_policy": SKILL_ONLY} if d.get("render_policy") == SKILL_ONLY
              else {"title": d["title"]})
-    return {"ticket": ticket, "listing": plan.entity_id, "references": refs, **label,
+    garment_field = {"garment_code": sku} if sku != "C1717" else {}
+    return {"ticket": ticket, "listing": lkey, **garment_field, "references": refs, **label,
             **{k: d[k] for k in ("source", "design", "placement", "pack", "slot", "state", "child")}}
 
 
 def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "started")):
-    d, k = row.payload_json, row.entity_id
+    d = row.payload_json
+    k, sku = _plan_identity(row)
     require(d.get("state") in allowed, "grant_closed")
     if owned is not None:
         require(row.claimed_by == owned and ticket and secrets.compare_digest(
@@ -616,6 +689,7 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
         require(row.lease_expires_at and when(row.lease_expires_at) > utcnow(), "reservation_expired")
     picked, h, gallery, muse, deleted = snapshot(db, t, k)
     require(k in picked and k not in deleted and d["picked_at"] == when(picked[k].picked_at).isoformat())
+    sku_images = [i for i in gallery[k] if i.garment_code == sku]
     master, _ = design(h[k])
     require(master and all(d[a] == b for a, b in master.items()), "master_changed")
     if d.get("visual_policy") == VISUAL:
@@ -625,17 +699,18 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
         else:
             require(placement_identity(placement_photo(h[k][0], master)) == d.get("view") and
                     d.get("view") is not None, "source_view_changed")
-        require(visual_ready(d, gallery[k], VISUAL), "visual_review_required")
-    require(usable_images(gallery[k], d) and receipts_match(gallery[k], d), "gallery_changed")
-    require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=row.id) and
-                (m.payload_json.get(FENCE) or {}).get("plan") == row.id for m in muse[k]), "muse_conflict")
+        require(visual_ready(d, sku_images, VISUAL), "visual_review_required")
+    require(usable_images(sku_images, d) and receipts_match(sku_images, d), "gallery_changed")
+    if sku == "C1717":
+        require(all(m.id == d.get("handoff") and safe_release(db,m,master,prior=row.id) and
+                    (m.payload_json.get(FENCE) or {}).get("plan") == row.id for m in muse[k]), "muse_conflict")
     from app.modules.image_orchestrator.lite_api import reservation_blocks_legacy
     require(not reservation_blocks_legacy(db, t, k, fleet=True), "other_reservation")
-    return gallery[k]
+    return sku_images
 
 
-def get_owned(db, device, key, ticket):
-    row = tracked(db, device.tenant_id, key)
+def get_owned(db, device, key, ticket, garment_code: str = ""):
+    row = _resolve_plan_row(db, device.tenant_id, key, garment_code, ticket)
     require(row, "unknown_grant")
     images = inspect_plan(db, device.tenant_id, row, owned=device.id, ticket=ticket)
     return row, images
@@ -791,8 +866,9 @@ def can_yield_review(db, device, worker, row, images, now):
             or dispatch.payload_json.get("listing") != key or dispatch.payload_json.get("slot") != d["slot"]):
         return False
     # An uploaded private preview can still be awaiting native approval.
+    lkey, _ = _plan_identity(row)
     preview = ir._query(t).with_only_columns(Job.id).where(
-        Job.entity_id == key, Job.payload_json["kind"].as_string() == "picked_preview",
+        Job.entity_id == lkey, Job.payload_json["kind"].as_string() == "picked_preview",
         Job.payload_json["pack_id"].as_string() == d["pack"],
         Job.payload_json["slot"].as_integer() == d["slot"])
     return db.scalar(preview.limit(1)) is None
@@ -956,7 +1032,8 @@ def empty_repair(db, row, slot):
             or not any(x.entity_id == repair["child"] and x.claimed_by == repair["worker"] for x in prior)):
         return None
     from . import internal_review as ir
-    if (db.scalar(ir._query(tenant).with_only_columns(Job.id).where(Job.entity_id == listing,
+    lkey, _ = _plan_identity(row)
+    if (db.scalar(ir._query(tenant).with_only_columns(Job.id).where(Job.entity_id == lkey,
             Job.payload_json["pack_id"].as_string() == d["pack"],
             Job.payload_json["slot"].as_integer() == slot).limit(1))
             or db.scalar(select(Image.slot).where(Image.tenant_id == tenant,
@@ -972,15 +1049,16 @@ def report_empty(db, device, body, now):
     tenant, key = device.tenant_id, body.listing
     require(body.skill_only and body.child and body.empty_reason and body.evidence
             and admission_mode(tenant, body.visual_policy) == "live", "invalid_empty_report")
-    row = tracked(db, tenant, key)
+    row = _resolve_plan_row(db, tenant, key, body.garment_code, body.ticket)
     require(row is not None, "unknown_grant")
+    plan_eid = row.entity_id
     images = inspect_plan(db, tenant, row, owned=device.id, ticket=body.ticket, allowed=("review",))
     d = row.payload_json
     slot = d["slot"]
     require(d.get("reason") == "unconfirmed" and d.get("child") == body.child
             and d.get("visual_policy") == VISUAL and slot == choose_slot(images)
             and not d.get("legacy_images") and not row.lease_expires_at, "not_empty_role")
-    prior = slot_dispatches(db, tenant, key, slot, plan=row)
+    prior = slot_dispatches(db, tenant, plan_eid, slot, plan=row)
     current = next((s for s in prior if s.entity_id == body.child), None)
     require(current and current.claimed_by == device.id and current.claimed_at
             and when(current.claimed_at) <= now - timedelta(minutes=10)
@@ -1001,7 +1079,7 @@ def report_empty(db, device, body, now):
                         and old.payload_json.get("reason") == "quota_exhausted"
                         and old.payload_json.get("worker") == s.claimed_by, "quota_history_mismatch")
     elif body.empty_reason == "quota_exhausted":
-        require(len(prior) == 1 and quota_closure(tenant, key, d, body.child, body.evidence),
+        require(len(prior) == 1 and quota_closure(tenant, plan_eid, d, body.child, body.evidence),
                 "quota_receipt_mismatch")
     repair = dict(slot=slot, pack=d["pack"], sends=sorted(s.entity_id for s in prior),
                   worker=device.id, child=body.child, reason=body.empty_reason,
@@ -1014,7 +1092,7 @@ def report_empty(db, device, body, now):
     require(empty_repair(db, row, slot), "late_result_or_changed_dispatch")
     row.payload_json = {**d, "empty_repair": repair, "state": "available", "retry_at": 0,
                         "child": None, "reason": "confirmed_empty"}
-    record(db, tenant, "etsy_picked_empty_receipt", body.child, {**repair, "plan": row.id, "listing": key})
+    record(db, tenant, "etsy_picked_empty_receipt", body.child, {**repair, "plan": row.id, "listing": plan_eid})
     return {"recorded": True, "slot": slot, "attempt": len(prior)}
 
 
@@ -1061,19 +1139,19 @@ def command(db, device, body):
             "retry": now.timestamp() + body.retry_seconds if body.retry_seconds else None}}
         return {"recorded": True}
     if body.op == "status":
-        # A lost defer reply may leave a durable journal on the original host.
-        # Only return the matching terminal acknowledgement, never a new grant.
-        old = tracked(db, t, body.listing)
+        old = _resolve_plan_row(db, t, body.listing, body.garment_code, body.ticket)
         if old and old.payload_json.get("state") == "review" and old.payload_json.get("reason") == "unconfirmed":
             saved = inspect_plan(db, t, old, owned=device.id, ticket=body.ticket, allowed=("review",))
             return {"task": {**details(old, saved, body.ticket), "reason": "unconfirmed"}}
     if body.op in ("start", "defer", "status"):
-        row, images = get_owned(db, device, body.listing, body.ticket)
+        row, images = get_owned(db, device, body.listing, body.ticket, body.garment_code)
+        plan_eid = row.entity_id
+        lkey, sku = _plan_identity(row)
         d = dict(row.payload_json)
         if body.op == "start":
             require(body.child and (d["state"] == "reserved" or d["child"] == body.child))
             if d.get("neck_revision"):
-                require(neck.active(t, body.listing, d) and body.child != d["saved"]["1"][2]
+                require(sku == "C1717" and neck.active(t, lkey, d) and body.child != d["saved"]["1"][2]
                         and strict_render(body) and body.skill_only, "stale_neck_revision")
             else:
                 require(choose_slot(images) == d["slot"], "slot_already_received")
@@ -1082,10 +1160,10 @@ def command(db, device, body):
             if body.colors:
                 if d.get("anchor_version") == anchor.VERSION:
                     incoming = body.colors[0].shades
-                    require(anchor.valid(incoming) and (not anchor.palette(d) or anchor.palette(d) == incoming),
+                    require(anchor.valid(incoming, sku) and (not anchor.palette(d) or anchor.palette(d) == incoming),
                             "template_palette_changed")
                     anchor.bind(d)
-                colors10.bind_start(t, body.listing, d, body.child, body.colors[0])
+                colors10.bind_start(t, lkey, d, body.child, body.colors[0])
                 for image in images:
                     colors10.attach(image, d)
             if d["state"] == "reserved":
@@ -1096,8 +1174,6 @@ def command(db, device, body):
                             d.get("render_policy") == body.render_policy == SKILL_ONLY,
                             "skill_only_required")
                 require(claimed_today(db, t) < daily_cap(), "daily_cap")
-                # A new child or ticket cannot bypass a previously committed
-                # Send for this plan and slot, even after a lost reply.
                 from .simple_v3 import ensure_unsent
                 if d.get("empty_repair"):
                     require(body.skill_only and empty_repair(db, row, d["slot"]), "stale_empty_repair")
@@ -1110,20 +1186,19 @@ def command(db, device, body):
                     d.pop("reason", None)
                 else:
                     ensure_unsent(db, t, row, body.child)
-                dispatch = record(db,t,SEND,body.child,{"listing":body.listing,"slot":d["slot"],"plan":row.id})
+                dispatch = record(db,t,SEND,body.child,{"listing":plan_eid,"slot":d["slot"],"plan":row.id})
                 dispatch.claimed_at,dispatch.claimed_by=now,device.id
                 d.update(child=body.child, state="started")
                 row.claimed_at = now
                 row.lease_expires_at = None
         elif body.op == "defer":
             require(body.reason)
-            # Submission uncertainty never times out into another Send.
             seconds = 30 if body.reason == "busy" else 1800
             hold = d["state"] == "started" or body.reason in ("qa_hold", "unconfirmed")
             d.update(state="review" if hold else "deferred", reason=body.reason,
                      retry_at=now.timestamp()+seconds)
             row.lease_expires_at = None
-            after_role(db, device, now, body.listing, d)
+            after_role(db, device, now, plan_eid, d)
         row.payload_json = d
         return {"task": details(row, images, body.ticket)}
     if body.op == "scan":
@@ -1138,24 +1213,33 @@ def command(db, device, body):
                 picked.pop(k)
     elif body.op != "claim":
         picked, h, gallery, muse, deleted = snapshot(db, t)
+    from .garment_bundles import pack_id_for, parse_plan_entity_id, plan_entity_id
     plans = {r.entity_id:r for r in db.scalars(rows(t))}
-    def revision(k):
-        if k not in plans or not strict_render(body) or not body.skill_only:
+    def revision(pk):
+        lkey, sku = parse_plan_entity_id(pk)
+        if sku != "C1717" or pk not in plans or not strict_render(body) or not body.skill_only:
             return None
-        return neck.target(t, k, plans[k].payload_json)
+        return neck.target(t, lkey, plans[pk].payload_json)
     workers = {r.entity_id:r for r in db.scalars(rows(t, ROSTER))}
     worker = workers.get(device.id)
     finish_ten = t == backfill.TENANT and strict_render(body)
     assigned = assigned_gallery(worker, plans) if finish_ten and worker else None
 
-    def prefer_gallery(picked, deleted):
+    def prefer_gallery(picked_map, deleted_set, active_pks, sku_galleries):
         if not finish_ten:
             return False
-        if assigned in picked and assigned not in deleted:
-            return True
-        return any(k in picked and k not in deleted and r.payload_json.get("state") == "available"
-                   and (backfill.priority(r) or 0 < len(gallery[k]) < len(ORDER))
-                   for k, r in plans.items())
+        if assigned:
+            alkey = parse_plan_entity_id(assigned)[0]
+            if alkey in picked_map and alkey not in deleted_set and active_pks.get(alkey) == assigned:
+                return True
+        active_pk_to_lkey = {pk: lk for lk, pk in active_pks.items()}
+        return any(
+            pk in active_pk_to_lkey
+            and active_pk_to_lkey[pk] not in deleted_set
+            and r.payload_json.get("state") == "available"
+            and (backfill.priority(r) or 0 < len(sku_galleries[active_pk_to_lkey[pk]]) < len(ORDER))
+            for pk, r in plans.items()
+        )
 
     if body.op in ("offer","confirm"):
         require(worker and worker.payload_json.get("seen",0) > now.timestamp()-240, "scan_required")
@@ -1218,46 +1302,51 @@ def command(db, device, body):
 
     if body.op == "scan":
         require(all(ID.fullmatch(k) for k in body.local+body.active))
+        active_skus = _resolve_active_bundle_garments(db, t, picked, gallery)
+        active_pks = {k: plan_entity_id(k, active_skus[k]) for k in picked}
+        sku_galleries = {k: [i for i in gallery[k] if i.garment_code == active_skus[k]] for k in picked}
         issues, created = recover(db, t, picked, h)
         if worker is None:
             worker = record(db, t, ROSTER, device.id, {})
         worker.payload_json = {**worker.payload_json, "seen": now.timestamp(),
             "local": sorted(set(body.local)), "active":sorted(set(body.active))}
-        # The GET-like scan returns a bounded metadata inventory, never a
-        # bearer URL, file location or data from an unpicked listing.
-        # Titles were read before acquiring the advisory lock.
         index = []
         admission = render_admission(t, body)
-        preferred = lane(device) == "listing" or (lane(device) == "shared" and prefer_gallery(picked, deleted))
+        preferred = lane(device) == "listing" or (lane(device) == "shared" and prefer_gallery(picked, deleted, active_pks, sku_galleries))
         local, active = legacy_inventory(workers)
         candidate = False
         for k in picked:
+            sku = active_skus[k]
+            pk = active_pks[k]
+            sku_imgs = sku_galleries[k]
             source, why = inspected[k]
-            if preferred and admission == "live" and source and not candidate and k not in deleted and k not in local and k not in active:
-                old = plans.get(k)
-                seed = legacy_seed(k, source)
-                eligible = ((not gallery[k] or bool(seed)) if old is None else
+            legacy_busy = sku == "C1717" and (k in local or k in active)
+            if preferred and admission == "live" and source and not candidate and k not in deleted and not legacy_busy:
+                old = plans.get(pk)
+                seed = legacy_seed(k, source) if sku == "C1717" else None
+                eligible = ((not sku_imgs or bool(seed)) if old is None else
                     (old.payload_json.get("state") in ("available", "deferred") or
                      (old.payload_json.get("state") == "reserved" and old.lease_expires_at and
                       when(old.lease_expires_at) <= now)) and
                     (old.payload_json.get("retry_at", 0) <= now.timestamp() or
                      source_owner_retry(old, worker, now)))
-                if revision(k) and old.payload_json.get("state") == "complete":
+                if revision(pk) and old.payload_json.get("state") == "complete":
                     eligible = True
-                eligible = eligible and compatible_photos(old.payload_json if old else seed or {}, gallery[k], body)
+                eligible = eligible and compatible_photos(old.payload_json if old else seed or {}, sku_imgs, body)
                 if eligible and body.visual_policy == VISUAL and not strict_render(body):
                     eligible = placement_photo(h[k][0], source) is not None
-                candidate = bool(eligible and transferable(k, source, old))
+                candidate = bool(eligible and (sku != "C1717" or transferable(k, source, old)))
             item = (h[k][0].payload_json if h[k] else {})
-            revising = revision(k)
+            revising = revision(pk)
             index.append([k, "" if strict_render(body) or t == "creative-assets-prod" else
                 str(titles.get(k) or item.get("listing_title") or "")[:500],
-                (source or {}).get("design"), why, sorted({i.slot for i in gallery[k] if i.slot in ORDER
+                (source or {}).get("design"), why, sorted({i.slot for i in sku_imgs if i.slot in ORDER
                             and not (i.slot == 1 and revising)}),
-                ("available" if revising and plans[k].payload_json["state"] == "complete" else
-                 plans[k].payload_json.get("state") if k in plans else None)])
+                ("available" if revising and plans[pk].payload_json["state"] == "complete" else
+                 plans[pk].payload_json.get("state") if pk in plans else None)])
         if preferred:
-            continuing = assigned in picked and assigned not in deleted
+            alkey = parse_plan_entity_id(assigned)[0] if assigned else None
+            continuing = bool(alkey and alkey in picked and alkey not in deleted and active_pks.get(alkey) == assigned)
             worker.payload_json = listing_hint(worker.payload_json, now, candidate or continuing)
         return {"anchor_version": anchor.VERSION, "picked": index, "recovery":issues, "enqueued":created, "admission":admission, "empty_role_v1":True,
                 "quota_handoff_v2": bool(codex_slot(device) and os.environ.get("CAM_PICKED_QUOTA_HANDOFF", "1") == "1"),
@@ -1290,19 +1379,18 @@ def command(db, device, body):
     if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
         return {"task":None,"reason":"extraction_owned"}
     picked, h, gallery, muse, deleted = snapshot(db, t)
-    if preference == "shared" and prefer_gallery(picked, deleted):
+    active_skus = _resolve_active_bundle_garments(db, t, picked, gallery)
+    active_pks = {k: plan_entity_id(k, active_skus[k]) for k in picked}
+    sku_galleries = {k: [i for i in gallery[k] if i.garment_code == active_skus[k]] for k in picked}
+    if preference == "shared" and prefer_gallery(picked, deleted, active_pks, sku_galleries):
         preference = "listing"
     from .sms_listing_idea_lifecycle import render_allowed as can_render
     ready = live.where(Job.status.in_(("pending","retry")), Job.attempt_count<Job.max_attempts,
                        Job.next_attempt_at<=now, can_render(t,Job.entity_id),
                        Job.payload_json["execution_provider"].as_string().is_distinct_from("gemini_web"))
-    # Prioritize Picked designs, but never require the entire backlog to drain.
-    # Allow one listing role after real Picked work, retaining the Eligible turn.
     if (preference != "listing" and db.scalar(ready.where(Job.entity_id.in_(picked)).limit(1))
             and not listing_turn_available(db, t, plans, now)):
         return {"task":None,"reason":"picked_extraction"}
-    # Materialize through the real Eligible verifier. An invalid source
-    # URL must never reserve capacity indefinitely.
     eligible_turn = preference != "listing" and _orchestrator_scope_order(db,t)[0] == "eligible"
     if eligible_turn:
         eligible_turn = bool(db.scalar(ready.where(Job.entity_id.not_in(picked), extraction_access_condition(t)).limit(1))
@@ -1310,102 +1398,114 @@ def command(db, device, body):
     local,active=legacy_inventory(workers)
     reasons = Counter()
     def reason(k):
+        sku = active_skus[k]
+        pk = active_pks[k]
+        sku_imgs = sku_galleries[k]
         if k in deleted: return "deletion"
-        if k in active: return "existing_local"
-        if k in local: return "legacy_pack"
-        if not revision(k) and set(ORDER) <= {i.slot for i in gallery[k]} and len({i.pack_id for i in gallery[k]})==1:
+        if sku == "C1717" and k in active: return "existing_local"
+        if sku == "C1717" and k in local: return "legacy_pack"
+        if not revision(pk) and set(ORDER) <= {i.slot for i in sku_imgs} and len({i.pack_id for i in sku_imgs})==1:
             return "covered"
-        if k not in plans and gallery[k] and not os.environ.get("CAM_C1717_REVIEWED_PACKS"):
+        if pk not in plans and sku_imgs and (sku != "C1717" or not os.environ.get("CAM_C1717_REVIEWED_PACKS")):
             return "legacy_gallery"
-        if k in plans:
-            old = plans[k]
-            if not receipts_match(gallery[k], old.payload_json):
+        if pk in plans:
+            old = plans[pk]
+            if not receipts_match(sku_imgs, old.payload_json):
                 return "receipt_conflict"
             d = old.payload_json
             if d["state"] in ("review", "started"): return d["state"]
             if body.anchor_version and d.get("saved") and not d.get("anchor_version"):
                 return "main_revision_required"
-            if body.anchor_version and anchor.palette(d) and not anchor.valid(anchor.palette(d)):
+            if body.anchor_version and anchor.palette(d) and not anchor.valid(anchor.palette(d), sku):
                 return "palette_revision_required"
             if d["state"]=="reserved" and when(old.lease_expires_at)>now: return "leased"
             if d.get("retry_at",0)>now.timestamp():
-                if not source_owner_retry(old, worker, now) or gallery[k] or db.scalar(
-                        rows(t,SEND).where(Job.payload_json["listing"].as_string()==k).limit(1)):
+                if sku != "C1717" or not source_owner_retry(old, worker, now) or sku_imgs or db.scalar(
+                        rows(t,SEND).where(Job.payload_json["listing"].as_string()==pk).limit(1)):
                     return "backoff"
-            if not usable_images(gallery[k], d): return "gallery_conflict"
+            if not usable_images(sku_imgs, d): return "gallery_conflict"
         return None
-    # An explicit target narrows the live Picked set. Never fall back to an
-    # unrelated listing if a pilot changes, is held or was already sent.
-    candidates = {body.listing} & set(picked) if body.listing else picked
-    preferred = None
+    candidates = {body.listing} & set(picked) if body.listing else set(picked)
+    if body.listing and body.garment_code:
+        candidates = {k for k in candidates if active_skus.get(k) == body.garment_code}
+    preferred_lkey = None
     peer_turns = set()
+    assigned_lkey = parse_plan_entity_id(assigned)[0] if assigned else None
+    assigned_active = bool(assigned and assigned_lkey in picked and assigned_lkey not in deleted and active_pks.get(assigned_lkey) == assigned)
     if finish_ten:
-        # Keep the pack pinned through normal review, backoff and failed checks.
-        if assigned in picked and assigned not in deleted:
-            if body.listing and body.listing != assigned:
+        if assigned_active:
+            if body.listing and body.listing != assigned_lkey:
                 return {"task": None, "reason": "gallery_in_progress", "listing": assigned}
             if plans[assigned].payload_json["state"] == "review":
-                if body.listing or not can_yield_review(db, device, worker, plans[assigned], gallery[assigned], now):
+                if body.listing or not can_yield_review(db, device, worker, plans[assigned], sku_galleries[assigned_lkey], now):
                     return {"task": None, "reason": "awaiting_gallery_approval", "listing": assigned}
-                # Keep the original grant intact for late delivery. Only a successful
-                # reservation below may change this worker's gallery preference.
-                candidates = set(candidates) - {assigned}
+                candidates = set(candidates) - {assigned_lkey}
             else:
-                candidates = {assigned}
+                candidates = {assigned_lkey}
         for peer in workers.values():
             if peer.entity_id == device.id:
                 continue
-            key = assigned_gallery(peer, plans)
-            if not key or key not in candidates:
+            pkey = assigned_gallery(peer, plans)
+            if not pkey:
                 continue
-            # A busy worker can be finishing a preview. Only a missing worker,
-            # a pause or quota can release the next safe slot to someone else.
+            plkey = parse_plan_entity_id(pkey)[0]
+            if plkey not in candidates or active_pks.get(plkey) != pkey:
+                continue
             recent = (peer.payload_json.get("seen", 0) > now.timestamp() - 180
-                      or continuation(peer, plans, now) == key)
+                      or continuation(peer, plans, now) == pkey)
             if (not recent or unavailable(peer, now) in ("worker_quota", "worker_paused")
-                    or plans[key].payload_json.get("empty_repair", {}).get("reason") == "quota_exhausted"):
+                    or plans[pkey].payload_json.get("empty_repair", {}).get("reason") == "quota_exhausted"):
                 continue
-            peer_turns.add(key)
+            peer_turns.add(plkey)
     elif strict_render(body) and not body.listing:
-        preferred = continuation(worker, plans, now)
-        if preferred in candidates and preferred not in deleted:
-            current = plans[preferred].payload_json
+        cont_pk = continuation(worker, plans, now)
+        cont_lk = parse_plan_entity_id(cont_pk)[0] if cont_pk else None
+        if cont_lk in candidates and cont_lk not in deleted and active_pks.get(cont_lk) == cont_pk:
+            preferred_lkey = cont_lk
+            current = plans[cont_pk].payload_json
             if current["state"] == "review" and current.get("reason") in ("unconfirmed", "busy"):
                 from . import picked_native_approval as native
                 if t == native.TENANT and native.enabled():
-                    return {"task": None, "reason": "awaiting_gallery_approval", "listing": preferred}
-        # Keep a just-approved role for its live worker. Stale and quota-limited
-        # workers must not hold up another device that can continue the same pack.
+                    return {"task": None, "reason": "awaiting_gallery_approval", "listing": cont_pk}
         for peer in workers.values():
             if peer.entity_id == device.id or peer.payload_json.get("seen", 0) <= now.timestamp() - 180:
                 continue
-            key = continuation(peer, plans, now)
-            if key and plans[key].payload_json["state"] == "available" and not unavailable(peer, now):
-                peer_turns.add(key)
+            pkey = continuation(peer, plans, now)
+            plkey = parse_plan_entity_id(pkey)[0] if pkey else None
+            if pkey and plkey and active_pks.get(plkey) == pkey and plans[pkey].payload_json["state"] == "available" and not unavailable(peer, now):
+                peer_turns.add(plkey)
+    candidate_pks = {active_pks[k] for k in candidates}
     dispatches = db.execute(select(
         Job.payload_json["listing"].as_string(), Job.payload_json["slot"].as_integer(), Job.entity_id
     ).where(Job.tenant_id == t, Job.job_type == KIND, Job.entity_type == SEND,
-            Job.payload_json["listing"].as_string().in_(candidates)))
-    dispatched = {(k, slot) for k, slot, child in dispatches if child not in prior_children(plans.get(k))}
+            Job.payload_json["listing"].as_string().in_(candidate_pks))) if candidate_pks else ()
+    dispatched = {(pk, slot) for pk, slot, child in dispatches if child not in prior_children(plans.get(pk))}
     def priority(k):
-        d = plans[k].payload_json if k in plans else {}
-        if revision(k):
-            return neck.TARGETS.index(revision(k)) - len(neck.TARGETS)
+        pk = active_pks[k]
+        d = plans[pk].payload_json if pk in plans else {}
+        if revision(pk):
+            return neck.TARGETS.index(revision(pk)) - len(neck.TARGETS)
         if d.get("empty_repair", {}).get("reason") == "quota_exhausted":
             return 0
         return d.get("renewal", {}).get("priority", 2)
     def approved_priority(k):
-        target = RETRY_CHILDREN.get((k, choose_slot(gallery[k])))
-        return bool(target and k in plans and plans[k].payload_json.get("operator_retry") == target[2])
+        pk = active_pks[k]
+        target = RETRY_CHILDREN.get((pk, choose_slot(sku_galleries[k])))
+        return bool(target and pk in plans and plans[pk].payload_json.get("operator_retry") == target[2])
     def rank(k):
-        expedited = finish_ten and backfill.priority(plans.get(k))
-        in_progress = 0 < len(gallery[k]) < len(ORDER)
+        pk = active_pks[k]
+        sku_imgs = sku_galleries[k]
+        expedited = finish_ten and backfill.priority(plans.get(pk))
+        in_progress = 0 < len(sku_imgs) < len(ORDER)
         urgent = priority(k) < 0
-        return (k != preferred, not expedited, not urgent, not in_progress,
+        return (k != preferred_lkey, not expedited, not urgent, not in_progress,
                 priority(k), not approved_priority(k),
-                k not in plans, -len(gallery[k]), when(picked[k].picked_at), k)
+                pk not in plans, -len(sku_imgs), when(picked[k].picked_at), k)
 
     for k in sorted(candidates, key=rank):
+        sku = active_skus[k]
+        pk = active_pks[k]
+        sku_imgs = sku_galleries[k]
         if k in peer_turns:
             reasons["continuing_on_peer"] += 1
             continue
@@ -1413,55 +1513,55 @@ def command(db, device, body):
         if skip:
             reasons[skip]+=1
             continue
-        revising = revision(k)
-        missing = 1 if revising else choose_slot(gallery[k])
+        revising = revision(pk)
+        missing = 1 if revising else choose_slot(sku_imgs)
         if revising:
-            sent = slot_dispatches(db, t, k, 1, plan=plans[k])
-            previous = plans[k].payload_json["saved"]["1"][2]
+            sent = slot_dispatches(db, t, pk, 1, plan=plans[pk])
+            previous = plans[pk].payload_json["saved"]["1"][2]
             expected = {previous}
             if older := neck.SUPERSEDED.get(revising):
                 expected.add(older)
-            if (not plans[k].payload_json.get("neck_revision") and
+            if (not plans[pk].payload_json.get("neck_revision") and
                     {j.entity_id for j in sent} != expected):
                 reasons["neck_revision_conflict"] += 1
                 continue
-            if any(j.entity_id not in expected or j.payload_json.get("plan") != plans[k].id
+            if any(j.entity_id not in expected or j.payload_json.get("plan") != plans[pk].id
                    or j.cancellation_requested for j in sent) or any(
-                    i.drive_manifest_id for i in gallery[k]):
+                    i.drive_manifest_id for i in sku_imgs):
                 reasons["neck_revision_conflict"] += 1
                 continue
-        repair = empty_repair(db, plans.get(k), missing) if body.skill_only and body.visual_policy == VISUAL else None
+        repair = empty_repair(db, plans.get(pk), missing) if body.skill_only and body.visual_policy == VISUAL else None
         if wait_for_another_worker(repair, device.id, now):
             reasons["quota_handoff"] += 1
             continue
-        if (not revising and ((k, missing) in dispatched or approved_priority(k)) and not repair
-                and not retry_approval(db, t, plans.get(k), missing)):
+        if (not revising and ((pk, missing) in dispatched or approved_priority(k)) and not repair
+                and not retry_approval(db, t, plans.get(pk), missing)):
             reasons["prior_dispatch"] += 1
             continue
         master, why = design(h[k])
         if not master:
             reasons[why]+=1
             continue
-        if k in adopted and master["design"]!=adopted[k]:
+        if sku == "C1717" and k in adopted and master["design"]!=adopted[k]:
             reasons["master_changed"]+=1
             continue
-        old = plans.get(k)
+        old = plans.get(pk)
         if old and (old.payload_json["picked_at"]!=when(picked[k].picked_at).isoformat() or
                     any(old.payload_json[a]!=v for a,v in master.items())):
             reasons["master_changed"]+=1
             continue
-        seed = legacy_seed(k, master)
-        if old is None and gallery[k] and not seed:
+        seed = legacy_seed(k, master) if sku == "C1717" else None
+        if old is None and sku_imgs and not seed:
             reasons["legacy_gallery"] += 1
             continue
-        if not compatible_photos(old.payload_json if old else seed or {}, gallery[k], body):
+        if not compatible_photos(old.payload_json if old else seed or {}, sku_imgs, body):
             reasons["skill_reference_review" if strict_render(body) else "visual_review_required"] += 1
             continue
         if strict_render(body) and old and (old.payload_json.get("legacy_images") or
                                             old.payload_json.get("legacy_review")):
             reasons["skill_reference_review"] += 1
             continue
-        if not transferable(k, master, old):
+        if sku == "C1717" and not transferable(k, master, old):
             reasons["muse_held"]+=1
             continue
         if reservation_blocks_legacy(db,t,k,fleet=True):
@@ -1470,7 +1570,7 @@ def command(db, device, body):
         if eligible_turn:
             worker.payload_json = {**worker.payload_json,"ready_until":now.timestamp()+70}
             return {"task":None,"reason":"eligible_turn"}
-        title = "C1717"
+        title = sku
         if not strict_render(body):
             title = str((old.payload_json if old else {}).get("title") or
                         catalog_titles(db,t,[k]).get(k) or h[k][0].payload_json.get("listing_title") or "")[:500].strip()
@@ -1480,7 +1580,7 @@ def command(db, device, body):
             if len(title)<8:
                 reasons["title_missing"]+=1
                 continue
-        pack = "sp-"+proof("|".join((t,k,master["design"],master["placement"],PROTOCOL)))[:40]
+        pack = pack_id_for(t, k, master["design"], master["placement"], sku, PROTOCOL)
         if old and old.payload_json.get("renewal"):
             require(strict_render(body) and old.payload_json["render_policy"] == SKILL_ONLY,
                     "skill_only_required")
@@ -1491,7 +1591,8 @@ def command(db, device, body):
         slot = missing
         data = {**(old.payload_json if old else seed or {}),**master, "pack":pack, "title":title,
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
-                "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0}
+                "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0,
+                **({"garment_code": sku, "listing_key": k} if sku != "C1717" else {})}
         if revising:
             require(old.payload_json["pack"] == pack and not repair, "neck_pack_changed")
             data["neck_revision"] = revising
@@ -1522,16 +1623,15 @@ def command(db, device, body):
             extra["main_anchor"] = anchor.grant(data)
         if repair:
             extra["recovery_attempt"] = len(repair["sends"])
-        if k in adopted:
+        if sku == "C1717" and k in adopted:
             data["legacy_unsent_transfer"]=True
-        if source_owner_retry(old, worker, now):
+        if sku == "C1717" and source_owner_retry(old, worker, now):
             data["source_owner_retry"] = True
             data.pop("reason", None)
-        # Persist both sides of the handoff before record() flushes its JSON.
-        if muse[k]:
+        if sku == "C1717" and muse[k]:
             data["handoff"] = muse[k][0].id
-        row = old or record(db, t, PLAN, k, data)
-        if muse[k]:
+        row = old or record(db, t, PLAN, pk, data)
+        if sku == "C1717" and muse[k]:
             m = muse[k][0]
             if not m.payload_json.get(FENCE):
                 fence = dict(plan=row.id, at=now.isoformat(), owner=m.claimed_by, epoch=m.payload_json["epoch"])
@@ -1544,10 +1644,15 @@ def command(db, device, body):
         roster = {**worker.payload_json, "ready_until": now.timestamp()+25}
         roster.pop("continuation", None)
         if finish_ten:
-            roster["active_gallery"] = dict(listing=k, pack=pack, plan=row.id)
+            roster["active_gallery"] = dict(listing=pk, pack=pack, plan=row.id)
         worker.payload_json = roster
-        return {"task":{**details(row,gallery[k],ticket), **extra}}
-    if finish_ten and assigned in candidates:
+        if sku != "C1717" and old is None:
+            from .tiktok_skill import queue_on_pick as queue_tiktok_bundle
+            src_listing = latest_listing(db, t, k)
+            if src_listing is not None:
+                queue_tiktok_bundle(db, t, src_listing, picked[k].picked_at, automatic=True, garment_code=sku)
+        return {"task":{**details(row,sku_imgs,ticket), **extra}}
+    if finish_ten and assigned_active and assigned_lkey in candidates:
         return {"task": None, "reason": "gallery_blocked", "listing": assigned, "counts": dict(reasons)}
     if preference == "listing":
         worker.payload_json = {**worker.payload_json, "listing_until": 0, "next_window": now.timestamp() + 90}
@@ -1559,7 +1664,7 @@ async def binary(db, device, body, number):
     from .image_agent import _checked_design_media
     from fastapi.responses import Response
     t, credential = device.tenant_id,device.token_hash
-    row, saved = get_owned(db, device, body.listing, body.ticket)
+    row, saved = get_owned(db, device, body.listing, body.ticket, body.garment_code)
     d = row.payload_json
     if number == 0:
         j = db.scalar(select(Job).where(Job.id == d["job"], Job.tenant_id == t))
@@ -1590,7 +1695,7 @@ async def binary(db, device, body, number):
     require(hashlib.sha256(data).hexdigest()==sha,"source_mismatch")
     db.expire_all()
     require(device.active and device.tenant_id==t and device.token_hash==credential)
-    get_owned(db,device,body.listing,body.ticket)
+    get_owned(db,device,body.listing,body.ticket,body.garment_code)
     return Response(data,media_type="image/png",headers={"Cache-Control":"private, no-store",
         "X-Content-Type-Options":"nosniff","X-CAM-SHA256":sha})
 
@@ -1621,28 +1726,31 @@ def receipt_state(plan, images, slot, sha, qa):
 
 
 def upload_check(db, agent, payload, *, final=False, native_size=None):
+    from .garment_bundles import plan_entity_id
     t, k = agent.tenant_id, payload["listing_id"]
+    sku = str(payload.get("garment_code") or "C1717").upper()
     if final and payload.get("fleet_ticket"):
         credential=agent.token_hash
         db.expire_all()
         require(agent.active and agent.tenant_id == t and agent.token_hash==credential)
-    row = tracked(db, t, k)
+    plan_eid = plan_entity_id(k, sku)
+    row = tracked(db, t, plan_eid)
     if not row:
         require("fleet_ticket" not in payload)
-        require(k not in legacy_exclusions(db,t,agent.id), "transferred_legacy_role")
+        require(sku != "C1717" or k not in legacy_exclusions(db,t,agent.id), "transferred_legacy_role")
         return False
     d = row.payload_json
-    # Legacy clients cannot silently race a centrally owned listing.
+    expected_sku = d.get("garment_code") or "C1717"
     require(not payload.get("replace_slot_sha256"), "immutable_slot")
     slot = payload["slot"]
     require(all((d["pack"] == payload["pack_id"], d["source"] == payload["source_sha256"],
         d["design"] == payload["design_sha256"], d["placement"] == payload["placement"],
-        payload.get("expected_slots")==10, payload["garment_code"]=="C1717")), "wrong_pack")
+        payload.get("expected_slots")==10, sku == expected_sku)), "wrong_pack")
     ticket = payload.get("fleet_ticket")
     require(isinstance(ticket,str) and re.fullmatch("[0-9a-f]{48}",ticket), "grant_required")
     require(str(slot) not in d.get("legacy_images", {}), "immutable_slot")
     grant = d.get("saved",{}).get(str(slot))
-    if neck.front(t, slot, d["placement"]) and not grant:
+    if neck.front(t, slot, d["placement"], sku) and not grant:
         require(False, "independent_neck_review_required")
     if grant:
         require(grant == [agent.id,proof(ticket),payload.get("source_job_id"),payload["sha256"]],
@@ -1673,5 +1781,5 @@ def upload_check(db, agent, payload, *, final=False, native_size=None):
             d = {**d, "visual_passes": {**d.get("visual_passes", {}), str(slot): payload["sha256"]}}
         state = receipt_state(d, images, slot, payload["sha256"], qa)
         row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
-        after_role(db, agent, utcnow(), k, row.payload_json)
+        after_role(db, agent, utcnow(), plan_eid, row.payload_json)
     return True

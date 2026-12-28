@@ -103,7 +103,7 @@ def _parse(data):
         verified_identity(listing, pack, slot, garment, expected_slots=10)
         if picked:
             child = data.get("source_job_id")
-            if (garment != "C1717" or not isinstance(child, str)
+            if (garment not in ("C1717", "G180", "G185", "G500") or not isinstance(child, str)
                     or ("set_id" not in data and not re.fullmatch("sg-[0-9a-f]{40}", child))
                     or digest in (design, source)):
                 raise HTTPException(422, "Invalid Picked review evidence")
@@ -117,7 +117,7 @@ def _parse(data):
         # One immutable receipt per pack slot across all delivery paths.
         key = f"{pack}:{slot}"
         if "stock_main" in data:
-            if not picked or slot != 1:
+            if not picked or slot != 1 or garment != "C1717":
                 raise HTTPException(422, "Invalid stock role")
             stock.parse(listing, evidence, data)
             key += ":stock:" + evidence["stock_main"]["dispatch"]
@@ -132,21 +132,26 @@ def _parse(data):
 def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
     """Private view of a held dispatch only. Never acquire, resume or acknowledge a role."""
     from . import picked_fleet as pf
-    q = pf.rows(tenant).where(Job.entity_id == listing).execution_options(populate_existing=True)
+    from .garment_bundles import plan_entity_id
+    sku = item.get("garment_code") or "C1717"
+    plan_eid = plan_entity_id(listing, sku)
+    q = pf.rows(tenant).where(Job.entity_id == plan_eid).execution_options(populate_existing=True)
     plan = db.scalar(q.with_for_update() if lock else q)
     if not plan or not plan.claimed_by or owner != "etsy-image:" + plan.claimed_by:
         return False
     d, slot = plan.payload_json, item["slot"]
+    if (d.get("garment_code") or "C1717") != sku:
+        return False
     revising = slot == 1 and neck.active(tenant, listing, d)
     is_set = "set_id" in item
     child = item["parent_job_id"] if is_set else item["source_job_id"]
     parent_slot = 2 if is_set else slot
     if "stock_main" in item:
-        if not stock.allowed(tenant, listing, d, item, pf):
+        if sku != "C1717" or not stock.allowed(tenant, listing, d, item, pf):
             return False
         parent_slot, child = d["slot"], item["stock_main"]["dispatch"]
         revising = revising or parent_slot != 1
-    elif neck.front(tenant, slot, item["placement"]):
+    elif neck.front(tenant, slot, item["placement"], sku):
         if tenant == stock.REQUIRED or not neck.verified(listing, item):
             return False
     if (d.get("state") != "review" or d.get("reason") != "unconfirmed"
@@ -162,7 +167,7 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
             return False
     dispatch = db.scalar(pf.rows(tenant, pf.SEND).where(Job.entity_id == child,
                          Job.claimed_by == plan.claimed_by).execution_options(populate_existing=True))
-    if not dispatch or dispatch.payload_json != dict(plan=plan.id, listing=listing, slot=parent_slot):
+    if not dispatch or dispatch.payload_json != dict(plan=plan.id, listing=plan_eid, slot=parent_slot):
         return False
     if is_set and not _set_allowed(db, tenant, listing, item, d, pf):
         return False

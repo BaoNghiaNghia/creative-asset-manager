@@ -64,7 +64,7 @@ def _assert_latest_compatible(job, kept, muse):
         raise HTTPException(409, "Video còn lại dùng workflow cũ. Hãy chọn xóa và tạo lại cả hai video để dùng workflow Muse mới nhất.")
 
 
-async def delete_drive_videos(tenant, listing_id, artwork_sha, selected, *, archive=False):
+async def delete_drive_videos(tenant, listing_id, artwork_sha, selected, *, archive=False, garment_code: str = "C1717"):
     """Verify every selected nested Drive object before deleting any of them.
 
     A 404 on a retry is safe: the DB still owns the immutable receipt ID.
@@ -84,8 +84,12 @@ async def delete_drive_videos(tenant, listing_id, artwork_sha, selected, *, arch
         if not DRIVE_ID.fullmatch(fid) or not DRIVE_ID.fullmatch(parent) or not SHA.fullmatch(sha):
             raise HTTPException(409, "Invalid verified video receipt")
         from .video_asset_identity import video_asset_id
+        v_sku = str(video.get("garmentCode") or garment_code or "C1717").strip().upper()
         try:
-            aid = video_asset_id(listing_id, artwork_sha, SLUGS[ratio], video.get("storageRevision"))
+            aid = video_asset_id(
+                listing_id, artwork_sha, SLUGS[ratio], video.get("storageRevision"),
+                **({"garment_code": v_sku} if v_sku != "C1717" else {}),
+            )
         except ValueError as exc:
             raise HTTPException(409, "Invalid video storage revision") from exc
         targets.append((fid, parent, sha, aid))
@@ -129,7 +133,7 @@ async def delete_drive_videos(tenant, listing_id, artwork_sha, selected, *, arch
         raise HTTPException(503, "Drive deletion unavailable; retry safely") from exc
 
 
-async def regenerate(db: Session, tenant: str, listing_id: str, expected: dict[str, str], *, hero_repair: dict | None = None):
+async def regenerate(db: Session, tenant: str, listing_id: str, expected: dict[str, str], *, hero_repair: dict | None = None, garment_code: str = ""):
     from . import router as muse
     if (not muse.LISTING_ID.fullmatch(listing_id) or not expected
             or len(expected) > 2 or any(r not in ASPECTS or not SHA.fullmatch(s)
@@ -163,6 +167,11 @@ async def regenerate(db: Session, tenant: str, listing_id: str, expected: dict[s
         raise HTTPException(409, "Hàng đợi vừa thay đổi. Hãy thử lại.")
     if job.status == "claimed" or any(c.status == "claimed" for c in commands):
         raise HTTPException(409, "Muse đang xử lý listing này. Hãy thử lại khi job kết thúc.")
+    from app.modules.etsy_spy.garment_bundles import job_active_garment, normalize_garment_code
+    active_sku = job_active_garment(job)
+    req_sku = normalize_garment_code(garment_code, default=active_sku) if garment_code else active_sku
+    if req_sku != active_sku:
+        raise HTTPException(409, f"Chỉ có thể tạo lại video của bộ áo đang kích hoạt ({active_sku})")
     old = dict(job.output_receipts or {})
     from . import banked_video_repair as banked
     if any(banked.pending_request(old, ratio, muse._utc()) for ratio in expected):
@@ -214,6 +223,15 @@ async def regenerate(db: Session, tenant: str, listing_id: str, expected: dict[s
                     "requiredVideoAspectRatios": list(selected),
                     "removedSha256ByAspect": expected,
                 }}
+    if active_sku != "C1717" or "activeGarment" in old:
+        receipts["activeGarment"] = active_sku
+    if isinstance(old.get("garment_bundles"), dict):
+        gb = dict(old["garment_bundles"])
+        if isinstance(gb.get(active_sku), dict):
+            cur_b = dict(gb[active_sku])
+            cur_b["drive_uploads"] = kept
+            gb[active_sku] = cur_b
+        receipts["garment_bundles"] = gb
     from . import latest_artwork
     for key in (latest_artwork.HISTORY, latest_artwork.CURRENT):
         if key in old:
@@ -293,6 +311,7 @@ async def regenerate(db: Session, tenant: str, listing_id: str, expected: dict[s
         details={"origin": "etsy-spy-delete-regenerate", "rights_verified": False,
                  "requiredVideoAspectRatios": list(selected),
                  "note": "Explicit operator regeneration: use live videoJobClaim contract, generate fresh output for missing selected aspects.",
+                 **({"garmentCode": active_sku} if active_sku != "C1717" else {}),
                  **({"heroRepairByAspect": receipts["heroRepairByAspect"]} if hero_repair is not None else {})})
     if muse._eligible_phase(db, tenant, job, command) != "create_video":
         raise HTTPException(409, "Listing chưa đủ điều kiện để Muse tạo video mới")
@@ -304,10 +323,11 @@ async def regenerate(db: Session, tenant: str, listing_id: str, expected: dict[s
     db.add(command)
     try:
         db.flush()
+        dkw = {"garment_code": active_sku} if active_sku != "C1717" else {}
         if hero_repair is not None:
-            await delete_drive_videos(tenant, listing_id, job.artwork_sha256, selected, archive=True)
+            await delete_drive_videos(tenant, listing_id, job.artwork_sha256, selected, archive=True, **dkw)
         else:
-            await delete_drive_videos(tenant, listing_id, job.artwork_sha256, selected)
+            await delete_drive_videos(tenant, listing_id, job.artwork_sha256, selected, **dkw)
         db.commit()
     except Exception:
         db.rollback()
