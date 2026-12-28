@@ -15,6 +15,10 @@ from fastapi import HTTPException
 from sqlalchemy import and_, asc, case, desc, func, literal, not_, or_, select
 from sqlalchemy.orm import Session
 
+from app.modules.amazon_spy.eligibility import (
+    amazon_eligible_sql_conditions,
+    is_amazon_row_eligible,
+)
 from app.modules.amazon_spy.model import (
     AmazonSpyAgent,
     AmazonSpyBlacklist,
@@ -260,11 +264,7 @@ def amazon_state_conditions(
             (
                 not_(picked_exists),
                 not_(later_exists),
-                or_(
-                    AmazonSpyListing.qualification_bucket.is_(None),
-                    AmazonSpyListing.qualification_bucket.in_(("eligible", "picked")),
-                ),
-                amazon_demand_gate_condition(),
+                *amazon_eligible_sql_conditions(),
             )
         )
     if observed_bounds is not None:
@@ -1497,7 +1497,7 @@ def diagnose_amazon_visibility(
     hay = " ".join(filter(None, [row.title, row.design_phrase, row.brand_name, row.keyword])).lower()
     if any(p in hay for p in phrases):
         return {"listingKey": asin, "reason": "blacklist"}
-    if not ((row.item_reviews or 0) > 100 or (row.bought_past_month or 0) >= 100):
+    if not is_amazon_row_eligible(row):
         return {"listingKey": asin, "reason": "qualification_or_source_evidence"}
     if observed_bounds is not None:
         since, before = observed_bounds

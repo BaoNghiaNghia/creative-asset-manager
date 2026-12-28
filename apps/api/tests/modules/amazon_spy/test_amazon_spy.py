@@ -236,6 +236,7 @@ class AmazonSpyModuleTests(unittest.TestCase):
                                 "thumbnailUrl": "https://m.media-amazon.com/images/I/71daughter._AC_UL480_.jpg",
                                 "priceUsd": 19.99,
                                 "boughtPastMonth": 6000,
+                                "itemReviews": 1347,
                                 "bsrClothing": 313,
                                 "daysOnMarket": 120,
                                 "demandScore": 96,
@@ -261,6 +262,7 @@ class AmazonSpyModuleTests(unittest.TestCase):
                                 "thumbnailUrl": "https://m.media-amazon.com/images/I/71grill._AC_UL480_.jpg",
                                 "priceUsd": 21.99,
                                 "boughtPastMonth": 400,
+                                "itemReviews": 215,
                                 "bsrClothing": 42000,
                                 "daysOnMarket": 45,
                                 "demandScore": 84,
@@ -587,7 +589,7 @@ class AmazonSpyModuleTests(unittest.TestCase):
                     full_image_url="https://m.media-amazon.com/images/I/71dog._AC_SL1500_.jpg",
                     bought_past_month=300,
                     bsr_clothing=42000,
-                    item_reviews=55,
+                    item_reviews=155,
                     demand_score=88.0,
                     tm_risk="clear",
                     is_current=True,
@@ -653,7 +655,7 @@ class AmazonSpyModuleTests(unittest.TestCase):
                             "representativeAsin": "B0REV101CH",
                             "pageTitle": "High Rating Retro Goose Shirt",
                             "fulfillmentClass": "MERCH_ON_DEMAND",
-                            "boughtPastMonth": None,
+                            "boughtPastMonth": 100,
                             "itemReviews": 101,
                             "imageUrls": [
                                 "https://m.media-amazon.com/images/I/71firstHero._AC_UF1000,1000_QL80_.jpg",
@@ -661,12 +663,119 @@ class AmazonSpyModuleTests(unittest.TestCase):
                             ],
                         },
                         {
-                            "listingKey": "B0BUY100OK",
-                            "pageTitle": "Fast Mover Valentine Bow Sweatshirt",
+                            "listingKey": "B0MERCHCLA",
+                            "pageTitle": "Silly Goose Valentine Teacher T-Shirt",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": 300,
+                            "itemReviews": 215,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/B1pppR4gVKL._CLa%7C2140%2C2000%7C81kWK%2B5HQaL.png%7C0%2C0%2C2140%2C2000%2B0.0%2C0.0%2C2140.0%2C2000.0_AC_SL1500_.png",
+                        },
+                        {
+                            "listingKey": "B0REVONLY1",
+                            "pageTitle": "Reviews Only No Bought Shirt",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": None,
+                            "itemReviews": 500,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71revonly._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0BUYONLY1",
+                            "pageTitle": "Fast Mover Low Reviews Valentine Bow Sweatshirt",
                             "fulfillmentClass": "FBA_3P",
                             "boughtPastMonth": 100,
                             "itemReviews": 14,
+                            "observedAt": "2026-12-28T06:00:00Z",
                             "fullImageUrl": "https://m.media-amazon.com/images/I/71fast._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0BLANKIMG",
+                            "pageTitle": "Gamesolotl Axolotl Gamer Anime Gifts Kawaii Boys Girls T-Shirt Small",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": 200,
+                            "itemReviews": 180,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/B1pppR4gVKL._AC_SL1500_.png",
+                        },
+                        {
+                            "listingKey": "B03DAOP001",
+                            "pageTitle": "Men's 3D Printed Hoodie All Over Print Graphic Sweatshirt",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 300,
+                            "itemReviews": 168,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71nMeVRswtL._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0JERSEY01",
+                            "pageTitle": "American Football Jerseys for Men Unisex Replica Plain Workout Sport Game Shirts Casual Outwear",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 300,
+                            "itemReviews": 348,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/715YaASD7uL._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0COLLAR01",
+                            "pageTitle": "Men's Casual Sweatshirt Pullover Sweater Casual Long Sleeve Stand Collar Quarter Button Sweaters",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 1000,
+                            "itemReviews": 2167,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71collar._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0TODDLER1",
+                            "pageTitle": "Toddler Baby Girls Sweatshirts Crewneck Pullover Long Sleeve Shirts Tops Girl Fall Winter Clothes 2-8T",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 200,
+                            "itemReviews": 1058,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71toddler._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0ACIDWSH1",
+                            "pageTitle": "Men Oversized Acid Wash Hoodie Vintage Heavyweight Cotton Top",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 400,
+                            "itemReviews": 149,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/91QsQtAHFJL._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0NONPOD01",
+                            "pageTitle": "Men's Hawaiian Button Up Shirt with Chest Pocket, Beach Top",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 200,
+                            "itemReviews": 310,
+                            "bsrClothing": 35000,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71hawaii._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0PLAIN001",
+                            "pageTitle": "Womens Casual Hoodies Long Sleeve Sweatshirt Drawstring Hooded Pullover Top",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 100,
+                            "itemReviews": 2734,
+                            "bsrClothing": 60832,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71plain._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0DEADBSR1",
+                            "pageTitle": "Cute Dachshund Dinosaur Funny Wiener Dog T-Shirt",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": None,
+                            "itemReviews": 150,
+                            "bsrClothing": 1344107,
+                            "daysOnMarket": 1500,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71dead._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0OUTSEAS1",
+                            "pageTitle": "My Favorite People Call Me Papa - Funny Fathers Day T Shirt for Papa",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 500,
+                            "itemReviews": 8510,
+                            "bsrClothing": 15617,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71papa._AC_SL1500_.jpg",
                         },
                     ]
                 },
@@ -675,15 +784,15 @@ class AmazonSpyModuleTests(unittest.TestCase):
         self.assertEqual(sync_res.status_code, 200)
 
         # Both /api/v1/amazon-spy/listings and unified /api/v1/etsy-spy/listings
-        # must surface ONLY B0REV101OK (>100 ratings) and B0BUY100OK (Bought >= 100).
+        # must surface ONLY items with Bought >= 100 AND Reviews > 100 AND printed POD design!
         amz_elig = self.client.get("/api/v1/amazon-spy/listings?state=eligible")
         self.assertEqual(amz_elig.status_code, 200)
-        self.assertEqual({it["listingKey"] for it in amz_elig.json()["items"]}, {"B0REV101OK", "B0BUY100OK"})
+        self.assertEqual({it["listingKey"] for it in amz_elig.json()["items"]}, {"B0REV101OK", "B0MERCHCLA"})
 
         uni_elig = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible")
         self.assertEqual(uni_elig.status_code, 200)
         uni_items = {it["amazonAsin"]: it for it in uni_elig.json()["items"]}
-        self.assertEqual(set(uni_items.keys()), {"B0REV101OK", "B0BUY100OK"})
+        self.assertEqual(set(uni_items.keys()), {"B0REV101OK", "B0MERCHCLA"})
         self.assertEqual(
             uni_items["B0REV101OK"]["thumbnailUrl"],
             "https://m.media-amazon.com/images/I/71firstHero._AC_UF1000,1000_QL80_.jpg",
@@ -693,7 +802,8 @@ class AmazonSpyModuleTests(unittest.TestCase):
             "https://www.amazon.com/dp/B0REV101CH",
         )
 
-        # Searching excluded B0LOWPROOF explains qualification_or_source_evidence
+        # Searching excluded B0LOWPROOF & B0NONPOD01 explains qualification_or_source_evidence,
+        # while out-of-season B0OUTSEAS1 routes to Later!
         diag_res = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible&q=B0LOWPROOF")
         self.assertEqual(diag_res.status_code, 200)
         self.assertEqual(diag_res.json()["total"], 0)
@@ -701,6 +811,18 @@ class AmazonSpyModuleTests(unittest.TestCase):
             diag_res.json()["visibilityDiagnostic"],
             {"listingKey": "B0LOWPROOF", "reason": "qualification_or_source_evidence"},
         )
+
+        nonpod_diag = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible&q=B0NONPOD01")
+        self.assertEqual(nonpod_diag.status_code, 200)
+        self.assertEqual(nonpod_diag.json()["total"], 0)
+        self.assertEqual(
+            nonpod_diag.json()["visibilityDiagnostic"],
+            {"listingKey": "B0NONPOD01", "reason": "qualification_or_source_evidence"},
+        )
+
+        later_res = self.client.get("/api/v1/etsy-spy/listings?pick_state=later")
+        self.assertEqual(later_res.status_code, 200)
+        self.assertEqual({it["amazonAsin"] for it in later_res.json()["items"]}, {"B0OUTSEAS1"})
 
 
 if __name__ == "__main__":
