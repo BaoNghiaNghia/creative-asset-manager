@@ -984,7 +984,7 @@ function SpyTools({ searching, children }: { searching: boolean; children: React
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    panel.current?.querySelector("input[type=search]")?.focus();
+    panel.current?.querySelector<HTMLInputElement>("input[type=search]")?.focus();
     const dismiss = (event: Event) => {
       const target = event.target;
       if (target instanceof Element && !target.closest("dialog") &&
