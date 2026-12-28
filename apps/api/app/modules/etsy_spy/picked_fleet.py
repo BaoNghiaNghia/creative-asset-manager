@@ -122,7 +122,7 @@ def _plan_identity(row) -> tuple[str, str]:
     return lkey, (d.get("garment_code") or sku)
 
 
-def _resolve_active_bundle_garments(db, t, picked, gallery) -> dict[str, str]:
+def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> dict[str, str]:
     """Resolve the single currently active garment SKU per Picked listing."""
     if not picked:
         return {}
@@ -155,10 +155,18 @@ def _resolve_active_bundle_garments(db, t, picked, gallery) -> dict[str, str]:
         for img in gallery.get(k, ()):
             if isinstance(img.slot, int) and 1 <= img.slot <= 10:
                 slots_by_sku[img.garment_code].add(img.slot)
+        exp_art = None
+        if extracted is not None:
+            master_row, master_why = design(extracted.get(k, ()))
+            if isinstance(master_row, dict) and master_why == "ready":
+                exp_art = master_row.get("design")
+        if not exp_art:
+            exp_art = getattr(muse_by_key.get(k), "artwork_sha256", None)
         fast[k] = active_bundle_garment(
             picked[k],
             image_slots_by_sku=slots_by_sku,
             muse_job=muse_by_key.get(k),
+            expected_artwork_sha=exp_art,
         )
     return fast
 
@@ -221,9 +229,59 @@ def snapshot(db, t, key=None):
             images[i.listing_key].append(i)
         for m in db.scalars(wd.jobs(t).where(Job.entity_id.in_(keys), Job.cancellation_requested.is_(False))):
             muse[m.entity_id].append(m)
-    gone = set(db.scalars(select(Deleted.listing_key).where(Deleted.tenant_id == t,
-                                                        Deleted.listing_key.in_(keys)).distinct()))
+    gone = _deleted_active_listings(db, t, picked, jobs, images)
     return picked, jobs, images, muse, gone
+
+
+def _deleted_active_listings(db, t, picked: dict, extracted: dict, gallery: dict) -> set[str]:
+    """Scope deletion tombstones to the currently active garment pack on multi-garment listings."""
+    keys = set(picked)
+    if not keys:
+        return set()
+    del_rows = db.execute(
+        select(Deleted.listing_key, Deleted.pack_id)
+        .where(Deleted.tenant_id == t, Deleted.listing_key.in_(keys))
+        .distinct()
+    ).all()
+    if not del_rows:
+        return set()
+    from .garment_bundles import pack_id_for, picked_garments, plan_entity_id
+
+    by_key: dict[str, set[str]] = defaultdict(set)
+    for lk, pid in del_rows:
+        by_key[lk].add(str(pid or ""))
+
+    gone: set[str] = set()
+    multi_subset: dict[str, object] = {}
+    for lk in by_key:
+        prow = picked.get(lk)
+        if prow is None or picked_garments(prow) == ["C1717"]:
+            gone.add(lk)
+        else:
+            multi_subset[lk] = prow
+
+    if multi_subset:
+        active_skus = _resolve_active_bundle_garments(db, t, multi_subset, gallery, extracted)
+        for lk, prow in multi_subset.items():
+            sku = active_skus[lk]
+            plan_row = tracked(db, t, plan_entity_id(lk, sku))
+            plan_pack = (
+                plan_row.payload_json.get("pack")
+                if plan_row and isinstance(plan_row.payload_json, dict)
+                else None
+            )
+            target_packs: set[str] = set()
+            if isinstance(plan_pack, str) and plan_pack:
+                target_packs.add(plan_pack)
+            master, _ = design(extracted.get(lk, ()))
+            if isinstance(master, dict) and master.get("design") and master.get("placement"):
+                target_packs.add(pack_id_for(t, lk, master["design"], master["placement"], sku, PROTOCOL))
+            for img in gallery.get(lk, ()):
+                if img.garment_code == sku and img.pack_id:
+                    target_packs.add(img.pack_id)
+            if target_packs and (by_key[lk] & target_packs):
+                gone.add(lk)
+    return gone
 
 
 # An older inventory may have verified individual sides without recording
@@ -1211,6 +1269,14 @@ def command(db, device, body):
             if db.scalar(select(Job.id).where(Job.tenant_id == t, Job.entity_id == k,
                     Job.job_type == EXTRACTION_JOB_TYPE, Job.cancellation_requested.is_(False)).limit(1)):
                 picked.pop(k)
+        # Refresh saved images and deletion tombstones inside the tenant lock so
+        # post-lock plan states never pair with pre-lock saved slot arrays.
+        fresh_gallery = defaultdict(list)
+        if picked:
+            for img in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(set(picked)), active_image(t))):
+                fresh_gallery[img.listing_key].append(img)
+        gallery = fresh_gallery
+        deleted = _deleted_active_listings(db, t, picked, h, gallery)
     elif body.op != "claim":
         picked, h, gallery, muse, deleted = snapshot(db, t)
     from .garment_bundles import pack_id_for, parse_plan_entity_id, plan_entity_id
@@ -1302,7 +1368,7 @@ def command(db, device, body):
 
     if body.op == "scan":
         require(all(ID.fullmatch(k) for k in body.local+body.active))
-        active_skus = _resolve_active_bundle_garments(db, t, picked, gallery)
+        active_skus = _resolve_active_bundle_garments(db, t, picked, gallery, h)
         active_pks = {k: plan_entity_id(k, active_skus[k]) for k in picked}
         sku_galleries = {k: [i for i in gallery[k] if i.garment_code == active_skus[k]] for k in picked}
         issues, created = recover(db, t, picked, h)
@@ -1379,7 +1445,7 @@ def command(db, device, body):
     if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
         return {"task":None,"reason":"extraction_owned"}
     picked, h, gallery, muse, deleted = snapshot(db, t)
-    active_skus = _resolve_active_bundle_garments(db, t, picked, gallery)
+    active_skus = _resolve_active_bundle_garments(db, t, picked, gallery, h)
     active_pks = {k: plan_entity_id(k, active_skus[k]) for k in picked}
     sku_galleries = {k: [i for i in gallery[k] if i.garment_code == active_skus[k]] for k in picked}
     if preference == "shared" and prefer_gallery(picked, deleted, active_pks, sku_galleries):

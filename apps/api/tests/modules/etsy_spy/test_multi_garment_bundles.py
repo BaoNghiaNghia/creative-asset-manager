@@ -259,3 +259,101 @@ def test_operator_safety_valve_advance_endpoint_unlocks_next_bundle(scenario, mo
     assert claimed["listing"] == listing_key
     assert claimed["garment_code"] == "G185"
     assert claimed["slot"] == 1
+
+
+def test_single_non_c1717_enroll_sets_active_garment_and_blocks_partial_video_leak(scenario, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
+    from app.modules.muse_bridge import picked_queue
+
+    from app.modules.etsy_spy.model import EtsySpyListing
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    tenant = job.tenant_id
+    listing_key = job.entity_id
+    if db.query(EtsySpyListing).filter_by(tenant_id=tenant, listing_key=listing_key).first() is None:
+        db.add(EtsySpyListing(
+            tenant_id=tenant,
+            agent_id=worker.id,
+            source_session_id="s1",
+            keyword="cat tee",
+            source_kind="search",
+            listing_key=listing_key,
+            title="Retro Cat Graphic Shirt",
+        ))
+    source_sha = "a" * 64
+    design_sha = "b" * 64
+
+    db.query(CamMuseJob).filter_by(tenant_id=tenant, listing_key=listing_key).delete()
+    picked = db.get(EtsySpyPicked, (tenant, listing_key))
+    picked.target_garments = ["G500"]
+    db.commit()
+
+    res = picked_queue.enroll(db, tenant, datetime.now(timezone.utc))
+    db.commit()
+    assert res["newPickedVideoJobs"] == 1
+    mjob = db.get(CamMuseJob, (tenant, listing_key))
+    assert mjob is not None
+    assert (mjob.output_receipts or {}).get("activeGarment") == "G500"
+    assert job_active_garment(mjob, picked) == "G500"
+    assert job_active_garment(SimpleNamespace(output_receipts={}, artwork_sha256=design_sha), picked) == "G500"
+
+    # Before 10/10 G500 images exist, resolve_auto_source must NOT fall back to C1717 master_design (Tier 3).
+    assert jenca_auto.resolve_auto_source(db, tenant, listing_key, design_sha) is None
+    mjob.output_receipts = {}
+    db.commit()
+    assert jenca_auto.resolve_auto_source(db, tenant, listing_key, design_sha) is None
+
+    mjob.output_receipts = {"activeGarment": "G500"}
+    db.commit()
+    _seed_ten_verified_slots(
+        db, tenant=tenant, listing_key=listing_key, sku="G500", source_sha=source_sha, design_sha=design_sha
+    )
+    src = jenca_auto.resolve_auto_source(db, tenant, listing_key, design_sha)
+    assert src is not None
+    assert src.mode == "g500_pack"
+
+
+def test_pack_scoped_deletion_and_multi_garment_preflight_preservation(scenario, monkeypatch, tmp_path):
+    from app.modules.etsy_spy.model import EtsySpyListingImageDeletion
+
+    post, db, _, job = setup(scenario, monkeypatch, tmp_path)
+    client, _, _ = scenario
+    CamMuseCommand.__table__.create(db.get_bind(), checkfirst=True)
+    EtsySpyListingImageDeletion.__table__.create(db.get_bind(), checkfirst=True)
+
+    tenant = job.tenant_id
+    listing_key = job.entity_id
+    source_sha = "a" * 64
+    design_sha = "b" * 64
+
+    picked = db.get(EtsySpyPicked, (tenant, listing_key))
+    picked.target_garments = ["C1717", "G500"]
+    c1717_pack = pack_id_for(tenant, listing_key, design_sha, "front", "C1717")
+    db.add(EtsySpyListingImageDeletion(
+        tenant_id=tenant,
+        listing_key=listing_key,
+        pack_id=c1717_pack,
+        slot=1,
+        output_sha256="f" * 64,
+    ))
+    db.commit()
+
+    adv = client.post(
+        f"/api/v1/etsy-spy/listings/{listing_key}/bundles/C1717/advance",
+        json={"reason": "c1717_deleted_test"},
+    )
+    assert adv.status_code == 200, adv.text
+    claimed = post("claim")["task"]
+    assert claimed is not None
+    assert claimed["garment_code"] == "G500"
+    assert claimed["slot"] == 1
+
+    g500_pack = _seed_ten_verified_slots(
+        db, tenant=tenant, listing_key=listing_key, sku="G500", source_sha=source_sha, design_sha=design_sha
+    )
+    preflight = client.get(f"/api/v1/etsy-spy/listings/{listing_key}/listing-idea-preflight?garment=G500")
+    assert preflight.status_code == 200, preflight.text
+    pf_body = preflight.json()
+    assert pf_body["garmentCode"] == "G500"
+    assert pf_body["listing_image_count"] == 10
+    assert any(p.get("pack_id") == g500_pack for p in (pf_body.get("sms_mockups_v4") or {}).get("packs", []))

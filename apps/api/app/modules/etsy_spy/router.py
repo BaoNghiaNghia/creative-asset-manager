@@ -1474,9 +1474,16 @@ def listings(
                 "tiktokListingByGarment": bp.get("tiktokListingByGarment", {}),
                 "videoUgcByGarment": bp.get("videoUgcByGarment", {}),
                 "tiktokListing": (
-                    tiktok_by_key.get(listing.listing_key)
-                    or (bp.get("tiktokListingByGarment") or {}).get(bp.get("activeBundleGarment", "C1717"))
-                    or {"status": "not_queued", "draft_only": True}
+                    (bp.get("tiktokListingByGarment") or {}).get(bp.get("activeBundleGarment", "C1717"))
+                    if (
+                        ((bp.get("tiktokListingByGarment") or {}).get(bp.get("activeBundleGarment", "C1717")) or {}).get("status") != "not_queued"
+                        or "C1717" not in bp.get("targetGarments", ["C1717"])
+                    )
+                    else (
+                        tiktok_by_key.get(listing.listing_key)
+                        or (bp.get("tiktokListingByGarment") or {}).get(bp.get("activeBundleGarment", "C1717"))
+                        or {"status": "not_queued", "draft_only": True}
+                    )
                 ),
                 "smsPush": sms_by_key.get(listing.listing_key),
                 "listingImages": listing_image_badges.get(listing.listing_key, []),
@@ -2303,10 +2310,29 @@ def listing_tiktok_skill_detail(
     return {"listingKey": listing_key, "garmentCode": sku, "enabled": tiktok_skill_enabled(), **view}
 
 
-def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, draft_override=None) -> dict:
+def _listing_idea_preflight_view(
+    db: Session,
+    tenant: str,
+    picked: Picked,
+    *,
+    draft_override=None,
+    garment_code: str | None = None,
+) -> dict:
+    from types import SimpleNamespace
     from .listing_idea_preflight import compose, table_video_links
     from .listing_sms_sync import audit_media, idea_plan, RECEIPT_KEY
+    from .garment_bundles import (
+        BUNDLE_OVERRIDES_KEY,
+        VALID_GARMENTS,
+        garment_bundle_receipt,
+        normalize_garment_code,
+        picked_garments,
+        plan_entity_id,
+        video_view_for_garment,
+    )
     key = picked.listing_key
+    garments = picked_garments(picked)
+    sku = normalize_garment_code(garment_code, default=garments[0]) if garment_code else garments[0]
     listing = db.scalar(select(Listing).where(
         Listing.tenant_id == tenant, Listing.listing_key == key,
     ).order_by(Listing.is_current.desc(), desc(Listing.observed_at),
@@ -2317,43 +2343,104 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
         "views24h": listing.views24h, "in_carts": listing.in_carts,
         "bought24h": listing.bought24h, "item_reviews": listing.item_reviews,
     } if listing is not None else resolve_amazon_preflight_source(db, tenant, key))
-    seo = project_tiktok_skill(latest_tiktok_skill_job(db, tenant, key), detail=True)
+    seo = project_tiktok_skill(latest_tiktok_skill_job(db, tenant, key, garment_code=sku), detail=True)
     extraction = latest_extraction_job(db, tenant, key)
     designs = (project_design_assets(extraction)
                if extraction is not None and not extraction.cancellation_requested else [])
     muse_job = db.get(CamMuseJob, (tenant, key))
-    video = video_ugc_views(db, tenant, [muse_job])[key] if muse_job else video_ugc_view(None)
-    table_links = table_video_links(muse_job, video, key)
+    if sku == "C1717":
+        scoped_muse = muse_job
+        video = video_ugc_views(db, tenant, [muse_job])[key] if muse_job else video_ugc_view(None)
+    else:
+        video = video_view_for_garment(muse_job, sku, listing_key=key)
+        if muse_job is not None:
+            rec_sku = garment_bundle_receipt(muse_job, sku)
+            scoped_muse = SimpleNamespace(
+                listing_key=muse_job.listing_key,
+                artwork_sha256=rec_sku.get("artworkSha256") or muse_job.artwork_sha256,
+                artwork_asset_path=muse_job.artwork_asset_path,
+                status=muse_job.status,
+                source_state=muse_job.source_state,
+                output_receipts=rec_sku,
+            )
+        else:
+            scoped_muse = None
+    table_links = table_video_links(scoped_muse, video, key)
     image_rows = db.scalars(select(ListingImage).where(
         ListingImage.tenant_id == tenant, ListingImage.listing_key == key)).all()
     from . import picked_fleet as pf, sms_picked_ten as ten, sms_listing_idea_lifecycle as lifecycle
     from .listing_idea_preflight import sms_tiktok_target_video_plan
-    plan = pf.tracked(db,tenant,key) if image_rows else None
-    active = plan.payload_json if plan else None
-    if active is not None or any(ten.marked(r) for r in image_rows):
+    plans_by_sku: dict[str, dict] = {}
+    valid_plans_by_sku: dict[str, dict] = {}
+    valid_packs: set[str] = set()
+    if image_rows:
+        picked_iso = pf.when(picked.picked_at).isoformat()
+        blocked = lifecycle.render_blocked(db, tenant, key)
+        candidate_skus = list(dict.fromkeys([
+            *garments,
+            sku,
+            *(r.garment_code for r in image_rows if getattr(r, "garment_code", None)),
+        ]))
+        for g_sku in candidate_skus:
+            if g_sku not in VALID_GARMENTS:
+                continue
+            p_row = pf.tracked(db, tenant, plan_entity_id(key, g_sku))
+            p_json = p_row.payload_json if p_row and isinstance(p_row.payload_json, dict) else None
+            if p_json:
+                plans_by_sku[g_sku] = p_json
+                if (
+                    isinstance(p_json.get("pack"), str)
+                    and p_json["pack"]
+                    and p_json.get("picked_at") == picked_iso
+                    and not blocked
+                ):
+                    valid_plans_by_sku[g_sku] = p_json
+                    valid_packs.add(p_json["pack"])
+    active = valid_plans_by_sku.get(sku)
+    if plans_by_sku or any(ten.marked(r) for r in image_rows):
         # A previous pack may still supply a gallery preview. Never offer it for SMS.
-        image_rows = [r for r in image_rows if active and r.pack_id == active.get("pack")]
-        if (active and (active.get("picked_at") != pf.when(picked.picked_at).isoformat()
-                or lifecycle.render_blocked(db,tenant,key))):
-            image_rows, active = [], None
+        image_rows = [r for r in image_rows if r.pack_id in valid_packs]
+    scoped_image_rows = [r for r in image_rows if r.garment_code == sku]
     draft = picked.listing_idea_draft if draft_override is None else draft_override
     draft = draft if isinstance(draft, dict) else {}
-    from .garment_bundles import BUNDLE_OVERRIDES_KEY
     from .sms_mockup_incremental import KEY as mockup_progress_key, POLICY as incremental_policy
     legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key,BUNDLE_OVERRIDES_KEY)}
     view = compose(listing_key=key, source=source, seo=seo, designs=designs,
-                   video_ugc=video, listing_image_count=len(image_rows), table_links=table_links,
+                   video_ugc=video, listing_image_count=len(scoped_image_rows), table_links=table_links,
                    saved=legacy_draft)
-    view["media_integrity"] = audit_media(extraction, designs, muse_job, image_rows)
+    view["garmentCode"] = sku
+    view["media_integrity"] = audit_media(extraction, designs, scoped_muse, image_rows)
     view["sms_sync_v2"] = idea_plan(listing_key=key, source=source, seo=seo,
-        extraction=extraction, designs=designs, muse=muse_job, table_links=table_links,
+        extraction=extraction, designs=designs, muse=scoped_muse, table_links=table_links,
         saved=draft)
     from .sms_mockup_sync import project as project_sms_mockups
     master_sha = (view["media_integrity"].get("video_artwork_sha256")
                   if view["media_integrity"].get("current_video_master_verified") else None)
     vertical = sms_tiktok_target_video_plan(table_links)["candidates"]
-    view["sms_mockups_v4"] = project_sms_mockups(image_rows, master_sha, picked_plan=active,
-        video_sha=vertical[0]["sha256"] if vertical else None)
+    video_shas_by_sku: dict[str, str | None] = {}
+    for g_sku in valid_plans_by_sku:
+        if g_sku == sku:
+            video_shas_by_sku[g_sku] = vertical[0]["sha256"] if vertical else None
+        elif muse_job is not None:
+            g_vid = video_view_for_garment(muse_job, g_sku, listing_key=key)
+            g_rec = garment_bundle_receipt(muse_job, g_sku)
+            g_proxy = SimpleNamespace(
+                listing_key=muse_job.listing_key,
+                artwork_sha256=g_rec.get("artworkSha256") or muse_job.artwork_sha256,
+                output_receipts=g_rec,
+            )
+            g_cand = sms_tiktok_target_video_plan(table_video_links(g_proxy, g_vid, key))["candidates"]
+            video_shas_by_sku[g_sku] = g_cand[0]["sha256"] if g_cand else None
+        else:
+            video_shas_by_sku[g_sku] = None
+    view["sms_mockups_v4"] = project_sms_mockups(
+        image_rows,
+        master_sha,
+        picked_plan=active,
+        video_sha=vertical[0]["sha256"] if vertical else None,
+        picked_plans_by_sku=valid_plans_by_sku,
+        video_shas_by_sku=video_shas_by_sku,
+    )
     progress = draft.get(mockup_progress_key)
     pending = progress.get("pending") if isinstance(progress,dict) else None
     view["sms_mockups_v41"] = {
@@ -2372,7 +2459,9 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
 
 @router.get("/listings/{listing_key}/listing-idea-preflight")
 def listing_idea_preflight(
-    listing_key: str, principal: CurrentPrincipal = Depends(READ),
+    listing_key: str,
+    garment: str = Query(""),
+    principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
     """Compose a tenant-scoped draft from CAM; never send to SMS."""
@@ -2382,12 +2471,15 @@ def listing_idea_preflight(
     picked = db.get(Picked, (tenant, listing_key))
     if picked is None:
         raise HTTPException(404, "Picked listing not found")
-    return _listing_idea_preflight_view(db, tenant, picked)
+    return _listing_idea_preflight_view(db, tenant, picked, garment_code=garment or None)
 
 
 @router.put("/listings/{listing_key}/listing-idea-preflight")
 async def save_listing_idea_preflight(
-    listing_key: str, request: Request, principal: CurrentPrincipal = Depends(MANAGE),
+    listing_key: str,
+    request: Request,
+    garment: str = Query(""),
+    principal: CurrentPrincipal = Depends(MANAGE),
     db: Session = Depends(get_db),
 ):
     """Save explicit operator draft data; no external write, upload, or publish."""
@@ -2414,7 +2506,10 @@ async def save_listing_idea_preflight(
     for internal_key in (RECEIPT_KEY,mockup_progress_key,BUNDLE_OVERRIDES_KEY):
         if isinstance(previous,dict) and isinstance(previous.get(internal_key),dict):
             data[internal_key]=previous[internal_key]
-    view = _listing_idea_preflight_view(db, tenant, picked, draft_override=data)
+    view = _listing_idea_preflight_view(
+        db, tenant, picked, draft_override=data,
+        garment_code=(garment or data.get("garment_code") or None),
+    )
     if data.get("design_sha256") and not view["selected_design"]:
         raise HTTPException(409, "Design changed or is not part of this listing")
     if data.get("rights_review_sha256") and (

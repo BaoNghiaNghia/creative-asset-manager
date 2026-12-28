@@ -201,7 +201,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
         sku = str(garment_code).strip().upper()
     else:
         existing_job = db.get(Job, (tenant, listing))
-        sku = job_active_garment(existing_job) if existing_job is not None else garments[0]
+        sku = job_active_garment(existing_job, picked) if existing_job is not None else garments[0]
     gkw = {"garment_code": sku} if sku != "C1717" else {}
 
     # Tier 1: Complete 10-photo garment bundle pack.
@@ -235,7 +235,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
                 )
 
     # Sequential multi-garment bundles and non-C1717 SKUs strictly require 10/10 listing images first.
-    if sku != "C1717" or len(garments) > 1:
+    if sku != "C1717" or garments != ["C1717"]:
         return None
 
     # Tier 2: Partial C1717 pack when 10-image fleet generation is paused.
@@ -650,10 +650,18 @@ def reconcile_muse_handoff(db, tenant):
             for img in snap_gallery.get(lk, ()):
                 if isinstance(img.slot, int) and 1 <= img.slot <= 10:
                     slots_by_sku[img.garment_code].add(img.slot)
+            mjob = db.get(Job, (tenant, lk))
+            master_row, master_why = picked_fleet.design(snap_ext.get(lk, []))
+            exp_art = (
+                str(master_row.get("design") or "")
+                if isinstance(master_row, dict) and master_why == "ready"
+                else None
+            ) or getattr(mjob, "artwork_sha256", None)
             active_sku_by_listing[lk] = active_bundle_garment(
                 prow,
                 image_slots_by_sku=slots_by_sku,
-                muse_job=db.get(Job, (tenant, lk)),
+                muse_job=mjob,
+                expected_artwork_sha=exp_art,
             )
 
     candidate_targets: dict[str, tuple[str, str, str, str]] = {}
@@ -731,13 +739,14 @@ def reconcile_muse_handoff(db, tenant):
                             prev_arch["drive_uploads"] = {**prev_arch["drive_uploads"], **rec["drive_uploads"]}
                         else:
                             prev_arch[akey] = rec[akey]
-                if job.artwork_sha256:
-                    prev_arch.setdefault("artworkSha256", job.artwork_sha256)
                 if prev_arch:
+                    if job.artwork_sha256:
+                        prev_arch.setdefault("artworkSha256", job.artwork_sha256)
                     gb[prev_sku] = prev_arch
-                for rkey in ("drive_uploads", "videos", v.JOURNAL, REFUND, REFUND_HISTORY, "independentVideoReviewV33", "videoRegeneration"):
+                for rkey in ("drive_uploads", "videos", v.JOURNAL, REFUND, REFUND_HISTORY, "independentVideoReviewV33", "videoRegeneration", "story_contract_v33", "story_action_v1", "hero_sources"):
                     rec.pop(rkey, None)
-                rec["garment_bundles"] = gb
+                if gb:
+                    rec["garment_bundles"] = gb
                 rec["activeGarment"] = target_sku
                 job.output_receipts = rec
                 changed = True
@@ -781,7 +790,11 @@ def reconcile_muse_handoff(db, tenant):
             if rec.get(k) is not None:
                 removed[k] = rec.pop(k)
         pin = rec.get("story_contract_v33")
-        if pin is not None and not (b._story_lite_pin(pin) and pin.get("artworkSha256") == art):
+        if pin is not None and not (
+            b._story_lite_pin(pin)
+            and pin.get("artworkSha256") == art
+            and (pin.get("garmentSku") or "C1717") == target_sku
+        ):
             removed["story_contract_v33"] = rec.pop("story_contract_v33")
         regen = rec.get("videoRegeneration")
         if isinstance(regen, dict) and op.RATIO not in (regen.get("requiredVideoAspectRatios") or [op.RATIO]):

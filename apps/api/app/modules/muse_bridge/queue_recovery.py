@@ -489,9 +489,12 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
             excluded[key] = "workflow_eligibility_gate"
             continue
         excluded.pop(key, None)
+        from app.modules.etsy_spy.garment_bundles import job_active_garment
+        active_sku = job_active_garment(job)
         identity = hashlib.sha256((
             job.listing_key + ":" + job.artwork_sha256 + ":" +
-            (history[0].command_id if history else "first")
+            (history[0].command_id if history else "first") +
+            (f":{active_sku}" if active_sku != "C1717" else "")
         ).encode()).hexdigest()[:40]
         command = CamMuseCommand(
             tenant_id=tenant, command_id=command_id, listing_key=job.listing_key,
@@ -503,7 +506,9 @@ def reconcile_queue(db, tenant, now=None, *, cap=QUEUE_CAP, sync_picked=False):
                      "note": "Recover eligible queue work. Use exact live per-listing contract; preserve saved media.",
                      "previousCommandId": history[0].command_id if history else None,
                      **({"requiredVideoAspectRatios": muse._job_required_aspects(job)}
-                        if phase == "create_video" else {})},
+                        if phase == "create_video" else {}),
+                     **({"garmentCode": active_sku}
+                        if phase == "create_video" and active_sku != "C1717" else {})},
         )
         if prepared:
             command.details = {**command.details, recheck.KEY: {
