@@ -42,6 +42,7 @@ let extractionProjection: { job_id: string; status: string; review_flags?: strin
 let laterSeedKeys = new Set<string>();
 let autoLaterKeys = new Set<string>();
 let newSpyListingSynced = false;
+let amazonSpySynced = false;
 let occasionFacetsUnavailable = false;
 let simulatedListingPages = 1;
 let extractionPilotOn = false;
@@ -112,7 +113,7 @@ function installFetch() {
   registeredImageAgents = [];
   pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>(); autoLaterKeys = new Set<string>();
   smsProjection = null; listingIdeaFixtures = null; extractionProjection = null; designProjection = [];
-  newSpyListingSynced = false; occasionFacetsUnavailable = false; simulatedListingPages = 1; extractionPilotOn = false;
+  newSpyListingSynced = false; amazonSpySynced = false; occasionFacetsUnavailable = false; simulatedListingPages = 1; extractionPilotOn = false;
   tiktokFeatureOn = false; tiktokStatuses = {}; tiktokJobs = [];
   parentKeywords = [{keyword: "A Root Seed", keywordKey: "a root seed",
     priority: 50, source: "observed", occurrences: 1}];
@@ -304,10 +305,35 @@ function installFetch() {
         ...listing, listingKey: "333", pageTitle: "Merry Christmas Reindeer Tee",
         url: "https://www.etsy.com/listing/333/christmas-reindeer",
       };
+      const mktFilter = params.get("marketplace") || "all";
+      const amazonEligibleItem = {
+        ...listing,
+        marketplace: "amazon" as const,
+        amazonAsin: "B0B9ZFL74C",
+        listingKey: "980614933000180908",
+        fulfillmentClass: "MERCH_ON_DEMAND",
+        fulfillmentLabel: "Amazon Merch",
+        brandName: "Funny Dad Brand",
+        priceUsd: 19.99,
+        boughtPastMonth: 400,
+        bsrClothing: 28500,
+        itemReviews: 92,
+        pageTitle: "Awesome Like My Daughter Merch Tee",
+        url: "https://www.amazon.com/dp/B0B9ZLDRKS",
+        thumbnailUrl: "https://m.media-amazon.com/images/I/71daughter._AC_UL640_.jpg",
+        fullImageUrl: "https://m.media-amazon.com/images/I/71daughter._AC_SL1500_.jpg",
+        badge: "Best Seller",
+        searchBadge: "Amazon Merch",
+        tm: "no_match",
+        tmMatches: [],
+      };
       const visible = [
-        {...listing, reviewAssessment:reviewAuditProjection}, popularNoMatch, deadListing,
-        ...(newSpyListingSynced ? [newlySynced] : []),
-      ].filter(x =>
+        {...listing, marketplace: "etsy" as const, reviewAssessment:reviewAuditProjection},
+        {...popularNoMatch, marketplace: "etsy" as const},
+        {...deadListing, marketplace: "etsy" as const},
+        ...(newSpyListingSynced ? [{...newlySynced, marketplace: "etsy" as const}] : []),
+        ...(amazonSpySynced ? [amazonEligibleItem] : []),
+      ].filter(x => mktFilter === "all" || (x.marketplace || "etsy") === mktFilter).filter(x =>
         pickState === "picked" ? pickedKeys.has(x.listingKey)
         : pickState === "later" ? autoLaterKeys.has(x.listingKey) ||
           (laterSeedKeys.has(x.listingKey) && !pickedKeys.has(x.listingKey))
@@ -2543,5 +2569,34 @@ describe("Etsy Spy native CAM dashboard", () => {
     await start();
     expect(container?.querySelector<HTMLButtonElement>(
       'button[aria-label="Pick Rudolph Shirt"]')?.disabled).toBe(true);
+  });
+
+  it("displays Amazon Eligible listings alongside Etsy and filters by marketplace pill", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start();
+    amazonSpySynced = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
+      await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(4);
+    expect(container?.textContent).toContain("Awesome Like My Daughter Merch Tee");
+    expect(container?.textContent).toContain("Amazon Merch");
+    expect(container?.textContent).toContain("ASIN B0B9ZFL74C");
+    expect(container?.textContent).toContain("400+");
+    expect(container?.textContent).toContain("#28,500");
+
+    const amzPill = container?.querySelector<HTMLButtonElement>('button[data-marketplace-filter="amazon"]');
+    expect(amzPill).toBeTruthy();
+    await act(async () => {
+      amzPill?.click();
+      await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    expect(amzPill?.getAttribute("aria-pressed")).toBe("true");
+    expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(1);
+    expect(container?.textContent).toContain("Awesome Like My Daughter Merch Tee");
+    expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
   });
 });

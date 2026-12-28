@@ -24,6 +24,7 @@ export function TrademarkSignal({ item }: { item: Listing }) {
   const checked = open && date(item.tmCheckedAt);
   const asOf = open && date(item.tmSourceAsOf);
   const sms = item.tmSms;
+  const displayId = item.marketplace === "amazon" && item.amazonAsin ? "ASIN " + item.amazonAsin : "#" + item.listingKey;
   const marks = open && !running && Array.isArray(item.tmMatches)
     ? item.tmMatches.filter(m => m && typeof m.markText === "string" && m.markText).slice(0, 12) : [];
 
@@ -33,7 +34,7 @@ export function TrademarkSignal({ item }: { item: Listing }) {
 
   return <div className="etsy-title-tm" data-state={running ? "pending" : common ? "common_word" : key}>
     <button type="button" aria-haspopup="dialog" aria-expanded={open}
-      aria-label={"Trademark " + item.listingKey + " · " + label + (sms ? " · SMS đã loại" : "")}
+      aria-label={"Trademark " + (item.amazonAsin || item.listingKey) + " · " + label + (sms ? " · SMS đã loại" : "")}
       onClick={event => { event.currentTarget.focus({ preventScroll: true }); setOpen(true); }}>
       <span className="etsy-tm-result">{compact}
         <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none"
@@ -49,7 +50,7 @@ export function TrademarkSignal({ item }: { item: Listing }) {
       }}>
       <div className="etsy-tm-detail">
         <div className="etsy-tm-heading">
-          <strong id={titleId}>Trademark · #{item.listingKey}</strong>
+          <strong id={titleId}>Trademark · {displayId}</strong>
           <button type="button" aria-label="Đóng chi tiết Trademark" onClick={() => dialog.current?.close()}>
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none"
               stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M5 5l10 10M15 5 5 15"></path></svg>

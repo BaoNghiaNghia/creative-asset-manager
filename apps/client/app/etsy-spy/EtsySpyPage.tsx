@@ -6,7 +6,7 @@ import {
   spyFetch, readableTime,
   type SpyTab, type Page, type Summary, type ExtractionOverview, type ImageAgentStatus, type Listing, type ReviewAssessment,
   type Keyword, type SpyLog, type AgentStatus,
-  type ObservedDaysSummary, type ObservedDayBucket, type DayGroupsSummary,
+  type ObservedDaysSummary, type ObservedDayBucket, type DayGroupsSummary, type MarketplaceScope,
 } from "./api";
 import "./EtsySpyPage.css";
 import "../styles/cam-evo-tokens.css";
@@ -127,8 +127,13 @@ function ListingIdeasFilter({value, onChange, compact = false}: {
   </span>;
 }
 
+function parseMarketplaceScope(value: string | null): MarketplaceScope {
+  return value === "etsy" || value === "amazon" ? value : "all";
+}
+
 type Options = {
   tab: VisibleSpyTab; page: number; pageSize: number; q: string;
+  marketplace: MarketplaceScope;
   pickState: "eligible" | "picked" | "later";
   listingIdeas: ListingIdeaView;
   blacklistView: boolean; winKeywordsView: boolean; galleryMode?: boolean;
@@ -163,7 +168,7 @@ export function recentObservedDays(today: string): string[] {
 }
 
 const baseOptions: Options = {
-  tab: "products", page: 1, pageSize: 200, q: "", pickState: "eligible", listingIdeas: "active",
+  tab: "products", page: 1, pageSize: 200, q: "", marketplace: "all", pickState: "eligible", listingIdeas: "active",
   blacklistView: false, winKeywordsView: false, observedDay: vietnamCalendarDay(), group: "",
   sessionId: "", source: "", badge: "", status: "", level: "", phase: "",
   sort: "observedAt", dir: "desc",
@@ -177,6 +182,7 @@ function fromLocation(): Options {
   return {
     ...baseOptions, tab,
     galleryMode: tab === "products" && p.get("pick_state") === "picked" && p.get("image_gallery") === "true" && !p.get("panel"),
+    marketplace: parseMarketplaceScope(p.get("marketplace")),
     pickState: p.get("pick_state") === "picked" ? "picked"
       : p.get("pick_state") === "later" ? "later" : "eligible",
     blacklistView: tab === "products" && p.get("panel") === "blacklist",
@@ -210,6 +216,7 @@ function queryFor(o: Options): URLSearchParams {
     else if (o.pickState === "picked") query.set("listing_ideas", o.listingIdeas);
     query.set("observed_day", gallery ? "all" : o.observedDay);
     if (!gallery && o.group) query.set("group", o.group);
+    if (o.marketplace !== "all") query.set("marketplace", o.marketplace);
   }
   if (o.tab === "products" && o.blacklistView) query.set("panel", "blacklist");
   if (o.tab === "products" && o.winKeywordsView) query.set("panel", "win-keywords");
@@ -261,7 +268,7 @@ function safeEtsyImageUrl(value: unknown): string | null {
   try {
     const parsed = new URL(value);
     if (parsed.protocol !== "https:" ||
-        !["i.etsystatic.com", "img.etsystatic.com"].includes(parsed.hostname) ||
+        !["i.etsystatic.com", "img.etsystatic.com", "m.media-amazon.com"].includes(parsed.hostname) ||
         parsed.username || parsed.password || parsed.port ||
         parsed.search || parsed.hash) return null;
     return parsed.href;
@@ -271,9 +278,9 @@ function safeEtsyImageUrl(value: unknown): string | null {
 // Images do not need to rerender when Scout sync updates keyword, carts, or
 // queue status in the same listing. React.memo compares these primitive props.
 export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, url, title,
-  listingKey, canEdit = false, onChanged }: {
+  listingKey, glyph = "E", canEdit = false, onChanged }: {
   thumb: string | null; full: string | null; url: string | null | undefined; title: string;
-  listingKey?: string; canEdit?: boolean; onChanged?: () => void;
+  listingKey?: string; glyph?: "E" | "A"; canEdit?: boolean; onChanged?: () => void;
 }) {
   const [broken, setBroken] = useState(false);
   const [menu, setMenu] = useState<{x: number; y: number} | null>(null);
@@ -339,13 +346,13 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
   };
   return <>
     {(!thumb || broken) ?
-      <span className="etsy-product-glyph" tabIndex={canEdit ? 0 : undefined}
+      <span className={"etsy-product-glyph" + (glyph === "A" ? " is-amazon" : "")} tabIndex={canEdit ? 0 : undefined}
         aria-label={canEdit ? "Doi thumbnail" : undefined} aria-hidden={!canEdit}
-        onContextMenu={openMenu} onKeyDown={keyMenu}>E</span> :
+        onContextMenu={openMenu} onKeyDown={keyMenu}>{glyph}</span> :
       <a className="etsy-product-thumbnail-link" href={full ?? thumb ?? url ?? "#"}
         target="_blank" rel="noopener noreferrer"
         onContextMenu={openMenu} onKeyDown={keyMenu}
-        title={canEdit ? "View full image (right-click to replace thumbnail)" : "View full Etsy product image"}
+        title={canEdit ? "View full image (right-click to replace thumbnail)" : (glyph === "A" ? "View full Amazon product image" : "View full Etsy product image")}
         aria-label={"View full image of " + title}>
         <EtsyDeferredImage className="etsy-product-thumbnail" src={thumb} alt=""
           width={68} height={68} onFailure={() => setBroken(true)} />
@@ -387,7 +394,7 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
             <p>{failed && failed === valid ? "Không tải được ảnh" : "Dán link ảnh để xem trước"}</p>}</div>
         </div>
         <p className="etsy-thumbnail-hint">Ảnh mới sẽ được lưu và đưa vào hàng đợi tách design. Design cũ vẫn được giữ đến khi có kết quả mới.</p>
-        {input.trim() && !valid && <p role="alert" className="etsy-thumbnail-error">Chỉ hỗ trợ link ảnh HTTPS trực tiếp từ i.etsystatic.com hoặc img.etsystatic.com.</p>}
+        {input.trim() && !valid && <p role="alert" className="etsy-thumbnail-error">Chỉ hỗ trợ link ảnh HTTPS trực tiếp từ i.etsystatic.com, img.etsystatic.com hoặc m.media-amazon.com.</p>}
         {error && <p role="alert" className="etsy-thumbnail-error">{error}</p>}
         <div className="etsy-thumbnail-actions">
           <button type="button" disabled={saving} onClick={close}>Hủy</button>
@@ -400,16 +407,17 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
   </>;
 });
 
-export function EtsyDemandBadge({ label }: { label: string | null | undefined }) {
+export function EtsyDemandBadge({ label, marketplace }: { label: string | null | undefined; marketplace?: "etsy" | "amazon" }) {
   if (!label?.trim()) return <span className="etsy-muted">—</span>;
-  // Treat only real, source-provided labels as Etsy demand badges. Unknown
+  // Treat only real, source-provided labels as demand badges. Unknown
   // labels stay neutral; CAM review verdicts are always a separate control.
   const normalized = label.trim().toLowerCase();
-  const kind = normalized === "bestseller" ? "bestseller" :
-    normalized === "popular now" ? "popular" : "other";
+  const kind = (normalized === "bestseller" || normalized === "best seller") ? "bestseller" :
+    (normalized === "popular now" || normalized === "amazon's choice") ? "popular" : "other";
+  const prefix = marketplace === "amazon" ? "Amazon: " : "Etsy: ";
   return <span className={"etsy-pill etsy-demand " + kind}
-    data-etsy-badge-kind={kind} title={"Etsy: " + label.trim()}
-    aria-label={"Etsy: " + label.trim()}>
+    data-etsy-badge-kind={kind} title={prefix + label.trim()}
+    aria-label={prefix + label.trim()}>
     {kind === "bestseller" && <svg className="etsy-demand-icon" viewBox="0 0 24 24"
       fill="none" stroke="currentColor" strokeWidth="1.8"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -494,6 +502,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
   onInspect: (item: Listing) => void; isInspected: boolean; showDesign: boolean; showTrademark: boolean;
   mediaSort?: "muse" | "extension" | "recent";
 }) {
+  const isAmazon = item.marketplace === "amazon";
   const [imagePreview, setImagePreview] = useState<{
     left: number; bottom: number; width: number; maxHeight: number; imageMaxHeight: number;
   } | null>(null);
@@ -554,6 +563,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
       <div className="etsy-product-identity">
         <ProductThumbnail thumb={previewThumb} full={previewFull}
           url={item.url} title={item.pageTitle} listingKey={item.listingKey}
+          glyph={isAmazon ? "A" : "E"}
           canEdit={canPick && showDesign} onChanged={onListingQueued} />
         <div className="etsy-product-copy">
           <button type="button"
@@ -563,8 +573,19 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             <strong title={item.pageTitle}>{item.pageTitle}</strong>
           </button>
           <div className="etsy-title-meta">
-            <small>#{item.listingKey}</small>
-            {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
+            {isAmazon ? <>
+              <span className="etsy-marketplace-tag is-amazon"
+                title={(item.fulfillmentLabel || "Amazon") + (item.brandName ? " · " + item.brandName : "")}>
+                {item.fulfillmentClass === "MERCH_ON_DEMAND" ? "Amazon Merch"
+                  : item.fulfillmentClass === "FBA_3P" ? "Amazon FBA" : "Amazon"}
+              </span>
+              <small title={"Redesign ID #" + item.listingKey}>ASIN {item.amazonAsin || item.listingKey}</small>
+              {item.priceUsd != null && <small className="etsy-amz-price">${item.priceUsd.toFixed(2)}</small>}
+              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Amazon <span aria-hidden="true">↗</span></a>}
+            </> : <>
+              <small>#{item.listingKey}</small>
+              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
+            </>}
           </div>
           {item.picked && ["pending", "backfill_waiting", "retry_wait", "sending",
             "blocked_auth", "needs_review", "failed", "needs_source"].includes(item.smsPush?.status || "") && <span
@@ -646,7 +667,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
       </div> : <span className="etsy-muted">—</span>}
     </td>
     <td data-etsy-col="badge"><div className="etsy-badge-stack">
-      <EtsyDemandBadge label={item.badge || item.searchBadge} />
+      <EtsyDemandBadge label={item.badge || item.searchBadge} marketplace={item.marketplace} />
       <ReviewAssessmentBadge audit={item.reviewAssessment ?? item.metadata?.reviewAssessment}
         itemReviews={item.itemReviews} cartLowerBound={item.cartLowerBound}
         inCarts={item.inCarts} />
@@ -654,7 +675,19 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
     </td>
     <td data-etsy-col="metrics" className="etsy-demand-cell">
       <dl className="etsy-demand-metrics">
-        {DEMAND_METRICS.map(metric => {
+        {isAmazon ? ([
+          { id: "boughtPastMonth", label: "Bought", period: "30d",
+            raw: item.boughtPastMonth, display: item.boughtPastMonth != null ? item.boughtPastMonth.toLocaleString("en-US") + "+" : "—" },
+          { id: "bsrClothing", label: "BSR", period: "",
+            raw: item.bsrClothing, display: item.bsrClothing != null ? "#" + item.bsrClothing.toLocaleString("en-US") : "—" },
+          { id: "itemReviews", label: "Reviews", period: "",
+            raw: item.itemReviews, display: item.itemReviews != null ? item.itemReviews.toLocaleString("en-US") : "—" },
+        ] as const).map(metric => (
+          <div key={metric.id} data-etsy-metric={metric.id} className={metric.raw == null ? "is-missing" : ""}>
+            <dt>{metric.label}{metric.period && <span className="etsy-demand-period"> {metric.period}</span>}</dt>
+            <dd title={metric.raw == null ? "No observed value" : metric.display}>{metric.display}</dd>
+          </div>
+        )) : DEMAND_METRICS.map(metric => {
           const value = item[metric.id];
           const display = metric.id === "inCarts" && value === 20 ? "20+" : value ?? "—";
           return <div key={metric.id} data-etsy-metric={metric.id} className={value == null ? "is-missing" : ""}>
@@ -715,7 +748,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
         style={{left: imagePreview.left, bottom: imagePreview.bottom,
           width: imagePreview.width, maxHeight: imagePreview.maxHeight}}
         data-listing-key={item.listingKey}>
-        <span className="etsy-product-preview-label">Ảnh sản phẩm Etsy</span>
+        <span className="etsy-product-preview-label">{isAmazon ? "Ảnh sản phẩm Amazon" : "Ảnh sản phẩm Etsy"}</span>
         <img src={previewSource} alt={item.pageTitle} decoding="async"
           style={{width: imagePreview.width, maxHeight: imagePreview.imageMaxHeight}}
           onError={() => {
@@ -1089,10 +1122,12 @@ export function EtsySpyPage() {
       .catch(() => { if (alive) setCanManage(false); });
     return () => { alive = false; controller.abort(); };
   }, [refresh]);
+  const mktQuery = options.marketplace !== "all" ? "&marketplace=" + options.marketplace : "";
   useEffect(() => {
     const controller = new AbortController();
     const version = decisionVersion.current;
-    void spyFetch<Summary>("/summary", {signal: controller.signal})
+    const summaryUrl = options.marketplace !== "all" ? "/summary?marketplace=" + options.marketplace : "/summary";
+    void spyFetch<Summary>(summaryUrl, {signal: controller.signal})
       .then(data => {
         if (!controller.signal.aborted && version === decisionVersion.current) setSummary(data);
       })
@@ -1102,7 +1137,7 @@ export function EtsySpyPage() {
         }
       });
     return () => controller.abort();
-  }, [productRefresh]);
+  }, [productRefresh, options.marketplace]);
   // The existing Picked-only background poll adapts to active job status.
   // Do not trigger a full-page refresh for active jobs: that duplicates data
   // requests and unnecessarily rerenders the summary, filters and open viewers.
@@ -1118,7 +1153,7 @@ export function EtsySpyPage() {
   const facetDay = options.observedDay;
   const facetIdeas = facetScope === "picked" ? options.listingIdeas : "";
   const groupQuery = "/listings/observed-day-groups?day=" + encodeURIComponent(facetDay) +
-    "&pick_state=" + facetScope + (facetIdeas ? "&listing_ideas=" + facetIdeas : "");
+    "&pick_state=" + facetScope + (facetIdeas ? "&listing_ideas=" + facetIdeas : "") + mktQuery;
   const facetPollReady = Boolean(showProductFacets && observedDays &&
     observedDays.pick_state === facetScope && dayGroups &&
     dayGroups.pick_state === facetScope && dayGroups.day === facetDay &&
@@ -1127,11 +1162,11 @@ export function EtsySpyPage() {
     if (!showProductFacets) return;
     let alive = true;
     const controller = new AbortController();
-    spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28", { signal: controller.signal })
+    spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28" + mktQuery, { signal: controller.signal })
       .then(response => { if (alive) setObservedDays(response); })
       .catch(() => { if (alive) setObservedDays(null); });
     return () => { alive = false; controller.abort(); };
-  }, [facetScope, showProductFacets, productRefresh]);
+  }, [facetScope, mktQuery, showProductFacets, productRefresh]);
   useEffect(() => {
     if (!showProductFacets) return;
     let alive = true;
@@ -1165,7 +1200,7 @@ export function EtsySpyPage() {
       checking = true;
       try {
         const [latestDays, latestGroups] = await Promise.all([
-          spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28", { signal: controller.signal }),
+          spyFetch<ObservedDaysSummary>("/listings/observed-days?pick_state=" + facetScope + "&day_count=28" + mktQuery, { signal: controller.signal }),
           spyFetch<DayGroupsSummary>(groupQuery, { signal: controller.signal }),
         ]);
         if (!disposed && (daySignature(latestDays.items) !== baselineDays ||
@@ -1187,7 +1222,7 @@ export function EtsySpyPage() {
       window.clearInterval(interval);
       window.removeEventListener("focus", poll);
     };
-  }, [observedDays, dayGroups, facetDay, facetScope, facetIdeas, groupQuery, showProductFacets]);
+  }, [observedDays, dayGroups, facetDay, facetScope, facetIdeas, mktQuery, groupQuery, showProductFacets]);
   useEffect(() => {
     // Keep Today in Vietnam synchronized if the dashboard stays open overnight.
     const interval = window.setInterval(() => {
@@ -1520,6 +1555,9 @@ export function EtsySpyPage() {
   // Keep the Picked/Later scope when clearing a narrow search or day selection.
   const activeProductFilters: string[] = [];
   if (activeTab === "products" && !isBlacklistView && !isWinKeywordsView) {
+    if (options.marketplace !== "all") {
+      activeProductFilters.push("Sàn: " + (options.marketplace === "amazon" ? "Amazon" : "Etsy"));
+    }
     if (options.observedDay !== "all") {
       const date = options.observedDay;
       const dayLabel = date === clockDay ? "Hôm nay"
@@ -1556,7 +1594,7 @@ export function EtsySpyPage() {
   const clearProductFilters = () => {
     cancelPendingSearch();
     setTypedSearch("");
-    update({ q: "", observedDay: "all", group: "", badge: "",
+    update({ q: "", marketplace: "all", observedDay: "all", group: "", badge: "",
       source: "", sessionId: "", listingIdeas: "active" });
   };
   // Render only buckets actually returned while upgrading 10-, 14-, and
@@ -1821,6 +1859,26 @@ export function EtsySpyPage() {
     </section>}
         {showProductFacets && <section className="etsy-facet-explorer"
           aria-label="Bộ lọc ngày và nhóm sản phẩm">
+          <div className="etsy-marketplace-bar" role="group" aria-label="Lọc sàn thương mại">
+            <span className="etsy-marketplace-bar-label">Sàn</span>
+            {([
+              { id: "all", label: "Tất cả", count: summary?.marketplace_counts?.all },
+              { id: "etsy", label: "Etsy", count: summary?.marketplace_counts?.etsy },
+              { id: "amazon", label: "Amazon", count: summary?.marketplace_counts?.amazon },
+            ] as const).map(mkt => {
+              const active = options.marketplace === mkt.id;
+              const showCount = options.pickState === "eligible" && typeof mkt.count === "number";
+              return <button type="button" key={mkt.id}
+                className={"etsy-marketplace-pill is-" + mkt.id + (active ? " active" : "")}
+                data-marketplace-filter={mkt.id}
+                aria-pressed={active}
+                onClick={() => { if (!active) update({ marketplace: mkt.id }); }}>
+                <span className="etsy-marketplace-pill-dot" aria-hidden="true" />
+                <span className="etsy-marketplace-pill-name">{mkt.label}</span>
+                {showCount && <strong className="etsy-marketplace-pill-count">{mkt.count!.toLocaleString("vi-VN")}</strong>}
+              </button>;
+            })}
+          </div>
           <div className="etsy-adaptive-controls">
             <button type="button" id="etsy-facet-toggle"
               className="etsy-facet-toggle" aria-controls="etsy-facet-details"

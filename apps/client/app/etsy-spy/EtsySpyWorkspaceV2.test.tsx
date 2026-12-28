@@ -38,5 +38,30 @@ describe("Etsy Spy V2 product intelligence", () => {
     expect(safeSpyPreview("https://outside.com/img.jpg")).toBeNull();
     expect(safeSpyPreview("/api/v1/image.png")).toBe("/api/v1/image.png");
     expect(safeSpyPreview("https://i.etsystatic.com/image.jpg")).toContain("etsystatic.com");
+    expect(safeSpyPreview("https://m.media-amazon.com/images/I/71daughter._AC_SL1500_.jpg")).toContain("m.media-amazon.com");
+  });
+
+  it("renders Amazon ASIN, Bought / 30d, BSR and Amazon link in Quick Inspect", () => {
+    const amzSample: Listing = {
+      ...sample,
+      marketplace: "amazon",
+      amazonAsin: "B0B9ZFL74C",
+      listingKey: "980614933000180908",
+      fulfillmentClass: "MERCH_ON_DEMAND",
+      boughtPastMonth: 400,
+      bsrClothing: 28500,
+      itemReviews: 92,
+      url: "https://www.amazon.com/dp/B0B9ZLDRKS",
+      thumbnailUrl: "https://m.media-amazon.com/images/I/71daughter._AC_UL640_.jpg",
+      badge: "Best Seller",
+    };
+    const html = renderToStaticMarkup(<EtsySpyQuickInspect listing={amzSample}
+      canManage={true} busy={false} onClose={() => undefined}
+      onPicked={() => undefined} onLater={() => undefined} />);
+    expect(html).toContain("ASIN B0B9ZFL74C");
+    expect(html).toContain("Bought / 30d");
+    expect(html).toContain("400+");
+    expect(html).toContain("#28.500");
+    expect(html).toContain("Mở trên Amazon");
   });
 });

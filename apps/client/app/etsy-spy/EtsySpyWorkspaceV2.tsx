@@ -10,7 +10,7 @@ export function safeSpyPreview(url: string | null | undefined): string | null {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return null;
-    const trusted = ["i.etsystatic.com", "img.etsystatic.com",
+    const trusted = ["i.etsystatic.com", "img.etsystatic.com", "m.media-amazon.com",
       "cam-r2-original-video.baonghia-kht.workers.dev"].includes(parsed.hostname);
     const sameOrigin = typeof window !== "undefined" && parsed.origin === window.location.origin;
     return trusted || sameOrigin ? parsed.href : null;
@@ -29,13 +29,14 @@ export function EtsySpyQuickInspect({
   onPicked: (listing: Listing) => void;
   onLater: (listing: Listing) => void;
 }) {
+  const isAmazon = listing.marketplace === "amazon";
   const mainImage = safeSpyPreview(listing.listingImages?.find(group => group.mainThumbnailUrl)?.mainThumbnailUrl)
     ?? safeSpyPreview(listing.fullImageUrl ?? listing.thumbnailUrl);
   const originalImage = safeSpyPreview(listing.thumbnailUrl ?? listing.metadata?.thumbnailUrl);
   const designImage = safeSpyPreview(listing.designs?.find(design => design.thumbnail_url)?.thumbnail_url);
   const imageChoices = [
     {src: mainImage, label: "Ảnh listing"},
-    {src: originalImage, label: "Ảnh Etsy"},
+    {src: originalImage, label: isAmazon ? "Ảnh Amazon" : "Ảnh Etsy"},
     {src: designImage, label: "Design"},
   ].filter((image, index, all): image is {src:string;label:string} =>
     Boolean(image.src) && all.findIndex(candidate => candidate.src === image.src) === index);
@@ -55,8 +56,9 @@ export function EtsySpyQuickInspect({
   // Retain the API-provided total rather than inferring that a saved video passed QA.
   const videoCount = listing.videoUgc?.count ?? 0;
   const badge = listing.badge || listing.searchBadge;
-  const badgeKind = badge?.trim().toLowerCase() === "bestseller" ? "bestseller" :
-    badge?.trim().toLowerCase() === "popular now" ? "popular" : "neutral";
+  const badgeNorm = badge?.trim().toLowerCase() || "";
+  const badgeKind = (badgeNorm === "bestseller" || badgeNorm === "best seller") ? "bestseller" :
+    (badgeNorm === "popular now" || badgeNorm === "amazon's choice") ? "popular" : "neutral";
   const copyTitle = async () => {
     if (!navigator.clipboard?.writeText) return;
     try {
@@ -70,7 +72,7 @@ export function EtsySpyQuickInspect({
     <header className="etsy-v2-inspector-header">
       <div>
         <strong>Quick Inspect</strong>
-        <small>Listing #{listing.listingKey}</small>
+        <small>{isAmazon ? "Amazon · ASIN " + (listing.amazonAsin || listing.listingKey) : "Listing #" + listing.listingKey}</small>
       </div>
       <button type="button" onClick={onClose} aria-label="Đóng Quick Inspect" title="Đóng Quick Inspect">×</button>
     </header>
@@ -99,12 +101,18 @@ export function EtsySpyQuickInspect({
       <div className="etsy-v2-inspector-identity">
         <strong className="etsy-v2-inspector-title" title={listing.pageTitle}>{listing.pageTitle}</strong>
         {badge && <span className={"etsy-v2-inspector-badge is-" + badgeKind}
-          title={"Etsy: " + badge} aria-label={"Etsy: " + badge}>{badge}</span>}
+          title={(isAmazon ? "Amazon: " : "Etsy: ") + badge} aria-label={(isAmazon ? "Amazon: " : "Etsy: ") + badge}>{badge}</span>}
       </div>
       <div className="etsy-v2-inspector-metrics" aria-label="Chỉ số listing">
-        <div><small>Views / 24h</small><strong>{prettify(listing.views24h)}</strong></div>
-        <div><small>Carts</small><strong>{listing.inCarts === 20 ? "20+" : prettify(listing.inCarts)}</strong></div>
-        <div><small>Bought / 24h</small><strong>{prettify(listing.bought24h)}</strong></div>
+        {isAmazon ? <>
+          <div><small>Bought / 30d</small><strong>{listing.boughtPastMonth != null ? prettify(listing.boughtPastMonth) + "+" : "—"}</strong></div>
+          <div><small>BSR Clothing</small><strong>{listing.bsrClothing != null ? "#" + prettify(listing.bsrClothing) : "—"}</strong></div>
+          <div><small>Reviews</small><strong>{prettify(listing.itemReviews)}</strong></div>
+        </> : <>
+          <div><small>Views / 24h</small><strong>{prettify(listing.views24h)}</strong></div>
+          <div><small>Carts</small><strong>{listing.inCarts === 20 ? "20+" : prettify(listing.inCarts)}</strong></div>
+          <div><small>Bought / 24h</small><strong>{prettify(listing.bought24h)}</strong></div>
+        </>}
       </div>
       <section className="etsy-v2-inspector-section etsy-v2-inspector-assets">
         <h3>Creative assets</h3>
@@ -131,7 +139,7 @@ export function EtsySpyQuickInspect({
     <footer className="etsy-v2-inspector-footer">
       <div className="etsy-v2-inspector-actions">
         {listing.url ? <a href={listing.url} target="_blank" rel="noopener noreferrer">
-          Mở trên Etsy ↗</a> : <span className="etsy-v2-inspector-action-empty">Không có link Etsy</span>}
+          {isAmazon ? "Mở trên Amazon ↗" : "Mở trên Etsy ↗"}</a> : <span className="etsy-v2-inspector-action-empty">{isAmazon ? "Không có link Amazon" : "Không có link Etsy"}</span>}
         <button type="button" onClick={() => void copyTitle()}
           aria-label="Sao chép tiêu đề listing">{copied ? "Đã copy ✓" : "Copy title"}</button>
         <button type="button" disabled={!canManage || busy} onClick={() => onPicked(listing)}>

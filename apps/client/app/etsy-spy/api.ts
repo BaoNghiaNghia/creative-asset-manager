@@ -1,4 +1,5 @@
 export type SpyTab = "products" | "keywords" | "trademarks" | "logs";
+export type MarketplaceScope = "all" | "etsy" | "amazon";
 export type Page<T> = {
   items: T[]; page: number; page_size: number; total: number; pages: number;
   visibilityDiagnostic?: { listingKey: string; reason: string };
@@ -34,6 +35,8 @@ export type Summary = {
   last_inventory_at?: string | null;
   picked_images?: { checked: number; complete: number; missing: number };
   picked_ideas?: { unlisted: number; listed: number; discarded: number };
+  marketplace?: MarketplaceScope;
+  marketplace_counts?: { all: number; etsy: number; amazon: number };
 };
 export type ObservedDayBucket = { day: string; count: number; pickedCount: number };
 export type ListingScope = "eligible" | "picked" | "later";
@@ -195,6 +198,23 @@ export type SmsListingIdea = {
 };
 export type ListingOccasion = { key: string; label: string; primary: boolean };
 export type Listing = {
+  marketplace?: "etsy" | "amazon";
+  amazonAsin?: string | null;
+  parentAsin?: string | null;
+  representativeAsin?: string | null;
+  fulfillmentClass?: string | null;
+  fulfillmentLabel?: string | null;
+  brandName?: string | null;
+  sellerName?: string | null;
+  priceUsd?: number | null;
+  boughtPastMonth?: number | null;
+  bsrClothing?: number | null;
+  bsrSub?: number | null;
+  bsrSubCategory?: string | null;
+  dateFirstAvailable?: string | null;
+  daysOnMarket?: number | null;
+  rating?: number | null;
+  eligibilityGate?: string | null;
   occasions?: ListingOccasion[];
   smsListingIdeas?: SmsListingIdea[];
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
