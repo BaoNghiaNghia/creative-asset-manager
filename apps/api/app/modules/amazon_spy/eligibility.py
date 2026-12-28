@@ -12,7 +12,7 @@ import re
 import unicodedata
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from .model import AmazonSpyListing, AmazonSpyPicked, utcnow
@@ -47,18 +47,25 @@ NON_APPAREL_RE = re.compile(
 
 NON_POD_CONSTRUCTION_RE = re.compile(
     r"\b(?:"
-    r"polo|collared|button[\s-]?(?:up|down)|buttoned|hawaiian|bowling\s+shirt|henley|oxford|dress\s+shirt|blouses?|tunics?|"
-    r"camisoles?|cami|tank[\s-]?tops?|sleeveless|halter|tube\s+top|crop[\s-]?tops?|cropped|crop\s+(?:sweatshirts?|hoodies?|sweaters?|shirts?|tees?|tops?)|"
-    r"3/4\s+sleeves?|raglans?|"
-    r"sheer|mesh|lace|chiffon|satin|silk|velvet|corduroy|flannel|plaid\s+shirts?|chambray|denim|leather|faux[\s-]?fur|sherpa|chenille|crochet|crocheted|quilted|"
-    r"cashmere|merino|wool|mohair|angora|cable[\s-]?knit|knitted|knitwear|ribbed\s+knit|waffle\s+knit|thermal|"
+    r"3d|all[\s-]?over[\s-]?prints?|full[\s-]?prints?|sublimation|aop|puff[\s-]?prints?|flip[\s-]?up|"
+    r"jerseys?|replica|outwear|outerwear|short\s+sleeve\s+hoodies?|hooded\s+t[\s-]?shirts?|"
+    r"quick[\s-]?dry|moisture[\s-]?wicking|dry[\s-]?fit|dri[\s-]?fit|upf\s*\d*\+?|uv\s+(?:sun\s+)?protection|sun\s+protection|"
+    r"compression|base[\s-]?layer|activewear|sportswear|athletic\s+(?:shirts?|t[\s-]?shirts?|tees?|tops?|hoodies?)|"
+    r"workout\s+(?:mens?\s+|womens?\s+|long\s+sleeve\s+|short\s+sleeve\s+|fitted\s+|lightweight\s+|gym\s+)*(?:shirts?|t[\s-]?shirts?|tees?|tops?|hoodies?)|"
+    r"muscle\s+(?:workout|sport|gym|shirts?|hoodies?|tees?|tops?)|fishing\s+shirts?|"
+    r"polos?|collared|button[\s-]?(?:up|down)|buttoned|hawaiian|bowling\s+shirts?|henleys?|oxford|dress\s+shirts?|business\s+casual\s+shirts?|wrinkle[\s-]?free|4[\s-]?way\s+stretch|tuxedo|wing\s+collar|french\s+cuffs?|fake\s+collar|dickey\s+collar|half\s+shirt|"
+    r"blouses?|tunics?|camisoles?|cami|tank[\s-]?tops?|sleeveless|halter|tube\s+tops?|crop[\s-]?tops?|cropped|crop\s+(?:sweatshirts?|hoodies?|sweaters?|shirts?|tees?|tops?)|"
+    r"3/4\s+sleeves?|raglans?|undershirts?|"
+    r"sheer|mesh|lace|chiffon|satin|silk|velvet|corduroy|flannel|plaid\s+shirts?|chambray|denim|leather|faux[\s-]?fur|sherpa|fuzzy|plush|chenille|crochet|crocheted|quilted|"
+    r"cashmere|merino|wool|mohair|angora|cable[\s-]?knit|rib[\s-]?knit|ribbed|knitted|knitwear|knit|waffle|thermal|"
     r"cardigans?|boleros?|shrugs?|jumpers?|ponchos?|capes?|vests?|blazers?|jackets?|coats?|windbreakers?|parkas?|anoraks?|shackets?|tracksuits?|"
-    r"zip[\s-]?up|full[\s-]?zip|quarter[\s-]?zips?|half[\s-]?zips?|1/4[\s-]?zips?|zipper\s+(?:hoodies?|sweatshirts?|jackets?)|"
-    r"turtlenecks?|mock[\s-]?necks?|cowl[\s-]?necks?|boat[\s-]?necks?|off[\s-]?the[\s-]?shoulder|off[\s-]?shoulder|cold[\s-]?shoulder|one[\s-]?shoulder|strapless|backless|corsets?|bustiers?|bodysuits?|"
-    r"lantern[\s-]?sleeves?|bell[\s-]?sleeves?|puff[\s-]?sleeves?|batwing|dolman|kimono|ruffles?|ruffled|scalloped|pleated|ruched|smocked|peplum|asymmetrical|split[\s-]?hem|open[\s-]?front|thumb[\s-]?holes?|"
+    r"zip[\s-]?up|full[\s-]?zip|quarter[\s-]?zips?|half[\s-]?zips?|1/4[\s-]?zips?|zippers?|zipped|"
+    r"turtlenecks?|turtle[\s-]?necks?|mock[\s-]?necks?|mock\s+turtle|cowl[\s-]?necks?|boat[\s-]?necks?|off[\s-]?the[\s-]?shoulder|off[\s-]?shoulder|cold[\s-]?shoulder|one[\s-]?shoulder|strapless|backless|corsets?|bustiers?|bodysuits?|"
+    r"lantern[\s-]?sleeves?|bell[\s-]?sleeves?|puff[\s-]?(?:short\s+)?sleeves?|batwing|dolman|kimono|ruffles?|ruffled|scalloped|pleated|ruched|smocked|peplum|asymmetrical|split[\s-]?hem|open[\s-]?front|thumb[\s-]?holes?|fringe|fringed|tassels?|cat\s+ears?|bear\s+ears?|bunny\s+ears?|with\s+bag|balaclava|double[\s-]?layer|"
+    r"color[\s-]?block|camo|camouflage|acid[\s-]?wash(?:ed)?|aicd[\s-]?wash|mineral[\s-]?wash|tie[\s-]?dye|"
     r"hoodie\s+dress|sweatshirt\s+dress|t[\s-]?shirt\s+dress|shirt\s+dress|pet[\s-]?pouch|dog\s+pouch|cat\s+pouch|maternity|nursing\s+tops?|"
-    r"embroidered|embroidery|sequins?|sequined|sparkly\s+sequin|rhinestones?|beaded|applique|tie[\s-]?dye|"
-    r"pajama\s+sets?|matching\s+family\s+pajamas?|sleepwear|nightgowns?|rash\s+guards?|"
+    r"embroidered|embroidery|sequins?|sequined|sparkly|rhinestones?|beaded|applique|"
+    r"pajama\s+sets?|matching\s+family\s+pajamas?|sleepwear|nightgowns?|rash[\s-]?guards?|shorts\s+set|pants\s+set|costumes?|"
     r"two[\s-]?piece|2[\s-]?piece|\d+pcs|(?:2|3|4|5|6|7|8|10)[\s-]?pack|pack\s+of\s+\d+|multipack"
     r")\b",
     re.I,
@@ -66,7 +73,12 @@ NON_POD_CONSTRUCTION_RE = re.compile(
 
 SWEATER_WORD_RE = re.compile(r"\bsweaters?\b", re.I)
 EXPLICIT_POD_GARMENT_RE = re.compile(
-    r"\b(?:t[\s-]?shirts?|tees?|tshirts?|sweat[\s-]?shirts?|hoodies?|crew[\s-]?necks?)\b",
+    r"\b(?:t[\s-]?shirts?|tees?|tshirts?|sweat[\s-]?shirts?|hoodies?)\b",
+    re.I,
+)
+
+UNCOMPOSITED_MERCH_BLANK_IMG_RE = re.compile(
+    r"/images/I/[AB]1[A-Za-z0-9+%-]{7,16}(?:\._[^/]+_)?\.png$",
     re.I,
 )
 
@@ -95,6 +107,11 @@ GENERIC_DESCRIPTOR_WORDS = frozenset({
     "inspirational", "motivational", "saying", "sayings", "quote", "quotes", "novelty", "humor",
     "sarcastic", "curvy", "petite", "tall", "big", "large", "medium", "small", "xl", "xxl", "2xl", "3xl", "4xl",
     "toddler", "toddlers", "baby", "infant", "junior", "juniors", "ladies", "years", "year", "old",
+    "fitted", "regular", "sport", "sports", "fitness", "gym",
+    "girl", "boy", "child", "children", "couple", "couples", "crew", "neck", "round", "v", "drop", "shoulder",
+    "travel", "going", "out", "y2k", "90s", "80s", "2000s", "2024", "2025", "2026", "2027",
+    "grunge", "edgy", "preppy", "boho", "harajuku", "goth", "gothic", "hip", "hop", "urban", "designer",
+    "slogan", "letter", "letters", "print", "prints", "design", "designs", "pattern", "patterns", "cool", "colorful",
 })
 
 LEADING_SEO_PREFIX_RE = re.compile(
@@ -236,6 +253,13 @@ def occasion_for_text(value: str | None) -> str:
     return ""
 
 
+def is_uncomposited_merch_blank_image(url: str | None) -> bool:
+    s = (url or "").strip()
+    if not s or re.search(r"_CLa", s, re.I):
+        return False
+    return bool(UNCOMPOSITED_MERCH_BLANK_IMG_RE.search(s))
+
+
 def core_occasion_for_title(title: str | None) -> str:
     full_occ = occasion_for_text(title)
     if not full_occ:
@@ -243,7 +267,7 @@ def core_occasion_for_title(title: str | None) -> str:
     if full_occ not in ("mothers_day", "fathers_day"):
         return full_occ
     raw = title or ""
-    clauses = re.split(r"\s*[|,–—]\s*|\s+-\s+", raw)
+    clauses = re.split(r"\s*[|–—]\s*|\s+-\s+", raw)
     head = re.split(r"\b(?:gifts?\s+for|great\s+gift)\b", clauses[0] or "", flags=re.I)[0]
     phrase = extract_design_phrase(raw)
     if occasion_for_text(head) == full_occ or occasion_for_text(phrase) == full_occ:
@@ -252,8 +276,8 @@ def core_occasion_for_title(title: str | None) -> str:
         c = _clean_space(raw_clause)
         if not c or "," in c:
             continue
-        if len(c.split()) <= 8 and re.match(
-            r"^(?:funny\s+|happy\s+|cute\s+|retro\s+|vintage\s+|first\s+|1st\s+)?(?:fathers?|father's|mothers?|mother's)\s+day\b",
+        if len(c.split()) <= 9 and re.search(
+            r"\b(?:fathers?|father['’]s|mothers?|mother['’]s)\s+day\b",
             c,
             flags=re.I,
         ):
@@ -307,10 +331,8 @@ def is_pod_replicable_title(
         return False, "non_pod_construction"
     if not TYPE_RE.search(cleaned):
         return False, "not_target_apparel"
-    fc = (fulfillment_class or "").strip().upper()
     if is_generic_fashion_phrase(cleaned) or (
-        fc != "MERCH_ON_DEMAND"
-        and len(cleaned.split()) >= 5
+        len(cleaned.split()) >= 4
         and not extract_design_phrase(cleaned, brand_name)
     ):
         return False, "plain_fashion_no_design"
@@ -332,6 +354,7 @@ def classify_amazon_listing(
     search_badge: str | None = None,
     bestseller: bool = False,
     has_image: bool = True,
+    image_url: str | None = None,
     ref_dt: datetime | None = None,
 ) -> tuple[str, str]:
     """Return `(bucket, reason)` where `bucket` is `'eligible'`, `'later'`, or `'observed'`."""
@@ -342,6 +365,8 @@ def classify_amazon_listing(
         return "observed", "tm_potential_conflict"
     if not has_image:
         return "observed", "missing_hires_image"
+    if image_url and is_uncomposited_merch_blank_image(image_url):
+        return "observed", "blank_uncomposited_image"
 
     pod_ok, pod_reason = is_pod_replicable_title(title, brand_name, fc)
     if not pod_ok:
@@ -352,8 +377,9 @@ def classify_amazon_listing(
     dom = days_on_market if (days_on_market is not None and days_on_market >= 0) else None
     reviews = item_reviews if (item_reviews is not None and item_reviews >= 0) else None
 
-    if not ((reviews is not None and reviews > 100) or (bought is not None and bought >= 100)):
-        return "observed", "below_rating_or_bought_100"
+    # Strict mandatory demand condition: Bought 30d >= 100+ AND Reviews > 100
+    if not (bought is not None and bought >= 100 and reviews is not None and reviews > 100):
+        return "observed", "below_bought_100_and_reviews_100"
 
     title_occ = core_occasion_for_title(title)
     occ_norm = (occasion_lane or "").strip().lower()
@@ -366,61 +392,30 @@ def classify_amazon_listing(
         apply_seasonal = bool(title_occ) or phase in ("early_pre_season", "peak_velocity")
         if apply_seasonal:
             if phase == "early_pre_season":
-                fresh = dom is not None and dom <= 35
-                ok = (
-                    (bought is not None and bought >= 50)
-                    or (bsr is not None and bsr <= (350_000 if fresh else 250_000))
-                    or (bought is None and bsr is None and reviews is not None and reviews > 100)
-                )
-                return ("eligible", "eligible_seasonal_pre_season") if ok else ("observed", "below_early_threshold")
+                return "eligible", "eligible_seasonal_pre_season"
             if phase == "peak_velocity":
-                ok = (
-                    (bought is not None and bought >= 50)
-                    or (bsr is not None and bsr <= 150_000)
-                    or (bought is None and bsr is None and reviews is not None and reviews > 100)
-                )
-                return ("eligible", "eligible_seasonal_peak") if ok else ("observed", "below_peak_threshold")
+                return "eligible", "eligible_seasonal_peak"
             if phase == "prime_last_minute":
-                ok = (bought is not None and bought >= 200) or (bsr is not None and bsr <= 60_000)
+                ok = (bought >= 200) or (bsr is not None and bsr <= 60_000)
                 return ("later", "prime_last_minute_vault_for_next_year") if ok else ("observed", "below_last_minute_threshold")
-            strong_hist = (bought is not None and bought >= 100) or (bsr is not None and bsr <= 120_000)
-            return ("later", "out_of_season_later_vault") if strong_hist else ("observed", "out_of_season_low_signal")
+            return "later", "out_of_season_later_vault"
 
     is_store = (source_kind or "").strip().lower() in ("shop", "store", "store_seller", "store_brand")
     if is_store:
-        ok = (
-            (bought is not None and bought >= 100 and (bsr is None or bsr <= 350_000))
-            or (bought is not None and bought >= 50 and (bsr is None or bsr <= 220_000))
-            or (bsr is not None and bsr <= 150_000)
-            or (bought is None and bsr is None and reviews is not None and reviews > 100)
-        )
+        ok = bsr is None or bsr <= 350_000
         return ("eligible", "eligible_store_top20_velocity") if ok else ("observed", "below_store_threshold")
 
-    has_top_badge = bool(
-        bestseller or re.search(r"best\s*seller|overall\s*pick", search_badge or "", flags=re.I)
-    )
     fresh_ev = dom is not None and dom <= 45
-    old_entrenched = dom is not None and dom > 365 and bought is None
-    max_bsr = 100_000 if old_entrenched else (280_000 if fresh_ev else 140_000)
-    ok = (
-        (bought is not None and bought >= 100)
-        or (bought is not None and bought >= 50 and (bsr is None or bsr <= 260_000))
-        or (bsr is not None and bsr <= max_bsr)
-        or (has_top_badge and bsr is not None and bsr <= 250_000)
-        or (bought is None and bsr is None and reviews is not None and reviews > 100)
+    return (
+        "eligible",
+        "eligible_fresh_breakout_velocity" if fresh_ev else "eligible_search_velocity",
     )
-    if ok:
-        return (
-            "eligible",
-            "eligible_fresh_breakout_velocity" if fresh_ev else "eligible_search_velocity",
-        )
-    return "observed", "below_evergreen_threshold"
 
 
 def is_amazon_row_eligible(row: AmazonSpyListing, ref_dt: datetime | None = None) -> bool:
     if (row.qualification_bucket or "eligible") not in ("eligible", "picked"):
         return False
-    has_img = bool((row.full_image_url or "").strip() or (row.thumbnail_url or "").strip())
+    img = (row.full_image_url or "").strip() or (row.thumbnail_url or "").strip()
     bucket, _reason = classify_amazon_listing(
         title=row.title,
         brand_name=row.brand_name,
@@ -434,7 +429,8 @@ def is_amazon_row_eligible(row: AmazonSpyListing, ref_dt: datetime | None = None
         item_reviews=row.item_reviews,
         search_badge=row.search_badge,
         bestseller=bool(row.bestseller),
-        has_image=has_img,
+        has_image=bool(img),
+        image_url=img,
         ref_dt=ref_dt or row.observed_at,
     )
     return bucket == "eligible"
@@ -442,9 +438,9 @@ def is_amazon_row_eligible(row: AmazonSpyListing, ref_dt: datetime | None = None
 
 def amazon_eligible_sql_conditions() -> tuple[Any, ...]:
     """Portable SQLite + PostgreSQL SQL predicates for Amazon `Eligible listings`."""
-    demand_gate = or_(
-        func.coalesce(AmazonSpyListing.item_reviews, 0) > 100,
+    demand_gate = and_(
         func.coalesce(AmazonSpyListing.bought_past_month, 0) >= 100,
+        func.coalesce(AmazonSpyListing.item_reviews, 0) > 100,
     )
     velocity_gate = or_(
         func.coalesce(AmazonSpyListing.bought_past_month, 0) >= 50,
@@ -495,6 +491,26 @@ def amazon_eligible_sql_conditions() -> tuple[Any, ...]:
             func.coalesce(AmazonSpyListing.full_image_url, "") != "",
             func.coalesce(AmazonSpyListing.thumbnail_url, "") != "",
         ),
+        not_(
+            and_(
+                func.lower(
+                    func.coalesce(AmazonSpyListing.full_image_url, AmazonSpyListing.thumbnail_url, "")
+                ).like("%.png"),
+                not_(
+                    func.lower(
+                        func.coalesce(AmazonSpyListing.full_image_url, AmazonSpyListing.thumbnail_url, "")
+                    ).like("%_cla%")
+                ),
+                or_(
+                    func.lower(
+                        func.coalesce(AmazonSpyListing.full_image_url, AmazonSpyListing.thumbnail_url, "")
+                    ).like("%/images/i/a1%"),
+                    func.lower(
+                        func.coalesce(AmazonSpyListing.full_image_url, AmazonSpyListing.thumbnail_url, "")
+                    ).like("%/images/i/b1%"),
+                ),
+            )
+        ),
         demand_gate,
         velocity_gate,
     )
@@ -524,7 +540,7 @@ def reconcile_stored_amazon_eligibility(
         if (row.tenant_id, row.listing_key) in picked_pairs:
             continue
         counts["checked"] += 1
-        has_img = bool((row.full_image_url or "").strip() or (row.thumbnail_url or "").strip())
+        resolved_img = (row.full_image_url or "").strip() or (row.thumbnail_url or "").strip()
         bucket, reason = classify_amazon_listing(
             title=row.title,
             brand_name=row.brand_name,
@@ -538,7 +554,8 @@ def reconcile_stored_amazon_eligibility(
             item_reviews=row.item_reviews,
             search_badge=row.search_badge,
             bestseller=bool(row.bestseller),
-            has_image=has_img,
+            has_image=bool(resolved_img),
+            image_url=resolved_img,
             ref_dt=now,
         )
         new_phrase = extract_design_phrase(row.title, row.brand_name)

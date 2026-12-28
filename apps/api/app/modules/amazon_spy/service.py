@@ -113,7 +113,7 @@ def verified_amazon_image_url(value: Any, *, strict: bool = False) -> str | None
         if strict:
             raise HTTPException(422, "Invalid Amazon image URL type")
         return None
-    url = value.strip()
+    url = value.strip().replace("|", "%7C")
     if not url or len(url) > 1600:
         if strict and url:
             raise HTTPException(422, "Amazon image URL exceeds maximum length")
@@ -418,6 +418,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
             search_badge=sbadge_val,
             bestseller=bestseller_val,
             has_image=bool(resolved_img),
+            image_url=resolved_img,
             ref_dt=obs_moment,
         )
         if incoming_bucket in ("observed", "rejected"):
