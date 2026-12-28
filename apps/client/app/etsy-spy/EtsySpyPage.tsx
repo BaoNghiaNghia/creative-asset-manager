@@ -977,6 +977,50 @@ function EtsyPageJump({ page, totalPages, loading, onJump }: {
   </form>;
 }
 
+/** Keep one set of fields mounted so resizing never clears a draft or search. */
+function SpyTools({ searching, children }: { searching: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    panel.current?.querySelector("input[type=search]")?.focus();
+    const dismiss = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Element && !target.closest("dialog") &&
+        !toggle.current?.contains(target) && !panel.current?.contains(target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [open]);
+  return <>
+    <button type="button" className="etsy-tools-toggle" ref={toggle}
+      aria-label="Tìm kiếm và công cụ" aria-controls="etsy-spy-tools"
+      aria-expanded={open} data-searching={searching} onClick={() => setOpen(!open)}>
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+        {open ? <path d="M6 6l12 12M18 6 6 18" /> :
+          <><circle cx="10" cy="10" r="6" /><path d="m15 15 5 5" /></>}
+      </svg>
+    </button>
+    <div id="etsy-spy-tools" className="etsy-stage-heading-actions" ref={panel}
+      onKeyDown={event => {
+        if (open && event.key === "Escape" && !event.defaultPrevented &&
+          !event.nativeEvent.isComposing && !document.querySelector("dialog[open]")) {
+          event.preventDefault();
+          setOpen(false);
+          toggle.current?.focus();
+        }
+      }}>
+      {children}
+    </div>
+  </>;
+}
+
 export function EtsySpyPage() {
   const [options, setOptions] = useState<Options>(fromLocation);
   const [typedSearch, setTypedSearch] = useState(options.q);
@@ -1790,11 +1834,30 @@ export function EtsySpyPage() {
       tone: "win-keyword", tab: "products", filters: { winKeywordsView: true },
       selected: isWinKeywordsView },
   ];
+  const formatCount = (value: number | string | null | undefined) =>
+    typeof value === "number" ? value.toLocaleString("vi-VN") : value ?? "—";
+  const activeCard = overviewCards.find(card => card.selected);
+  const viewLabel = options.galleryMode ? "Gallery" : "Danh sách";
+  const listedCount = formatCount(summary?.picked_ideas?.listed);
+  const discardedCount = formatCount(summary?.picked_ideas?.discarded);
+  const smsCounts = `SMS Opening ${listedCount} · SMS Discard ${discardedCount}`;
+  const markets = ([
+    { id: "all", label: "Tất cả" },
+    { id: "etsy", label: "Etsy" },
+    { id: "amazon", label: "Amazon" },
+  ] as const).map(market => ({
+    ...market,
+    count: options.pickState === "eligible"
+      ? summary?.marketplace_counts?.[market.id]?.toLocaleString("vi-VN") : undefined,
+  }));
+  const selectMarket = (marketplace: MarketplaceScope) => {
+    if (marketplace !== options.marketplace) update({ marketplace });
+  };
   const fitProductViewport = activeTab === "products" && !isBlacklistView && !isWinKeywordsView;
   return <main className={"etsy-spy-page" + (fitProductViewport ? " etsy-product-viewport" : "")}>
     <section id="etsy-spy-workspace"
       className="etsy-stage-canvas" aria-label="Tiktok Spy workspace">
-        <WorkspacePageHeader route="etsy-spy" className="etsy-spy-topbar"
+        <WorkspacePageHeader route="etsy-spy" title="TikTok Spy" className="etsy-spy-topbar"
           eyebrow="MARKET INTELLIGENCE"
           description={activeTab === "products" ? "" : activeTab === "keywords"
             ? "Follow discovered keyword branches, priorities and source evidence."
@@ -1802,37 +1865,72 @@ export function EtsySpyPage() {
           titleAddon={<h2 className="etsy-spy-context">
             {activeTab === "products" ? "Product Intelligence" : TABS.find(tab => tab.id === activeTab)?.title}
           </h2>}
-          center={
-        <section className="etsy-stats" aria-label="Tiktok Spy overview filters">
-          {overviewCards.map((card, index) => <button type="button"
-            className={`etsy-stat etsy-stat-${card.tone}${card.selected ? " active" : ""}`}
-            key={card.title} aria-pressed={card.selected}
-            title={card.title === "Picked"
-              ? `View picked records · ${pickedCardTooltip}`
-              : `View ${card.title.toLowerCase()} records`}
-            onClick={() => selectTab(card.tab, card.filters)}>
-            <span className="etsy-stat-primary">
-              <span className="etsy-stat-heading">
-                <span className="etsy-stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={SUMMARY_ICONS[index] || SUMMARY_ICONS[0]} /></svg></span>
-                <span>{card.title}</span>
-              </span>
-              <strong>{typeof card.value === "number" ? card.value.toLocaleString() : card.value ?? "—"}</strong>
-            </span>
-            {card.tone === "picked" && <span className="etsy-picked-idea-counts">
-              <span className="etsy-picked-idea-count is-listed" title="Sản phẩm Picked đã có Idea (không thuộc nhóm Discard / Deleted)">
-                <span className="etsy-picked-idea-label">SMS Opening</span>
-                <b data-picked-idea-count="listed">{summary?.picked_ideas?.listed.toLocaleString() ?? "—"}</b>
-              </span>
-              <span className="etsy-picked-idea-count is-discarded" title="Sản phẩm Picked thuộc nhóm Discard / Deleted">
-                <span className="etsy-picked-idea-label">SMS Discard</span>
-                <b data-picked-idea-count="discarded">{summary?.picked_ideas?.discarded.toLocaleString() ?? "—"}</b>
-              </span>
-            </span>}
-          </button>)}
-        </section>
-          }
-          actions={<>
-            <div className="etsy-stage-heading-actions">
+          center={<>
+            <section className="etsy-stats" aria-label="Tiktok Spy overview filters">
+              {overviewCards.map((card, index) => <button type="button"
+                className={`etsy-stat etsy-stat-${card.tone}${card.selected ? " active" : ""}`}
+                key={card.title} aria-pressed={card.selected}
+                title={card.title === "Picked"
+                  ? `View picked records · ${smsCounts} · ${pickedCardTooltip}`
+                  : `View ${card.title.toLowerCase()} records`}
+                onClick={() => selectTab(card.tab, card.filters)}>
+                <span className="etsy-stat-primary">
+                  <span className="etsy-stat-heading">
+                    <span className="etsy-stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={SUMMARY_ICONS[index] || SUMMARY_ICONS[0]} /></svg></span>
+                    <span>{card.title}</span>
+                  </span>
+                  <strong>{formatCount(card.value)}</strong>
+                </span>
+                {card.tone === "picked" && <span className="etsy-picked-idea-counts">
+                  <span className="etsy-picked-idea-count is-listed" title="SMS Opening · Sản phẩm Picked đã có Idea (không thuộc nhóm Discard / Deleted)">
+                    <span className="etsy-picked-idea-label">SMS Opening</span>
+                    <b data-picked-idea-count="listed">{listedCount}</b>
+                  </span>
+                  <span className="etsy-picked-idea-count is-discarded" title="SMS Discard · Sản phẩm Picked thuộc nhóm Discard / Deleted">
+                    <span className="etsy-picked-idea-label">SMS Discard</span>
+                    <b data-picked-idea-count="discarded">{discardedCount}</b>
+                  </span>
+                </span>}
+              </button>)}
+            </section>
+            <div className="etsy-compact-view-field">
+              <span aria-hidden="true">{activeCard
+                ? (activeCard.tone === "total" ? "Eligible" : activeCard.title) + " · " + formatCount(activeCard.value)
+                : viewLabel}</span>
+              <select className="etsy-compact-view" aria-label="Chọn danh sách"
+                value={activeCard?.tone ?? ""}
+                onChange={event => {
+                  const card = overviewCards.find(item => item.tone === event.target.value);
+                  if (card) selectTab(card.tab, card.filters);
+                }}>
+                <option value="" disabled>{viewLabel}</option>
+                {overviewCards.map(card => <option key={card.tone} value={card.tone}>
+                  {card.title} · {formatCount(card.value)}{card.tone === "picked" ? " · " + smsCounts : ""}
+                </option>)}
+              </select>
+            </div>
+            {showProductFacets && <>
+              <div className="etsy-marketplace-bar" role="group" aria-label="Lọc sàn thương mại">
+                {markets.map(mkt => {
+                  const active = options.marketplace === mkt.id;
+                  return <button type="button" key={mkt.id}
+                    className={"etsy-marketplace-pill is-" + mkt.id + (active ? " active" : "")}
+                    data-marketplace-filter={mkt.id} aria-pressed={active}
+                    onClick={() => selectMarket(mkt.id)}>
+                    <span className="etsy-marketplace-pill-name">{mkt.label}</span>
+                    {mkt.count && <strong className="etsy-marketplace-pill-count">{mkt.count}</strong>}
+                  </button>;
+                })}
+              </div>
+              <select className="etsy-compact-market" aria-label="Lọc sàn thương mại"
+                value={options.marketplace} onChange={event => selectMarket(event.target.value as MarketplaceScope)}>
+                {markets.map(mkt => <option key={mkt.id} value={mkt.id}>
+                  {mkt.label}{mkt.count && " · " + mkt.count}
+                </option>)}
+              </select>
+            </>}
+          </>}
+          actions={<SpyTools searching={Boolean(typedSearch)}>
             <ScoutMonitor />
             <MuseMonitor />
             {activeTab === "products" && !isWinKeywordsView && <form className="etsy-blacklist-form"
@@ -1840,7 +1938,7 @@ export function EtsySpyPage() {
               <span className="etsy-blacklist-icon" aria-hidden="true">⊘</span>
               <input type="text" aria-label="Add blacklist phrases" value={blacklistInput}
                 onChange={event => setBlacklistInput(event.target.value)}
-                placeholder={canManage ? "Blacklist keywords · Enter" : "Blacklist (read only)"}
+                placeholder={canManage ? "Blacklist" : "Blacklist (read only)"}
                 title="Enter to blacklist phrases; separate multiple phrases with commas"
                 disabled={!canManage || blacklistBusy} maxLength={400}/>
             </form>}
@@ -1849,20 +1947,21 @@ export function EtsySpyPage() {
               <span className="etsy-blacklist-icon" aria-hidden="true">☆</span>
               <input type="text" aria-label="Add Win Keyword" value={winKeywordInput}
                 onChange={event => setWinKeywordInput(event.target.value)}
-                placeholder={canManage ? "Win Keyword · Enter" : "Win Keyword (read only)"}
+                placeholder={canManage ? "Win Keyword" : "Win Keyword (read only)"}
                 title="Press Enter to save phrases; separate multiple phrases with commas"
                 disabled={!canManage || winKeywordBusy} maxLength={400} />
             </form>}
             <div className="etsy-search-box">
               <svg className="etsy-search-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
               <input type="search" aria-label="Search Spy records"
+                title={isBlacklistView ? "Tìm cụm từ bị chặn" : isWinKeywordsView ? "Tìm Win Keyword" :
+                  activeTab === "logs" ? "Tìm trong nhật ký" : "Tìm từ khóa, sản phẩm hoặc Listing ID"}
                 placeholder={isBlacklistView ? "Search blocked phrases…" :
                   isWinKeywordsView ? "Search saved Win Keywords…" :
-                  activeTab === "logs" ? "Search message or stack…" : "Search keyword, product or Listing ID…"}
+                  activeTab === "logs" ? "Search message or stack…" : "Tìm kiếm"}
                 value={typedSearch} onChange={event => setTypedSearch(event.target.value)} />
             </div>
-            </div>
-          </>}
+          </SpyTools>}
         />
         {activeTab === "products" && !showProductFacets && <div className="etsy-facet-context">
           {options.galleryMode
@@ -1992,26 +2091,6 @@ export function EtsySpyPage() {
     </section>}
         {showProductFacets && <section className="etsy-facet-explorer"
           aria-label="Bộ lọc ngày và nhóm sản phẩm">
-          <div className="etsy-marketplace-bar" role="group" aria-label="Lọc sàn thương mại">
-            <span className="etsy-marketplace-bar-label">Sàn</span>
-            {([
-              { id: "all", label: "Tất cả", count: summary?.marketplace_counts?.all },
-              { id: "etsy", label: "Etsy", count: summary?.marketplace_counts?.etsy },
-              { id: "amazon", label: "Amazon", count: summary?.marketplace_counts?.amazon },
-            ] as const).map(mkt => {
-              const active = options.marketplace === mkt.id;
-              const showCount = options.pickState === "eligible" && typeof mkt.count === "number";
-              return <button type="button" key={mkt.id}
-                className={"etsy-marketplace-pill is-" + mkt.id + (active ? " active" : "")}
-                data-marketplace-filter={mkt.id}
-                aria-pressed={active}
-                onClick={() => { if (!active) update({ marketplace: mkt.id }); }}>
-                <span className="etsy-marketplace-pill-dot" aria-hidden="true" />
-                <span className="etsy-marketplace-pill-name">{mkt.label}</span>
-                {showCount && <strong className="etsy-marketplace-pill-count">{mkt.count!.toLocaleString("vi-VN")}</strong>}
-              </button>;
-            })}
-          </div>
           <div className="etsy-adaptive-controls">
             <button type="button" id="etsy-facet-toggle"
               className="etsy-facet-toggle" aria-controls="etsy-facet-details"

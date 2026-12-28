@@ -2583,6 +2583,31 @@ describe("Etsy Spy native CAM dashboard", () => {
       'button[aria-label="Pick Rudolph Shirt"]')?.disabled).toBe(true);
   });
 
+  it("keeps marketplace and overview filters together and shares selection with compact controls", async () => {
+    await start();
+    const bar = container!.querySelector(".etsy-spy-topbar")!;
+    expect(bar.querySelectorAll("[data-marketplace-filter]")).toHaveLength(3);
+    expect(container!.querySelector(".etsy-facet-explorer .etsy-marketplace-bar")).toBeNull();
+    const market = bar.querySelector<HTMLSelectElement>(".etsy-compact-market")!;
+    const view = bar.querySelector<HTMLSelectElement>(".etsy-compact-view")!;
+    await act(async () => {
+      market.value = "amazon";
+      market.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(bar.querySelector('[data-marketplace-filter="amazon"]')?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      view.value = "later";
+      view.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(bar.querySelector(".etsy-stat-later")?.getAttribute("aria-pressed")).toBe("true");
+    expect(market.value).toBe("amazon");
+    await act(async () => bar.querySelector<HTMLButtonElement>(".etsy-stat-blacklist")!.click());
+    expect(view.value).toBe("blacklist");
+    expect(bar.querySelector(".etsy-compact-market")).toBeNull();
+    expect(bar.querySelector(".etsy-marketplace-bar")).toBeNull();
+    expect(bar.querySelector<HTMLInputElement>(".etsy-blacklist-form input")?.disabled).toBe(true);
+  });
+
   it("displays Amazon Eligible listings alongside Etsy and filters by marketplace pill", async () => {
     vi.mocked(fetchAccessIdentity).mockResolvedValue({
       permissions: ["etsy_spy.read", "etsy_spy.manage"],

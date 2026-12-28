@@ -1,325 +1,408 @@
-/* Etsy Spy command row V3
- * Desktop: brand, five clickable KPI filters and actions share one horizontal row.
- * Container queries use available workspace width (not viewport width / sidebar).
- * Tablet/mobile progressively reflow without clipping inputs or KPI counts.
- */
+/* Size the toolbar against the workspace left by the CAM sidebar. */
 .etsy-spy-page .etsy-stage-canvas {
-  container-type: inline-size;
-  container-name: etsyStage;
+  container: etsyStage / inline-size;
 }
-.etsy-spy-page .etsy-stage-canvas > .etsy-spy-topbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "brand" "kpis" "tools";
+.etsy-spy-page .etsy-stage-canvas > header.etsy-spy-topbar {
+  --bar-gap: var(--cam-space-2, 8px);
+  --bar-height: var(--cam-control-md, 36px);
+  --bar-radius: var(--cam-radius-sm, 8px);
+  --bar-line: var(--cam-color-border, #dfe6ef);
+  display: flex;
+  position: relative;
+  flex-flow: row nowrap;
   align-items: center;
-  gap: 0;
+  justify-content: flex-start;
+  gap: var(--bar-gap);
   width: 100%;
   min-width: 0;
   min-height: 0;
-  padding: 0 0 8px;
   margin: 0;
+  padding: 6px var(--cam-space-3, 12px);
   background: #fff;
   border: 0;
-  border-bottom: 1px solid #e6ebf3;
+  border-bottom: 1px solid var(--bar-line);
   border-radius: 0;
   box-shadow: none;
 }
 .etsy-spy-page .etsy-spy-topbar .workspace-page-header-copy {
-  grid-area: brand;
   flex: none;
   width: auto;
-  max-width: none;
   min-width: 0;
+  padding-inline-end: var(--bar-gap);
+  border-inline-end: 1px solid var(--bar-line);
+}
+.etsy-spy-page .etsy-spy-topbar .workspace-page-header-title-row {
   margin: 0;
-  padding: 6px 2px;
+  white-space: nowrap;
 }
-.etsy-spy-page .etsy-spy-topbar .workspace-page-header-center {
-  grid-area: kpis;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  align-self: stretch;
-  display: flex;
-  align-items: center;
+.etsy-spy-page .etsy-spy-topbar h1 {
+  font-size: clamp(16px, 1.08cqi, 20px);
+  color: var(--etsy-v2-ink);
+  line-height: 1.35;
 }
-.etsy-spy-page .etsy-spy-topbar .workspace-page-header-actions {
-  grid-area: tools;
-  display: flex;
-  flex: none;
-  flex-flow: row nowrap;
-  width: 100%;
-  max-width: none;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-  padding: 6px 2px;
-  overflow: visible;
+.etsy-spy-page .etsy-spy-topbar :is(.workspace-page-header-eyebrow, .workspace-page-header-description, .etsy-spy-context),
+.etsy-spy-page .etsy-spy-topbar :is(.etsy-compact-view-field, .etsy-compact-market, .etsy-tools-toggle) {
+  display: none;
 }
+.etsy-spy-page .etsy-spy-topbar .workspace-page-header-center,
+.etsy-spy-page .etsy-spy-topbar .etsy-stats,
+.etsy-spy-page .etsy-spy-topbar .workspace-page-header-actions,
 .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions {
   display: flex;
-  flex: 1 1 auto;
   flex-flow: row nowrap;
   align-items: center;
-  justify-content: flex-end;
-  width: auto;
-  min-width: 0;
-  max-width: none;
-  gap: 6px;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions
-:is(.etsy-blacklist-form, .etsy-search-box) {
-  position: relative;
-  display: flex;
-  flex: 1 1 0;
+  gap: var(--bar-gap);
   min-width: 0;
   max-width: none;
   width: auto;
+  padding: 0;
   margin: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
 }
-.etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions
-:is(input[type="text"], input[type="search"]) {
-  display: block;
-  width: 100%;
-  height: 34px;
-  min-height: 34px;
-  min-width: 0;
-  border-radius: 7px;
-  font-size: 11px;
-  text-overflow: ellipsis;
+.etsy-spy-page .etsy-spy-topbar .workspace-page-header-center {
+  flex: 0 0 auto;
+  gap: calc(1.5 * var(--bar-gap));
 }
 .etsy-spy-page .etsy-spy-topbar .etsy-stats {
-  display: grid;
-  flex: 1 1 100%;
-  width: 100%;
-  min-width: 0;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  overflow: visible;
+  gap: 2px;
+  flex: none;
 }
 .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  flex-flow: row nowrap;
+  align-items: center;
   justify-content: center;
-  align-items: flex-start;
-  min-width: 0;
-  width: 100%;
-  min-height: 52px;
-  padding: 6px 10px;
-  background: transparent;
-  border: 0;
-  border-right: 1px solid #e8edf3;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  box-shadow: none;
-  transform: none;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat:last-child { border-right: 0; }
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat:hover {
-  background: #f7f9fc;
-  box-shadow: none;
-  transform: none;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat.active {
-  background: #fff6ef;
-  border-bottom-color: #e8752e;
-  box-shadow: none;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-heading {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  width: 100%;
-  color: #687a92;
-  font-size: 10px;
-  font-weight: 740;
-  line-height: 1.2;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-heading > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-icon {
-  flex: 0 0 13px;
-  height: 13px;
-  width: 13px;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-icon svg { width: 13px; height: 13px; }
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat .etsy-stat-primary > strong {
-  font-size: 19px;
-  line-height: 1.05;
-  color: #203653;
-  letter-spacing: -.02em;
-  font-variant-numeric: tabular-nums;
-}
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat.active .etsy-stat-primary > strong { color: #af541b; }
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat:focus-visible { outline-offset: -3px; }
-/* Picked: reserve real layout space for the SMS counts, never overlay the total. */
-.etsy-stat-primary { display: contents; }
-.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat-picked {
-  flex-flow: row wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 12px;
-}
-.etsy-stat-picked > .etsy-stat-primary {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  min-width: 0;
-  max-width: 100%;
-}
-.etsy-picked-idea-counts {
-  display: grid;
-  flex: 1 1 104px;
-  gap: 3px;
-  min-width: 0;
-  max-width: 100%;
-  line-height: 1.2;
-}
-.etsy-picked-idea-count {
-  display: grid;
-  grid-template-columns: minmax(0,1fr) auto;
-  align-items: center;
   gap: 6px;
+  min-height: var(--bar-height);
+  white-space: nowrap;
+  padding: 0 clamp(5px, .55cqi, 14px);
+  width: auto;
+  max-width: none;
   min-width: 0;
-  text-align: left;
-  font-size: 10px;
-  font-weight: 600;
-  color: #64748b;
+  color: #455971;
+  border: 0;
+  border-radius: var(--bar-radius);
+  box-shadow: none;
+  background: transparent;
+  transform: none;
 }
-.etsy-picked-idea-label {
-  display: flex;
+.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat:hover { background: #f1f5fa; }
+.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat.active {
+  color: #963d09;
+  background: var(--etsy-v2-accent-soft);
+  box-shadow: inset 0 -2px var(--etsy-v2-accent);
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat.active:hover { background: #ffe8d4; }
+.etsy-spy-page .etsy-spy-topbar .etsy-stat-primary,
+.etsy-spy-page .etsy-spy-topbar .etsy-stat-heading,
+.etsy-spy-page .etsy-spy-topbar .etsy-picked-idea-counts,
+.etsy-spy-page .etsy-spy-topbar .etsy-picked-idea-count {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  gap: 5px;
+  color: inherit;
+  white-space: nowrap;
 }
-.etsy-picked-idea-label::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  flex: 0 0 6px;
-  border-radius: 50%;
-  background: currentColor;
+.etsy-spy-page .etsy-spy-topbar .etsy-stat-heading > span:last-child {
+  color: inherit;
+  font-size: var(--cam-font-sm, 12px);
+  font-weight: 650;
+  white-space: nowrap;
+  line-height: 1.25;
 }
-.etsy-picked-idea-count > b {
-  justify-self: end;
-  font-size: 11px;
+.etsy-spy-page .etsy-spy-topbar .etsy-stat .etsy-stat-icon,
+.etsy-spy-page .etsy-spy-topbar .etsy-stat-icon svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: inherit;
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-stat-primary strong {
+  font-size: var(--cam-font-base, 14px);
   font-weight: 750;
   font-variant-numeric: tabular-nums;
+  color: var(--etsy-v2-ink);
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-stat.active strong { color: inherit; }
+.etsy-spy-page .etsy-spy-topbar .etsy-picked-idea-count {
+  padding: 3px 6px;
+  gap: 4px;
+  font-size: var(--cam-font-xs, 11px);
+  font-weight: 550;
+  border-radius: var(--cam-radius-xs, 6px);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.etsy-spy-topbar .etsy-picked-idea-count.is-listed { color: #126348; background: #e5f6ed; }
+.etsy-spy-topbar .etsy-picked-idea-count.is-discarded { color: #a43f36; background: #fff0ec; }
+.etsy-spy-page .etsy-spy-topbar .etsy-marketplace-bar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  padding: 2px;
+  gap: 2px;
+  border: 0;
+  border-radius: var(--bar-radius);
+  background: #eff3f8;
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-marketplace-pill {
+  border-radius: var(--cam-radius-xs, 6px);
+  min-height: var(--cam-control-sm, 32px);
+  padding: 0 var(--bar-gap);
+  border: 0;
+  gap: 5px;
+  font-size: var(--cam-font-sm, 12px);
+  font-weight: 650;
+  color: #425575;
+  background: transparent;
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-marketplace-pill:hover { background: #fff; }
+.etsy-spy-page .etsy-spy-topbar .etsy-marketplace-pill.active {
+  color: #fff;
+  background: #20354f;
+  box-shadow: 0 1px 3px #16263b24;
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-marketplace-pill .etsy-marketplace-pill-count {
+  background: transparent;
+  font-size: var(--cam-font-xs, 11px);
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+.etsy-spy-page .etsy-spy-topbar .workspace-page-header-actions {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  margin-left: auto;
+  container: spyTools / inline-size;
+  position: relative;
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions {
+  flex: 1 1 auto;
+  max-width: 720px;
+  gap: 6px;
+}
+.etsy-spy-page .etsy-spy-topbar :is(.scout-trigger, .cam-muse-monitor-trigger, .etsy-tools-toggle, .etsy-compact-view, .etsy-compact-market) {
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  padding: 0 var(--bar-gap);
+  color: #354967;
+  border: 1px solid var(--bar-line);
+  border-radius: var(--bar-radius);
+  font-size: var(--cam-font-sm, 12px);
+  line-height: 1.2;
+  font-weight: 650;
   white-space: nowrap;
+  min-height: var(--bar-height);
+  cursor: pointer;
 }
-.etsy-picked-idea-count.is-listed > b,
-.etsy-picked-idea-count.is-listed .etsy-picked-idea-label::before { color: #227654; }
-.etsy-picked-idea-count.is-discarded > b,
-.etsy-picked-idea-count.is-discarded .etsy-picked-idea-label::before { color: #b45336; }
-@container etsyStage (min-width: 760px) {
-  .etsy-spy-page .etsy-stage-canvas > .etsy-spy-topbar {
-    grid-template-columns: minmax(170px, 205px) minmax(0, 1fr);
-    grid-template-areas: "brand kpis" "tools tools";
-    gap: 0 12px;
-    padding: 0 0 7px;
-  }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-center {
-    min-height: 58px;
-    border-left: 1px solid #edf1f6;
-  }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-actions {
-    justify-content: flex-end;
-    border-top: 1px solid #f0f2f6;
-    padding: 5px 0;
-  }
+.etsy-spy-page .etsy-spy-topbar :is(.scout-trigger, .cam-muse-monitor-trigger, .etsy-tools-toggle):hover {
+  background: #f4f7fb;
+  border-color: #aec1da;
 }
-@container etsyStage (min-width: 1000px) {
-  .etsy-spy-page .etsy-stage-canvas > .etsy-spy-topbar {
-    grid-template-columns: minmax(170px, 195px) minmax(340px, 1fr) minmax(365px, 465px);
-    grid-template-areas: "brand kpis tools";
-    gap: 10px;
-    padding: 0 0 6px;
-  }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-actions {
-    width: auto;
-    justify-content: flex-end;
-    border-top: 0;
-    padding: 0;
-    gap: 5px;
-  }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-copy { padding: 0 1px; }
-  .etsy-spy-page .etsy-spy-topbar .etsy-spy-context { display: none; }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions { gap: 5px; }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat { padding: 6px 7px; }
+.etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions :is(.etsy-blacklist-form, .etsy-search-box) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  position: relative;
+  display: flex;
+  margin: 0;
 }
-@container etsyStage (min-width: 1580px) {
-  .etsy-spy-page .etsy-stage-canvas > .etsy-spy-topbar {
-    grid-template-columns: minmax(185px, 225px) minmax(425px, 1fr) minmax(485px, 620px);
-    gap: 12px;
-  }
-  .etsy-spy-page .etsy-spy-topbar .etsy-spy-context { display: inline-flex; }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat { padding: 6px 10px; }
+.etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions .etsy-search-box { flex-grow: 1.45; }
+.etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions :is(input[type="search"],input[type="text"]) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  min-height: var(--bar-height);
+  height: var(--bar-height);
+  padding: 0 6px 0 29px;
+  border-radius: var(--bar-radius);
+  border: 1px solid var(--bar-line);
+  color: #20354f;
+  background: #f8fafc;
+  text-overflow: ellipsis;
+  font-size: var(--cam-font-sm, 12px);
 }
-@container etsyStage (max-width: 759px) {
-  .etsy-spy-page .etsy-stage-canvas > .etsy-spy-topbar {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "brand" "kpis" "tools";
-    padding: 4px 0 8px;
-  }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-copy { padding: 6px 0 8px; }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-center {
+.etsy-spy-page .etsy-spy-topbar input::placeholder { color: #62738b; }
+.etsy-spy-page .etsy-spy-topbar input:disabled { cursor: not-allowed; opacity: .72; }
+.etsy-spy-page .etsy-spy-topbar :is(.etsy-search-svg, .etsy-blacklist-icon) {
+  left: 8px;
+  pointer-events: none;
+  color: #5d728d;
+}
+.etsy-spy-page .etsy-spy-topbar .etsy-stats button:focus-visible,
+.etsy-spy-page .etsy-spy-topbar :is(input, button, select):focus-visible {
+  outline: 2px solid var(--cam-color-focus, #315fe9);
+  outline-offset: 1px;
+}
+@container etsyStage (width < 1730px) {
+  .etsy-spy-page .etsy-stage-canvas > header.etsy-spy-topbar { --bar-gap: 6px; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-picked-idea-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
     overflow: hidden;
-    padding: 2px 0;
-    border-top: 1px solid #eef1f6;
-    border-bottom: 1px solid #eef1f6;
+    clip-path: inset(50%);
   }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stats {
-    display: flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: thin;
-    scroll-snap-type: x proximity;
+  .etsy-spy-topbar .etsy-picked-idea-count.is-listed::before { content: "✓"; }
+  .etsy-spy-topbar .etsy-picked-idea-count.is-discarded::before { content: "×"; }
+}
+@container etsyStage (width < 1520px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-stat .etsy-stat-icon { display: none; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stat-heading > span:last-child,
+  .etsy-spy-page .etsy-spy-topbar .etsy-marketplace-pill { font-size: var(--cam-font-xs, 11px); }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stat-primary strong { font-size: var(--cam-font-md, 13px); }
+  .etsy-spy-page .etsy-spy-topbar .etsy-picked-idea-count { padding-inline: 4px; }
+}
+@container etsyStage (width < 1310px) {
+  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-copy {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat {
-    flex: 0 0 118px;
-    scroll-snap-align: start;
-    min-height: 54px;
-  }
-  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-actions {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 7px;
-    padding: 7px 0 0;
-  }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
-    flex: none;
+  .etsy-spy-page .etsy-stage-canvas > header.etsy-spy-topbar { padding-inline: 6px; }
+}
+@container etsyStage (width < 1140px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-marketplace-bar { display: none; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat { padding-inline: 4px; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-market { display: block; }
+}
+@container etsyStage (width < 980px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-stats { display: none; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-view-field {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px;
+    position: relative;
+    width: 150px;
+    color: #84350b;
+    font-size: var(--cam-font-sm, 12px);
+    font-weight: 650;
+    white-space: nowrap;
   }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions
-  :is(input[type="text"], input[type="search"]) {
-    height: 42px;
-    min-height: 42px;
-    font-size: 16px;
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-view-field > span {
+    position: absolute;
+    align-self: center;
+    inset-inline: 9px 22px;
+    pointer-events: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-view-field .etsy-compact-view {
+    width: 100%;
+    min-width: 0;
+    color: transparent;
+    appearance: none;
+    background-image: none;
+    cursor: pointer;
+    background-color: var(--etsy-v2-accent-soft);
+    border-color: #efbf9c;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-view option { color: var(--etsy-v2-ink); background: white; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-view-field::after {
+    content: "";
+    position: absolute;
+    right: 10px;
+    top: calc(50% - 5px);
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-market {
+    text-overflow: ellipsis;
   }
 }
-@container etsyStage (max-width: 470px) {
-  .etsy-spy-page .etsy-spy-topbar .etsy-stats .etsy-stat { flex-basis: 108px; }
-  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions { grid-template-columns: minmax(0, 1fr); }
+@container etsyStage (width < 710px) {
+  .etsy-spy-page .etsy-stage-canvas > header.etsy-spy-topbar {
+    --bar-height: var(--cam-control-touch, 44px);
+    padding: 4px 0;
+    z-index: 5;
+  }
+  .etsy-spy-page .etsy-spy-topbar .workspace-page-header-center { flex: 1 1 auto; min-width: 0; gap: 4px; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-view-field { flex: 1 1 54%; width: 0; min-width: 0; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-compact-market { flex: 1 1 46%; width: 0; min-width: 0; }
+  .etsy-spy-page .etsy-spy-topbar.workspace-page-header .workspace-page-header-actions {
+    display: flex;
+    flex: 0 0 84px;
+    gap: 4px;
+  }
+}
+/* Let real counts, font metrics and the account photo determine tool density. */
+@container spyTools (width < 485px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-muse-detail { display: none; }
+}
+@container spyTools (316px <= width < 460px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions .etsy-blacklist-form {
+    flex: 0 0 var(--bar-height);
+    height: var(--bar-height);
+    align-items: center;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-blacklist-form .etsy-blacklist-icon {
+    z-index: 1;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 17px;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions .etsy-blacklist-form input:not(:focus) {
+    padding: 0;
+    color: transparent;
+    cursor: pointer;
+    background: white;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-blacklist-form input:not(:focus)::placeholder { color: transparent; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-blacklist-form:focus-within .etsy-blacklist-icon { visibility: hidden; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions .etsy-blacklist-form input:focus {
+    position: absolute;
+    right: 0;
+    width: 194px;
+    padding-inline: 10px;
+    background: white;
+    z-index: 2;
+  }
+}
+@container spyTools (width < 316px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-tools-toggle {
+    display: inline-flex;
+    min-width: var(--bar-height);
+    gap: 6px;
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-tools-toggle[data-searching="true"] { background: #20354f; color: #fff; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions {
+    display: none;
+    position: absolute;
+    top: 100%;
+    right: 0;
+    width: min(320px, 90vw);
+    z-index: var(--cam-z-popover, 1100);
+    padding: var(--cam-space-2, 8px);
+    border: 1px solid var(--bar-line);
+    border-radius: var(--bar-radius);
+    background: #fff;
+    box-shadow: var(--cam-shadow-popover);
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-tools-toggle[aria-expanded=true] + .etsy-stage-heading-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+  }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions :is(.etsy-blacklist-form, .etsy-search-box) { grid-column: 1 / -1; }
+  .etsy-spy-page .etsy-spy-topbar .etsy-stage-heading-actions :is(input[type="search"],input[type="text"]) { font-size: var(--cam-font-lg, 16px); }
+}
+@container spyTools (180px <= width < 316px) {
+  .etsy-spy-page .etsy-spy-topbar .etsy-tools-toggle::after { content: "Tìm kiếm"; }
+}
+@container etsyStage (width < 380px) {
+  .etsy-spy-page .etsy-spy-topbar .workspace-account-avatar { display: none; }
+  .etsy-spy-page .etsy-spy-topbar.workspace-page-header .workspace-page-header-actions { flex-basis: var(--bar-height); }
+  .etsy-spy-page .etsy-spy-topbar :is(.etsy-compact-view-field, .etsy-compact-market) { padding-inline: 2px; font-size: var(--cam-font-xs, 11px); }
 }
 @media (prefers-reduced-motion: reduce) {
   .etsy-spy-page .etsy-spy-topbar .etsy-stat { transition: none; }

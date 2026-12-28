@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-28 — Single-row TikTok Spy toolbar
+
+Group the overview, Picked SMS counts, marketplace selection, search and tools on one row. Use the available workspace width to switch to compact selectors and a search panel. Preserve the existing query, permission checks and product filters.
+
 ## 2026-12-18 — Compact Media grid in Picked
 
 - [x] Keep the Media sort control and numbered thumbnails. Remove the repeated count, gallery shortcut and source totals from full grids.

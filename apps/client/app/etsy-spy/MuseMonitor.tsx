@@ -177,7 +177,10 @@ export function MuseMonitor() {
   function closed() { setOpen(false); setBusy(false); trigger.current?.focus(); }
   const events = data?.recentEvents.filter(e => (worker === "all" || e.payload.workerId === worker) && (!errorsOnly || errorEvent(e))) ?? [];
   return <>
-    <button type="button" className="cam-muse-monitor-trigger" ref={trigger} onClick={show}>Muse Settings · 4</button>
+    <button type="button" className="cam-muse-monitor-trigger" ref={trigger} onClick={show}
+      title="Muse Settings · 4" aria-label="Muse Settings · 4" aria-haspopup="dialog">
+      Muse<span className="etsy-muse-detail"> Settings</span> · 4
+    </button>
     {createPortal(<dialog ref={dialog} onClose={closed} className="cam-muse-monitor" aria-labelledby="cam-muse-monitor-title">
       <header className="cam-muse-monitor-head">
         <div><h2 id="cam-muse-monitor-title">CAM · Muse Settings</h2>

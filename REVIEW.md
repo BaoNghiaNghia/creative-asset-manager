@@ -1,3 +1,7 @@
+## 2026-12-28 — Single-row TikTok Spy toolbar
+
+Chrome and Firefox fixture PASS for desktop, tablet and phone viewports from 320 to 2240 px. The toolbar measured 49 px at desktop and tablet sizes and 53 px on phones. Checked six-digit counts, marketplace selection, list switches, keyboard dismissal, focus return, draft retention and read-only fields. Physical iOS, iPadOS and Android devices NOT_RUN. No API, storage, worker or authorization changes.
+
 ## 2026-12-18 — Compact Media grid in Picked
 
 A full set shows just 01–10 in two rows of five. Selecting a saved thumbnail opens that image in the gallery. Private previews retain their read-only viewer and pending labels. If a separate saved set has no visible saved tile, “Xem ảnh đã lưu” still opens it. The column header, sort control, single-image layout and data flow are unchanged.

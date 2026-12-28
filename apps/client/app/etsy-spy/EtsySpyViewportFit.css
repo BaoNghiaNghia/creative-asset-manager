@@ -14,7 +14,7 @@
     padding:0 0 4px!important;
   }
   .etsy-spy-page.etsy-product-viewport .etsy-stage-canvas > .etsy-spy-topbar {
-    padding:0 10px 3px;
+    padding:6px 10px;
   }
 }
 @media (min-width:1025px) and (min-height:480px) {
