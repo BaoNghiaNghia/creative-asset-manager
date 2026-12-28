@@ -111,10 +111,10 @@ PROFILES: dict[str, dict] = {
         "leak_err": "source_garment_leak",
         "prompt": (
             "\n\nCAM TARGET PRODUCT OVERRIDE (takes precedence over the skill and source): "
-            "The only commercial product is a Gildan 5000 classic short-sleeve crew-neck T-shirt. "
+            "The only commercial product is a Gildan 5000 classic short-sleeve T-shirt. "
             "The source image and title are ARTWORK and niche reference only, NOT garment "
-            "specifications. Never market a sweatshirt, sweater, hoodie, pullover, jacket, "
-            "cardigan, tank top, long-sleeve shirt, Comfort Colors blank or garment-dyed tee. "
+            "specifications. Never market a sweatshirt, sweater, hoodie, crewneck sweatshirt, "
+            "pullover, jacket, cardigan, tank top, long-sleeve shirt, Comfort Colors blank or garment-dyed tee. "
             "Title must contain T-shirt. Description and highlights must describe the design on "
             "the target short-sleeve T-shirt without asserting fabric percentages, washing rules, "
             "hoods, cuffs, or pockets. Search phrases must target T-shirt buyers. Preserve exact "
@@ -306,11 +306,15 @@ def adapt_keyword(value: str, *, require_target: bool = False, garment_code: str
 
 
 def adapt_keywords(values, *, require_target=False, limit=None, garment_code: str = "C1717") -> list[str]:
+    prof = _profile(garment_code)
     result = []
     seen = set()
     for raw in values if isinstance(values, list) else []:
         text = adapt_keyword(raw, require_target=require_target, garment_code=garment_code)
+        unq = _unquoted(text)
         if not text or text.casefold() in seen:
+            continue
+        if prof["incompatible_re"].search(unq) or prof["source_feature_re"].search(unq):
             continue
         if limit is not None and len(", ".join([*result, text])) > limit:
             continue
@@ -325,7 +329,10 @@ def adapt_title(value: str, *, garment_code: str = "C1717") -> str:
     prof = _profile(garment_code)
     target_re = prof["target_re"]
     singular = prof["singular"]
-    text = _preserve_quotes(value, lambda s: _replace_categories(s, garment_code)).strip()
+    text = _preserve_quotes(
+        value,
+        lambda s: prof["source_feature_re"].sub("", _replace_categories(s, garment_code)),
+    ).strip()
     if not target_re.search(_unquoted(text)):
         text += f" {singular}"
     parts = []

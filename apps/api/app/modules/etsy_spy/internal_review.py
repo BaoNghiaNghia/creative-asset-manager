@@ -171,11 +171,14 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
         return False
     if is_set and not _set_allowed(db, tenant, listing, item, d, pf):
         return False
+    from .garment_bundles import picked_garments
     picked = db.scalar(select(Picked).where(Picked.tenant_id == tenant, Picked.listing_key == listing))
+    del_q = select(Deleted.listing_key).where(Deleted.tenant_id == tenant, Deleted.listing_key == listing)
+    if picked is not None and picked_garments(picked) != ["C1717"]:
+        del_q = del_q.where(Deleted.pack_id == d["pack"])
     return (picked is not None and pf.when(picked.picked_at).isoformat() == d.get("picked_at")
             and ((db.get(pf.Image, (tenant, listing, d["pack"], slot)) is not None) == revising)
-            and not db.scalar(select(Deleted.listing_key).where(
-                Deleted.tenant_id == tenant, Deleted.listing_key == listing).limit(1)))
+            and not db.scalar(del_q.limit(1)))
 
 
 def _allowed(db, tenant, listing, item, owner, *, lock=False, ticket=None):

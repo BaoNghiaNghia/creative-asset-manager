@@ -663,13 +663,18 @@ def _story_lite_for_job(job) -> bool:
     return job.status == "claimed" and deadline is not None and deadline <= _utc()
 
 
+def _job_garment_sku(job) -> str:
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
+    return job_active_garment(job)
+
+
 def _pinned_story_v33(job) -> dict | None:
     receipts = job.output_receipts if isinstance(job.output_receipts, dict) else {}
     pin = receipts.get("story_contract_v33")
     if (isinstance(pin, dict)
             and pin.get("storyVersion") == STORY_VERSION
             and pin.get("artworkSha256") == job.artwork_sha256
-            and pin.get("garmentSku") == "C1717"
+            and pin.get("garmentSku") == _job_garment_sku(job)
             and ((_story_lite_pin(pin)
                   and pin.get("targetDurationSeconds") == LITE_TARGET_SECONDS)
                  or (pin.get("targetDurationSeconds") == STORY_DURATION_SECONDS
@@ -683,7 +688,7 @@ def _build_job_story_spec(job):
     from .regeneration import regeneration_revisions
     revisions = regeneration_revisions(job)
     return build_story_spec(title=job.title, listing_key=job.listing_key,
-                            artwork_sha256=job.artwork_sha256, garment_code="C1717",
+                            artwork_sha256=job.artwork_sha256, garment_code=_job_garment_sku(job),
                             **({"generation_revisions": revisions} if revisions else {}))
 
 
@@ -1055,7 +1060,7 @@ def _pinned_action_story_v1(job) -> dict | None:
             and pin.get("policyVersion") == STORY_ACTION_VERSION
             and pin.get("placementPolicyVersion") == PLACEMENT_PROOF_VERSION
             and pin.get("artworkSha256") == job.artwork_sha256
-            and pin.get("garmentSku") == GARMENT_SKU):
+            and pin.get("garmentSku") == _job_garment_sku(job)):
         return pin
     return None
 
@@ -1179,8 +1184,10 @@ def _lite_render_context(context: dict) -> dict:
                 "preUploadVisualQaExecutor", "reRenderPolicy"):
         result.pop(key, None)
     result["preUploadVisualQaRequired"] = False
+    sku = str(context.get("garmentSku") or GARMENT_SKU)
+    glabel = GARMENT_SKU if sku == GARMENT_SKU else f"{context.get('garmentName', sku)} ({sku})"
     result["renderInstruction"] = (
-        "Prepare or reuse an approved adult worn C1717 reference with exact Native "
+        f"Prepare or reuse an approved adult worn {glabel} reference with exact Native "
         "Master print and visible casual trousers. Keep the full print clear of hands "
         "and frame edges. Use the separate referenceImagePrompt only if a new source "
         "is needed; send the short aspect motion prompt with the actual hero. "
@@ -1253,7 +1260,8 @@ def _row_view(job):
         story_preview and (_pinned_story_v33(job) or _story_v33_allowed_for_job(job))
     )
     action_story = _action_story_candidate_v1(job) if not story_active else None
-    garment = render_context(title=job.title, artwork_sha256=job.artwork_sha256)
+    active_sku = _job_garment_sku(job)
+    garment = render_context(title=job.title, artwork_sha256=job.artwork_sha256, garment_code=active_sku)
     if story_active and story_preview.get("creativePolicy") == LITE_POLICY:
         garment = _lite_render_context(garment)
     # The raw marketplace title stays in CAM DB for Etsy SEO/audit. Never
@@ -1281,8 +1289,8 @@ def _row_view(job):
             "videoSpec": {
                 "formats": _job_required_aspects(job), "targetDurationSeconds": 12,
                 **_aspect_work_view(job),
-                "garment": "Comfort Colors C1717", "printPosition": "front_center",
-                "garmentSku": GARMENT_SKU,
+                "garment": "Comfort Colors C1717" if active_sku == GARMENT_SKU else garment.get("garmentName", active_sku), "printPosition": "front_center",
+                "garmentSku": active_sku,
                 "garmentLock": garment,
                 "garmentPolicyVersion": GARMENT_POLICY_VERSION,
                 "designTheme": garment["designTheme"],
@@ -2713,7 +2721,7 @@ def missing_video_work(
             story_candidate and (_pinned_story_v33(job) or _story_v33_allowed_for_job(job))
         )
         lid = job.listing_key
-        context = render_context(title=job.title, artwork_sha256=job.artwork_sha256)
+        context = render_context(title=job.title, artwork_sha256=job.artwork_sha256, garment_code=_job_garment_sku(job))
         if story_enabled and story_candidate.get("creativePolicy") == LITE_POLICY:
             context = _lite_render_context(context)
         items.append({
@@ -4786,10 +4794,12 @@ async def upload_ugc_video(
                 "motionPromptVersion": previous.get("motionPromptVersion"),
                 "driveFolder": previous.get("relativeFolder")}
     age_evidence=adult_subject.check_upload((story_pin or {}).get("sharedVideoPolicy"),x_cam_subject_age_qa,person_required=True)
+    active_sku = _job_garment_sku(row)
     storage_kwargs = {
         "tenant_id": tenant, "listing_id": listing_id,
         "artwork_sha256": expected_artwork_sha,
         "aspect": aspect, "mp4": bytes(parts),
+        **({"garment_code": active_sku} if active_sku != GARMENT_SKU else {}),
     }
     storage_revision = (existing_receipts.get("videoStorageRevisionByAspect") or {}).get(ratio)
     if storage_revision is not None:
@@ -4843,7 +4853,7 @@ async def upload_ugc_video(
         stored["storyQaStatus"] = "pending_review"
     # Encoder metadata cannot establish whether the visible garment is a
     # C1717 tee. Never turn upload success into an automatic garment QA PASS.
-    stored["garmentSkuContract"] = GARMENT_SKU
+    stored["garmentSkuContract"] = active_sku
     stored["garmentPolicyVersion"] = GARMENT_POLICY_VERSION
     stored["garmentQaStatus"] = "pending_independent_visual_review"
     if x_cam_motion_version is not None:
@@ -4882,7 +4892,12 @@ async def upload_ugc_video(
         db.rollback()
         raise HTTPException(409, "Muse lease changed during upload")
     _assert_muse_video_owner(request, locked)
+    if _job_garment_sku(locked) != active_sku:
+        db.rollback()
+        raise HTTPException(409, "Active garment bundle changed during MP4 upload")
     receipts = dict(locked.output_receipts) if isinstance(locked.output_receipts, dict) else {}
+    if active_sku != GARMENT_SKU:
+        receipts["activeGarment"] = active_sku
     uploads = dict(receipts.get("drive_uploads") or {})
     if lite and _gateway_record(receipts) != gateway_pin:
         db.rollback()
@@ -5616,6 +5631,16 @@ def _eligible_phase(db: Session, tenant: str,
                 f"/api/v1/etsy-spy/image-agents/designs/{match[0]}/{match[1]}/original"
             ):
                 return None
+        from app.modules.etsy_spy.model import EtsySpyPicked
+        from app.modules.etsy_spy.garment_bundles import job_active_garment, picked_garments
+        picked_row = db.get(EtsySpyPicked, (tenant, job.listing_key))
+        if picked_row is not None:
+            p_garments = picked_garments(picked_row)
+            active_sku = job_active_garment(job, picked_row)
+            if active_sku != GARMENT_SKU or p_garments != [GARMENT_SKU]:
+                gkw = {"garment_code": active_sku} if active_sku != GARMENT_SKU else {}
+                if not jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256, **gkw):
+                    return None
         return "create_video"
     return None
 
@@ -5947,9 +5972,12 @@ def _muse_command_list_payload(limit: int, tenant: str, db: Session, review_only
             gateway_claim = _video_job_claim_contract(job)
             if not direct_video_offer_supported(gateway_claim):
                 continue
-            if jenca_only and not jenca_pack.complete(db, tenant, job.listing_key, job.artwork_sha256):
+            if jenca_only and not jenca_pack.complete(
+                db, tenant, job.listing_key, job.artwork_sha256,
+                **({"garment_code": _job_garment_sku(job)} if _job_garment_sku(job) != GARMENT_SKU else {}),
+            ):
                 continue
-        context = render_context(title=job.title, artwork_sha256=job.artwork_sha256)
+        context = render_context(title=job.title, artwork_sha256=job.artwork_sha256, garment_code=_job_garment_sku(job))
         story_active = bool(
             phase == "create_video" and
             (_pinned_story_v33(job) or _story_v33_allowed_for_job(job))

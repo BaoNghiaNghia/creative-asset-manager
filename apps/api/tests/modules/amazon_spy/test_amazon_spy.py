@@ -488,11 +488,11 @@ class AmazonSpyModuleTests(unittest.TestCase):
                     )
                     self.assertTrue(job.cancellation_requested)
 
-    def test_navigation_scope_separates_etsy_spy_and_amazon_spy_grants(self):
-        self.assertEqual(navigation_for_api_path("/api/v1/amazon-spy/summary"), "amazon-spy")
-        self.assertEqual(NAVIGATION_MODULES["amazon-spy"], {"etsy_spy.read", "etsy_spy.manage"})
+    def test_navigation_scope_unifies_amazon_spy_under_tiktok_spy_grant(self):
+        self.assertEqual(navigation_for_api_path("/api/v1/amazon-spy/summary"), "etsy-spy")
+        self.assertNotIn("amazon-spy", NAVIGATION_MODULES)
 
-        # Scoped ONLY to etsy-spy -> 403 on amazon-spy
+        # Scoped to Tiktok Spy ("etsy-spy") -> 200 on BOTH amazon-spy and etsy-spy APIs
         self.active_principal = CurrentPrincipal(
             user_id=self.user_a.id,
             active_tenant_id=self.tenant_a.id,
@@ -501,14 +501,16 @@ class AmazonSpyModuleTests(unittest.TestCase):
             effective_roles=frozenset({"operator"}),
             effective_permissions=frozenset({"etsy_spy.read", "etsy_spy.manage"}),
             platform_admin=False,
-            session_id="scoped-etsy",
+            session_id="scoped-tiktok-spy",
             authorization_source="tenant_rbac",
             navigation_modules=frozenset({"etsy-spy"}),
         )
-        denied = self.client.get("/api/v1/amazon-spy/summary")
-        self.assertEqual(denied.status_code, 403)
+        allowed_amz = self.client.get("/api/v1/amazon-spy/summary")
+        self.assertEqual(allowed_amz.status_code, 200)
+        allowed_etsy = self.client.get("/api/v1/etsy-spy/summary")
+        self.assertEqual(allowed_etsy.status_code, 200)
 
-        # Scoped to amazon-spy -> 200 on amazon-spy, 403 on etsy-spy
+        # Scoped to an unrelated module -> 403 on amazon-spy even if permission keys exist
         self.active_principal = CurrentPrincipal(
             user_id=self.user_a.id,
             active_tenant_id=self.tenant_a.id,
@@ -517,14 +519,12 @@ class AmazonSpyModuleTests(unittest.TestCase):
             effective_roles=frozenset({"operator"}),
             effective_permissions=frozenset({"etsy_spy.read", "etsy_spy.manage"}),
             platform_admin=False,
-            session_id="scoped-amz",
+            session_id="scoped-other",
             authorization_source="tenant_rbac",
-            navigation_modules=frozenset({"amazon-spy"}),
+            navigation_modules=frozenset({"tiktokshop"}),
         )
-        allowed = self.client.get("/api/v1/amazon-spy/summary")
-        self.assertEqual(allowed.status_code, 200)
-        denied_etsy = self.client.get("/api/v1/etsy-spy/summary")
-        self.assertEqual(denied_etsy.status_code, 403)
+        denied = self.client.get("/api/v1/amazon-spy/summary")
+        self.assertEqual(denied.status_code, 403)
 
     def test_mixed_10_digit_etsy_and_amazon_pick_routing(self):
         from datetime import datetime, timezone

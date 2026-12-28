@@ -5,6 +5,7 @@ No renderer calls, new extraction retries, QA verdicts or old job updates.
 """
 from sqlalchemy import exists, select, func
 from sqlalchemy.exc import IntegrityError
+from app.modules.etsy_spy.garment_bundles import picked_garments
 from app.modules.etsy_spy.model import EtsySpyPicked as Picked, EtsySpyListing as Listing
 from .model import CamMuseJob
 from . import latest_artwork
@@ -42,14 +43,18 @@ def enroll(db,tenant,now,limit=LIMIT):
         ready=bool(original and original.state=="saved" and original.source_url
                    and original.position in ("front","unknown"))
         state="qa_hold" if ready else "missing_source"
+        first_sku=picked_garments(pick)[0]
+        receipts={latest_artwork.CURRENT:latest_artwork.revision_marker(
+            original,None,now)} if ready else {}
+        if first_sku!="C1717":
+            receipts["activeGarment"]=first_sku
         data={"tenant_id":tenant,"listing_key":key,"picked_at":pick.picked_at,
               "title":listing.title,"keyword":listing.keyword,
               "status":state,"source_state":state,"attempts":0,
               "artwork_sha256":original.digest if ready else None,
               "product_image_url":original.source_url if ready else None,
               "artwork_asset_path":None,"created_at":now,"updated_at":now,
-              "output_receipts":{latest_artwork.CURRENT:latest_artwork.revision_marker(
-                   original,None,now)} if ready else {}}
+              "output_receipts":receipts}
         # Only insert; concurrent Windows sync may win. No overwrite of a
         # real job, prior QA/holds or receipts. FK protects against unpick.
         try:

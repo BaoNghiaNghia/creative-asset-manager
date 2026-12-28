@@ -99,7 +99,7 @@ def row_metadata(row):
 def pack_sha(pack):
     return digest({k:v for k,v in pack.items() if k!="review_sha256"})
 
-def project(rows,master_sha,*,picked_plan=None,video_sha=None):
+def project(rows,master_sha,*,picked_plan=None,video_sha=None,picked_plans_by_sku=None,video_shas_by_sku=None):
     """Expose only role/colour/identity metadata. No Drive IDs or public URLs."""
     from . import sms_picked_ten as ten
     groups=defaultdict(list)
@@ -107,8 +107,10 @@ def project(rows,master_sha,*,picked_plan=None,video_sha=None):
         groups[(row.garment_code,row.pack_id)].append(row)
     packs=[]
     for (sku,pack),items in sorted(groups.items()):
-        if any(ten.marked(r) for r in items) or (picked_plan and picked_plan.get("pack")==pack):
-            packs.append(ten.project(items, master_sha, picked_plan, video_sha))
+        sku_plan = (picked_plans_by_sku or {}).get(sku, picked_plan) if picked_plans_by_sku is not None else picked_plan
+        sku_vsha = (video_shas_by_sku or {}).get(sku, video_sha) if video_shas_by_sku is not None else video_sha
+        if any(ten.marked(r) for r in items) or (sku_plan and sku_plan.get("pack")==pack):
+            packs.append(ten.project(items, master_sha, sku_plan, sku_vsha))
             continue
         # Historical evidence is readable, never an SMS candidate.
     from .sms_mockup_incremental import advisory

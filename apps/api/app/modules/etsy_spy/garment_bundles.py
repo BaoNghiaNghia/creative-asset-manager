@@ -194,14 +194,21 @@ def video_folder_name(garment_code: str = "C1717") -> str:
     return "video_ugc" if sku == "C1717" else f"video_ugc_{sku.lower()}"
 
 
-def job_active_garment(muse_job: Any) -> str:
+def job_active_garment(muse_job: Any, picked_row: Any = None) -> str:
     if muse_job is None:
-        return "C1717"
+        return picked_garments(picked_row)[0] if picked_row is not None else "C1717"
     receipts = getattr(muse_job, "output_receipts", None)
     if isinstance(receipts, dict):
         raw = receipts.get("activeGarment")
         if isinstance(raw, str) and raw.strip().upper() in VALID_GARMENTS_SET:
             return raw.strip().upper()
+    if picked_row is not None:
+        gs = picked_garments(picked_row)
+        has_top_video = isinstance(receipts, dict) and bool(
+            receipts.get("drive_uploads") or receipts.get("videos")
+        )
+        if "C1717" not in gs and not has_top_video:
+            return gs[0]
     return "C1717"
 
 
@@ -570,10 +577,12 @@ def project_picked_garment_bundles(
         sku_slots = slots_map.get(lkey, {})
         overrides = bundle_overrides(prow)
 
+        expected_art = getattr(mjob, "artwork_sha256", None)
         active_sku = active_bundle_garment(
             prow,
             image_slots_by_sku=sku_slots,
             muse_job=mjob,
+            expected_artwork_sha=expected_art,
         )
         all_done = all(
             is_bundle_complete(
@@ -581,6 +590,7 @@ def project_picked_garment_bundles(
                 image_slots_by_sku=sku_slots,
                 muse_job=mjob,
                 picked_row=prow,
+                expected_artwork_sha=expected_art,
             )
             for sku in garments
         )
@@ -616,6 +626,7 @@ def project_picked_garment_bundles(
                 image_slots_by_sku=sku_slots,
                 muse_job=mjob,
                 picked_row=prow,
+                expected_artwork_sha=expected_art,
             )
 
             is_held = (

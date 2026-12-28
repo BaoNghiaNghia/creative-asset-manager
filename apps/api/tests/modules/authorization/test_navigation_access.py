@@ -14,7 +14,7 @@ from app.modules.auth_persistence.model import AuthAuditEventModel, UserModel
 from app.modules.auth_persistence.tenant_membership import TenantMembershipService
 from app.modules.authorization.admin_service import TenantAccessAdminError, TenantAccessAdminService
 from app.modules.authorization.model import RoleModel
-from app.modules.authorization.navigation_scope import NAVIGATION_MODULES, navigation_for_api_path
+from app.modules.authorization.navigation_scope import NAVIGATION_LABELS, NAVIGATION_MODULES, navigation_for_api_path, normalize_navigation_modules
 from app.modules.authorization.principal import CurrentPrincipal, _require_navigation_access
 from app.modules.authorization.seed import PERMISSION_DEFINITIONS, seed_tenant_rbac
 from app.modules.authorization.service import TenantAuthorizationService
@@ -73,9 +73,16 @@ class MemberNavigationAccessTests(unittest.TestCase):
         self.assertIn("assets.generate", ugc.permissions)
         self.assertIn("realistic_review_ugc.run", ugc.permissions)
         self.assertNotIn("ai_provider.configure", ugc.permissions)
-        self.assertEqual(len(NAVIGATION_MODULES), 13)
-        self.assertEqual(NAVIGATION_MODULES["amazon-spy"], NAVIGATION_MODULES["etsy-spy"])
-        self.assertEqual(navigation_for_api_path("/api/v1/amazon-spy/listings"), "amazon-spy")
+        self.assertEqual(len(NAVIGATION_MODULES), 12)
+        self.assertNotIn("amazon-spy", NAVIGATION_MODULES)
+        self.assertEqual(NAVIGATION_LABELS["etsy-spy"], "Tiktok Spy")
+        self.assertEqual(navigation_for_api_path("/api/v1/amazon-spy/listings"), "etsy-spy")
+        self.assertEqual(normalize_navigation_modules(["amazon-spy"]), ["etsy-spy"])
+        self.member.navigation_modules_json = ["amazon-spy"]
+        self.session.flush()
+        legacy_amz = self.authz.get_effective_permissions(tenant_id=self.tenant.id, user_id=self.user.id)
+        self.assertEqual(legacy_amz.navigation_modules, frozenset({"etsy-spy"}))
+        self.assertIn("etsy_spy.read", legacy_amz.permissions)
         self.assertEqual(NAVIGATION_MODULES["tiktokshop"], NAVIGATION_MODULES["realistic-review-ugc"])
         self.change(["tiktokshop"])
         separate_tiktok = self.authz.get_effective_permissions(tenant_id=self.tenant.id, user_id=self.user.id)

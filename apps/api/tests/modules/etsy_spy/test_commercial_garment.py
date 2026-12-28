@@ -68,6 +68,50 @@ class CommercialGarmentTest(unittest.TestCase):
             c.validate_target({"title": "Frog T-shirt", "description": "A hoodie."})
         c.validate_target({"title": "Frog T-shirt", "description": "Artwork reads “SWEATER WEATHER”."})
 
+    def test_multi_garment_adapt_then_validate_no_crewneck_or_keyword_leak(self):
+        self.assertNotIn("crew-neck", c._profile("G500")["prompt"].lower())
+        raw_g500 = {
+            "title": "Vintage Cat Crew-neck Sweatshirt, Oversized Comfort Colors Gift",
+            "description": "This garment-dyed crewneck sweatshirt has long sleeves, a crew neckline, and reads “MEOW”.",
+            "highlights": ["Heavyweight sweatshirt with crew-neck collar and cat graphic."] * 4
+            + ["Printed and shipped in the USA – no import customs fees"],
+            "search_terms": [
+                "cat crew-neck shirt",
+                "comfort colors cat tee",
+                "oversized cat sweatshirt",
+                "cat lover hoodie",
+                "funny cat gift",
+                "retro cat tee",
+            ],
+            "published": False,
+        }
+        out_g500 = c.adapt_draft(raw_g500, garment_code="G500")
+        c.validate_target(out_g500, garment_code="G500")
+        self.assertEqual(out_g500["target_garment"], c._profile("G500")["garment"])
+        for term in out_g500["search_terms"]:
+            self.assertIsNone(c._profile("G500")["incompatible_re"].search(term))
+            self.assertIsNone(c._profile("G500")["source_feature_re"].search(term))
+        for sku, raw_sku in (
+            ("G180", {
+                "title": "Funny Frog Comfort Colors Short-Sleeve T-shirt, Gift for Frog Lovers",
+                "description": "Garment-dyed short sleeve tee that reads “HOP” with frog art.",
+                "highlights": ["Relaxed short-sleeve hoodie graphic tee."] * 4
+                + ["Printed and shipped in the USA – no import customs fees"],
+                "search_terms": ["comfort colors frog tee", "short sleeve frog t-shirt", "frog lover gift", "cute frog"],
+                "published": False,
+            }),
+            ("G185", {
+                "title": "Funny Frog Crewneck Sweatshirt, Comfort Colors Gift",
+                "description": "Garment-dyed crewneck sweatshirt that reads “HOP” with frog art.",
+                "highlights": ["Soft crewneck t-shirt with frog graphic."] * 4
+                + ["Printed and shipped in the USA – no import customs fees"],
+                "search_terms": ["frog crewneck sweatshirt", "comfort colors frog shirt", "frog lover gift", "cute frog"],
+                "published": False,
+            }),
+        ):
+            out_sku = c.adapt_draft(raw_sku, garment_code=sku)
+            c.validate_target(out_sku, garment_code=sku)
+
 
 if __name__ == "__main__":
     unittest.main()

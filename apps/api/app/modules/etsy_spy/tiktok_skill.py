@@ -1199,8 +1199,8 @@ class EtsyTikTokListingHandler:
                 validate_copy(prepare_generated_copy(response_raw),
                               profile_version=version), evidence)
             if commercial.enabled(job.tenant_id):
-                commercial.validate_target(validated, garment_code=sku)
                 validated = commercial.adapt_draft(validated, garment_code=sku)
+                commercial.validate_target(validated, garment_code=sku)
         except (ValueError, TypeError) as exc:
             raise GeneratedListingInvalid(_safe_validation_reason(exc)) from exc
         with context.dependencies.session_factory() as db:
