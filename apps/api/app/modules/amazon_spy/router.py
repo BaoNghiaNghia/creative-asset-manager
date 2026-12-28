@@ -23,10 +23,16 @@ from .model import (
     AmazonSpySession,
     utcnow,
 )
+from app.modules.etsy_spy.tiktok_skill import (
+    cancel_for_unpick as cancel_tiktok_skill_on_unpick,
+    queue_on_pick as queue_tiktok_skill_on_pick,
+)
 from .redesign_bridge import (
+    asin_to_redesign_key,
     cancel_amazon_unpicked_redesign,
     enqueue_amazon_picked_redesign,
     project_amazon_picked_redesign,
+    virtual_listing_for_amazon,
 )
 from .service import (
     MAX_BATCH_BYTES,
@@ -504,6 +510,10 @@ def _apply_pick_decision(
             later_row = db.get(AmazonSpyLater, (tenant_id, asin))
             if later_row is not None:
                 db.delete(later_row)
+            v_listing = virtual_listing_for_amazon(listing, redesign_key)
+            queue_tiktok_skill_on_pick(
+                db, tenant_id, v_listing, picked_at, automatic=True  # type: ignore[arg-type]
+            )
             if job is not None:
                 queued_jobs += 1
             updated_keys.append(asin)
@@ -511,6 +521,7 @@ def _apply_pick_decision(
             if existing is not None:
                 db.delete(existing)
             cancel_amazon_unpicked_redesign(db, tenant_id, asin)
+            cancel_tiktok_skill_on_unpick(db, tenant_id, asin_to_redesign_key(asin))
             updated_keys.append(asin)
 
     db.commit()

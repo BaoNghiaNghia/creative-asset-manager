@@ -80,6 +80,25 @@ from .service import (
 
 from .scout_dispatch import assignment, dashboard
 from .title_screening import sms_flags
+from .unified_marketplace import (
+    amazon_day_group_counts,
+    amazon_observed_day_counts,
+    apply_unified_amazon_bulk,
+    build_amazon_listings_query,
+    compose_unified_summary,
+    diagnose_amazon_visibility,
+    merge_unified_pages,
+    normalize_marketplace,
+    resolve_amazon_identity,
+    resolve_amazon_preflight_source,
+    resolve_amazon_virtual_listing,
+    serialize_amazon_unified_item,
+    tenant_has_amazon_activity,
+    unified_freshness,
+    wrap_amazon_rows,
+    write_unified_amazon_later,
+    write_unified_amazon_pick,
+)
 
 router = APIRouter(prefix="/api/v1/etsy-spy", tags=["etsy-spy"])
 READ = require_permission("etsy_spy.read")
@@ -909,6 +928,7 @@ def _listing_item(
                              "keywordSmsSourceStatus": metadata.get("keywordSmsStatus")}
     return {
         **commercial_fields,
+        "marketplace": "etsy",
         "sessionId": row.source_session_id, "keyword": row.keyword,
         "sourceKind": row.source_kind,
         "sourceKinds": [kind for kind, present in (
@@ -952,8 +972,10 @@ def _listing_item(
 
 @router.get("/summary")
 def summary(
+    marketplace: str = "all",
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
+    mkt = normalize_marketplace(marketplace)
     tenant = principal.active_tenant_id
     fresh = freshness(db, tenant)
     active = [Listing.tenant_id == tenant, Listing.is_current.is_(True),
@@ -1026,7 +1048,7 @@ def summary(
     last_inventory = max(
         (a.last_inventory_at for a in inventories if a.last_inventory_at),
         default=None)
-    return jsonable_encoder({
+    base_summary = {
         **fresh, "sessions": count(db, SessionRow, tenant),
         "keywords": count(db, Keyword, tenant),
         "listings": listings_count, "picked": picked_count,
@@ -1038,7 +1060,8 @@ def summary(
         "tm_pending": pending, "tm_checked": checked,
         "last_inventory_at": last_inventory,
         "errors": errors, "warnings": warnings,
-    })
+    }
+    return jsonable_encoder(compose_unified_summary(db, tenant, base_summary, mkt))
 
 
 @router.get("/scout-progress")
@@ -1063,8 +1086,10 @@ def sessions(principal: CurrentPrincipal = Depends(READ), db: Session = Depends(
 def listing_observed_days(
     pick_state: str = Query("eligible", pattern="^(eligible|picked|later)$"),
     day_count: int = Query(10, ge=1, le=28),
+    marketplace: str = "all",
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
+    mkt = normalize_marketplace(marketplace)
     """Up to twenty-eight 06:00 VN buckets, scoped to the selected product parent.
 
     Eligible dates use observation time, Picked dates use user picked_at,
@@ -1100,12 +1125,20 @@ def listing_observed_days(
         )).one()
     elif pick_state == "picked":
         picked_counts = counts
+    e_counts = [int(counts[index] or 0) for index in range(len(days))]
+    e_picked = [int(picked_counts[index] or 0) for index in range(len(days))]
+    if mkt == "amazon":
+        e_counts, e_picked = amazon_observed_day_counts(db, tenant, pick_state, windows)
+    elif mkt == "all" and tenant_has_amazon_activity(db, tenant):
+        a_counts, a_picked = amazon_observed_day_counts(db, tenant, pick_state, windows)
+        e_counts = [e_counts[i] + a_counts[i] for i in range(len(days))]
+        e_picked = [e_picked[i] + a_picked[i] for i in range(len(days))]
     return {
         "pick_state": pick_state, "timezone": "Asia/Ho_Chi_Minh",
         "start_hour": 6,
         "items": [
-            {"day": day.isoformat(), "count": int(counts[index] or 0),
-             "pickedCount": int(picked_counts[index] or 0)}
+            {"day": day.isoformat(), "count": e_counts[index],
+             "pickedCount": e_picked[index]}
             for index, day in enumerate(days)
         ],
     }
@@ -1116,23 +1149,32 @@ def listing_observed_day_groups(
     day: date | Literal["all"],
     pick_state: str = Query("eligible", pattern="^(eligible|picked|later)$"),
     listing_ideas: str = "",
+    marketplace: str = "all",
     principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
     """Exclusive occasion totals for a day or all historical products in scope."""
+    mkt = normalize_marketplace(marketplace)
     tenant = principal.active_tenant_id
-    ranks = _day_group_listing_ranks(tenant, None if day == "all" else day, pick_state=pick_state,
-                                    persisted_rank=db.get_bind().dialect.name == "postgresql")
-    query = select(ranks.c.rank, func.count().label("count"))
-    if listing_ideas:
-        from .sms_listing_idea_lifecycle import LISTING_IDEA_FILTERS, listing_idea_bucket
-        if pick_state != "picked" or listing_ideas not in LISTING_IDEA_FILTERS:
-            raise HTTPException(422, "Invalid Picked Listing Ideas filter")
-        if listing_ideas != "all":
-            query = query.where(listing_idea_bucket(tenant, ranks.c.listing_key).in_(
-                LISTING_IDEA_FILTERS[listing_ideas]))
-    results = db.execute(query.group_by(ranks.c.rank)).all()
-    values = {int(rank): int(amount) for rank, amount in results}
+    values: dict[int, int] = {}
+    if mkt != "amazon":
+        ranks = _day_group_listing_ranks(tenant, None if day == "all" else day, pick_state=pick_state,
+                                        persisted_rank=db.get_bind().dialect.name == "postgresql")
+        query = select(ranks.c.rank, func.count().label("count"))
+        if listing_ideas:
+            from .sms_listing_idea_lifecycle import LISTING_IDEA_FILTERS, listing_idea_bucket
+            if pick_state != "picked" or listing_ideas not in LISTING_IDEA_FILTERS:
+                raise HTTPException(422, "Invalid Picked Listing Ideas filter")
+            if listing_ideas != "all":
+                query = query.where(listing_idea_bucket(tenant, ranks.c.listing_key).in_(
+                    LISTING_IDEA_FILTERS[listing_ideas]))
+        results = db.execute(query.group_by(ranks.c.rank)).all()
+        values = {int(rank): int(amount) for rank, amount in results}
+    if mkt == "amazon" or (mkt == "all" and tenant_has_amazon_activity(db, tenant)):
+        bounds = None if day == "all" else _observed_day_bounds(day)
+        amz_values = amazon_day_group_counts(db, tenant, bounds, pick_state, listing_ideas)
+        for rank_idx, cnt in amz_values.items():
+            values[rank_idx] = values.get(rank_idx, 0) + cnt
     groups = [
         {"key": code, "label": label, "count": values.get(index, 0)}
         for index, (code, label, _) in enumerate(CATEGORY_GROUPS)
@@ -1200,30 +1242,66 @@ def listings(
     badge: str = "", tm: str = "", sort: str = "observedAt", dir: str = "desc",
     pick_state: str = "eligible", observed_day: date | None = None,
     group_key: str = Query("", alias="group"), image_gallery: bool = False,
-    listing_ideas: str = "",
+    listing_ideas: str = "", marketplace: str = "all",
     principal: CurrentPrincipal = Depends(READ), db: Session = Depends(get_db),
 ):
+    mkt = normalize_marketplace(marketplace)
     tenant = principal.active_tenant_id
-    query, total_q = _listings_query(
-        tenant, q=q, session_id=session_id, source=source, badge=badge,
-        tm=tm, sort=sort, direction=dir, pick_state=pick_state,
-        observed_day=observed_day, group_key=group_key, image_gallery=image_gallery,
-        listing_ideas=listing_ideas, persisted_rank=db.get_bind().dialect.name == "postgresql",
-    )
-    # Window count uses the same filtered snapshot as the page, avoiding a
-    # second evaluation of the expensive occasion/sort query. Only an empty
-    # out-of-range page needs a separate total to retain pagination semantics.
-    result = db.execute(query.add_columns(func.count().over().label("page_total"))
-                        .limit(page_size).offset((page - 1) * page_size)).all()
-    total = int(result[0][2]) if result else (int(db.scalar(total_q) or 0) if page > 1 else 0)
-    rows = [(row[0], row[1]) for row in result]
-    # Resolve the same exclusive primary occasion as the sidebar, only for
-    # IDs on this page. The generated PostgreSQL rank avoids regex per row.
+    if image_gallery and (pick_state != "picked" or observed_day is not None or group_key):
+        raise HTTPException(422, "Image gallery requires Picked scope and all days")
+    bounds = _observed_day_bounds(observed_day) if observed_day is not None else None
+
+    if mkt == "amazon":
+        amz_q, amz_total_q = build_amazon_listings_query(
+            db, tenant, q=q, session_id=session_id, source=source, badge=badge,
+            tm=tm, sort=sort, direction=dir, pick_state=pick_state,
+            observed_bounds=bounds, group_key=group_key,
+            image_gallery=image_gallery, listing_ideas=listing_ideas,
+        )
+        total = int(db.scalar(amz_total_q) or 0)
+        amz_raw = db.execute(amz_q.limit(page_size).offset((page - 1) * page_size)).all() if total else []
+        rows: list[tuple[Any, Any]] = wrap_amazon_rows(amz_raw)
+    else:
+        query, total_q = _listings_query(
+            tenant, q=q, session_id=session_id, source=source, badge=badge,
+            tm=tm, sort=sort, direction=dir, pick_state=pick_state,
+            observed_day=observed_day, group_key=group_key, image_gallery=image_gallery,
+            listing_ideas=listing_ideas, persisted_rank=db.get_bind().dialect.name == "postgresql",
+        )
+        amz_total = 0
+        amz_q = None
+        if mkt == "all" and tenant_has_amazon_activity(db, tenant):
+            amz_q, amz_total_q = build_amazon_listings_query(
+                db, tenant, q=q, session_id=session_id, source=source, badge=badge,
+                tm=tm, sort=sort, direction=dir, pick_state=pick_state,
+                observed_bounds=bounds, group_key=group_key,
+                image_gallery=image_gallery, listing_ideas=listing_ideas,
+            )
+            amz_total = int(db.scalar(amz_total_q) or 0)
+        if amz_total == 0:
+            result = db.execute(query.add_columns(func.count().over().label("page_total"))
+                                .limit(page_size).offset((page - 1) * page_size)).all()
+            total = int(result[0][2]) if result else (int(db.scalar(total_q) or 0) if page > 1 else 0)
+            rows = [(row[0], row[1]) for row in result]
+        else:
+            etsy_total = int(db.scalar(total_q) or 0)
+            total = etsy_total + amz_total
+            window = page * page_size
+            e_part = [(r[0], r[1]) for r in db.execute(query.limit(window)).all()] if etsy_total else []
+            a_part = wrap_amazon_rows(db.execute(amz_q.limit(window)).all()) if amz_q is not None else []
+            rows = merge_unified_pages(
+                db, tenant, e_part, a_part,
+                sort=sort, direction=dir, page=page, page_size=page_size,
+            )
+
     occasion_ranks: dict[str, int] = {}
-    if rows:
-        page_keys = {listing.listing_key for listing, _ in rows}
+    etsy_page_keys = {
+        listing.listing_key for listing, _ in rows
+        if not getattr(listing, "is_amazon_adapter", False)
+    }
+    if etsy_page_keys:
         if group_key:
-            occasion_ranks = dict.fromkeys(page_keys, GROUP_RANKS.get(group_key, len(CATEGORY_GROUPS)))
+            occasion_ranks = dict.fromkeys(etsy_page_keys, GROUP_RANKS.get(group_key, len(CATEGORY_GROUPS)))
         else:
             persisted = db.get_bind().dialect.name == "postgresql"
             rank = Listing.occasion_rank_v4 if persisted else category_rank_expression(Listing)
@@ -1231,20 +1309,19 @@ def listings(
                      _listing_state_conditions(tenant, pick_state, observed_day, pg_array=persisted))
             occasion_ranks = {key: int(value) for key, value in db.execute(
                 select(Listing.listing_key, func.min(rank)).where(
-                    *scope, Listing.listing_key.in_(page_keys)
+                    *scope, Listing.listing_key.in_(etsy_page_keys)
                 ).group_by(Listing.listing_key)).all()}
     later_by_key: dict[str, LaterMatch] = {}
     auto_by_key: dict[str, str] = {}
     seed_ids: set[str] = set()
-    if (pick_state == "later" or image_gallery) and rows:
-        ids = {listing.listing_key for listing, _ in rows}
-        auto_by_key = _auto_later_labels_for_ids(db, tenant, ids)
+    if (pick_state == "later" or image_gallery) and etsy_page_keys:
+        auto_by_key = _auto_later_labels_for_ids(db, tenant, etsy_page_keys)
         later_by_key = {entry.listing_key: entry for entry in db.scalars(
             select(LaterMatch).where(LaterMatch.tenant_id == tenant,
-                                    LaterMatch.listing_key.in_(ids),
+                                    LaterMatch.listing_key.in_(etsy_page_keys),
                                     LaterMatch.state == "matched")).all()}
         seed_ids = set(db.scalars(select(LaterSeed.listing_key).where(
-            LaterSeed.tenant_id == tenant, LaterSeed.listing_key.in_(ids))).all())
+            LaterSeed.tenant_id == tenant, LaterSeed.listing_key.in_(etsy_page_keys))).all())
     from .sms_listing_idea_lifecycle import project as project_sms_ideas
     sms_ideas_by_key = project_sms_ideas(db, tenant, (listing.listing_key for listing, _ in rows))
     # One batched lookup for SMS receipts, distinct from keyword suggestions.
@@ -1344,39 +1421,65 @@ def listings(
                    desc(ProcessingJobModel.id))).all():
             tiktok_by_key.setdefault(job.entity_id, project_tiktok_skill(job))
     flags = sms_flags(db, tenant, {item.listing_key for item, _ in rows}) if pick_state == "eligible" and rows else {}
-    response = _response([
-        {**({"tmSms": flags[listing.listing_key]} if listing.listing_key in flags else {}),
-         **_listing_item(listing, tmcheck, picked=pick_state == "picked",
-                       later_match=later_by_key.get(listing.listing_key),
-                       later_manual=listing.listing_key in seed_ids,
-                       auto_later_keyword=auto_by_key.get(listing.listing_key)),
-         "occasions": listing_occasion_badges(listing.title, listing.keyword,
-                                               occasion_ranks.get(listing.listing_key)),
-         "smsListingIdeas": sms_ideas_by_key.get(listing.listing_key, []),
-         **({"thumbnailUrl": overrides_by_key[listing.listing_key],
-             "fullImageUrl": overrides_by_key[listing.listing_key],
-             "thumbnailOverrideUrl": overrides_by_key[listing.listing_key]}
-            if listing.listing_key in overrides_by_key else {}),
-         **({"galleryLater": listing.listing_key in auto_by_key or listing.listing_key in later_by_key}
-            if image_gallery else {}),
-         **({"tiktokListing": tiktok_by_key.get(listing.listing_key, {"status": "not_queued", "draft_only": True}),
-             "smsPush": sms_by_key.get(listing.listing_key),
-             "listingImages": listing_image_badges.get(listing.listing_key, []),
-             "videoUgc": video_ugc_by_key.get(listing.listing_key,
-                 {"status": "not_queued", "count": 0, "videos": []}),
-            }
-            if pick_state == "picked" else {}),
-         **({"internalReview": review_by_key.get(listing.listing_key, []),
-             "designs": designs_by_key.get(listing.listing_key, []),
-             "extraction": extraction_by_key.get(listing.listing_key,
-                {"status": ("not_queued" if eligible_extraction_enabled() else "disabled")
-                 if pick_state == "eligible" else ("source_missing" if extraction_enabled() else "disabled"),
-                 "manual_qa_required": True})}
-            if pick_state in {"picked", "eligible"} else {})}
-        for listing, tmcheck in rows
-    ], total, page, page_size, freshness(db, tenant))
-    if not rows and pick_state == "eligible" and re.fullmatch(r"[0-9]{5,20}", q.strip()):
-        response["visibilityDiagnostic"] = _eligible_visibility_diagnostic(db, tenant, q.strip(), observed_day, page)
+    forced_group_rank = GROUP_RANKS.get(group_key) if group_key in GROUP_RANKS else None
+    serialized_rows = []
+    for listing, tmcheck in rows:
+        is_amz = getattr(listing, "is_amazon_adapter", False)
+        base_item = (
+            serialize_amazon_unified_item(listing, tmcheck, picked=pick_state == "picked")
+            if is_amz
+            else _listing_item(
+                listing, tmcheck, picked=pick_state == "picked",
+                later_match=later_by_key.get(listing.listing_key),
+                later_manual=listing.listing_key in seed_ids,
+                auto_later_keyword=auto_by_key.get(listing.listing_key),
+            )
+        )
+        occ_rank = forced_group_rank if is_amz else occasion_ranks.get(listing.listing_key)
+        default_extract_status = (
+            "not_queued"
+            if is_amz and pick_state == "eligible"
+            else (("not_queued" if eligible_extraction_enabled() else "disabled")
+                  if pick_state == "eligible"
+                  else ("source_missing" if extraction_enabled() else "disabled"))
+        )
+        serialized_rows.append({
+            **({"tmSms": flags[listing.listing_key]} if listing.listing_key in flags else {}),
+            **base_item,
+            "occasions": listing_occasion_badges(listing.title, listing.keyword, occ_rank),
+            "smsListingIdeas": sms_ideas_by_key.get(listing.listing_key, []),
+            **({"thumbnailUrl": overrides_by_key[listing.listing_key],
+                "fullImageUrl": overrides_by_key[listing.listing_key],
+                "thumbnailOverrideUrl": overrides_by_key[listing.listing_key]}
+               if listing.listing_key in overrides_by_key else {}),
+            **({"galleryLater": (
+                bool(listing.later_row is not None or listing.row.qualification_bucket == "later")
+                if is_amz
+                else (listing.listing_key in auto_by_key or listing.listing_key in later_by_key)
+            )} if image_gallery else {}),
+            **({"tiktokListing": tiktok_by_key.get(listing.listing_key, {"status": "not_queued", "draft_only": True}),
+                "smsPush": sms_by_key.get(listing.listing_key),
+                "listingImages": listing_image_badges.get(listing.listing_key, []),
+                "videoUgc": video_ugc_by_key.get(listing.listing_key,
+                    {"status": "not_queued", "count": 0, "videos": []}),
+               }
+               if pick_state == "picked" else {}),
+            **({"internalReview": review_by_key.get(listing.listing_key, []),
+                "designs": designs_by_key.get(listing.listing_key, []),
+                "extraction": extraction_by_key.get(listing.listing_key,
+                    {"status": default_extract_status, "manual_qa_required": True})}
+               if pick_state in {"picked", "eligible"} else {}),
+        })
+    response = _response(
+        serialized_rows, total, page, page_size,
+        unified_freshness(db, tenant, freshness(db, tenant), mkt),
+    )
+    if not rows and pick_state == "eligible":
+        amz_diag = diagnose_amazon_visibility(db, tenant, q, bounds, page) if mkt != "etsy" else None
+        if amz_diag is not None:
+            response["visibilityDiagnostic"] = amz_diag
+        elif mkt != "amazon" and re.fullmatch(r"[0-9]{5,20}", q.strip()):
+            response["visibilityDiagnostic"] = _eligible_visibility_diagnostic(db, tenant, q.strip(), observed_day, page)
     return response
 
 
@@ -1505,8 +1608,8 @@ async def set_listing_pick(
     principal: CurrentPrincipal = Depends(MANAGE), db: Session = Depends(get_db),
 ):
     """Idempotent, reversible user decision independent of Windows sync rows."""
-    if not re.fullmatch(r"[0-9]{5,20}", listing_key):
-        raise HTTPException(422, "Invalid Etsy Listing ID")
+    if not (re.fullmatch(r"[0-9]{5,20}", listing_key) or re.fullmatch(r"[A-Za-z0-9]{10}", listing_key)):
+        raise HTTPException(422, "Invalid Listing ID")
     try:
         payload = await request.json()
     except ValueError:
@@ -1517,6 +1620,11 @@ async def set_listing_pick(
 
 
 def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
+    amz_id = resolve_amazon_identity(db, tenant, listing_key)
+    if amz_id is not None:
+        return write_unified_amazon_pick(
+            db, tenant, listing_key, amz_id[0], amz_id[1], picked=payload["picked"]
+        )
     lock_extraction_queue(db, tenant)
     target = db.get(Picked, (tenant, listing_key))
     extraction_job = None
@@ -1685,6 +1793,11 @@ async def replace_listing_thumbnail(
         ).order_by(desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
         if listing is not None:
             break
+    if listing is None:
+        v_amz = resolve_amazon_virtual_listing(db, tenant, listing_key)
+        if v_amz is not None:
+            scope = "picked" if db.get(Picked, (tenant, listing_key)) is not None else "eligible"
+            listing = v_amz  # type: ignore[assignment]
     if listing is None:
         raise HTTPException(404, "Eligible or Picked listing not found")
     if not extraction_enabled() or (scope == "eligible" and not eligible_extraction_enabled()):
@@ -1926,12 +2039,12 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
         Listing.tenant_id == tenant, Listing.listing_key == key,
     ).order_by(Listing.is_current.desc(), desc(Listing.observed_at),
                desc(Listing.updated_at)).limit(1))
-    source = None if listing is None else {
+    source = ({
         "title": listing.title, "keyword": listing.keyword,
         "etsy_url": "https://www.etsy.com/listing/" + key,
         "views24h": listing.views24h, "in_carts": listing.in_carts,
         "bought24h": listing.bought24h, "item_reviews": listing.item_reviews,
-    }
+    } if listing is not None else resolve_amazon_preflight_source(db, tenant, key))
     seo = project_tiktok_skill(latest_tiktok_skill_job(db, tenant, key), detail=True)
     extraction = latest_extraction_job(db, tenant, key)
     designs = (project_design_assets(extraction)
@@ -2449,6 +2562,8 @@ def queue_listing_tiktok_skill(
         Listing.is_current.is_(True)).order_by(
             desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
     if listing is None:
+        listing = resolve_amazon_virtual_listing(db, tenant, listing_key)  # type: ignore[assignment]
+    if listing is None:
         raise HTTPException(409, "Listing photo source unavailable")
     job = queue_tiktok_skill_on_pick(db, tenant, listing, picked.picked_at)
     if job is None:
@@ -2476,6 +2591,8 @@ def retry_listing_tiktok_skill(
         Listing.tenant_id == tenant, Listing.listing_key == listing_key,
         Listing.is_current.is_(True)).order_by(
             desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
+    if listing is None:
+        listing = resolve_amazon_virtual_listing(db, tenant, listing_key)  # type: ignore[assignment]
     if listing is None:
         raise HTTPException(409, "Listing photo source unavailable")
     job = retry_tiktok_failed_draft(db, tenant, listing, picked.picked_at)
@@ -2507,6 +2624,8 @@ def regenerate_listing_tiktok_skill(
         Listing.listing_key == listing_key,
         Listing.is_current.is_(True),
     ).order_by(desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
+    if listing is None:
+        listing = resolve_amazon_virtual_listing(db, tenant, listing_key)  # type: ignore[assignment]
     if listing is None:
         raise HTTPException(409, "Listing photo source unavailable")
     job = regenerate_tiktok_completed_draft(db, tenant, listing, picked.picked_at)
@@ -2649,8 +2768,8 @@ async def set_listing_later(
     Removing a manual seed recomputes its related group; dismissing an automatic
     match suppresses only that listing, even after future Windows syncs.
     """
-    if not re.fullmatch(r"[0-9]{5,20}", listing_key):
-        raise HTTPException(422, "Invalid Etsy Listing ID")
+    if not (re.fullmatch(r"[0-9]{5,20}", listing_key) or re.fullmatch(r"[A-Za-z0-9]{10}", listing_key)):
+        raise HTTPException(422, "Invalid Listing ID")
     try:
         payload = await request.json()
     except ValueError:
@@ -2670,6 +2789,11 @@ def _lock_later_edits(db: Session, tenant: str) -> None:
 
 
 def _write_later(db: Session, tenant: str, listing_key: str, payload: dict):
+    amz_id = resolve_amazon_identity(db, tenant, listing_key)
+    if amz_id is not None:
+        return write_unified_amazon_later(
+            db, tenant, listing_key, amz_id[0], amz_id[1], later=payload["later"]
+        )
     _lock_later_edits(db, tenant)
     identity = (tenant, listing_key)
     seed = db.get(LaterSeed, identity)
@@ -2744,9 +2868,10 @@ async def bulk_listing_decision(
         raise HTTPException(422, "action must be pick or later")
     if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
         raise HTTPException(422, "Select 1-200 listing IDs from the visible page")
-    if any(not isinstance(item, str) or not re.fullmatch(r"[0-9]{5,20}", item)
-           for item in ids) or len(set(ids)) != len(ids):
-        raise HTTPException(422, "Invalid or duplicate Etsy listing ID")
+    if any(not isinstance(item, str) or not (
+        re.fullmatch(r"[0-9]{5,20}", item) or re.fullmatch(r"[A-Za-z0-9]{10}", item)
+    ) for item in ids) or len(set(ids)) != len(ids):
+        raise HTTPException(422, "Invalid or duplicate listing ID")
     return await run_in_threadpool(_write_bulk, db, principal.active_tenant_id, action, ids)
 
 
@@ -2755,6 +2880,26 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
         _lock_later_edits(db, tenant)
     else:
         lock_extraction_queue(db, tenant)
+    amz_pairs: list[tuple[str, str, str]] = []
+    etsy_ids: list[str] = []
+    for item in ids:
+        resolved = resolve_amazon_identity(db, tenant, item)
+        if resolved is not None:
+            amz_pairs.append((item, resolved[0], resolved[1]))
+        else:
+            etsy_ids.append(item)
+    amz_applied, amz_skipped = (
+        apply_unified_amazon_bulk(db, tenant, action, amz_pairs) if amz_pairs else ([], [])
+    )
+    if not etsy_ids:
+        db.commit()
+        return {
+            "ok": True, "action": action, "requested": len(ids),
+            "applied": len(amz_applied), "appliedListingKeys": amz_applied,
+            "skippedCount": len(amz_skipped), "skipped": amz_skipped,
+        }
+    total_requested = len(ids)
+    ids = etsy_ids
     qualified = db.scalars(select(Listing).where(
         Listing.tenant_id == tenant, Listing.listing_key.in_(ids),
         Listing.is_current.is_(True), ~Listing.title.ilike("%custom%"),
@@ -2804,10 +2949,12 @@ def _write_bulk(db: Session, tenant: str, action: str, ids: list[str]):
         _lock_later_edits(db, tenant)
         db.flush()
         release_seed_for_pick(db, tenant, seeds.intersection(applied))
+    all_applied = applied + amz_applied
+    all_skipped = skipped + amz_skipped
     db.commit()
-    return {"ok": True, "action": action, "requested": len(ids),
-            "applied": len(applied), "appliedListingKeys": applied,
-            "skippedCount": len(skipped), "skipped": skipped}
+    return {"ok": True, "action": action, "requested": total_requested,
+            "applied": len(all_applied), "appliedListingKeys": all_applied,
+            "skippedCount": len(all_skipped), "skipped": all_skipped}
 
 
 @router.get("/keywords")

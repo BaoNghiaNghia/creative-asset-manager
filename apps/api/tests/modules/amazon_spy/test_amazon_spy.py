@@ -312,11 +312,27 @@ class AmazonSpyModuleTests(unittest.TestCase):
                 self.assertEqual(summary["pod_3p_count"], 1)
                 self.assertEqual(summary["picked"], 0)
 
-                # Etsy Spy remains 100% isolated (0 listings, 0 picked)
-                etsy_sum = self.client.get("/api/v1/etsy-spy/summary")
-                self.assertEqual(etsy_sum.status_code, 200)
-                self.assertEqual(etsy_sum.json()["listings"], 0)
-                self.assertEqual(etsy_sum.json()["picked"], 0)
+                # Unified Eligible listings (/api/v1/etsy-spy) immediately surfaces Amazon items
+                # while keeping Etsy-only filter (?marketplace=etsy) isolated and 0 auto-extractions!
+                etsy_only_sum = self.client.get("/api/v1/etsy-spy/summary?marketplace=etsy")
+                self.assertEqual(etsy_only_sum.status_code, 200)
+                self.assertEqual(etsy_only_sum.json()["listings"], 0)
+                self.assertEqual(etsy_only_sum.json()["picked"], 0)
+
+                unified_sum = self.client.get("/api/v1/etsy-spy/summary")
+                self.assertEqual(unified_sum.status_code, 200)
+                self.assertEqual(unified_sum.json()["listings"], 2)
+                self.assertEqual(unified_sum.json()["marketplace_counts"], {"all": 2, "etsy": 0, "amazon": 2})
+
+                unified_list = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible")
+                self.assertEqual(unified_list.status_code, 200)
+                self.assertEqual(unified_list.json()["total"], 2)
+                self.assertEqual({it["marketplace"] for it in unified_list.json()["items"]}, {"amazon"})
+                self.assertEqual({it["amazonAsin"] for it in unified_list.json()["items"]}, {"B0B9ZFL74C", "B0FBA33344"})
+
+                etsy_only_list = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible&marketplace=etsy")
+                self.assertEqual(etsy_only_list.status_code, 200)
+                self.assertEqual(etsy_only_list.json()["total"], 0)
 
                 # 6. Tenant B isolation check
                 self.active_principal = CurrentPrincipal(
@@ -396,8 +412,41 @@ class AmazonSpyModuleTests(unittest.TestCase):
                 self.assertEqual(p_item["redesignListingKey"], expected_rkey)
                 self.assertEqual(p_item["extraction"]["job_status"], "pending")
 
-                etsy_sum_after = self.client.get("/api/v1/etsy-spy/summary")
-                self.assertEqual(etsy_sum_after.json()["picked"], 0)
+                etsy_only_after = self.client.get("/api/v1/etsy-spy/summary?marketplace=etsy")
+                self.assertEqual(etsy_only_after.json()["picked"], 0)
+                unified_sum_after = self.client.get("/api/v1/etsy-spy/summary")
+                self.assertEqual(unified_sum_after.json()["picked"], 1)
+                self.assertEqual(unified_sum_after.json()["listings"], 1)
+                unified_picked = self.client.get("/api/v1/etsy-spy/listings?pick_state=picked")
+                self.assertEqual(unified_picked.status_code, 200)
+                self.assertEqual(unified_picked.json()["total"], 1)
+                self.assertEqual(unified_picked.json()["items"][0]["amazonAsin"], "B0B9ZFL74C")
+                self.assertEqual(unified_picked.json()["items"][0]["listingKey"], expected_rkey)
+
+                # Test unified observed-days, observed-day-groups, Later & Pick via /api/v1/etsy-spy
+                obs_days = self.client.get("/api/v1/etsy-spy/listings/observed-days?pick_state=eligible&day_count=7")
+                self.assertEqual(obs_days.status_code, 200)
+                obs_groups = self.client.get("/api/v1/etsy-spy/listings/observed-day-groups?day=all&pick_state=eligible")
+                self.assertEqual(obs_groups.status_code, 200)
+                self.assertEqual(obs_groups.json()["total"], 1)
+
+                rkey_2 = asin_to_redesign_key("B0FBA33344")
+                later_via_unified = self.client.put(
+                    f"/api/v1/etsy-spy/listings/{rkey_2}/later",
+                    json={"later": True},
+                )
+                self.assertEqual(later_via_unified.status_code, 200)
+                self.assertTrue(later_via_unified.json()["later"])
+                later_list = self.client.get("/api/v1/etsy-spy/listings?pick_state=later")
+                self.assertEqual(later_list.status_code, 200)
+                self.assertEqual(later_list.json()["total"], 1)
+                self.assertEqual(later_list.json()["items"][0]["amazonAsin"], "B0FBA33344")
+                unlater_via_unified = self.client.put(
+                    f"/api/v1/etsy-spy/listings/{rkey_2}/later",
+                    json={"later": False},
+                )
+                self.assertEqual(unlater_via_unified.status_code, 200)
+                self.assertFalse(unlater_via_unified.json()["later"])
 
                 # 8. Inventory reconciliation retires unpicked B0FBA33344 while keeping Picked B0B9ZFL74C
                 inv_res = self.client.post(
@@ -474,6 +523,104 @@ class AmazonSpyModuleTests(unittest.TestCase):
         self.assertEqual(allowed.status_code, 200)
         denied_etsy = self.client.get("/api/v1/etsy-spy/summary")
         self.assertEqual(denied_etsy.status_code, 403)
+
+    def test_mixed_10_digit_etsy_and_amazon_pick_routing(self):
+        from datetime import datetime, timezone
+        from app.modules.amazon_spy.model import AmazonSpyListing
+        from app.modules.etsy_spy.model import EtsySpyAgent, EtsySpyListing, EtsySpyPicked
+
+        now = datetime(2026, 12, 27, 15, 0, tzinfo=timezone.utc)
+        with self.SessionLocal() as s:
+            e_agent = EtsySpyAgent(
+                tenant_id=self.tenant_a.id,
+                name="Etsy Scout",
+                token_hash="hash-etsy-1",
+                active=True,
+                created_at=now,
+            )
+            a_agent = AmazonSpyAgent(
+                tenant_id=self.tenant_a.id,
+                name="Amazon Scout",
+                token_hash="hash-amz-1",
+                active=True,
+                created_at=now,
+            )
+            s.add_all([e_agent, a_agent])
+            s.flush()
+            s.add(
+                EtsySpyListing(
+                    tenant_id=self.tenant_a.id,
+                    agent_id=e_agent.id,
+                    source_session_id="es-1",
+                    keyword="retro cat shirt",
+                    source_kind="search",
+                    listing_key="1849201234",
+                    title="Retro Cat Graphic Shirt",
+                    url="https://www.etsy.com/listing/1849201234/retro-cat",
+                    views24h=45,
+                    has_search=True,
+                    search_badge="Bestseller",
+                    badge="Bestseller",
+                    in_carts=20,
+                    item_reviews=80,
+                    demand_score=77.0,
+                    is_current=True,
+                    observed_at=now,
+                    metadata_json={"thumbnailUrl": "https://i.etsystatic.com/12345/r/il/abcdef/1234567890/il_794xN.1234567890_abcd.jpg", "fullImageUrl": "https://i.etsystatic.com/12345/r/il/abcdef/1234567890/il_fullxfull.1234567890_abcd.jpg"},
+                )
+            )
+            s.add(
+                AmazonSpyListing(
+                    tenant_id=self.tenant_a.id,
+                    agent_id=a_agent.id,
+                    source_session_id="as-1",
+                    keyword="retro dog shirt",
+                    source_kind="search",
+                    listing_key="B0CATDOG99",
+                    representative_asin="B0CHILD999",
+                    title="Funny Retro Dog T-Shirt",
+                    design_phrase="Funny Retro Dog",
+                    fulfillment_class="MERCH_ON_DEMAND",
+                    qualification_bucket="eligible",
+                    url="https://www.amazon.com/dp/B0CHILD999",
+                    thumbnail_url="https://m.media-amazon.com/images/I/71dog._AC_UL640_.jpg",
+                    full_image_url="https://m.media-amazon.com/images/I/71dog._AC_SL1500_.jpg",
+                    bought_past_month=300,
+                    bsr_clothing=42000,
+                    item_reviews=55,
+                    demand_score=88.0,
+                    tm_risk="clear",
+                    is_current=True,
+                    observed_at=now,
+                    metadata_json={},
+                )
+            )
+            s.commit()
+
+        # Combined summary & marketplace filters
+        all_sum = self.client.get("/api/v1/etsy-spy/summary")
+        self.assertEqual(all_sum.status_code, 200)
+        self.assertEqual(all_sum.json()["marketplace_counts"], {"all": 2, "etsy": 1, "amazon": 1})
+
+        all_rows = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible")
+        self.assertEqual(all_rows.status_code, 200)
+        self.assertEqual(all_rows.json()["total"], 2)
+        self.assertEqual({r["marketplace"] for r in all_rows.json()["items"]}, {"etsy", "amazon"})
+
+        # 10-digit numeric Etsy listing ID must route to EtsySpyPicked, NOT Amazon!
+        pick_etsy = self.client.put("/api/v1/etsy-spy/listings/1849201234/pick", json={"picked": True})
+        self.assertEqual(pick_etsy.status_code, 200)
+        with self.SessionLocal() as s:
+            self.assertIsNotNone(s.get(EtsySpyPicked, (self.tenant_a.id, "1849201234")))
+            self.assertIsNone(s.get(AmazonSpyPicked, (self.tenant_a.id, "1849201234")))
+
+        # Picking Amazon via unified redesign key routes to AmazonSpyPicked + EtsySpyPicked bridge
+        amz_rkey = asin_to_redesign_key("B0CATDOG99")
+        pick_amz = self.client.put(f"/api/v1/etsy-spy/listings/{amz_rkey}/pick", json={"picked": True})
+        self.assertEqual(pick_amz.status_code, 200)
+        with self.SessionLocal() as s:
+            self.assertIsNotNone(s.get(AmazonSpyPicked, (self.tenant_a.id, "B0CATDOG99")))
+            self.assertIsNotNone(s.get(EtsySpyPicked, (self.tenant_a.id, amz_rkey)))
 
 
 if __name__ == "__main__":
