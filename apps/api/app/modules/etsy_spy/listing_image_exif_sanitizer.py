@@ -959,6 +959,25 @@ async def inspect_pack_listing_images_metadata(
     }
 
 
+async def _acquire_verified_imagegen_provider():
+    from .imagegen_drive import provider_and_folder, verify_private_drive_destination
+    from .listing_drive_folders import ROOT_FOLDER_ID
+
+    provider, root_folder = provider_and_folder()
+    if root_folder != ROOT_FOLDER_ID:
+        raise HTTPException(503, "CAM ImageGen Designs Drive folder ID mismatch")
+    for attempt in range(2):
+        try:
+            await verify_private_drive_destination(provider, root_folder)
+            return provider
+        except HTTPException as exc:
+            if attempt == 0 and exc.status_code == 503 and "validation failed" in str(exc.detail):
+                await asyncio.sleep(1.0)
+                continue
+            raise
+    return provider
+
+
 async def ensure_pack_sms_clean_exports(
     db: Session,
     *,
@@ -968,6 +987,7 @@ async def ensure_pack_sms_clean_exports(
     garment_code: str | None = None,
     requested_profile: str = "auto",
     force_reexport: bool = False,
+    verified_provider: Any = None,
 ) -> dict[str, Any]:
     """Ensure all saved slots of a target pack have clean PTS/Canva Drive exports (4x concurrent I/O)."""
     from app.domain.providers.contracts import StoreAssetInput
@@ -1055,10 +1075,11 @@ async def ensure_pack_sms_clean_exports(
     newly_processed: dict[str, dict[str, Any]] = {}
 
     if to_process:
-        provider, root_folder = provider_and_folder()
-        if root_folder != ROOT_FOLDER_ID:
-            raise HTTPException(503, "CAM ImageGen Designs Drive folder ID mismatch")
-        await verify_private_drive_destination(provider, root_folder)
+        provider = (
+            verified_provider
+            if verified_provider is not None
+            else await _acquire_verified_imagegen_provider()
+        )
         token = await provider.get_access_token()
         async with httpx.AsyncClient(
             headers={"Authorization": f"Bearer {token}"},
@@ -1327,6 +1348,7 @@ async def backfill_clean_exports_batch(
         }
 
     db.rollback()
+    shared_provider = await _acquire_verified_imagegen_provider() if selected else None
     items = []
     errors = []
     for cand in selected:
@@ -1338,6 +1360,7 @@ async def backfill_clean_exports_batch(
                 pack_id=cand.pack_id,
                 garment_code=cand.garment_code,
                 requested_profile=norm_choice,
+                verified_provider=shared_provider,
             )
             items.append(
                 {

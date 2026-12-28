@@ -1268,10 +1268,42 @@ async def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: Cur
                 )
             ]
 
+            forensics_payload = None
+            if include_image_forensics:
+                if not is_picked:
+                    forensics_payload = {
+                        "available": False,
+                        "reason": "Listing is not Picked.",
+                    }
+                else:
+                    from app.modules.etsy_spy.listing_image_exif_sanitizer import (
+                        inspect_pack_listing_images_metadata,
+                    )
+
+                    try:
+                        forensics = await inspect_pack_listing_images_metadata(
+                            session,
+                            tenant_id=tenant,
+                            listing_key=listing_key,
+                            garment_code=garment_arg,
+                            compact_slots=True,
+                        )
+                        forensics_payload = {"available": True, **forensics}
+                    except HTTPException as f_exc:
+                        if f_exc.status_code in (404, 409):
+                            forensics_payload = {
+                                "available": False,
+                                "status_code": f_exc.status_code,
+                                "reason": str(f_exc.detail),
+                            }
+                        else:
+                            raise
+
             payload = {
                 "tenant_id": tenant,
                 "listing_key": listing_key,
                 "etsy_url": f"https://www.etsy.com/listing/{listing_key}",
+                **({"listing_images_forensics": forensics_payload} if include_image_forensics else {}),
                 "primary_observation": observations[0] if observations else None,
                 "observation_count": len(observations),
                 "observations": observations,
@@ -1342,37 +1374,8 @@ async def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: Cur
                     }
                     for row in sms_lifecycle_rows
                 ],
+                "listing_idea_preflight": preflight_view,
             }
-            if include_image_forensics:
-                if not is_picked:
-                    payload["listing_images_forensics"] = {
-                        "available": False,
-                        "reason": "Listing is not Picked.",
-                    }
-                else:
-                    from app.modules.etsy_spy.listing_image_exif_sanitizer import (
-                        inspect_pack_listing_images_metadata,
-                    )
-
-                    try:
-                        forensics = await inspect_pack_listing_images_metadata(
-                            session,
-                            tenant_id=tenant,
-                            listing_key=listing_key,
-                            garment_code=garment_arg,
-                            compact_slots=True,
-                        )
-                        payload["listing_images_forensics"] = {"available": True, **forensics}
-                    except HTTPException as f_exc:
-                        if f_exc.status_code in (404, 409):
-                            payload["listing_images_forensics"] = {
-                                "available": False,
-                                "status_code": f_exc.status_code,
-                                "reason": str(f_exc.detail),
-                            }
-                        else:
-                            raise
-            payload["listing_idea_preflight"] = preflight_view
             return bounded(sanitize_mcp_payload(payload))
     except McpToolExecutionError:
         raise
