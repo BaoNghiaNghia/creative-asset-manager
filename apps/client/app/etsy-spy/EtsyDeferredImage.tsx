@@ -157,6 +157,7 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
         Native lazy would delay images a second time after entering the queue. */}
     <img {...imageProps} ref={target}
       className={className}
+      referrerPolicy={imageProps.referrerPolicy ?? "no-referrer"}
       src={requested && !failed ? src : undefined}
       loading="eager" decoding="async"
       data-image-state={state}

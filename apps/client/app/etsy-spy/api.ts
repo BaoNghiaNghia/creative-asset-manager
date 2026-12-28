@@ -254,6 +254,7 @@ export type Listing = {
     occurrences: number | null; keywordCount: number | null; sessionCount: number | null;
     keywordSms?: string[]; keywordSmsQuery?: string; keywordSmsStatus?: string;
     thumbnailUrl?: string | null; fullImageUrl?: string | null;
+    imageUrls?: string[];
     reviewAssessment?: ReviewAssessment | null;} | null;
   tmSms?: { code: string; asOf: string };
   tm: string; tmCommonWord?: boolean; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;

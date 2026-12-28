@@ -62,6 +62,6 @@ describe("Etsy Spy V2 product intelligence", () => {
     expect(html).toContain("Bought / 30d");
     expect(html).toContain("400+");
     expect(html).toContain("#28.500");
-    expect(html).toContain("Mở trên Amazon");
+    expect(html).toContain("View on Amazon");
   });
 });

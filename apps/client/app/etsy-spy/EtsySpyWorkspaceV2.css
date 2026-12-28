@@ -632,6 +632,12 @@ body:has(.etsy-spy-page) .etsy-spy-route-main { background:#fff!important; }
   background: #fff6e5; border: 1px solid #f6cf86; color: #8f4b00;
   font-size: 10px; font-weight: 750; line-height: 1.3; white-space: nowrap;
 }
+.etsy-spy-page .etsy-amz-meta-line {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; max-width: 100%;
+}
+.etsy-spy-page .etsy-view-marketplace-link.is-amazon {
+  color: #b45309; font-weight: 650;
+}
 .etsy-spy-page .etsy-amz-price { font-weight: 700; color: #1f3b5c; font-variant-numeric: tabular-nums; }
 .etsy-spy-page .etsy-product-glyph.is-amazon { background: #fff6e5; color: #9a5000; border-color: #f4cc82; }
 @media (max-width: 768px) {

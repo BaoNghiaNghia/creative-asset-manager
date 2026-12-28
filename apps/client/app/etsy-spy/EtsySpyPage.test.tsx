@@ -2595,8 +2595,15 @@ describe("Etsy Spy native CAM dashboard", () => {
       await new Promise(resolve => setTimeout(resolve, 80));
     });
     expect(amzPill?.getAttribute("aria-pressed")).toBe("true");
-    expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(1);
+    const amzRows = container?.querySelectorAll(".etsy-product-row") ?? [];
+    expect(amzRows).toHaveLength(1);
     expect(container?.textContent).toContain("Awesome Like My Daughter Merch Tee");
+    const amzLink = amzRows[0]?.querySelector<HTMLAnchorElement>(".etsy-title-meta a");
+    expect(amzLink?.textContent).toContain("View on Amazon");
+    expect(amzLink?.href).toContain("amazon.com/dp/");
+    const amzImg = amzRows[0]?.querySelector<HTMLImageElement>("img.etsy-product-thumbnail");
+    expect(amzImg).toBeTruthy();
+    expect(amzImg?.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
   });
 });

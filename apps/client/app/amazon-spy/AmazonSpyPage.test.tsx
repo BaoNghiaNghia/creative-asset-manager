@@ -274,6 +274,7 @@ describe("AmazonSpyPage", () => {
     expect(host.textContent).toContain("#313");
     expect(host.textContent).toContain("“Awesome Like My Daughter”");
     expect(host.textContent).toContain("Merch on Demand");
+    expect(host.textContent).toContain("View on Amazon");
 
     const pickBtn = findButton(host, "Pick & Redesign");
     await act(async () => {

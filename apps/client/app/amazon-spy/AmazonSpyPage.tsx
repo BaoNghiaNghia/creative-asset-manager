@@ -974,6 +974,16 @@ export function AmazonSpyPage() {
                             {item.later ? "Move to Eligible" : "Save for Later"}
                           </button>
                         )}
+                        {item.url && (
+                          <a
+                            className="amz-btn"
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            View on Amazon ↗
+                          </a>
+                        )}
                       </>
                     ) : (
                       <a
@@ -982,7 +992,7 @@ export function AmazonSpyPage() {
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        View on Amazon
+                        View on Amazon ↗
                       </a>
                     )}
                   </div>

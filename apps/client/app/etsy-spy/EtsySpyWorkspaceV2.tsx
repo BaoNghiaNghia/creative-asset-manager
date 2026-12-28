@@ -8,9 +8,12 @@ export function safeSpyPreview(url: string | null | undefined): string | null {
   if (!url || typeof url !== "string" || url.length > 1600) return null;
   if (url.startsWith("/") && !url.startsWith("//") && !url.includes("\\")) return url;
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url.trim());
     if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return null;
-    const trusted = ["i.etsystatic.com", "img.etsystatic.com", "m.media-amazon.com",
+    if (parsed.hostname === "m.media-amazon.com") {
+      return parsed.pathname.startsWith("/images/I/") ? parsed.origin + parsed.pathname : null;
+    }
+    const trusted = ["i.etsystatic.com", "img.etsystatic.com",
       "cam-r2-original-video.baonghia-kht.workers.dev"].includes(parsed.hostname);
     const sameOrigin = typeof window !== "undefined" && parsed.origin === window.location.origin;
     return trusted || sameOrigin ? parsed.href : null;
@@ -29,10 +32,19 @@ export function EtsySpyQuickInspect({
   onPicked: (listing: Listing) => void;
   onLater: (listing: Listing) => void;
 }) {
-  const isAmazon = listing.marketplace === "amazon";
+  const isAmazon = listing.marketplace === "amazon" || Boolean(listing.amazonAsin) || Boolean(listing.representativeAsin) ||
+    Boolean(listing.url && /^https:\/\/(?:www\.)?amazon\.com\//i.test(listing.url));
+  const firstMetaImg = Array.isArray(listing.metadata?.imageUrls) ? listing.metadata?.imageUrls[0] : undefined;
+  const amazonOrEtsyUrl = isAmazon
+    ? (listing.url && /^https:\/\/(?:www\.)?amazon\.com\//i.test(listing.url)
+        ? listing.url
+        : (listing.representativeAsin || listing.amazonAsin)
+          ? "https://www.amazon.com/dp/" + encodeURIComponent(listing.representativeAsin || listing.amazonAsin || "")
+          : listing.url)
+    : listing.url;
   const mainImage = safeSpyPreview(listing.listingImages?.find(group => group.mainThumbnailUrl)?.mainThumbnailUrl)
-    ?? safeSpyPreview(listing.fullImageUrl ?? listing.thumbnailUrl);
-  const originalImage = safeSpyPreview(listing.thumbnailUrl ?? listing.metadata?.thumbnailUrl);
+    ?? safeSpyPreview(listing.fullImageUrl ?? listing.metadata?.fullImageUrl ?? firstMetaImg ?? listing.thumbnailUrl ?? listing.metadata?.thumbnailUrl);
+  const originalImage = safeSpyPreview(listing.thumbnailUrl ?? listing.metadata?.thumbnailUrl ?? firstMetaImg ?? listing.fullImageUrl);
   const designImage = safeSpyPreview(listing.designs?.find(design => design.thumbnail_url)?.thumbnail_url);
   const imageChoices = [
     {src: mainImage, label: "Ảnh listing"},
@@ -80,7 +92,7 @@ export function EtsySpyQuickInspect({
       <div className="etsy-v2-inspector-visual">
         <div className="etsy-v2-inspector-hero">
           {activeImage ? <img src={activeImage.src} alt={activeImage.label + " · " + listing.pageTitle}
-            loading="lazy" decoding="async" /> :
+            referrerPolicy="no-referrer" loading="lazy" decoding="async" /> :
             <div className="etsy-v2-no-preview">Chưa có ảnh preview</div>}
           {activeImage && <span className="etsy-v2-inspector-hero-label">{activeImage.label}</span>}
         </div>
@@ -90,7 +102,7 @@ export function EtsySpyQuickInspect({
               ? "is-active" : ""}
             aria-label={"Xem " + choice.label} aria-pressed={choice.src === activeImage?.src}
             onClick={() => setActiveImageIndex(index)} title={choice.label}>
-            <img src={choice.src} loading="lazy" decoding="async" alt="" />
+            <img src={choice.src} referrerPolicy="no-referrer" loading="lazy" decoding="async" alt="" />
           </button>)}
           {imageCount > 0 && <span
             title={imageCount + " ảnh Listing Image đã lưu · Xem đầy đủ qua cột Media"}>
@@ -138,8 +150,8 @@ export function EtsySpyQuickInspect({
     </div>
     <footer className="etsy-v2-inspector-footer">
       <div className="etsy-v2-inspector-actions">
-        {listing.url ? <a href={listing.url} target="_blank" rel="noopener noreferrer">
-          {isAmazon ? "Mở trên Amazon ↗" : "Mở trên Etsy ↗"}</a> : <span className="etsy-v2-inspector-action-empty">{isAmazon ? "Không có link Amazon" : "Không có link Etsy"}</span>}
+        {amazonOrEtsyUrl ? <a href={amazonOrEtsyUrl} target="_blank" rel="noopener noreferrer">
+          {isAmazon ? "View on Amazon ↗" : "Mở trên Etsy ↗"}</a> : <span className="etsy-v2-inspector-action-empty">{isAmazon ? "Không có link Amazon" : "Không có link Etsy"}</span>}
         <button type="button" onClick={() => void copyTitle()}
           aria-label="Sao chép tiêu đề listing">{copied ? "Đã copy ✓" : "Copy title"}</button>
         <button type="button" disabled={!canManage || busy} onClick={() => onPicked(listing)}>

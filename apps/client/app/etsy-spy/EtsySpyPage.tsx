@@ -266,13 +266,27 @@ const SUMMARY_ICONS = [
 function safeEtsyImageUrl(value: unknown): string | null {
   if (typeof value !== "string" || value.length > 1600) return null;
   try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "https:" ||
-        !["i.etsystatic.com", "img.etsystatic.com", "m.media-amazon.com"].includes(parsed.hostname) ||
-        parsed.username || parsed.password || parsed.port ||
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return null;
+    if (parsed.hostname === "m.media-amazon.com") {
+      return parsed.pathname.startsWith("/images/I/") ? parsed.origin + parsed.pathname : null;
+    }
+    if (!["i.etsystatic.com", "img.etsystatic.com"].includes(parsed.hostname) ||
         parsed.search || parsed.hash) return null;
     return parsed.href;
   } catch { return null; }
+}
+
+function isAmazonListingItem(item: Pick<Listing, "marketplace" | "amazonAsin" | "representativeAsin" | "url">): boolean {
+  return item.marketplace === "amazon" || Boolean(item.amazonAsin) || Boolean(item.representativeAsin) ||
+    Boolean(item.url && /^https:\/\/(?:www\.)?amazon\.com\//i.test(item.url));
+}
+
+function resolveProductExternalUrl(item: Pick<Listing, "marketplace" | "amazonAsin" | "representativeAsin" | "url">, isAmazon: boolean): string | null {
+  if (!isAmazon) return item.url;
+  if (item.url && /^https:\/\/(?:www\.)?amazon\.com\//i.test(item.url)) return item.url;
+  const asin = item.representativeAsin || item.amazonAsin;
+  return asin ? "https://www.amazon.com/dp/" + encodeURIComponent(asin) : item.url;
 }
 
 // Images do not need to rerender when Scout sync updates keyword, carts, or
@@ -283,6 +297,7 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
   listingKey?: string; glyph?: "E" | "A"; canEdit?: boolean; onChanged?: () => void;
 }) {
   const [broken, setBroken] = useState(false);
+  const [useFullFallback, setUseFullFallback] = useState(false);
   const [menu, setMenu] = useState<{x: number; y: number} | null>(null);
   const [editing, setEditing] = useState(false);
   const [input, setInput] = useState("");
@@ -295,7 +310,8 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
   const menuButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const valid = safeEtsyImageUrl(input.trim());
-  useEffect(() => { setBroken(false); }, [thumb]);
+  useEffect(() => { setBroken(false); setUseFullFallback(false); }, [thumb, full]);
+  const activeThumbSrc = useFullFallback && full ? full : (thumb ?? full);
   useEffect(() => { if (menu) menuButton.current?.focus(); }, [menu]);
   useEffect(() => { if (editing) inputRef.current?.focus(); }, [editing]);
   const close = () => {
@@ -345,17 +361,20 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
     } finally { submitLock.current = false; setSaving(false); }
   };
   return <>
-    {(!thumb || broken) ?
+    {(!activeThumbSrc || broken) ?
       <span className={"etsy-product-glyph" + (glyph === "A" ? " is-amazon" : "")} tabIndex={canEdit ? 0 : undefined}
         aria-label={canEdit ? "Doi thumbnail" : undefined} aria-hidden={!canEdit}
         onContextMenu={openMenu} onKeyDown={keyMenu}>{glyph}</span> :
-      <a className="etsy-product-thumbnail-link" href={full ?? thumb ?? url ?? "#"}
+      <a className="etsy-product-thumbnail-link" href={full ?? activeThumbSrc ?? url ?? "#"}
         target="_blank" rel="noopener noreferrer"
         onContextMenu={openMenu} onKeyDown={keyMenu}
         title={canEdit ? "View full image (right-click to replace thumbnail)" : (glyph === "A" ? "View full Amazon product image" : "View full Etsy product image")}
         aria-label={"View full image of " + title}>
-        <EtsyDeferredImage className="etsy-product-thumbnail" src={thumb} alt=""
-          width={68} height={68} onFailure={() => setBroken(true)} />
+        <EtsyDeferredImage className="etsy-product-thumbnail" src={activeThumbSrc} alt=""
+          width={68} height={68} onFailure={() => {
+            if (glyph === "A" && !useFullFallback && full && full !== activeThumbSrc) setUseFullFallback(true);
+            else setBroken(true);
+          }} />
       </a>}
     {menu && createPortal(<div className="etsy-thumbnail-menu-layer" onClick={close}>
       <div className="etsy-thumbnail-menu" role="menu"
@@ -381,10 +400,10 @@ export const ProductThumbnail = memo(function ProductThumbnail({ thumb, full, ur
           <div><h2>Đổi thumbnail</h2><p>#{listingKey} · {title}</p></div>
           <button type="button" className="etsy-thumbnail-close" aria-label="Đóng" disabled={saving} onClick={close}>×</button>
         </div>
-        <label htmlFor={"etsy-thumbnail-url-" + listingKey}>Link ảnh mới (Etsy CDN)</label>
+        <label htmlFor={"etsy-thumbnail-url-" + listingKey}>{glyph === "A" ? "Link ảnh mới (Amazon CDN)" : "Link ảnh mới (Etsy CDN)"}</label>
         <input id={"etsy-thumbnail-url-" + listingKey} ref={inputRef} type="url"
           value={input} disabled={saving} maxLength={1600}
-          placeholder="https://i.etsystatic.com/.../il_fullxfull.jpg"
+          placeholder={glyph === "A" ? "https://m.media-amazon.com/images/I/..." : "https://i.etsystatic.com/.../il_fullxfull.jpg"}
           onChange={event => { setInput(event.target.value); setLoaded(null); setFailed(null); setError(""); }} />
         <div className="etsy-thumbnail-preview-grid">
           <div><span>Ảnh hiện tại</span>{thumb && <img src={thumb} alt="Ảnh hiện tại" />}</div>
@@ -502,13 +521,19 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
   onInspect: (item: Listing) => void; isInspected: boolean; showDesign: boolean; showTrademark: boolean;
   mediaSort?: "muse" | "extension" | "recent";
 }) {
-  const isAmazon = item.marketplace === "amazon";
+  const isAmazon = isAmazonListingItem(item);
+  const externalUrl = resolveProductExternalUrl(item, isAmazon);
   const [imagePreview, setImagePreview] = useState<{
     left: number; bottom: number; width: number; maxHeight: number; imageMaxHeight: number;
   } | null>(null);
   const [fullImageFailed, setFullImageFailed] = useState(false);
-  const previewThumb = safeEtsyImageUrl(item.thumbnailUrl ?? item.metadata?.thumbnailUrl);
-  const previewFull = safeEtsyImageUrl(item.fullImageUrl ?? item.metadata?.fullImageUrl);
+  const firstGalleryImage = Array.isArray(item.metadata?.imageUrls) ? item.metadata?.imageUrls[0] : undefined;
+  const previewThumb = safeEtsyImageUrl(
+    item.thumbnailUrl ?? item.metadata?.thumbnailUrl ?? firstGalleryImage ?? item.fullImageUrl ?? item.metadata?.fullImageUrl,
+  );
+  const previewFull = safeEtsyImageUrl(
+    item.fullImageUrl ?? item.metadata?.fullImageUrl ?? firstGalleryImage ?? item.thumbnailUrl ?? item.metadata?.thumbnailUrl,
+  );
   const previewSource = fullImageFailed ? previewThumb : previewFull ?? previewThumb;
   useEffect(() => { setFullImageFailed(false); }, [previewFull]);
   // Full image is loaded only on hover in a viewport-anchored body portal.
@@ -562,7 +587,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
     <td className="etsy-title" data-etsy-col="pageTitle">
       <div className="etsy-product-identity">
         <ProductThumbnail thumb={previewThumb} full={previewFull}
-          url={item.url} title={item.pageTitle} listingKey={item.listingKey}
+          url={externalUrl} title={item.pageTitle} listingKey={item.listingKey}
           glyph={isAmazon ? "A" : "E"}
           canEdit={canPick && showDesign} onChanged={onListingQueued} />
         <div className="etsy-product-copy">
@@ -574,17 +599,19 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
           </button>
           <div className="etsy-title-meta">
             {isAmazon ? <>
-              <span className="etsy-marketplace-tag is-amazon"
-                title={(item.fulfillmentLabel || "Amazon") + (item.brandName ? " · " + item.brandName : "")}>
-                {item.fulfillmentClass === "MERCH_ON_DEMAND" ? "Amazon Merch"
-                  : item.fulfillmentClass === "FBA_3P" ? "Amazon FBA" : "Amazon"}
+              <span className="etsy-amz-meta-line">
+                <span className="etsy-marketplace-tag is-amazon"
+                  title={(item.fulfillmentLabel || "Amazon") + (item.brandName ? " · " + item.brandName : "")}>
+                  {item.fulfillmentClass === "MERCH_ON_DEMAND" ? "Amazon Merch"
+                    : item.fulfillmentClass === "FBA_3P" ? "Amazon FBA" : "Amazon"}
+                </span>
+                <small title={"Redesign ID #" + item.listingKey}>ASIN {item.amazonAsin || item.representativeAsin || item.listingKey}</small>
+                {item.priceUsd != null && <small className="etsy-amz-price">${item.priceUsd.toFixed(2)}</small>}
               </span>
-              <small title={"Redesign ID #" + item.listingKey}>ASIN {item.amazonAsin || item.listingKey}</small>
-              {item.priceUsd != null && <small className="etsy-amz-price">${item.priceUsd.toFixed(2)}</small>}
-              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Amazon <span aria-hidden="true">↗</span></a>}
+              {externalUrl && <a className="etsy-view-marketplace-link is-amazon" href={externalUrl} target="_blank" rel="noopener noreferrer">View on Amazon <span aria-hidden="true">↗</span></a>}
             </> : <>
               <small>#{item.listingKey}</small>
-              {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
+              {externalUrl && <a href={externalUrl} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
             </>}
           </div>
           {item.picked && ["pending", "backfill_waiting", "retry_wait", "sending",
@@ -749,7 +776,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
           width: imagePreview.width, maxHeight: imagePreview.maxHeight}}
         data-listing-key={item.listingKey}>
         <span className="etsy-product-preview-label">{isAmazon ? "Ảnh sản phẩm Amazon" : "Ảnh sản phẩm Etsy"}</span>
-        <img src={previewSource} alt={item.pageTitle} decoding="async"
+        <img src={previewSource} alt={item.pageTitle} decoding="async" referrerPolicy="no-referrer"
           style={{width: imagePreview.width, maxHeight: imagePreview.imageMaxHeight}}
           onError={() => {
             if (!fullImageFailed && previewThumb && previewFull !== previewThumb) {
