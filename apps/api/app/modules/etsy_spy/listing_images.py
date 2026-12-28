@@ -146,9 +146,45 @@ async def _ensure_pack_manifest(
     return remote
 
 
+def _maybe_schedule_pack_sanitization(db: Session, background_tasks: BackgroundTasks, tenant_id: str, listing_key: str, pack_id: str, expected_slots: int) -> None:
+    if db.get_bind().dialect.name != 'postgresql':
+        return
+    cnt = db.scalar(select(func.count()).select_from(ListingImage).where(ListingImage.tenant_id == tenant_id, ListingImage.listing_key == listing_key, ListingImage.pack_id == pack_id))
+    if cnt == expected_slots:
+        background_tasks.add_task(_background_sanitize_completed_pack, tenant_id, listing_key, pack_id)
+
+
+async def _background_sanitize_completed_pack(tenant_id: str, listing_key: str, pack_id: str) -> None:
+    """Automatically strip EXIF/C2PA and stamp PTS/Canva metadata once all 10 slots exist."""
+    from app.core.database import SessionLocal
+    from .listing_image_exif_sanitizer import ensure_pack_sms_clean_exports
+
+    try:
+        with SessionLocal() as bg_db:
+            cnt = bg_db.scalar(
+                select(func.count())
+                .select_from(ListingImage)
+                .where(
+                    ListingImage.tenant_id == tenant_id,
+                    ListingImage.listing_key == listing_key,
+                    ListingImage.pack_id == pack_id,
+                )
+            )
+            if cnt == 10:
+                await ensure_pack_sms_clean_exports(
+                    bg_db,
+                    tenant_id=tenant_id,
+                    listing_key=listing_key,
+                    pack_id=pack_id,
+                )
+    except Exception:
+        return
+
+
 @listing_image_router.post("/image-agents/{agent_id}/listing-outputs")
 async def save_listing_output(
     agent_id: str, request: Request,
+    background_tasks: BackgroundTasks,
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
@@ -222,6 +258,7 @@ async def save_listing_output(
                 db, agent.tenant_id, listing, pack, garment,
                 design_sha, source_sha, placement,
                 main_revision=bool(replace_sha), expected_slots=expected_slots)
+            _maybe_schedule_pack_sanitization(db, background_tasks, agent.tenant_id, listing, pack, expected_slots)
             return {"ok": True, "already_saved": True, "listing_id": listing,
                     "garment_code": garment, "pack_id": pack, "slot": slot,
                     "sha256": sha, "design_sha256": design_sha,
@@ -345,6 +382,7 @@ async def save_listing_output(
         db, agent.tenant_id, listing, pack, garment,
         design_sha, source_sha, placement,
         main_revision=bool(replace_sha), expected_slots=expected_slots)
+    _maybe_schedule_pack_sanitization(db, background_tasks, agent.tenant_id, listing, pack, expected_slots)
     return {"ok": True, "already_saved": False,
             "main_replaced": bool(replace_sha), "listing_id": listing,
             "garment_code": garment, "pack_id": pack, "slot": slot,

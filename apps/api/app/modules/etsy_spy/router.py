@@ -2067,7 +2067,8 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
     draft = picked.listing_idea_draft if draft_override is None else draft_override
     draft = draft if isinstance(draft, dict) else {}
     from .sms_mockup_incremental import KEY as mockup_progress_key, POLICY as incremental_policy
-    legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key)}
+    from .listing_image_exif_sanitizer import CLEAN_EXPORT_KEY, public_clean_export_summary
+    legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key,CLEAN_EXPORT_KEY)}
     view = compose(listing_key=key, source=source, seo=seo, designs=designs,
                    video_ugc=video, listing_image_count=len(image_rows), table_links=table_links,
                    saved=legacy_draft)
@@ -2093,6 +2094,8 @@ def _listing_idea_preflight_view(db: Session, tenant: str, picked: Picked, *, dr
         "pending_expected_count":pending.get("expected_count") if isinstance(pending,dict) else None,
         "last_warnings":progress.get("last_warnings",[]) if isinstance(progress,dict) else [],
         "automatic_sms_writes":False}
+    active_pack_id = active.get("pack") if isinstance(active, dict) else None
+    view["sms_clean_exports"] = public_clean_export_summary(draft.get(CLEAN_EXPORT_KEY), pack_id=active_pack_id)
     view["marketplace_blockers"] = list(view["blockers"])
     return view
 
@@ -2137,7 +2140,8 @@ async def save_listing_idea_preflight(
     from .listing_sms_sync import RECEIPT_KEY
     previous = picked.listing_idea_draft
     from .sms_mockup_incremental import KEY as mockup_progress_key
-    for internal_key in (RECEIPT_KEY,mockup_progress_key):
+    from .listing_image_exif_sanitizer import CLEAN_EXPORT_KEY
+    for internal_key in (RECEIPT_KEY,mockup_progress_key,CLEAN_EXPORT_KEY):
         if isinstance(previous,dict) and isinstance(previous.get(internal_key),dict):
             data[internal_key]=previous[internal_key]
     view = _listing_idea_preflight_view(db, tenant, picked, draft_override=data)
@@ -2284,18 +2288,31 @@ async def report_sms_mockup_colors(listing_key:str,request:Request,response:Resp
 @router.post("/listings/{listing_key}/sms-mockups-prepare")
 async def prepare_sms_mockups(listing_key:str,request:Request,response:Response,
         principal:CurrentPrincipal=Depends(MANAGE),db:Session=Depends(get_db)):
-    """Prepare exact update-only review payload for an existing SMS Idea."""
+    """Prepare exact update-only review payload for an existing SMS Idea using clean PTS/Canva PNGs."""
+    from .listing_image_exif_sanitizer import (
+        ensure_pack_sms_clean_exports,
+        normalize_profile_choice,
+        public_clean_export_summary,
+    )
     from .sms_mockup_share import prepare
     from .sms_mockup_sync import pack_sha
     from types import SimpleNamespace
     import httpx
     body=await _sms_mockup_body(request)
     response.headers["Cache-Control"]="private, no-store"
-    if (set(body)!={"confirm","pack_id","garment_code","expected_pack_sha256","target_id","shop","color_choices","current_mockups"}
+    req_keys={"confirm","pack_id","garment_code","expected_pack_sha256","target_id","shop","color_choices","current_mockups"}
+    if ((set(body)-{"metadata_profile"})!=req_keys or not req_keys.issubset(body)
             or body["shop"]!="Tiktok_McGowanshopdesigns" or type(body["current_mockups"]) is not int or body["current_mockups"]!=0
             or not isinstance(body["color_choices"],list) or not 1<=len(body["color_choices"])<=100
             or any(not isinstance(c,str) or not 1<=len(c)<=64 for c in body["color_choices"])):
         raise HTTPException(422,"Existing empty target and live color choices required")
+    raw_profile=body.get("metadata_profile","auto")
+    if not isinstance(raw_profile,str):
+        raise HTTPException(422,"Invalid metadata_profile")
+    try:
+        metadata_profile=normalize_profile_choice(raw_profile)
+    except ValueError:
+        raise HTTPException(422,"Unsupported metadata_profile; use auto, photoshop, pts, or canva") from None
     tenant=principal.active_tenant_id
     pack,rows,view=_sms_mockup_pack(db,tenant,listing_key,body)
     if view["sms_mockups_v41"]["pending_readback"] or view["sms_mockups_v41"]["received_count"]:
@@ -2305,13 +2322,16 @@ async def prepare_sms_mockups(listing_key:str,request:Request,response:Response,
     if (plan.get("readback_state")!="reported_counts_match" or receipt.get("target_id")!=body["target_id"]
             or plan.get("garment")!=body["garment_code"]):
         raise HTTPException(409,"Record matching SMS Idea receipt before mockup handoff")
-    # Snapshot only necessary original-file identities; release DB transaction
-    # before bounded Drive network I/O, then recheck pack and receipt.
     refs=[SimpleNamespace(slot=r.slot,output_sha256=r.output_sha256,drive_file_id=r.drive_file_id,
                           drive_thumbnail_id=r.drive_thumbnail_id) for r in rows]
     db.rollback()
     try:
-        result=await prepare(pack,refs,body["color_choices"],target_id=body["target_id"],shop=body["shop"])
+        clean_state=await ensure_pack_sms_clean_exports(
+            db,tenant_id=tenant,listing_key=listing_key,pack_id=body["pack_id"],requested_profile=metadata_profile
+        )
+        db.rollback()
+        result=await prepare(pack,refs,body["color_choices"],target_id=body["target_id"],shop=body["shop"],
+                             clean_exports=clean_state["slots"])
     except (ValueError,TypeError,httpx.HTTPError) as exc:
         raise HTTPException(409,detail={"code":"SMS_MOCKUP_PREPARE_BLOCKED","reason":str(exc)[:160] if isinstance(exc,ValueError) else "media_unavailable"}) from None
     _,fresh_rows,fresh=_sms_mockup_pack(db,tenant,listing_key,body)
@@ -2322,23 +2342,38 @@ async def prepare_sms_mockups(listing_key:str,request:Request,response:Response,
             or fresh["sms_sync_v2"].get("last_reported_readback")!=receipt):
         raise HTTPException(409,"SMS receipt changed during preparation")
     return {**result,"idea_id":receipt["idea_id"],"idea_code":receipt["idea_code"],
-            "listing_key":listing_key,"pack_sha256":pack_sha(pack),"sms_written":False}
+            "listing_key":listing_key,"pack_sha256":pack_sha(pack),
+            "sms_clean_exports":public_clean_export_summary(clean_state,pack_id=body["pack_id"]),
+            "sms_written":False}
 
 
 @router.post("/listings/{listing_key}/sms-mockups-incremental-prepare")
 async def prepare_sms_mockups_incremental(listing_key:str,request:Request,response:Response,
         principal:CurrentPrincipal=Depends(MANAGE),db:Session=Depends(get_db)):
-    """Reserve one operator-reviewed append; never call SMS from CAM."""
+    """Reserve one operator-reviewed append using clean PTS/Canva PNGs; never call SMS from CAM."""
     from . import sms_mockup_incremental as inc
+    from .listing_image_exif_sanitizer import (
+        ensure_pack_sms_clean_exports,
+        normalize_profile_choice,
+        public_clean_export_summary,
+    )
     from .sms_mockup_share import verify_incremental_originals
     from app.modules.auth_persistence.model import AuthAuditEventModel
     from types import SimpleNamespace
     import httpx
     body=await _sms_mockup_body(request)
     response.headers["Cache-Control"]="private, no-store"
-    if (set(body)!={"confirm","pack_id","garment_code","expected_pack_sha256","target_id","shop","snapshot","allow_low_resolution"}
+    req_keys={"confirm","pack_id","garment_code","expected_pack_sha256","target_id","shop","snapshot","allow_low_resolution"}
+    if ((set(body)-{"metadata_profile"})!=req_keys or not req_keys.issubset(body)
         or body["shop"]!=inc.SHOP or type(body["allow_low_resolution"]) is not bool):
         raise HTTPException(422,"Exact incremental review required")
+    raw_profile=body.get("metadata_profile","auto")
+    if not isinstance(raw_profile,str):
+        raise HTTPException(422,"Invalid metadata_profile")
+    try:
+        metadata_profile=normalize_profile_choice(raw_profile)
+    except ValueError:
+        raise HTTPException(422,"Unsupported metadata_profile; use auto, photoshop, pts, or canva") from None
     tenant=principal.active_tenant_id
     pack,rows,view=_sms_mockup_pack(db,tenant,listing_key,body)
     plan=view["sms_sync_v2"];receipt=plan.get("last_reported_readback") or {}
@@ -2352,13 +2387,21 @@ async def prepare_sms_mockups_incremental(listing_key:str,request:Request,respon
     progress=current_progress(picked)
     opts={"idea_id":receipt["idea_id"],"target_id":body["target_id"],"shop":body["shop"],
           "allow_low_resolution":body["allow_low_resolution"]}
+    clean_state=None
     try:
         live=inc.snapshot(body["snapshot"])
         slots=inc.pending_slots(pack,progress,live,**opts)
         refs=[SimpleNamespace(slot=r.slot,output_sha256=r.output_sha256,drive_file_id=r.drive_file_id,
                              drive_thumbnail_id=r.drive_thumbnail_id) for r in rows]
         db.rollback()
-        evidence,total=await verify_incremental_originals(pack,refs,slots)
+        if slots:
+            clean_state=await ensure_pack_sms_clean_exports(
+                db,tenant_id=tenant,listing_key=listing_key,pack_id=body["pack_id"],requested_profile=metadata_profile
+            )
+            db.rollback()
+        evidence,total=await verify_incremental_originals(
+            pack,refs,slots,clean_exports=clean_state["slots"] if clean_state else None
+        )
         operation,initial=inc.plan_next(pack,progress,live,evidence,**opts)
     except (ValueError,TypeError,httpx.HTTPError) as exc:
         raise HTTPException(409,detail={"code":"SMS_MOCKUP_INCREMENTAL_BLOCKED",
@@ -2376,10 +2419,13 @@ async def prepare_sms_mockups_incremental(listing_key:str,request:Request,respon
         picked.listing_idea_draft=draft
         db.add(AuthAuditEventModel(tenant_id=tenant,actor_id=principal.user_id,
             action="sms_mockup_incremental_reserved",detail_json={"listing_key":listing_key,
-              "operation_id":operation["operation_id"],"slots":slots}))
+              "operation_id":operation["operation_id"],"slots":slots,
+              "metadata_software":clean_state["software"] if clean_state else None}))
         db.commit()
-    return {**operation,"original_bytes_verified":total,"sms_written":False,
-            "live_sms_verified_by_cam":False,"idea_code":receipt["idea_code"]}
+    return {**operation,"original_bytes_verified":total,
+            "metadata_sanitized":bool(clean_state is not None),
+            "sms_clean_exports":public_clean_export_summary(clean_state,pack_id=body["pack_id"]) if clean_state else None,
+            "sms_written":False,"live_sms_verified_by_cam":False,"idea_code":receipt["idea_code"]}
 
 
 @router.post("/listings/{listing_key}/sms-mockups-incremental-readback")

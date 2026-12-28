@@ -41,15 +41,25 @@ ETSY_SPY_ACTIONS = (
     "regenerate_tiktok_listing",
     "refresh_tiktok_ytrends",
     "lookup_trademark",
+    "inspect_listing_images_metadata",
+    "sanitize_listing_images_metadata",
+    "prepare_clean_sms_mockups",
+    "record_sms_mockups_readback",
 )
 
 
 class _JsonBodyRequest:
     def __init__(self, body: Any) -> None:
         self._body = body
+        self.headers = {"content-type": "application/json"}
 
     async def json(self) -> Any:
         return self._body
+
+    async def stream(self):
+        import json
+
+        yield json.dumps(self._body, ensure_ascii=False).encode("utf-8")
 
 
 def _require_etsy_spy_module(principal: CurrentPrincipal) -> None:
@@ -88,7 +98,9 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                 "Later single or bulk listings (up to 200), manage Blacklist phrases, Win Keywords, "
                 "and Parent Keyword priorities, replace/re-extract listing thumbnails, retry or "
                 "backfill Design extractions, queue/retry/regenerate/refresh TikTok Shop SEO "
-                "listing drafts, and run cached USPTO trademark batch lookups. Requires an MCP key "
+                "listing drafts, run cached USPTO trademark batch lookups, inspect/strip EXIF & C2PA "
+                "AI metadata on 10-slot Listing Images and stamp Adobe Photoshop (PTS) or Canva export "
+                "metadata, and prepare/reconcile clean SMS mockup sync batches. Requires an MCP key "
                 "with allow_mutations=true and etsy_spy.manage."
             ),
             "annotations": ETSY_SPY_ACTION_ANNOTATIONS,
@@ -198,6 +210,62 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                         "enum": ["exactMatch", "partialMatch"],
                         "default": "partialMatch",
                         "description": "Match mode for lookup_trademark.",
+                    },
+                    "pack_id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "10-slot Listing Image pack_id (sp-<40hex>) for inspect/sanitize/prepare_clean_sms_mockups.",
+                    },
+                    "metadata_profile": {
+                        "type": "string",
+                        "enum": ["auto", "photoshop", "pts", "photoshop_win", "photoshop_mac", "canva", "canvas"],
+                        "default": "auto",
+                        "description": "Export metadata software profile ('auto'=70% PTS / 30% Canva per listing, or explicit PTS/Canva) for sanitize_listing_images_metadata / prepare_clean_sms_mockups.",
+                    },
+                    "force_reexport": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Force re-generating clean PTS/Canva PNGs onto Drive even when cached SHA matches.",
+                    },
+                    "garment_code": {
+                        "type": "string",
+                        "enum": ["C1717", "G500", "G180", "G185"],
+                        "description": "Target garment SKU for prepare_clean_sms_mockups.",
+                    },
+                    "expected_pack_sha256": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "64-hex review_sha256 of the pack from listing_idea_preflight for prepare_clean_sms_mockups.",
+                    },
+                    "target_id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "SMS Listing Idea target UUID for prepare_clean_sms_mockups.",
+                    },
+                    "shop": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "default": "Tiktok_McGowanshopdesigns",
+                        "description": "SMS target shop identifier for prepare_clean_sms_mockups.",
+                    },
+                    "snapshot": {
+                        "type": "object",
+                        "description": "Live SMS target snapshot ({files, gallery, colors, color_choices}) for prepare_clean_sms_mockups or record_sms_mockups_readback.",
+                    },
+                    "allow_low_resolution": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "Allow <2000px native 10-slot packs (e.g. 1254x1254) during prepare_clean_sms_mockups.",
+                    },
+                    "operation_id": {
+                        "type": "string",
+                        "maxLength": 64,
+                        "description": "Reserved operation_id from prepare_clean_sms_mockups for record_sms_mockups_readback.",
+                    },
+                    "outcome": {
+                        "type": "string",
+                        "enum": ["applied", "partially_applied", "not_applied"],
+                        "description": "SMS update_listing_idea outcome for record_sms_mockups_readback.",
                     },
                     "idempotency_key": {
                         "type": "string",
@@ -402,6 +470,97 @@ async def _run_etsy_spy_action(
             listing_key=lk, principal=principal, db=session
         )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **(raw or {})}))
+
+    if action == "inspect_listing_images_metadata":
+        from app.modules.etsy_spy.listing_image_exif_sanitizer import (
+            inspect_pack_listing_images_metadata,
+        )
+
+        lk = _req_listing_key(arguments)
+        pack_id = str(arguments.get("pack_id") or "").strip() or None
+        raw = await inspect_pack_listing_images_metadata(
+            session, tenant_id=tenant, listing_key=lk, pack_id=pack_id
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
+
+    if action == "sanitize_listing_images_metadata":
+        from app.modules.etsy_spy.listing_image_exif_sanitizer import (
+            ensure_pack_sms_clean_exports,
+            normalize_profile_choice,
+            public_clean_export_summary,
+        )
+
+        lk = _req_listing_key(arguments)
+        pack_id = str(arguments.get("pack_id") or "").strip() or None
+        try:
+            prof = normalize_profile_choice(str(arguments.get("metadata_profile") or "auto"))
+        except ValueError as exc:
+            raise McpToolExecutionError("invalid_arguments", str(exc)) from exc
+        force_reexport = bool(arguments.get("force_reexport", False))
+        clean_state = await ensure_pack_sms_clean_exports(
+            session,
+            tenant_id=tenant,
+            listing_key=lk,
+            pack_id=pack_id,
+            requested_profile=prof,
+            force_reexport=force_reexport,
+        )
+        summary = public_clean_export_summary(clean_state, pack_id=clean_state.get("pack_id")) or {}
+        return bounded(
+            sanitize_mcp_payload(
+                {
+                    "action": action,
+                    "workspace": "etsy-spy",
+                    "listing_key": lk,
+                    "newly_sanitized_slots": clean_state.get("newly_sanitized_slots", []),
+                    "reused_clean_slots": clean_state.get("reused_clean_slots", []),
+                    "sms_clean_exports": summary,
+                }
+            )
+        )
+
+    if action == "prepare_clean_sms_mockups":
+        from fastapi import Response
+
+        lk = _req_listing_key(arguments)
+        body = {
+            "confirm": True,
+            "pack_id": str(arguments.get("pack_id") or "").strip(),
+            "garment_code": str(arguments.get("garment_code") or "").strip(),
+            "expected_pack_sha256": str(arguments.get("expected_pack_sha256") or "").strip(),
+            "target_id": str(arguments.get("target_id") or "").strip(),
+            "shop": str(arguments.get("shop") or "Tiktok_McGowanshopdesigns").strip(),
+            "snapshot": arguments.get("snapshot"),
+            "allow_low_resolution": bool(arguments.get("allow_low_resolution", True)),
+            "metadata_profile": str(arguments.get("metadata_profile") or "auto").strip(),
+        }
+        raw = await etsy_router.prepare_sms_mockups_incremental(
+            listing_key=lk,
+            request=_JsonBodyRequest(body),  # type: ignore[arg-type]
+            response=Response(),
+            principal=principal,
+            db=session,
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
+
+    if action == "record_sms_mockups_readback":
+        from fastapi import Response
+
+        lk = _req_listing_key(arguments)
+        body = {
+            "confirm": True,
+            "operation_id": str(arguments.get("operation_id") or "").strip(),
+            "outcome": str(arguments.get("outcome") or "").strip(),
+            "snapshot": arguments.get("snapshot"),
+        }
+        raw = await etsy_router.report_sms_mockups_incremental(
+            listing_key=lk,
+            request=_JsonBodyRequest(body),  # type: ignore[arg-type]
+            response=Response(),
+            principal=principal,
+            db=session,
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
     # lookup_trademark
     queries = list(arguments.get("queries") or [])
