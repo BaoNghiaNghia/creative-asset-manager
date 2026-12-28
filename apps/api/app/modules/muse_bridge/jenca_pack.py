@@ -30,8 +30,13 @@ def matches(images, plan, artwork):
         return False
 
 
-def complete(db, tenant, listing, artwork, *, lock=False):
+def complete(db, tenant, listing, artwork, *, lock=False, garment_code: str = "C1717"):
     """Refresh even in a reused session. Hold rows only through local reservation."""
+    sku = str(garment_code or "C1717").strip().upper()
+    if sku not in ("C1717", "G180", "G185", "G500"):
+        return False
+    peid = listing if sku == "C1717" else f"{listing}:{sku}"
+
     def current(query):
         if lock:
             query = query.with_for_update(read=True)
@@ -42,14 +47,16 @@ def complete(db, tenant, listing, artwork, *, lock=False):
         render_allowed(tenant, fleet.Picked.listing_key))).one_or_none()
     if picked is None:
         return False
-    row = current(fleet.rows(tenant).where(fleet.Job.entity_id == listing)).one_or_none()
+    row = current(fleet.rows(tenant).where(fleet.Job.entity_id == peid)).one_or_none()
     plan = row.payload_json if row else None
     if not (isinstance(plan, dict) and plan.get("state") == "complete"
+            and (plan.get("garment_code") or "C1717") == sku
             and plan.get("design") == artwork and isinstance(plan.get("pack"), str) and plan["pack"]
             and plan.get("picked_at") == fleet.when(picked.picked_at).isoformat()):
         return False
     photo = fleet.Image
     images = current(select(photo).where(
         photo.tenant_id == tenant, photo.listing_key == listing,
+        photo.garment_code == sku,
         photo.pack_id == plan["pack"], fleet.active_image(tenant)).order_by(photo.slot)).all()
     return matches(images, plan, artwork)

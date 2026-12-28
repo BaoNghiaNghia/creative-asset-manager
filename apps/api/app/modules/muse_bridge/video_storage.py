@@ -50,11 +50,14 @@ async def store_muse_video(
     required_duration_seconds: tuple[float, float] | None = None,
     storage_revision: str | None = None,
     drive_only: bool = False,
+    garment_code: str = "C1717",
 ) -> dict:
     """No disk/master copy on VPS. Drive only, with full provenance readback."""
+    sku = str(garment_code or "C1717").strip().upper()
     if (not _LISTING.fullmatch(listing_id)
             or not _SHA.fullmatch(artwork_sha256)
-            or aspect not in _RATIOS):
+            or aspect not in _RATIOS
+            or sku not in ("C1717", "G180", "G185", "G500")):
         raise HTTPException(422, "Invalid listing artwork or video aspect")
     metadata = validate_mp4(mp4, aspect)
     if required_duration_seconds is not None:
@@ -70,12 +73,14 @@ async def store_muse_video(
         if root != ROOT_FOLDER_ID:
             raise HTTPException(503, "CAM video output Drive folder does not match ImageGen root")
         await verify_private_drive_destination(provider, root)
+        gkw = {"garment_code": sku} if sku != "C1717" else {}
         folders = await ensure_listing_video_folder(
             provider=provider, root_folder_id=root, tenant_id=tenant_id,
             listing_id=listing_id, design_sha256=artwork_sha256,
+            **gkw,
         )
         try:
-            asset_id = video_asset_id(listing_id, artwork_sha256, aspect, storage_revision)
+            asset_id = video_asset_id(listing_id, artwork_sha256, aspect, storage_revision, **gkw)
         except ValueError as exc:
             raise HTTPException(422, "Invalid UGC storage revision") from exc
         filename = f"ugc-{aspect}.mp4" if storage_revision is None else f"ugc-{aspect}-{storage_revision}.mp4"
@@ -131,5 +136,6 @@ async def store_muse_video(
         "storageVerified": True, "qaStatus": "pending_review",
         "mediaProcessing": "none", "nativeBytesPreserved": True,
         **({"storageRevision": storage_revision} if storage_revision is not None else {}),
+        **({"garmentCode": sku} if sku != "C1717" else {}),
         **metadata,
     }

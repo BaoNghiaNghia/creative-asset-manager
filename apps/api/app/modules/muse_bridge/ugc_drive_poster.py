@@ -82,22 +82,29 @@ def encode_poster(payload: bytes, size: int) -> bytes | None:
 
 async def read_drive_poster(*, tenant: str, listing_id: str, artwork_sha: str,
                             sha: str, aspect: str, remote_id: str,
-                            folder_id: str, size: int, storage_revision: str | None = None) -> bytes | None:
+                            folder_id: str, size: int, storage_revision: str | None = None,
+                            garment_code: str = "C1717") -> bytes | None:
     """Caller MUST authorize active tenant and current Picked receipt first.
     Google metadata supplies the real video preview; the MP4 is never read.
     This fallback has no R2 PUT, Drive write or database mutation.
     """
+    sku = str(garment_code or "C1717").strip().upper()
     if (size not in (320, 640) or aspect not in ("vertical", "horizontal") or
+            sku not in ("C1717", "G180", "G185", "G500") or
             not _TENANT.fullmatch(tenant) or not _LISTING.fullmatch(listing_id) or
             not _SHA.fullmatch(artwork_sha) or not _SHA.fullmatch(sha) or
             not _ID.fullmatch(remote_id) or not _ID.fullmatch(folder_id)):
         return None
     from .video_asset_identity import video_asset_id
     try:
-        asset_id = video_asset_id(listing_id, artwork_sha, aspect, storage_revision)
+        asset_id = video_asset_id(
+            listing_id, artwork_sha, aspect, storage_revision,
+            **({"garment_code": sku} if sku != "C1717" else {}),
+        )
     except ValueError:
         return None
-    key = (tenant, ":".join((listing_id, artwork_sha, aspect, folder_id, remote_id, sha)), str(size))
+    parts = (listing_id, artwork_sha, aspect, folder_id, remote_id, sha) if sku == "C1717" else (listing_id, sku, artwork_sha, aspect, folder_id, remote_id, sha)
+    key = (tenant, ":".join(parts), str(size))
     cached = _CACHE.get(key)
     if cached is not None:
         return cached

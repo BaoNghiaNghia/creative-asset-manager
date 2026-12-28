@@ -43,6 +43,7 @@ class Approval:
     model: str = v.MODEL
     retry_of: str = ""
     story_variant: int = 0
+    garment_code: str = "C1717"
 
 
 def _check(ok):
@@ -55,6 +56,7 @@ def _authorize(authorization, a):
     _check(a.model == v.MODEL or (a.campaign == auto.CAMPAIGN and a.model in (auto.BACKUP, auto.LEGACY_BACKUP)))
     _check(re.fullmatch(r"[a-z0-9-]{8,64}", a.campaign)
            and bridge.LISTING_ID.fullmatch(a.listing)
+           and a.garment_code in ("C1717", "G180", "G185", "G500")
            and a.adult is True and a.print_matches is True
            and all(re.fullmatch("[0-9a-f]{64}", value) for value in (a.hero, a.source, a.artwork))
            and len({a.hero, a.source, a.artwork}) == 3)
@@ -76,12 +78,14 @@ def _check_budget(rows, approval, quote):
 
 def _photo(db, tenant, a):
     from . import jenca_auto as auto
+    sku = getattr(a, "garment_code", "C1717") or "C1717"
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     placements = PLACEMENTS if a.campaign == auto.CAMPAIGN else ("front",)
-    _check(jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True))
+    _check(jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True, **gkw))
     rows = db.scalars(select(Photo).where(
         Photo.tenant_id == tenant, Photo.listing_key == a.listing, Photo.slot.in_((1, 4)),
         Photo.design_sha256 == a.artwork, Photo.placement.in_(placements),
-        Photo.garment_code == "C1717", picked_fleet.active_image(tenant))).all()
+        Photo.garment_code == sku, picked_fleet.active_image(tenant))).all()
     _check(len(rows) == 2 and {row.slot for row in rows} == {1, 4}
            and rows[0].pack_id == rows[1].pack_id
            and rows[0].placement == rows[1].placement
@@ -91,16 +95,18 @@ def _photo(db, tenant, a):
 
 def _photo_source(db, tenant, a):
     from . import jenca_auto as auto
+    sku = getattr(a, "garment_code", "C1717") or "C1717"
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     if a.campaign != auto.CAMPAIGN:
         return _photo(db, tenant, a), "drive_slot4", "", ""
-    if jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True):
+    if jenca_pack.complete(db, tenant, a.listing, a.artwork, lock=True, **gkw):
         return (
             _photo(db, tenant, a),
             "drive_slot4",
             "",
-            auto.pack_stock_renderer(db, tenant, a.listing, a.artwork, lock=True),
+            auto.pack_stock_renderer(db, tenant, a.listing, a.artwork, lock=True, **gkw),
         )
-    bundle = auto.resolve_auto_source(db, tenant, a.listing, a.artwork, lock=True)
+    bundle = auto.resolve_auto_source(db, tenant, a.listing, a.artwork, lock=True, **gkw)
     _check(bundle is not None and bundle.placement in PLACEMENTS and bundle.source_sha == a.source)
     return bundle.placement, bundle.source_kind, bundle.garment_color, bundle.stock_renderer
 
@@ -156,6 +162,9 @@ def _candidate(db, tenant, a, quote):
     from . import jenca_auto as auto
     if a.campaign == auto.CAMPAIGN:
         auto.grant(tenant)
+        sku = getattr(a, "garment_code", "C1717") or "C1717"
+        gkw = {"garment_code": sku} if sku != "C1717" else {}
+        _check((details.get("garmentCode") or "C1717") == sku)
         _check(re.fullmatch("[0-9a-f]{64}", a.main) and auto.main_photo(db, tenant, job)[2] == a.main)
         direction = auto.plan(
             job,
@@ -167,6 +176,7 @@ def _candidate(db, tenant, a, quote):
             garment_color=garment_color,
             stock_renderer=stock_renderer,
             story_variant=a.story_variant,
+            **gkw,
         )
         prompt = direction.pop("prompt")
         direction.pop("referenceImagePrompt")
@@ -218,8 +228,10 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
     if a.campaign == BATCH:
         from .jenca_batch import authorize_start
         authorize_start(db, tenant, a, quote)
+    sku = getattr(a, "garment_code", "C1717") or "C1717"
     mark = dict(campaign=a.campaign, listing=a.listing, artwork=a.artwork,
-                hero=a.hero, reserved=MAX_QUOTE)
+                hero=a.hero, reserved=MAX_QUOTE,
+                **({"garmentCode": sku} if sku != "C1717" else {}))
     if a.campaign == auto.CAMPAIGN:
         mark.update(auto.authorize(db, tenant, a, quote, job))
     cmd.details = {**cmd.details, MARK: mark}
@@ -240,6 +252,7 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
 
 
 def _locked(db, tenant, a):
+    sku = getattr(a, "garment_code", "C1717") or "C1717"
     job = db.scalar(select(Job).where(
         Job.tenant_id == tenant, Job.listing_key == a.listing, Job.artwork_sha256 == a.artwork
     ).with_for_update().execution_options(populate_existing=True))
@@ -247,11 +260,13 @@ def _locked(db, tenant, a):
     item = ((job.output_receipts or {}).get(v.JOURNAL) or {}).get(RATIO) or {}
     _check(item.get("campaign") == a.campaign and item.get("hero") == a.hero
            and item.get("source") == a.source and item.get("model") == a.model
-           and item.get("artwork") == a.artwork and item.get("listing") == a.listing)
+           and item.get("artwork") == a.artwork and item.get("listing") == a.listing
+           and (item.get("garmentCode") or "C1717") == sku)
     return job, item
 
 
 def _locked_listing(db, tenant, listing, a):
+    sku = getattr(a, "garment_code", "C1717") or "C1717"
     job = db.scalar(select(Job).where(
         Job.tenant_id == tenant, Job.listing_key == listing
     ).with_for_update().execution_options(populate_existing=True))
@@ -259,7 +274,8 @@ def _locked_listing(db, tenant, listing, a):
     item = ((job.output_receipts or {}).get(v.JOURNAL) or {}).get(RATIO) or {}
     _check(item.get("campaign") == a.campaign and item.get("hero") == a.hero
            and item.get("source") == a.source and item.get("model") == a.model
-           and item.get("artwork") == a.artwork and item.get("listing") == a.listing)
+           and item.get("artwork") == a.artwork and item.get("listing") == a.listing
+           and (item.get("garmentCode") or "C1717") == sku)
     return job, item
 
 

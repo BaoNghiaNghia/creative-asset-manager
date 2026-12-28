@@ -95,6 +95,9 @@ class EtsySpyPicked(Base):
     picked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False,
     )
+    target_garments: Mapped[list[str]] = mapped_column(
+        JSON(), nullable=False, default=lambda: ["C1717"],
+    )
     listing_idea_draft: Mapped[dict | None] = mapped_column(JSON(), nullable=True)
 
 

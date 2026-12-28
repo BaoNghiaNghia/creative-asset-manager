@@ -87,9 +87,11 @@ def authorize_start(db, tenant, a, quote):
 
 
 def source(db, tenant, job, *, automatic=True):
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
+    sku = job_active_garment(job) if automatic else "C1717"
     placements = op.PLACEMENTS if automatic else ("front",)
     images = db.scalars(select(Photo).where(Photo.tenant_id == tenant, Photo.listing_key == job.listing_key,
-        Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == "C1717", Photo.placement.in_(placements),
+        Photo.design_sha256 == job.artwork_sha256, Photo.garment_code == sku, Photo.placement.in_(placements),
         Photo.slot.in_((1, 4)), picked_fleet.active_image(tenant))).all()
     if (len(images) == 2 and {i.slot for i in images} == {1, 4}
             and images[0].pack_id == images[1].pack_id
@@ -97,7 +99,10 @@ def source(db, tenant, job, *, automatic=True):
         row = next(i for i in images if i.slot == 4)
         return row.pack_id, row.drive_file_id, row.output_sha256
     if automatic:
-        bundle = auto.resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256)
+        bundle = auto.resolve_auto_source(
+            db, tenant, job.listing_key, job.artwork_sha256,
+            **({"garment_code": sku} if sku != "C1717" else {}),
+        )
         if bundle is not None:
             return bundle.pack, bundle.source_remote, bundle.source_sha
 
@@ -148,6 +153,7 @@ def plan_for(
     garment_color="",
     stock_renderer="",
     story_variant=0,
+    garment_code="C1717",
 ):
     candidate = bridge._story_candidate_v33(job)
     _check(candidate and candidate["creativePolicy"] == bridge.LITE_POLICY)
@@ -162,30 +168,34 @@ def plan_for(
             garment_color=garment_color,
             stock_renderer=stock_renderer,
             story_variant=story_variant,
+            **({"garment_code": garment_code} if garment_code and garment_code != "C1717" else {}),
         )
     plan = v.story.plan(job, candidate["storyTheme"])
     prompt, direction = single.brief(job, candidate["storyTheme"])
     return {**plan, **direction, "prompt": prompt}
 
 
-def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main="", model=v.MODEL, retry_of="", story_variant=0):
+def reviewed(listing, artwork, source_sha, hero_sha, opening_sha, *, campaign=op.BATCH, main="", model=v.MODEL, retry_of="", story_variant=0, garment_code="C1717"):
     # Used only after pixel review or to poll a previously approved recorded task.
     return op.Approval(campaign, listing, artwork, source_sha, hero_sha, adult=True,
                        print_matches=True, opening_sha=opening_sha, scene_matches=True,
                        collar_clear=True, limbs_natural=True, main=main, model=model,
-                       retry_of=retry_of, story_variant=story_variant)
+                       retry_of=retry_of, story_variant=story_variant,
+                       garment_code=str(garment_code or "C1717").strip().upper())
 
 
-def hold_name(l):
+def hold_name(l, garment_code="C1717"):
     _check(bridge.LISTING_ID.fullmatch(l))
-    return folder().joinpath(op.BATCH + "-hold-" + l + ".json")
+    sku = str(garment_code or "C1717").strip().upper()
+    suffix = "" if sku == "C1717" else f"-{sku.lower()}"
+    return folder().joinpath(op.BATCH + "-hold-" + l + suffix + ".json")
 
 
-def active_story_variant(listing, artwork="", *, job=None, retry_of="") -> int:
+def active_story_variant(listing, artwork="", *, job=None, retry_of="", garment_code="C1717") -> int:
     hold_variant = 0
     if "STATE_DIRECTORY" in os.environ and bridge.LISTING_ID.fullmatch(str(listing or "")):
         try:
-            path = hold_name(listing)
+            path = hold_name(listing, garment_code)
             if path.exists():
                 record = control.read_private(path)
                 saved_art = record.get("artwork")
@@ -199,11 +209,11 @@ def active_story_variant(listing, artwork="", *, job=None, retry_of="") -> int:
     return min(auto.MAX_STORY_VARIANT, max(hold_variant, refund_variant))
 
 
-def clear_transient_hold(listing):
+def clear_transient_hold(listing, garment_code="C1717"):
     if "STATE_DIRECTORY" not in os.environ or not bridge.LISTING_ID.fullmatch(str(listing or "")):
         return
     try:
-        path = hold_name(listing)
+        path = hold_name(listing, garment_code)
         if not path.exists():
             return
         record = control.read_private(path)
@@ -213,8 +223,8 @@ def clear_transient_hold(listing):
         return
 
 
-def opening_blocked(listing, artwork=None):
-    path = hold_name(listing)
+def opening_blocked(listing, artwork=None, *, garment_code="C1717"):
+    path = hold_name(listing, garment_code)
     if not path.exists():
         return False
     record = control.read_private(path)
@@ -266,12 +276,12 @@ def defer_start(listing, exc):
     report(exc.reason, listing, wait=seconds, quote=exc.cost, phase=exc.phase)
 
 
-def hold_content_rejected(listing, artwork, exc, *, story_variant=None):
+def hold_content_rejected(listing, artwork, exc, *, story_variant=None, garment_code="C1717"):
     now = int(time.time())
     permanent_default = story_variant is None
     cur_v = auto.MAX_STORY_VARIANT if permanent_default else max(0, min(int(story_variant or 0), auto.MAX_STORY_VARIANT))
     prior_history = []
-    path = hold_name(listing)
+    path = hold_name(listing, garment_code)
     if path.exists():
         try:
             prev_rec = control.read_private(path)
@@ -341,7 +351,7 @@ def hold_content_rejected(listing, artwork, exc, *, story_variant=None):
     )
 
 
-def hold_opening_unavailable(listing, artwork="", *, story_variant=0, phase=""):
+def hold_opening_unavailable(listing, artwork="", *, story_variant=0, phase="", garment_code="C1717"):
     now = int(time.time())
     cur_v = max(0, min(int(story_variant or 0), auto.MAX_STORY_VARIANT))
     if phase == "reading_sources":
@@ -351,7 +361,7 @@ def hold_opening_unavailable(listing, artwork="", *, story_variant=0, phase=""):
         next_v = (cur_v + 1) if cur_v < auto.MAX_STORY_VARIANT else 1
         wait_s = OPENING_BACKUP_RETRY_SECONDS
     control.write_private(
-        hold_name(listing),
+        hold_name(listing, garment_code),
         {
             "reason": "opening_unavailable",
             "artwork": artwork or "",
@@ -368,16 +378,19 @@ def hold_opening_unavailable(listing, artwork="", *, story_variant=0, phase=""):
 async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
     if remaining(previous(), int(time.time())):
         return
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     listing = job.listing_key
     art = getattr(job, "artwork_sha256", "") or ""
-    cur_variant = active_story_variant(listing, art, job=job, retry_of=retry_of) if automatic else 0
+    sku = job_active_garment(job) if automatic else "C1717"
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
+    cur_variant = active_story_variant(listing, art, job=job, retry_of=retry_of, **gkw) if automatic else 0
     try:
         await _start(db, tenant, auth, job, automatic=automatic, model=model, retry_of=retry_of)
     except v.mcp.ContentRejected as exc:
         if db is not None:
             db.rollback()
         if automatic:
-            hold_content_rejected(listing, art, exc, story_variant=cur_variant)
+            hold_content_rejected(listing, art, exc, story_variant=cur_variant, **gkw)
         else:
             hold_content_rejected(listing, art, exc)
     except v.mcp.PreflightHold as exc:
@@ -390,13 +403,16 @@ async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_
             raise
         db.rollback()
         # No paid request yet. Rotate to the next backup story and give other listings a turn.
-        hold_opening_unavailable(listing, art, story_variant=cur_variant, phase=str(last.get("state") or ""))
+        hold_opening_unavailable(listing, art, story_variant=cur_variant, phase=str(last.get("state") or ""), **gkw)
 
 
 async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of="", story_variant=None):
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     listing, art = job.listing_key, job.artwork_sha256
+    sku = job_active_garment(job) if automatic else "C1717"
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     active_variant = (
-        (active_story_variant(listing, art, job=job, retry_of=retry_of) if story_variant is None else int(story_variant or 0))
+        (active_story_variant(listing, art, job=job, retry_of=retry_of, **gkw) if story_variant is None else int(story_variant or 0))
         if automatic else 0
     )
     if automatic:
@@ -405,7 +421,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     elif not jenca_pack.complete(db, tenant, listing, art):
         return report("waiting_for_ten_images", listing)
     pack, remote, digest = source(db, tenant, job, automatic=automatic)
-    bundle = auto.resolve_auto_source(db, tenant, listing, art) if automatic else None
+    bundle = auto.resolve_auto_source(db, tenant, listing, art, **gkw) if automatic else None
     placement = (
         bundle.placement if bundle is not None
         else (auto.placement_for(db, tenant, job, pack) if automatic else "front")
@@ -424,6 +440,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         garment_color=g_color,
         stock_renderer=s_renderer,
         story_variant=active_variant,
+        **gkw,
     )
     db.rollback()
     if automatic:
@@ -435,13 +452,13 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
     _, cost = v.mcp.Jenca(v.render_key()).funded_quote(model, op.RATIO, cap)
     if listing == PILOT:
         _check(single.allowed(item(job)))
-    elif not await drive.available(tenant, listing, **({"artwork": art} if automatic and art else {})):
+    elif not await drive.available(tenant, listing, **({"artwork": art} if automatic and art else {}), **gkw):
         if automatic and isinstance(db, Session) and art:
-            reconciled = await drive.existing_vertical_receipt(tenant, listing, art)
-            if reconciled and auto.reconcile_existing_drive_video(db, tenant, listing, art, reconciled):
-                hold_name(listing).unlink(missing_ok=True)
+            reconciled = await drive.existing_vertical_receipt(tenant, listing, art, **gkw)
+            if reconciled and auto.reconcile_existing_drive_video(db, tenant, listing, art, reconciled, **gkw):
+                hold_name(listing, sku).unlink(missing_ok=True)
                 return report("drive_reconciled", listing)
-        control.write_private(hold_name(listing), {"reason": "already_on_drive", **({"artwork": art} if art else {})})
+        control.write_private(hold_name(listing, sku), {"reason": "already_on_drive", **({"artwork": art} if art else {})})
         return report("already_on_drive", listing)
     report("reading_sources", listing, storyVariant=active_variant)
     main = await auto.main_bytes(tenant, main_ref) if automatic else None
@@ -460,6 +477,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
                 source_bytes=data,
                 placement=placement,
                 source_kind=s_kind,
+                **gkw,
             )
         plan = plan_for(
             job,
@@ -471,6 +489,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             garment_color=g_color,
             stock_renderer=s_renderer,
             story_variant=active_variant,
+            **gkw,
         )
     report("opening", listing, storyVariant=active_variant)
     key = opening = None
@@ -505,7 +524,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         report("content_check", listing, storyVariant=active_variant)
         v.mcp.Jenca(v.render_key()).preflight_content(prompt=plan["prompt"])
         report("opening", listing, storyVariant=active_variant)
-        gen_extra = {"story_variant": active_variant} if active_variant else {}
+        gen_extra = {**({"story_variant": active_variant} if active_variant else {}), **gkw}
         generated = await jenca_opening.generate(db, settings, auth, listing, art, automatic=automatic, main=main, **gen_extra)
         _check(generated.opening_sha == plan["openingSha"] and generated.source_sha == digest)
         opening = generated.png
@@ -530,12 +549,12 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
             return report("opening_rejected", listing, issues=evidence["issues"])
     approval = reviewed(listing, art, digest, evidence["sha256"], plan["openingSha"],
                         campaign=auto.CAMPAIGN if automatic else op.BATCH, main=evidence.get("main", ""),
-                        model=model, retry_of=retry_of, story_variant=active_variant)
+                        model=model, retry_of=retry_of, story_variant=active_variant, **gkw)
     submit = single.submit if listing == PILOT else op.submit
     direction = submit(db, auth, approval, opening)
     _check(direction["promptSha"] == plan["promptSha"])
     if listing != PILOT:
-        _check(await drive.available(tenant, listing, **({"artwork": art} if automatic and art else {})))
+        _check(await drive.available(tenant, listing, **({"artwork": art} if automatic and art else {}), **gkw))
     report("reserving", listing, storyVariant=active_variant)
     submit(db, auth, approval, opening, execute=True, **({"live_quote": cost} if automatic else {}))
     report("accepted", listing, model=model, reusedOpening=reused, storyVariant=active_variant)
@@ -553,9 +572,12 @@ def _started_at(it):
 
 
 async def finish(db, tenant, auth, job):
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     it = item(job)
     listing = job.listing_key
     automatic = it.get("campaign") == auto.CAMPAIGN
+    sku = str(it.get("garmentCode") or (job_active_garment(job) if automatic else "C1717") or "C1717").strip().upper()
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     now = int(time.time())
     started = _started_at(it)
     if it.get("state") not in ("operator_accepted", "operator_review") or not it.get("id"):
@@ -563,14 +585,14 @@ async def finish(db, tenant, auth, job):
                 and not it.get("id") and not it.get("sha256") and not it.get("reviewDrive")
                 and started is not None and now - started >= auto.AMBIGUOUS_SUBMIT_SECONDS):
             a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
-                         campaign=auto.CAMPAIGN, main=it.get("main", ""), model=it.get("model", v.MODEL))
+                         campaign=auto.CAMPAIGN, main=it.get("main", ""), model=it.get("model", v.MODEL), **gkw)
             _check(op._authorize(auth, a) == tenant)
             op._attach_listing(db, tenant, listing, a, it, state="operator_ambiguous",
                                failure="ambiguous_submit", failedAt=now)
             return report("ambiguous_submit_quarantined", listing)
         return report("reconciliation_required", listing)
     a = reviewed(listing, it["artwork"], it["source"], it["hero"], it["direction"]["openingSha"],
-                 campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""), model=it.get("model", v.MODEL))
+                 campaign=auto.CAMPAIGN if automatic else op.BATCH, main=it.get("main", ""), model=it.get("model", v.MODEL), **gkw)
     _check(it["direction"]["motion"] in auto.AUTO_MOTIONS if automatic else it["direction"]["motion"] == single.MOTION)
     non_pilot_auto = automatic and it.get("pilot") is False
     stale = non_pilot_auto and started is not None and now - started >= auto.STALE_RENDER_SECONDS
@@ -704,7 +726,7 @@ async def finish(db, tenant, auth, job):
         saved = await drive.save(tenant, a, mp4)
         await drive.stage_cache(tenant, saved["sha256"], mp4)
         auto.attach_finished(db, tenant, a, current, visual=evidence, review_drive=saved)
-        clear_transient_hold(listing)
+        clear_transient_hold(listing, sku)
         return report("drive_verified", listing, job=it["id"],
                       issues=evidence.get("issues", []), warnings=evidence.get("warnings", []))
     original = await drive.original(tenant, pack, remote, digest)

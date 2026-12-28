@@ -83,7 +83,7 @@ def normalize_marketplace(value: str | None) -> str:
 def _amazon_tables_present(db: Session) -> bool:
     from sqlalchemy import inspect as sa_inspect
 
-    return bool(sa_inspect(db.get_bind()).has_table("amazon_spy_listings"))
+    return bool(sa_inspect(db.connection()).has_table("amazon_spy_listings"))
 
 
 def combined_blacklist_phrases(db: Session, tenant_id: str) -> list[str]:
@@ -1609,7 +1609,11 @@ def write_unified_amazon_pick(
     rkey: str,
     *,
     picked: bool,
+    garments: list[str] | None = None,
 ) -> dict[str, Any]:
+    from .garment_bundles import normalize_garments, picked_garments
+
+    target_garments = normalize_garments(garments) if picked else []
     lock_extraction_queue(db, tenant_id)
     now = utcnow()
     existing = db.get(AmazonSpyPicked, (tenant_id, asin))
@@ -1624,7 +1628,9 @@ def write_unified_amazon_pick(
         if any(p in hay for p in phrases):
             raise HTTPException(404, "Eligible Amazon listing not found")
         picked_at = existing.picked_at if existing is not None else now
-        redesign_key, _job = enqueue_amazon_picked_redesign(db, tenant_id, amz, picked_at)
+        redesign_key, _job = enqueue_amazon_picked_redesign(
+            db, tenant_id, amz, picked_at, garments=target_garments
+        )
         if existing is None:
             db.add(
                 AmazonSpyPicked(
@@ -1637,6 +1643,8 @@ def write_unified_amazon_pick(
         later_row = db.get(AmazonSpyLater, (tenant_id, asin))
         if later_row is not None:
             db.delete(later_row)
+        bridged = db.get(EtsySpyPicked, (tenant_id, redesign_key))
+        final_garments = picked_garments(bridged) if bridged is not None else target_garments
         v_listing = virtual_listing_for_amazon(amz, redesign_key)
         queue_tiktok_skill_on_pick(
             db,
@@ -1644,6 +1652,7 @@ def write_unified_amazon_pick(
             v_listing,  # type: ignore[arg-type]
             picked_at,
             automatic=True,
+            garment_code=final_garments[0],
         )
     else:
         if existing is not None:
@@ -1652,7 +1661,9 @@ def write_unified_amazon_pick(
         cancel_tiktok_skill_on_unpick(db, tenant_id, rkey)
 
     db.commit()
-    return {"listingKey": caller_key, "picked": picked}
+    if picked:
+        return {"listingKey": caller_key, "picked": True, "targetGarments": final_garments}
+    return {"listingKey": caller_key, "picked": False}
 
 
 def write_unified_amazon_later(
@@ -1703,6 +1714,8 @@ def apply_unified_amazon_bulk(
     tenant_id: str,
     action: str,
     amazon_pairs: list[tuple[str, str, str]],
+    *,
+    garments: list[str] | None = None,
 ) -> tuple[list[str], list[dict[str, str]]]:
     phrases = [p.lower() for p in combined_blacklist_phrases(db, tenant_id)]
     now = utcnow()
@@ -1737,7 +1750,12 @@ def apply_unified_amazon_bulk(
             continue
 
         if action == "pick":
-            redesign_key, _job = enqueue_amazon_picked_redesign(db, tenant_id, amz, now)
+            from .garment_bundles import normalize_garments
+
+            target_garments = normalize_garments(garments)
+            redesign_key, _job = enqueue_amazon_picked_redesign(
+                db, tenant_id, amz, now, garments=target_garments
+            )
             db.add(
                 AmazonSpyPicked(
                     tenant_id=tenant_id,
@@ -1756,6 +1774,7 @@ def apply_unified_amazon_bulk(
                 v_listing,  # type: ignore[arg-type]
                 now,
                 automatic=True,
+                garment_code=target_garments[0],
             )
         else:
             db.add(

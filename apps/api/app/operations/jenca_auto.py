@@ -53,6 +53,31 @@ class AutoSource:
     stock_renderer: str = ""
 
 
+def _bundle_key(value: str, garment_code: str = "C1717") -> str:
+    sku = str(garment_code or "C1717").strip().upper()
+    return value if sku == "C1717" else f"{value}:{sku}"
+
+
+def _base_listing_key(bundle_token: str) -> str:
+    return str(bundle_token or "").split(":", 1)[0]
+
+
+def _item_for_mark(job, mark_sku: str) -> dict:
+    from . import jenca_batch as batch
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
+    sku = str(mark_sku or "C1717").strip().upper()
+    if job_active_garment(job) == sku:
+        cur = batch.item(job)
+        if cur:
+            return cur
+    bundles = (job.output_receipts or {}).get("garment_bundles") if job else None
+    if isinstance(bundles, dict) and isinstance(bundles.get(sku), dict):
+        archived = ((bundles[sku].get(v.JOURNAL) or {}).get(op.RATIO) or {})
+        if isinstance(archived, dict) and archived:
+            return archived
+    return batch.item(job)
+
+
 def plan(
     job,
     theme,
@@ -64,6 +89,7 @@ def plan(
     garment_color="",
     stock_renderer="",
     story_variant=0,
+    garment_code="C1717",
 ):
     return design_story.plan_for_job(
         job,
@@ -75,11 +101,13 @@ def plan(
         garment_color=garment_color,
         stock_renderer=stock_renderer,
         story_variant=story_variant,
+        garment_code=garment_code,
     )
 
 
-def pack_stock_renderer(db, tenant, listing, artwork, *, lock=False) -> str:
-    if not isinstance(db, Session) or not (tenant and listing and artwork):
+def pack_stock_renderer(db, tenant, listing, artwork, *, lock=False, garment_code="C1717") -> str:
+    sku = str(garment_code or "C1717").strip().upper()
+    if sku != "C1717" or not isinstance(db, Session) or not (tenant and listing and artwork):
         return ""
     try:
         query = picked_fleet.rows(tenant).where(picked_fleet.Job.entity_id == listing)
@@ -146,7 +174,8 @@ def _master_extraction_bundle(db, tenant, listing, artwork=None):
     return master, drive_id, g_color, src_obj
 
 
-def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSource | None:
+def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_code: str | None = None) -> AutoSource | None:
+    from app.modules.etsy_spy.garment_bundles import job_active_garment, picked_garments
     from app.modules.etsy_spy.sms_listing_idea_lifecycle import render_allowed
     from app.modules.muse_bridge import jenca_pack
     if not isinstance(db, Session) or not (tenant and listing and artwork):
@@ -167,15 +196,23 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
     if picked is None:
         return None
 
-    # Tier 1: Complete 10-photo C1717 pack.
-    if jenca_pack.complete(db, tenant, listing, artwork, lock=lock):
+    garments = picked_garments(picked)
+    if garment_code:
+        sku = str(garment_code).strip().upper()
+    else:
+        existing_job = db.get(Job, (tenant, listing))
+        sku = job_active_garment(existing_job) if existing_job is not None else garments[0]
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
+
+    # Tier 1: Complete 10-photo garment bundle pack.
+    if jenca_pack.complete(db, tenant, listing, artwork, lock=lock, **gkw):
         rows = _run(select(Photo).where(
             Photo.tenant_id == tenant,
             Photo.listing_key == listing,
             Photo.slot.in_((1, 4)),
             Photo.design_sha256 == artwork,
             Photo.placement.in_(op.PLACEMENTS),
-            Photo.garment_code == "C1717",
+            Photo.garment_code == sku,
             picked_fleet.active_image(tenant),
         )).all()
         if (len(rows) == 2 and {r.slot for r in rows} == {1, 4}
@@ -185,7 +222,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
             s4 = next(r for r in rows if r.slot == 4)
             if s4.output_sha256 != artwork:
                 return AutoSource(
-                    mode="c1717_pack",
+                    mode="c1717_pack" if sku == "C1717" else f"{sku.lower()}_pack",
                     pack=s4.pack_id,
                     placement=s4.placement,
                     main_remote=s1.drive_file_id,
@@ -194,8 +231,12 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
                     source_remote=s4.drive_file_id,
                     source_sha=s4.output_sha256,
                     source_kind="drive_slot4",
-                    stock_renderer=pack_stock_renderer(db, tenant, listing, artwork, lock=lock),
+                    stock_renderer=pack_stock_renderer(db, tenant, listing, artwork, lock=lock, **gkw),
                 )
+
+    # Sequential multi-garment bundles and non-C1717 SKUs strictly require 10/10 listing images first.
+    if sku != "C1717" or len(garments) > 1:
+        return None
 
     # Tier 2: Partial C1717 pack when 10-image fleet generation is paused.
     plan_row = _run(picked_fleet.rows(tenant).where(picked_fleet.Job.entity_id == listing)).one_or_none()
@@ -286,36 +327,51 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False) -> AutoSour
 
 
 def has_auto_source(db, tenant, job) -> bool:
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
+    sku = job_active_garment(job)
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     return bool(
         job
         and getattr(job, "artwork_sha256", None)
-        and resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256) is not None
+        and resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256, **gkw) is not None
     )
 
 
 def source_tier(db, tenant, job) -> int:
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     if not job or not getattr(job, "artwork_sha256", None):
         return 9
-    bundle = resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256)
-    return {"c1717_pack": 0, "c1717_partial": 1, "master_design": 2}.get(bundle.mode if bundle else "", 9)
+    sku = job_active_garment(job)
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
+    bundle = resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256, **gkw)
+    mode = bundle.mode if bundle else ""
+    if mode.endswith("_pack"):
+        return 0
+    return {"c1717_partial": 1, "master_design": 2}.get(mode, 9)
 
 
 def source_matches_intent(db, tenant, job, approval) -> bool:
     if not job or getattr(job, "artwork_sha256", None) != approval.artwork:
         return False
-    bundle = resolve_auto_source(db, tenant, job.listing_key, approval.artwork)
+    sku = getattr(approval, "garment_code", "C1717") or "C1717"
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
+    bundle = resolve_auto_source(db, tenant, job.listing_key, approval.artwork, **gkw)
     if bundle is not None and bundle.source_sha == approval.source and bundle.main_sha == approval.main:
         return True
-    ext_info = _master_extraction_bundle(db, tenant, job.listing_key, approval.artwork)
-    if ext_info is not None:
-        master = ext_info[0]
-        if master.get("source") == approval.source and approval.main == approval.artwork:
-            return True
+    if sku == "C1717":
+        ext_info = _master_extraction_bundle(db, tenant, job.listing_key, approval.artwork)
+        if ext_info is not None:
+            master = ext_info[0]
+            if master.get("source") == approval.source and approval.main == approval.artwork:
+                return True
     return False
 
 
 def main_photo(db, tenant, job):
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     from . import jenca_batch as batch
+    sku = job_active_garment(job)
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     src = batch.source(db, tenant, job, automatic=True)
     if src is not None:
         pack = src[0]
@@ -323,7 +379,7 @@ def main_photo(db, tenant, job):
             Photo.tenant_id == tenant,
             Photo.listing_key == job.listing_key,
             Photo.design_sha256 == job.artwork_sha256,
-            Photo.garment_code == "C1717",
+            Photo.garment_code == sku,
             Photo.placement.in_(op.PLACEMENTS),
             Photo.slot == 1,
             Photo.pack_id == pack,
@@ -331,19 +387,22 @@ def main_photo(db, tenant, job):
         )).one_or_none()
         if photo is not None and src[2] != photo.output_sha256:
             return pack, photo.drive_file_id, photo.output_sha256
-    bundle = resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256)
+    bundle = resolve_auto_source(db, tenant, job.listing_key, job.artwork_sha256, **gkw)
     _check(bundle is not None)
     return bundle.main_asset_id, bundle.main_remote, bundle.main_sha
 
 
 def placement_for(db, tenant, job, pack=None):
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     if not isinstance(db, Session) or not tenant or not job:
         return "front"
+    sku = job_active_garment(job)
+    gkw = {"garment_code": sku} if sku != "C1717" else {}
     stmt = select(Photo.placement).where(
         Photo.tenant_id == tenant,
         Photo.listing_key == job.listing_key,
         Photo.design_sha256 == job.artwork_sha256,
-        Photo.garment_code == "C1717",
+        Photo.garment_code == sku,
         Photo.placement.in_(op.PLACEMENTS),
         Photo.slot == 4,
         picked_fleet.active_image(tenant),
@@ -353,7 +412,7 @@ def placement_for(db, tenant, job, pack=None):
     found = db.scalar(stmt.limit(1))
     if found in op.PLACEMENTS:
         return found
-    bundle = resolve_auto_source(db, tenant, job.listing_key, getattr(job, "artwork_sha256", ""))
+    bundle = resolve_auto_source(db, tenant, job.listing_key, getattr(job, "artwork_sha256", ""), **gkw)
     return bundle.placement if (bundle and bundle.placement in op.PLACEMENTS) else "front"
 
 
@@ -368,6 +427,7 @@ def ensure_story(
     source_bytes,
     placement="front",
     source_kind="drive_slot4",
+    garment_code="C1717",
 ):
     return design_story.ensure_design_story(
         db,
@@ -379,6 +439,7 @@ def ensure_story(
         source_bytes=source_bytes,
         placement=placement,
         source_kind=source_kind,
+        garment_code=garment_code,
     )
 
 
@@ -562,18 +623,55 @@ def reconcile_muse_handoff(db, tenant):
         "leaseOwner",
         "museSkipReconciliation",
     )
-    candidate_targets: dict[str, tuple[str, str, str]] = {}
+    from collections import defaultdict as _dd
+    from app.modules.etsy_spy.garment_bundles import (
+        active_bundle_garment,
+        bundle_overrides,
+        garment_has_verified_vertical_video,
+        job_active_garment,
+        parse_plan_entity_id,
+        picked_garments,
+    )
+    try:
+        snap_picked, snap_ext, snap_gallery, _, snap_gone = picked_fleet.snapshot(db, tenant)
+        snap_titles = picked_fleet.catalog_titles(db, tenant, set(snap_picked) - snap_gone) if snap_picked else {}
+    except Exception:
+        snap_picked, snap_ext, snap_gallery, snap_gone, snap_titles = {}, {}, {}, set(), {}
+
+    active_sku_by_listing: dict[str, str] = {}
+    for lk, prow in snap_picked.items():
+        if lk in snap_gone:
+            continue
+        gs = picked_garments(prow)
+        if len(gs) == 1:
+            active_sku_by_listing[lk] = gs[0]
+        else:
+            slots_by_sku = _dd(set)
+            for img in snap_gallery.get(lk, ()):
+                if isinstance(img.slot, int) and 1 <= img.slot <= 10:
+                    slots_by_sku[img.garment_code].add(img.slot)
+            active_sku_by_listing[lk] = active_bundle_garment(
+                prow,
+                image_slots_by_sku=slots_by_sku,
+                muse_job=db.get(Job, (tenant, lk)),
+            )
+
+    candidate_targets: dict[str, tuple[str, str, str, str]] = {}
     completed_plans = db.scalars(picked_fleet.rows(tenant).where(
         picked_fleet.Job.payload_json["state"].as_string() == "complete",
     )).all()
     for plan_row in completed_plans:
-        listing = plan_row.entity_id
+        listing, plan_sku = parse_plan_entity_id(plan_row.entity_id)
+        expected_sku = active_sku_by_listing.get(listing, "C1717")
+        if plan_sku != expected_sku:
+            continue
         plan_data = plan_row.payload_json if isinstance(plan_row.payload_json, dict) else {}
         art = str(plan_data.get("design") or "")
+        gkw = {"garment_code": plan_sku} if plan_sku != "C1717" else {}
         if (listing == single.PILOT
                 or not b.LISTING_ID.fullmatch(listing or "")
                 or not b.HEX64.fullmatch(art)
-                or not jenca_pack.complete(db, tenant, listing, art)):
+                or not jenca_pack.complete(db, tenant, listing, art, **gkw)):
             continue
         src_job, src_asset = plan_data.get("job"), plan_data.get("asset")
         c_path = (
@@ -581,48 +679,84 @@ def reconcile_muse_handoff(db, tenant):
             if isinstance(src_job, str) and isinstance(src_asset, str)
             else ""
         )
-        candidate_targets[listing] = (art, str(plan_data.get("title") or "").strip(), c_path)
+        candidate_targets[listing] = (art, str(plan_data.get("title") or "").strip(), c_path, plan_sku)
 
-    try:
-        snap_picked, snap_ext, _, _, snap_gone = picked_fleet.snapshot(db, tenant)
-        snap_titles = picked_fleet.catalog_titles(db, tenant, set(snap_picked) - snap_gone) if snap_picked else {}
-    except Exception:
-        snap_picked, snap_ext, snap_gone, snap_titles = {}, {}, set(), {}
     for listing in sorted(snap_picked):
         if listing in candidate_targets or listing in snap_gone or listing == single.PILOT:
             continue
         if not b.LISTING_ID.fullmatch(listing or ""):
             continue
+        target_sku = active_sku_by_listing.get(listing, "C1717")
         master, why = picked_fleet.design(snap_ext.get(listing, []))
         if not master or why != "ready":
             continue
         art = str(master.get("design") or "")
-        if not b.HEX64.fullmatch(art) or resolve_auto_source(db, tenant, listing, art) is None:
+        gkw = {"garment_code": target_sku} if target_sku != "C1717" else {}
+        if not b.HEX64.fullmatch(art) or resolve_auto_source(db, tenant, listing, art, **gkw) is None:
             continue
         c_path = f"/api/v1/etsy-spy/image-agents/designs/{master["job"]}/{master["asset"]}/original"
-        candidate_targets[listing] = (art, str(snap_titles.get(listing) or "").strip(), c_path)
+        candidate_targets[listing] = (art, str(snap_titles.get(listing) or "").strip(), c_path, target_sku)
 
-    for listing, (art, plan_title, candidate_path) in candidate_targets.items():
+    for listing, (art, plan_title, candidate_path, target_sku) in candidate_targets.items():
+        prow = snap_picked.get(listing) or db.get(picked_fleet.Picked, (tenant, listing))
+        if prow is not None and target_sku in bundle_overrides(prow):
+            continue
         all_cmds = db.scalars(select(Command).where(
             Command.tenant_id == tenant,
             Command.listing_key == listing,
         ).order_by(Command.created_at.desc(), Command.command_id.desc())).all()
-        if any((c.details or {}).get(op.MARK) or (c.details or {}).get(REFUND) for c in all_cmds):
+        sku_cmds = [
+            c for c in all_cmds
+            if (((c.details or {}).get(op.MARK) or (c.details or {}).get(REFUND) or (c.details or {})).get("garmentCode") or "C1717") == target_sku
+        ]
+        if any((c.details or {}).get(op.MARK) or (c.details or {}).get(REFUND) for c in sku_cmds):
             continue
         job = db.get(Job, (tenant, listing))
         changed = False
         if job is not None:
             rec = dict(job.output_receipts or {})
-            if (b._verified_video_ratios(job) or rec.get("drive_uploads") or rec.get("videos")
-                    or rec.get(v.JOURNAL) or rec.get(REFUND) or b.skips.park_active(job)):
-                continue
+            prev_sku = job_active_garment(job)
+            if prev_sku != target_sku:
+                # Never rotate away from an uncollected paid submission on prev_sku
+                prev_journal = ((rec.get(v.JOURNAL) or {}).get(op.RATIO) or {})
+                if prev_journal.get("state") in ("operator_submitting", "operator_accepted") and not prev_journal.get("reviewDrive"):
+                    continue
+                if garment_has_verified_vertical_video(job, target_sku, expected_artwork_sha=art):
+                    continue
+                gb = dict(rec.get("garment_bundles") or {})
+                prev_arch = dict(gb.get(prev_sku) or {})
+                for akey in ("drive_uploads", "videos", v.JOURNAL, REFUND, REFUND_HISTORY, "independentVideoReviewV33"):
+                    if rec.get(akey):
+                        if akey == "drive_uploads" and isinstance(prev_arch.get("drive_uploads"), dict):
+                            prev_arch["drive_uploads"] = {**prev_arch["drive_uploads"], **rec["drive_uploads"]}
+                        else:
+                            prev_arch[akey] = rec[akey]
+                if job.artwork_sha256:
+                    prev_arch.setdefault("artworkSha256", job.artwork_sha256)
+                if prev_arch:
+                    gb[prev_sku] = prev_arch
+                for rkey in ("drive_uploads", "videos", v.JOURNAL, REFUND, REFUND_HISTORY, "independentVideoReviewV33", "videoRegeneration"):
+                    rec.pop(rkey, None)
+                rec["garment_bundles"] = gb
+                rec["activeGarment"] = target_sku
+                job.output_receipts = rec
+                changed = True
+            else:
+                if (b._verified_video_ratios(job) or rec.get("drive_uploads") or rec.get("videos")
+                        or rec.get(v.JOURNAL) or rec.get(REFUND) or b.skips.park_active(job)):
+                    continue
+                if target_sku != "C1717" and rec.get("activeGarment") != target_sku:
+                    rec["activeGarment"] = target_sku
+                    job.output_receipts = rec
+                    changed = True
         else:
-            picked = db.get(picked_fleet.Picked, (tenant, listing))
+            picked = prow
             if picked is None:
                 continue
             raw_title = plan_title
             if len(raw_title) < 5:
-                raw_title = f"C1717 Listing {listing}"
+                raw_title = f"{target_sku} Listing {listing}"
+            init_rec = {"activeGarment": target_sku} if target_sku != "C1717" else {}
             job = Job(
                 tenant_id=tenant,
                 listing_key=listing,
@@ -632,13 +766,13 @@ def reconcile_muse_handoff(db, tenant):
                 source_state="ready_for_muse",
                 status="pending",
                 attempts=0,
-                output_receipts={},
+                output_receipts=init_rec,
                 created_at=now,
                 updated_at=now,
             )
             db.add(job)
             db.flush()
-            rec = {}
+            rec = dict(init_rec)
             changed = True
 
         valid_path = candidate_path if b.ARTWORK_PATH.fullmatch(candidate_path) else (job.artwork_asset_path or "")
@@ -701,13 +835,19 @@ def reconcile_muse_handoff(db, tenant):
 
         open_cmds = [c for c in all_cmds if c.status in ("pending", "claimed")]
         open_video = next(
-            (c for c in open_cmds if c.action == "create_video" and c.phase == "create_video"),
+            (
+                c for c in open_cmds
+                if c.action == "create_video"
+                and c.phase == "create_video"
+                and not (c.details or {}).get(op.MARK)
+                and not (c.details or {}).get(REFUND)
+            ),
             None,
         )
         for extra_cmd in open_cmds:
             if extra_cmd is open_video:
                 continue
-            extra_cmd.status = "failed"
+            extra_cmd.status = "receipt_submitted" if (extra_cmd.details or {}).get(op.MARK) else "failed"
             extra_cmd.lease_hash = None
             extra_cmd.lease_expires_at = None
             extra_cmd.finished_at = now
@@ -720,6 +860,7 @@ def reconcile_muse_handoff(db, tenant):
 
         if open_video is not None:
             d = dict(open_video.details or {})
+            expected_cmd_sku = d.get("garmentCode") or "C1717"
             cmd_dirty = (
                 open_video.status != "pending"
                 or open_video.attempts != 0
@@ -728,12 +869,17 @@ def reconcile_muse_handoff(db, tenant):
                 or open_video.lease_expires_at is not None
                 or open_video.finished_at is not None
                 or d.get("requiredVideoAspectRatios") != [op.RATIO]
+                or expected_cmd_sku != target_sku
                 or any(k in d for k in cmd_clear_keys)
             )
             if cmd_dirty:
                 for k in cmd_clear_keys:
                     d.pop(k, None)
                 d["requiredVideoAspectRatios"] = [op.RATIO]
+                if target_sku != "C1717":
+                    d["garmentCode"] = target_sku
+                else:
+                    d.pop("garmentCode", None)
                 open_video.status = "pending"
                 open_video.attempts = 0
                 open_video.artwork_sha256 = art
@@ -745,17 +891,22 @@ def reconcile_muse_handoff(db, tenant):
                 changed = True
         else:
             cid = str(uuid4())
+            req_tag = f"{listing}:{target_sku}" if target_sku != "C1717" else listing
             db.add(Command(
                 tenant_id=tenant,
                 command_id=cid,
                 listing_key=listing,
                 action="create_video",
                 phase="create_video",
-                request_id=f"jenca-handoff:{listing}:{art[:16]}:{cid[:8]}",
+                request_id=f"jenca-handoff:{req_tag}:{art[:16]}:{cid[:8]}",
                 artwork_sha256=art,
                 status="pending",
                 attempts=0,
-                details={"requiredVideoAspectRatios": [op.RATIO], "museHandoffV1": True},
+                details={
+                    "requiredVideoAspectRatios": [op.RATIO],
+                    "museHandoffV1": True,
+                    **({"garmentCode": target_sku} if target_sku != "C1717" else {}),
+                },
                 created_at=now,
                 updated_at=now,
             ))
@@ -823,6 +974,7 @@ def verified(it):
 
 
 def publishable(entry, job):
+    from app.modules.etsy_spy.garment_bundles import job_active_garment, video_folder_name
     if not job or not getattr(job, "artwork_sha256", None):
         return False
     video = entry.get("sha256")
@@ -830,7 +982,9 @@ def publishable(entry, job):
     visual = entry.get("visual") or {}
     if _superseded_visual(visual):
         return False
-    expected_folder = f"listing_{job.listing_key}/design_{job.artwork_sha256[:16]}_front/video_ugc"
+    sku = str(entry.get("garmentCode") or file.get("garmentCode") or job_active_garment(job) or "C1717").strip().upper()
+    vfolder = video_folder_name(sku)
+    expected_folder = f"listing_{job.listing_key}/design_{job.artwork_sha256[:16]}_front/{vfolder}"
     return bool(
         entry.get("campaign") == CAMPAIGN
         and entry.get("state") == "operator_review"
@@ -852,10 +1006,12 @@ def publishable(entry, job):
     )
 
 
-def stored_upload_entry(saved, *, motion=MOTION, campaign=CAMPAIGN):
+def stored_upload_entry(saved, *, motion=MOTION, campaign=CAMPAIGN, garment_code="C1717"):
+    sku = str(garment_code or saved.get("garmentCode") or "C1717").strip().upper()
     allowed_motions = (*AUTO_MOTIONS, single.MOTION)
     return {
         **saved,
+        **({"garmentCode": sku} if sku != "C1717" else {}),
         "storyVersion": op.bridge.STORY_VERSION,
         "storyOutputContract": op.bridge.LITE_OUTPUT,
         "storySourceContract": op.bridge.LITE_SOURCE,
@@ -864,23 +1020,44 @@ def stored_upload_entry(saved, *, motion=MOTION, campaign=CAMPAIGN):
         "characterQaStatus": "pending_review",
         "sourcePlacementQa": "not_required",
         "sourceVisualContentIndependentlyVerified": True,
-        "garmentSkuContract": op.bridge.GARMENT_SKU,
-        "garmentPolicyVersion": op.bridge.GARMENT_POLICY_VERSION,
+        "garmentSkuContract": sku,
+        "garmentPolicyVersion": op.bridge.GARMENT_POLICY_VERSION if sku == "C1717" else f"CAM_VIDEO_{sku}_GARMENT_LOCK_V1",
         "garmentQaStatus": "pending_independent_visual_review",
         "motionPromptVersion": motion if motion in allowed_motions else MOTION,
         "motionVersionSource": campaign,
     }
 
 
-def _apply_verified_upload(receipts, entry):
+def _apply_verified_upload(receipts, entry, *, garment_code="", artwork_sha=""):
     uploads = dict(receipts.get("drive_uploads") or {})
     existing = uploads.get(op.RATIO)
     if isinstance(existing, dict) and existing.get("storageVerified") is True:
         return False
+    sku = str(
+        garment_code
+        or entry.get("garmentCode")
+        or (entry.get("reviewDrive") or {}).get("garmentCode")
+        or receipts.get("activeGarment")
+        or "C1717"
+    ).strip().upper()
     entry_motion = ((entry.get("direction") or {}).get("motion") or MOTION)
     entry_campaign = entry.get("campaign") or CAMPAIGN
-    uploads[op.RATIO] = stored_upload_entry(entry["reviewDrive"], motion=entry_motion, campaign=entry_campaign)
+    stored_entry = stored_upload_entry(entry["reviewDrive"], motion=entry_motion, campaign=entry_campaign, garment_code=sku)
+    uploads[op.RATIO] = stored_entry
     receipts["drive_uploads"] = uploads
+    if sku != "C1717" or isinstance(receipts.get("garment_bundles"), dict):
+        gb = dict(receipts.get("garment_bundles") or {})
+        b_rec = dict(gb.get(sku) or {})
+        b_uploads = dict(b_rec.get("drive_uploads") or {})
+        b_uploads[op.RATIO] = stored_entry
+        b_rec["drive_uploads"] = b_uploads
+        art_val = artwork_sha or entry.get("artwork")
+        if art_val:
+            b_rec["artworkSha256"] = art_val
+        if isinstance(receipts.get(v.JOURNAL), dict):
+            b_rec[v.JOURNAL] = dict(receipts[v.JOURNAL])
+        gb[sku] = b_rec
+        receipts["garment_bundles"] = gb
     receipts.setdefault("videoContentQa", "pending_review")
     receipts.setdefault("videoGarmentQa", "pending_independent_visual_review")
     receipts.setdefault("camLinked", False)
@@ -944,7 +1121,7 @@ def _close_video_command(db, tenant, listing_key, entry, job, now):
     return True
 
 
-def reconcile_existing_drive_video(db, tenant, listing_key, artwork_sha256, saved):
+def reconcile_existing_drive_video(db, tenant, listing_key, artwork_sha256, saved, *, garment_code="C1717"):
     if not isinstance(db, Session) or not isinstance(saved, dict) or saved.get("storageVerified") is not True:
         return False
     op.bridge._serialize_video_command_claim(db, tenant)
@@ -958,12 +1135,15 @@ def reconcile_existing_drive_video(db, tenant, listing_key, artwork_sha256, save
         return False
     now = op.bridge._utc()
     receipts = dict(job.output_receipts or {})
+    sku = str(garment_code or saved.get("garmentCode") or receipts.get("activeGarment") or "C1717").strip().upper()
     synthetic_entry = {
         "campaign": CAMPAIGN,
+        "artwork": artwork_sha256,
+        **({"garmentCode": sku} if sku != "C1717" else {}),
         "direction": {"motion": MOTION},
         "reviewDrive": saved,
     }
-    changed = _apply_verified_upload(receipts, synthetic_entry)
+    changed = _apply_verified_upload(receipts, synthetic_entry, garment_code=sku, artwork_sha=artwork_sha256)
     if changed:
         job.output_receipts = receipts
         job.updated_at = now
@@ -983,7 +1163,7 @@ def attach_finished(db, tenant, a, expected, *, visual, review_drive):
     receipts = dict(job.output_receipts or {})
     receipts[v.JOURNAL] = {**receipts.get(v.JOURNAL, {}), op.RATIO: updated}
     can_publish = publishable(updated, job)
-    if can_publish and _apply_verified_upload(receipts, updated):
+    if can_publish and _apply_verified_upload(receipts, updated, garment_code=getattr(a, "garment_code", "C1717"), artwork_sha=job.artwork_sha256):
         job.updated_at = now
     job.output_receipts = receipts
     if can_publish:
@@ -1104,52 +1284,69 @@ async def stage_existing_r2_cache(tenant, listings=None, *, db=None):
     staged, cached, failed = [], [], []
     max_bytes = 40 * 1024 * 1024
     for row in snapshots:
-        upload = ((row.output_receipts or {}).get("drive_uploads") or {}).get(op.RATIO)
-        if not isinstance(upload, dict) or upload.get("storageVerified") is not True:
-            continue
-        digest = str(upload.get("sha256") or "")
-        remote_id = str(upload.get("drive_file_id") or "")
-        folder_id = str(upload.get("drive_folder_id") or "")
-        if not (digest and remote_id and folder_id and row.artwork_sha256):
-            failed.append(row.listing_key)
-            continue
-        if await available(config, tenant=tenant, sha=digest, kind="playback"):
-            cached.append(row.listing_key)
-            continue
-        try:
-            asset_id = video_asset_id(row.listing_key, row.artwork_sha256, "vertical", upload.get("storageRevision"))
-            await verify_listing_file_provenance(
-                provider=provider,
-                remote_file_id=remote_id,
-                folder_id=folder_id,
-                tenant_id=tenant,
-                asset_id=asset_id,
-                sha256=digest,
-            )
-            media = await provider.open_asset(OpenStoredAssetInput(
-                tenant_id=tenant,
-                asset_id=asset_id,
-                remote_file_id=remote_id,
-                content_type="video/mp4",
-            ))
-            buf = bytearray()
-            try:
-                async for chunk in media.body:
-                    buf.extend(chunk)
-                    if len(buf) > max_bytes:
-                        raise ValueError("video_too_large")
-            finally:
-                await media.close()
-            mp4 = bytes(buf)
-            if sha256(mp4).hexdigest() != digest:
-                raise ValueError("video_checksum_mismatch")
-            status = await stage_uploaded(config, tenant=tenant, sha=digest, mp4=mp4)
-            if status.get("playback") or await available(config, tenant=tenant, sha=digest, kind="playback"):
-                staged.append(row.listing_key)
-            else:
+        rec_obj = row.output_receipts or {}
+        upload_targets = []
+        top_up = (rec_obj.get("drive_uploads") or {}).get(op.RATIO)
+        if isinstance(top_up, dict) and top_up.get("storageVerified") is True:
+            top_sku = str(top_up.get("garmentCode") or rec_obj.get("activeGarment") or "C1717").strip().upper()
+            upload_targets.append((top_sku, top_up))
+        gb = rec_obj.get("garment_bundles")
+        if isinstance(gb, dict):
+            seen_ids = {u.get("drive_file_id") for _, u in upload_targets}
+            for b_sku, b_data in gb.items():
+                if not isinstance(b_data, dict):
+                    continue
+                b_up = (b_data.get("drive_uploads") or {}).get(op.RATIO)
+                if isinstance(b_up, dict) and b_up.get("storageVerified") is True and b_up.get("drive_file_id") not in seen_ids:
+                    upload_targets.append((str(b_sku).strip().upper(), b_up))
+                    seen_ids.add(b_up.get("drive_file_id"))
+        for u_sku, upload in upload_targets:
+            digest = str(upload.get("sha256") or "")
+            remote_id = str(upload.get("drive_file_id") or "")
+            folder_id = str(upload.get("drive_folder_id") or "")
+            if not (digest and remote_id and folder_id and row.artwork_sha256):
                 failed.append(row.listing_key)
-        except Exception:
-            failed.append(row.listing_key)
+                continue
+            if await available(config, tenant=tenant, sha=digest, kind="playback"):
+                cached.append(row.listing_key)
+                continue
+            try:
+                asset_id = video_asset_id(
+                    row.listing_key, row.artwork_sha256, "vertical", upload.get("storageRevision"),
+                    **({"garment_code": u_sku} if u_sku != "C1717" else {}),
+                )
+                await verify_listing_file_provenance(
+                    provider=provider,
+                    remote_file_id=remote_id,
+                    folder_id=folder_id,
+                    tenant_id=tenant,
+                    asset_id=asset_id,
+                    sha256=digest,
+                )
+                media = await provider.open_asset(OpenStoredAssetInput(
+                    tenant_id=tenant,
+                    asset_id=asset_id,
+                    remote_file_id=remote_id,
+                    content_type="video/mp4",
+                ))
+                buf = bytearray()
+                try:
+                    async for chunk in media.body:
+                        buf.extend(chunk)
+                        if len(buf) > max_bytes:
+                            raise ValueError("video_too_large")
+                finally:
+                    await media.close()
+                mp4 = bytes(buf)
+                if sha256(mp4).hexdigest() != digest:
+                    raise ValueError("video_checksum_mismatch")
+                status = await stage_uploaded(config, tenant=tenant, sha=digest, mp4=mp4)
+                if status.get("playback") or await available(config, tenant=tenant, sha=digest, kind="playback"):
+                    staged.append(row.listing_key)
+                else:
+                    failed.append(row.listing_key)
+            except Exception:
+                failed.append(row.listing_key)
     return {"configured": True, "staged": staged, "already_cached": cached, "failed": failed}
 
 
@@ -1222,7 +1419,7 @@ def route(pilot, history, now):
 def history_for(db, tenant, listings):
     if not listings:
         return []
-    allowed = set(listings)
+    allowed = {_base_listing_key(x) for x in listings}
     history = []
     for entry in (Job.output_receipts[v.JOURNAL][op.RATIO], Job.output_receipts[REFUND]):
         rows = db.execute(select(Job.listing_key, entry).where(
@@ -1338,6 +1535,7 @@ def preview_refund(db, tenant, job, old):
 def refunded_candidate(db, tenant, listings):
     if not listings:
         return None
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
     allowed = set(listings)
     from . import jenca_batch as batch
     journal = Job.output_receipts[v.JOURNAL][op.RATIO]
@@ -1346,12 +1544,14 @@ def refunded_candidate(db, tenant, listings):
         journal["campaign"].as_string() == CAMPAIGN, journal["state"].as_string() == "operator_failed"
         ).order_by(journal["at"].as_string())).all()
     for job in rows:
-        if job.listing_key not in allowed:
+        sku = job_active_garment(job)
+        if _bundle_key(job.listing_key, sku) not in allowed and job.listing_key not in allowed:
             continue
         old = batch.item(job)
+        gkw = {"garment_code": sku} if sku != "C1717" else {}
         if (len(_prior_refunds(job.output_receipts)) >= MAX_REFUND_RETRIES
                 or old.get("failureKind") not in (None, "unknown", "refunded")
-                or batch.opening_blocked(job.listing_key, job.artwork_sha256) or not preview_refund(db, tenant, job, old)):
+                or batch.opening_blocked(job.listing_key, job.artwork_sha256, **gkw) or not preview_refund(db, tenant, job, old)):
             continue
         when = old.get("failedAt") or int(datetime.fromisoformat(old["at"]).timestamp())
         if time.time() - when < CREDIT_SECONDS:
@@ -1370,22 +1570,24 @@ def refunded_candidate(db, tenant, listings):
 
 def snapshot(db, tenant):
     # Reservation and proof are read from the same tenant. Never infer success from a status file.
-    from . import jenca_batch as batch
     rows = db.execute(select(Command.details[op.MARK], Job).outerjoin(Job,
         (Job.tenant_id == Command.tenant_id) & (Job.listing_key == Command.listing_key)).where(
         Command.tenant_id == tenant, Command.details[op.MARK]["campaign"].as_string() == CAMPAIGN)
         .execution_options(populate_existing=True)).all()
     pilots, pending, listings, artwork = [], [], set(), set()
     for mark, job in rows:
-        _check(job and job.listing_key == mark["listing"] and mark["listing"] not in listings)
-        it = batch.item(job)
-        _check(it.get("campaign") == CAMPAIGN and all(it.get(k) == mark[k] for k in
-               ("listing", "artwork", "hero", "pilot", "main", "reserved")))
+        mark_sku = str(mark.get("garmentCode") or "C1717").strip().upper()
+        b_listing = _bundle_key(mark["listing"], mark_sku)
+        b_artwork = _bundle_key(mark["artwork"], mark_sku)
+        _check(job and job.listing_key == mark["listing"] and b_listing not in listings)
+        it = _item_for_mark(job, mark_sku)
+        _check(it.get("campaign") == CAMPAIGN and (it.get("garmentCode") or "C1717") == mark_sku
+               and all(it.get(k) == mark[k] for k in ("listing", "artwork", "hero", "pilot", "main", "reserved")))
         _check(it.get("model") == mark.get("model", v.MODEL)
                and it.get("model") in MODELS
                and (not mark["pilot"] or it["model"] == v.MODEL))
-        listings.add(mark["listing"])
-        artwork.add(mark["artwork"])
+        listings.add(b_listing)
+        artwork.add(b_artwork)
         if mark["pilot"] is True:
             pilots.append(it)
         state = it.get("state")
@@ -1435,9 +1637,12 @@ def record_decline(db, tenant, a, intent, mark, retry_after):
 def authorize(db, tenant, a, quote, job):
     # Called with the CAM video claim lock held, immediately before the durable reservation.
     grant(tenant)
+    sku = str(getattr(a, "garment_code", "C1717") or "C1717").strip().upper()
     listings, artwork, pilot, pending = snapshot(db, tenant)
-    _check(a.campaign == CAMPAIGN and a.listing != single.PILOT and a.listing not in listings
-           and a.artwork not in artwork and pending is None and (pilot is None or rollout_ready(pilot))
+    _check(a.campaign == CAMPAIGN and a.listing != single.PILOT
+           and _bundle_key(a.listing, sku) not in listings
+           and _bundle_key(a.artwork, sku) not in artwork
+           and pending is None and (pilot is None or rollout_ready(pilot))
            and type(quote) is int and quote > 0 and main_photo(db, tenant, job)[2] == a.main)
     # A replacement already checked the model against the intact history while
     # holding the ordinary claim lock. The original mark is now archived.
@@ -1449,7 +1654,8 @@ def authorize(db, tenant, a, quote, job):
     _check(model in (v.MODEL, BACKUP) and getattr(a, "model", v.MODEL) == model
            and (model != BACKUP or quote <= v.mcp.SERVER2_CAP))
     return {"pilot": pilot is None, "main": a.main, "reserved": quote,
-            **({"model": BACKUP} if model == BACKUP else {})}
+            **({"model": BACKUP} if model == BACKUP else {}),
+            **({"garmentCode": sku} if sku != "C1717" else {})}
 
 
 async def advance(db, tenant, auth):
@@ -1484,17 +1690,41 @@ async def advance(db, tenant, auth):
         if choice:
             job, original = choice
             return await batch.start(db, tenant, auth, job, automatic=True, model=model, retry_of=original)
-    # Skip previously attempted listings even if a later CAM reset replaced the job receipt.
-    older = select(Command.listing_key).where(Command.tenant_id == tenant,
-        Command.listing_key.is_not(None), Command.details[op.MARK]["campaign"].as_string().is_not(None))
-    rows = db.scalars(select(Job).where(Job.tenant_id == tenant, Job.status == "pending",
-        Job.listing_key.not_in(older),
-        Job.source_state == "ready_for_muse", Job.attempts == 0, Job.listing_key != single.PILOT)
-        .order_by(Job.picked_at, Job.listing_key)).all()
+    from app.modules.etsy_spy.garment_bundles import job_active_garment
+    # Skip previously attempted (listing, garment) bundles even if a later CAM reset replaced the job receipt.
+    attempted_bundles = set()
+    if isinstance(db, Session):
+        for lk, g_mark in db.execute(select(
+            Command.listing_key,
+            Command.details[op.MARK]["garmentCode"].as_string(),
+        ).where(
+            Command.tenant_id == tenant,
+            Command.listing_key.is_not(None),
+            Command.details[op.MARK]["campaign"].as_string().is_not(None),
+        )).all():
+            attempted_bundles.add(_bundle_key(lk, g_mark or "C1717"))
+        rows = db.scalars(select(Job).where(
+            Job.tenant_id == tenant,
+            Job.status == "pending",
+            Job.source_state == "ready_for_muse",
+            Job.attempts == 0,
+            Job.listing_key != single.PILOT,
+        ).order_by(Job.picked_at, Job.listing_key)).all()
+    else:
+        older = select(Command.listing_key).where(Command.tenant_id == tenant,
+            Command.listing_key.is_not(None), Command.details[op.MARK]["campaign"].as_string().is_not(None))
+        rows = db.scalars(select(Job).where(Job.tenant_id == tenant, Job.status == "pending",
+            Job.listing_key.not_in(older),
+            Job.source_state == "ready_for_muse", Job.attempts == 0, Job.listing_key != single.PILOT)
+            .order_by(Job.picked_at, Job.listing_key)).all()
     ready_rows = []
     for idx, row in enumerate(rows):
-        if (row.listing_key in listings or row.artwork_sha256 in artwork or
-                batch.opening_blocked(row.listing_key, row.artwork_sha256) or not batch.eligible(db, tenant, row, automatic=True)):
+        sku = job_active_garment(row)
+        b_lk = _bundle_key(row.listing_key, sku)
+        b_art = _bundle_key(row.artwork_sha256, sku)
+        gkw = {"garment_code": sku} if sku != "C1717" else {}
+        if (b_lk in attempted_bundles or b_lk in listings or b_art in artwork or
+                batch.opening_blocked(row.listing_key, row.artwork_sha256, **gkw) or not batch.eligible(db, tenant, row, automatic=True)):
             continue
         tier = source_tier(db, tenant, row) if isinstance(db, Session) else 0
         ready_rows.append((tier, idx, row))

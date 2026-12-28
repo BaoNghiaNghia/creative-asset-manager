@@ -39,8 +39,9 @@ def active(items, plan, video_sha):
     if not plan or plan.get("state") != "complete" or not SHA.fullmatch(video_sha or ""):
         return False
     from . import picked_fleet as fleet, picked_main_anchor as anchor
+    sku = plan.get("garment_code") or (items[0].garment_code if items else "C1717")
     if any(i.tenant_id == "creative-assets-prod" for i in items) and (
-            not anchor.valid(anchor.palette(plan)) or any(i.slot in anchor.WEAR and
+            not anchor.valid(anchor.palette(plan), sku) or any(i.slot in anchor.WEAR and
             i.created_at < items[0].created_at for i in items)):
         return False
     if plan.get("anchor_version") and not anchor.ready(plan):
@@ -61,9 +62,11 @@ def active(items, plan, video_sha):
 def project(items, master_sha, plan, video_sha):
     items = sorted(items, key=lambda r: r.slot)
     first = items[0]
-    consistent = (all(r.garment_code == "C1717" and type(r.slot) is int and r.slot in ORDER
-                      for r in items) and len({(r.tenant_id, r.listing_key, r.design_sha256,
-                      r.source_sha256, r.placement) for r in items}) == 1)
+    consistent = (first.garment_code in ("C1717", "G180", "G185", "G500")
+                  and all(r.garment_code == first.garment_code and type(r.slot) is int and r.slot in ORDER
+                          for r in items)
+                  and len({(r.tenant_id, r.listing_key, r.design_sha256,
+                            r.source_sha256, r.placement) for r in items}) == 1)
     matched = bool(consistent and master_sha and first.design_sha256 == master_sha)
     photos = []
     for r in items:
@@ -108,8 +111,9 @@ def allowed(pack, photo):
 def target_colors(pack, choices):
     """Validate all seven, including the second batch, before sharing any link."""
     from .sms_mockup_sync import template_name
+    sku = pack.get("garment_code")
     if (pack.get("verified_ten") is not True or pack.get("role_contract") != pc.SCHEMA
-            or pack.get("garment_code") != "C1717" or not pack.get("palette_coherent")
+            or sku not in ("C1717", "G180", "G185", "G500") or not pack.get("palette_coherent")
             or tuple(p["slot"] for p in pack["photos"]) != ORDER):
         raise ValueError("verified_ten_required")
     if not isinstance(choices, list) or not choices:
@@ -120,7 +124,7 @@ def target_colors(pack, choices):
         if not allowed(pack, photo):
             raise ValueError("observed_garment_color_requires_review")
         name = photo["metadata"]["color_name"]
-        result[str(slot)] = template_name("C1717", name, choices)
+        result[str(slot)] = template_name(sku, name, choices)
     if len(set(result.values())) != 7:
         raise ValueError("seven_unique_colors_required")
     return result

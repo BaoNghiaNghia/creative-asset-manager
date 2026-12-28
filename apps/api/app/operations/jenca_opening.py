@@ -63,7 +63,7 @@ def _edit(settings, profile, source, instruction, *, main=None, direct_wearer=Fa
             input=raw, timeout=25)
 
 
-async def generate(db, settings, authorization, listing, artwork, *, reviewed_scene=None, automatic=False, main=None, story_variant=None):
+async def generate(db, settings, authorization, listing, artwork, *, reviewed_scene=None, automatic=False, main=None, story_variant=None, garment_code=""):
     """Run locally outside the API on an operator session. This never creates video."""
     tenant = bridge._operator(authorization)
     _check(settings.CODEX_IMAGE_GENERATION_ENABLED and settings.IMAGE_GENERATION_ENABLED)
@@ -78,11 +78,14 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
     s_kind = "drive_slot4"
     g_color = ""
     if automatic:
+        from app.modules.etsy_spy.garment_bundles import job_active_garment
         from . import jenca_auto as auto, jenca_batch as batch, jenca_delivery as drive
+        sku = str(garment_code or job_active_garment(job) or "C1717").strip().upper()
+        gkw = {"garment_code": sku} if sku != "C1717" else {}
         auto.grant(tenant)
         main_sha = hashlib.sha256(main).hexdigest() if main else ""
         _check(main and main_sha == auto.main_photo(db, tenant, job)[2])
-        bundle = auto.resolve_auto_source(db, tenant, listing, artwork)
+        bundle = auto.resolve_auto_source(db, tenant, listing, artwork, **gkw)
         _check(bundle is not None)
         placement = bundle.placement
         s_kind = bundle.source_kind
@@ -90,7 +93,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
         s_renderer = bundle.stock_renderer
         pack, remote, digest = bundle.pack, bundle.source_remote, bundle.source_sha
         resolved_variant = (
-            batch.active_story_variant(listing, artwork, job=job)
+            batch.active_story_variant(listing, artwork, job=job, **gkw)
             if story_variant is None
             else int(story_variant or 0)
         )
@@ -104,6 +107,7 @@ async def generate(db, settings, authorization, listing, artwork, *, reviewed_sc
             garment_color=g_color,
             stock_renderer=s_renderer,
             story_variant=resolved_variant,
+            **gkw,
         )
         db.rollback()
         source = await drive.original(tenant, pack, remote, digest)

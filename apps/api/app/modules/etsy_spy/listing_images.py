@@ -373,9 +373,10 @@ async def save_listing_output(
             source_job_id=source_job or None, sms_color_metadata=color_meta,
             garment_color_observation=observation)
         if fleet:
+            from .garment_bundles import plan_entity_id
             from .picked_fleet import tracked, colors10
             db.flush()  # tracked() refreshes the plan, including this transaction's QA receipt.
-            colors10.attach(row, tracked(db, agent.tenant_id, listing).payload_json)
+            colors10.attach(row, tracked(db, agent.tenant_id, plan_entity_id(listing, garment)).payload_json)
         db.add(row)
     db.commit()
     manifest = await _ensure_pack_manifest(
@@ -469,8 +470,9 @@ async def recover_extension_colors(agent_id: str, request: Request,
             continue
         try:
             # A legacy flat repair must never replace a bound ten-role contract.
+            from .garment_bundles import plan_entity_id
             from .picked_fleet import tracked
-            owner = tracked(db, tenant, listing)
+            owner = tracked(db, tenant, plan_entity_id(listing, sku))
             if owner and owner.payload_json.get("pack") == pack:
                 raise ValueError("use_picked_color_receipt")
             updated = merge(row, incoming)
