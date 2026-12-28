@@ -352,7 +352,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
           </div>
           <GarmentModalTabs item={item} activeGarment={activeGarment} onSelect={selectBundleGarment} />
           <div className="etsy-tiktok-dialog-body">
-            <ListingIdeaPreflightPanel key={item.listingKey} listingKey={item.listingKey} canManage={canManage}/>
+            <ListingIdeaPreflightPanel key={item.listingKey + ":" + activeGarment} listingKey={item.listingKey} canManage={canManage} garmentCode={activeGarment}/>
             {loading && <p role="status" className="etsy-tiktok-loading">Đang cập nhật trạng thái…</p>}
             {result ? <>
               {evidence && <section className="etsy-tiktok-research" aria-label="Nghiên cứu Etsy từ YTrends">

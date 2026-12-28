@@ -309,10 +309,13 @@ function orderedPacks(images: ListingImageOutput[], source?: "muse" | "extension
     return Number(y.match)-Number(x.match) || y.recent-x.recent;
   });
 }
-function preferredGalleryImage(gallery: ListingImageGallery, source?: "muse" | "extension" | "recent", preferredGarment?: GarmentCode) {
+function preferredGalleryImage(gallery: ListingImageGallery, source?: "muse" | "extension" | "recent", preferredGarment?: GarmentCode, strictGarment = false) {
   const scopedGroup = preferredGarment
     ? gallery.groups.find(group => group.garmentCode === preferredGarment)
     : undefined;
+  if (strictGarment && preferredGarment && (!scopedGroup || scopedGroup.images.length === 0)) {
+    return null;
+  }
   const images = (scopedGroup ? scopedGroup.images : gallery.groups.flatMap(group => group.images));
   if (!source) {
     if (scopedGroup && scopedGroup.images.length > 0) {
@@ -454,9 +457,19 @@ function reviewSlot(label: string) {
   const match = /Ảnh\s+(0?[1-9]|10)\s*$/i.exec(label);
   return match ? Number(match[1]) : null;
 }
+function reviewGarment(label: string): string | null {
+  const match = /\b(C1717|G500|G180|G185)\b/i.exec(label);
+  return match ? match[1].toUpperCase() : null;
+}
 
 export const ListingImageCell = memo(function ListingImageCell({item, garmentCode, onSelectGarment, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
   const [open, setOpen] = useState(false);
+  const targetGarments = resolveTargetGarments(item);
+  const hasBundleTabs = targetGarments.length > 1 || (targetGarments[0] && targetGarments[0] !== "C1717");
+  const [modalGarment, setModalGarment] = useState<GarmentCode>(() => (garmentCode || targetGarments[0] || "C1717") as GarmentCode);
+  useEffect(() => {
+    if (garmentCode) setModalGarment(garmentCode);
+  }, [garmentCode]);
   const [gallery, setGallery] = useState<ListingImageGallery | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<ListingImageOutput | null>(null);
@@ -511,10 +524,15 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     (b.previewThumbnailUrl || "") + ":" + (b.previewSlot || "") + ":" +
     (b.mainGenerationSource || "") + ":" + (b.previewGenerationSource || "") + ":" +
     JSON.stringify(b.generationCounts || {}) + ":" + (b.nativeMuseCount || 0)).join("|");
-  const reviews = (item.internalReview ?? []).filter(entry => entry.kind === "picked_preview");
+  const reviews = (item.internalReview ?? []).filter(entry => {
+    if (entry.kind !== "picked_preview") return false;
+    if (!isScopedBundleView) return true;
+    const rSku = reviewGarment(entry.label);
+    return !rSku || rSku === garmentCode;
+  });
   const used = new Set<number>();
   const primarySlot = isMain ? 1 : primaryBadge?.previewSlot;
-  if (primaryBadge?.garmentCode === "C1717" && primarySlot) used.add(primarySlot);
+  if (primaryBadge?.garmentCode === (isScopedBundleView ? garmentCode : "C1717") && primarySlot) used.add(primarySlot);
   const picked = reviews.filter(review => {
     const slot = reviewSlot(review.label);
     if (slot === null) return true;
@@ -524,8 +542,16 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
   }).sort((a,b) => (reviewSlot(a.label) ?? 11) - (reviewSlot(b.label) ?? 11));
   const selectedGarment = gallery?.groups.find(group => group.images.some(image =>
     image.packId === selected?.packId && image.sha256 === selected?.sha256))?.garmentCode;
-  const orderedImages = gallery?.groups.flatMap(group => orderedPacks(group.images, sourceSort)
-    .flatMap(([, images]) => [...images].sort((a,b)=>a.slot-b.slot))) || [];
+  const activeModalGarment: GarmentCode = hasBundleTabs
+    ? modalGarment
+    : ((selectedGarment as GarmentCode | undefined) || garmentCode || "C1717");
+  const visibleGroups = gallery
+    ? (hasBundleTabs
+        ? gallery.groups.filter(group => group.garmentCode === activeModalGarment)
+        : gallery.groups)
+    : [];
+  const orderedImages = visibleGroups.flatMap(group => orderedPacks(group.images, sourceSort)
+    .flatMap(([, images]) => [...images].sort((a,b)=>a.slot-b.slot)));
   const selectedRerun = selected
     ? (rerunRequests[imageSelectionKey(selected)] || selected.rerun)
     : null;
@@ -621,9 +647,12 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
         // stale pre-delete request must never repopulate deleted tiles.
         galleryCache.current = {identity: galleryIdentity,
           until: Date.now() + GALLERY_CACHE_MS, value: confirmedGallery};
+        const remainingInScope = hasBundleTabs
+          ? after.filter(g => g.garmentCode === activeModalGarment).flatMap(g => g.images)
+          : remaining;
         setGallery(confirmedGallery);
         setSelected(previous => previous && !deletedKeys.has(imageSelectionKey(previous))
-          ? previous : remaining[Math.min(formerIndex, remaining.length - 1)] || null);
+          ? previous : remainingInScope[Math.min(formerIndex, Math.max(0, remainingInScope.length - 1))] || null);
         setMarkedImageKeys(current => current.filter(key => !deletedKeys.has(key)));
         onImageDeleted?.();
       }
@@ -670,9 +699,12 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
         return next;
       });
       setSelected(previous => {
-        return (previous && (images.find(image => imageSelectionKey(image) === imageSelectionKey(previous))
-          || images.find(image => image.packId === previous.packId && image.slot === previous.slot)))
-          || preferredGalleryImage(result, sourceSort, garmentCode);
+        const scopedPool = hasBundleTabs
+          ? result.groups.filter(g => g.garmentCode === activeModalGarment).flatMap(g => g.images)
+          : images;
+        return (previous && (scopedPool.find(image => imageSelectionKey(image) === imageSelectionKey(previous))
+          || scopedPool.find(image => image.packId === previous.packId && image.slot === previous.slot)))
+          || preferredGalleryImage(result, sourceSort, activeModalGarment, hasBundleTabs);
       });
     };
     const refresh = async () => {
@@ -696,9 +728,11 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
       setError("");
       setGallery(cached.value);
       setSelected(previous => {
-        const images=cached.value.groups.flatMap(group=>group.images);
-        return (previous && images.find(image=>imageSelectionKey(image)===imageSelectionKey(previous)))
-          || preferredGalleryImage(cached.value, sourceSort, garmentCode);
+        const scopedPool = hasBundleTabs
+          ? cached.value.groups.filter(g => g.garmentCode === activeModalGarment).flatMap(g => g.images)
+          : cached.value.groups.flatMap(group => group.images);
+        return (previous && scopedPool.find(image => imageSelectionKey(image) === imageSelectionKey(previous)))
+          || preferredGalleryImage(cached.value, sourceSort, activeModalGarment, hasBundleTabs);
       });
     } else {
       void refresh();
@@ -710,7 +744,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [open, galleryIdentity, item.listingKey, retryKey, sourceSort, deleteMode, confirmDelete, deleting]);
+  }, [open, galleryIdentity, item.listingKey, retryKey, sourceSort, deleteMode, confirmDelete, deleting, activeModalGarment, hasBundleTabs]);
 
   useEffect(() => {
     if (!open) return;
@@ -731,7 +765,13 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     return () => window.removeEventListener("keydown", onEscape);
   }, [open, confirmDelete, deleteMode, deleting]);
 
-  const openGallery = () => { onPreviewStart?.(); setSelected(null); setOpen(true); };
+  const openGallery = () => {
+    onPreviewStart?.();
+    const initialSku = (garmentCode || primaryBadge?.garmentCode || targetGarments[0] || "C1717") as GarmentCode;
+    setModalGarment(initialSku);
+    setSelected(null);
+    setOpen(true);
+  };
   const reviewTrigger = picked.length > 0 && (
     <ReviewViewer rows={picked} listingKey={item.listingKey} watermarkHold={
       item.extraction?.status === "watermark_hold" || item.extraction?.reason === "watermark_protected_source"}>
@@ -867,12 +907,18 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
           </header>
           <GarmentModalTabs
             item={item}
-            activeGarment={(selectedGarment as GarmentCode | undefined) || garmentCode || "C1717"}
+            activeGarment={activeModalGarment}
             onSelect={sku => {
+              setModalGarment(sku);
               onSelectGarment?.(sku);
+              setDeleteMode(false);
+              setMarkedImageKeys([]);
+              setConfirmDelete(false);
+              setDeleteError("");
               if (gallery) {
-                const target = preferredGalleryImage(gallery, sourceSort, sku);
-                if (target) setSelected(target);
+                setSelected(preferredGalleryImage(gallery, sourceSort, sku, true));
+              } else {
+                setSelected(null);
               }
             }}
           />
@@ -901,7 +947,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                 </p>
                 <p className="etsy-listing-image-confirm-selection">
                   {deleteQueue.length} / {orderedImages.length} ảnh của design này
-                  {gallery?.groups.map(group => {
+                  {visibleGroups.map(group => {
                     const count = group.images.filter(image =>
                       markedSet.has(imageSelectionKey(image))).length;
                     return count ? <span key={group.garmentCode}>
@@ -940,12 +986,17 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
             }}>Thử lại</button>
           </div>}
           {gallery && <div className="etsy-listing-image-body">
-            {gallery.total === 0 ? <div className="etsy-listing-image-notice">
+            {gallery.total === 0 && !hasBundleTabs ? <div className="etsy-listing-image-notice">
               Chưa có ảnh đã lưu.
+            </div> : visibleGroups.length === 0 ? <div className="etsy-listing-image-workspace is-sparse">
+              <div className="etsy-listing-image-notice">
+                {gallery.total === 0 ? "Chưa có ảnh đã lưu." : "Chưa có ảnh đã lưu cho mẫu " + activeModalGarment + "."}
+              </div>
+              <TikTokSeoAside item={item} garmentCode={activeModalGarment} />
             </div> : <div className={"etsy-listing-image-workspace" +
-              (gallery.total <= 2 ? " is-sparse" : "")}>
+              (orderedImages.length <= 2 ? " is-sparse" : "")}>
               <aside className="etsy-listing-image-library" aria-label="Danh sách ảnh theo sản phẩm">
-                {gallery.groups.map(group => <section
+                {visibleGroups.map(group => <section
                   className="etsy-listing-image-group" key={group.garmentCode}>
                   <h3 className="etsy-listing-image-group-heading">{group.garmentCode}</h3>
                   {orderedPacks(group.images, sourceSort).map(([packId, packImages]) => {
@@ -1014,7 +1065,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                     onClick={() => moveImage(1)} aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo">›</button>
                 </>}
               </section>
-              <TikTokSeoAside item={item} garmentCode={(selectedGarment as GarmentCode | undefined) || garmentCode} />
+              <TikTokSeoAside item={item} garmentCode={activeModalGarment} />
             </div>}
           </div>}
         </section>

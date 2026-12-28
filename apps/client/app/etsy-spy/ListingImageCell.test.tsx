@@ -804,4 +804,26 @@ describe("Compact Picked Media", () => {
     expect(dlg.close).toHaveBeenCalledOnce();
     expect(dlg.querySelector("img")).toBeNull();
   });
+
+  it("keeps modal tab on empty G500 bundle instead of snapping back to C1717 images",async()=>{
+    spy.mockResolvedValue(gallery);
+    mount({
+      ...item,
+      targetGarments:["C1717","G500"],
+      activeBundleGarment:"C1717",
+      garmentBundles:[
+        {garmentCode:"C1717",label:"Comfort Colors 1717",shortLabel:"C1717",category:"tshirt",order:1,state:"completed",isActive:false,isCompleted:true,imageCount:2,imageTarget:10,videoStatus:"saved",videoReady:true,videoCount:1,videoTarget:1,videoAspect:"9:16",tiktokStatus:"needs_fact_check"},
+        {garmentCode:"G500",label:"Gildan 5000 Classic Tee",shortLabel:"G500",category:"tshirt",order:2,state:"queued",isActive:true,isCompleted:false,imageCount:0,imageTarget:10,videoStatus:"not_queued",videoReady:false,videoCount:0,videoTarget:1,videoAspect:"9:16",tiktokStatus:"processing"},
+      ],
+      listingImages:[{garmentCode:"C1717",count:2,mainThumbnailUrl:"/main.png"}],
+    });
+    await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
+    const dialog=document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('[data-modal-bundle-pill="C1717"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
+    await act(async()=>{dialog.querySelector<HTMLButtonElement>('[data-modal-bundle-pill="G500"]')!.click();});
+    expect(dialog.querySelector('[data-modal-bundle-pill="G500"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(0);
+    expect(dialog.textContent).toContain("Chưa có ảnh đã lưu cho mẫu G500.");
+  });
 });

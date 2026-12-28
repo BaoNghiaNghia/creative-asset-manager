@@ -229,7 +229,7 @@ export function GarmentModalTabs({
   onSelect: (sku: GarmentCode) => void;
 }) {
   const bundles = resolveGarmentBundles(item);
-  if (bundles.length <= 1) return null;
+  if (bundles.length === 0 || (bundles.length === 1 && bundles[0].garmentCode === "C1717")) return null;
   return (
     <div
       className="etsy-garment-modal-tabs"

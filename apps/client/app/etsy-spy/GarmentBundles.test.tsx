@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { GarmentPickModal } from "./GarmentPickModal";
-import { GarmentBundleBar, resolveActiveGarment } from "./GarmentBundleBar";
+import { GarmentBundleBar, GarmentModalTabs, resolveActiveGarment } from "./GarmentBundleBar";
 import { TikTokListingCell } from "./TikTokListingCell";
 import { ListingImageCell } from "./ListingImageCell";
 import { VideoUGCCell } from "./VideoUGCCell";
@@ -227,5 +227,36 @@ describe("Picked multi-garment bundle bar & synchronized 3-cell views", () => {
     expect(container.querySelector(".etsy-listing-image-garment")?.textContent).toBe("C1717");
     expect(container.querySelector(".etsy-video-ugc-badge")?.getAttribute("title")).toContain("1/1 video · 9:16");
     expect(container.querySelector(".etsy-tiktok-listing-cell")?.textContent).toContain("comfort colors cat tee");
+  });
+
+  it("renders GarmentModalTabs header for single non-C1717 bundle (G500) while omitting it for single default C1717", () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    const singleG500: Listing = {
+      ...multiListing,
+      targetGarments: ["G500"],
+      activeBundleGarment: "G500",
+      garmentBundles: [multiListing.garmentBundles![1]],
+    };
+    const singleC1717: Listing = {
+      ...multiListing,
+      targetGarments: ["C1717"],
+      activeBundleGarment: "C1717",
+      garmentBundles: [multiListing.garmentBundles![0]],
+    };
+
+    act(() => {
+      root.render(<GarmentModalTabs item={singleG500} activeGarment="G500" onSelect={vi.fn()} />);
+    });
+    const g500Tab = container.querySelector('[data-modal-bundle-pill="G500"]');
+    expect(g500Tab).not.toBeNull();
+    expect(g500Tab?.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => {
+      root.render(<GarmentModalTabs item={singleC1717} activeGarment="C1717" onSelect={vi.fn()} />);
+    });
+    expect(container.querySelector("[data-modal-bundle-pill]")).toBeNull();
   });
 });
