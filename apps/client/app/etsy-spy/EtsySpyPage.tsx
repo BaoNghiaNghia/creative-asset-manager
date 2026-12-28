@@ -178,13 +178,14 @@ const baseOptions: Options = {
 function fromLocation(): Options {
   if (typeof window === "undefined") return baseOptions;
   const p = new URLSearchParams(window.location.search);
+  const legacyAmazonPath = window.location.pathname === "/amazon-spy" || window.location.pathname.startsWith("/amazon-spy/");
   // Old TM/Logs bookmarks safely land on Products; never load TMHunt UI.
   const wasLogsTab = p.get("tab") === "logs" || p.get("tab") === "trademarks";
   const tab = wasLogsTab ? "products" : TABS.find(t => t.id === p.get("tab"))?.id || "products";
   return {
     ...baseOptions, tab,
     galleryMode: tab === "products" && p.get("pick_state") === "picked" && p.get("image_gallery") === "true" && !p.get("panel"),
-    marketplace: parseMarketplaceScope(p.get("marketplace")),
+    marketplace: p.get("marketplace") ? parseMarketplaceScope(p.get("marketplace")) : (legacyAmazonPath ? "amazon" : "all"),
     pickState: p.get("pick_state") === "picked" ? "picked"
       : p.get("pick_state") === "later" ? "later" : "eligible",
     blacklistView: tab === "products" && p.get("panel") === "blacklist",
@@ -1792,9 +1793,9 @@ export function EtsySpyPage() {
   const fitProductViewport = activeTab === "products" && !isBlacklistView && !isWinKeywordsView;
   return <main className={"etsy-spy-page" + (fitProductViewport ? " etsy-product-viewport" : "")}>
     <section id="etsy-spy-workspace"
-      className="etsy-stage-canvas" aria-label="Etsy Spy workspace">
+      className="etsy-stage-canvas" aria-label="Tiktok Spy workspace">
         <WorkspacePageHeader route="etsy-spy" className="etsy-spy-topbar"
-          eyebrow="ETSY MARKET INTELLIGENCE"
+          eyebrow="MARKET INTELLIGENCE"
           description={activeTab === "products" ? "" : activeTab === "keywords"
             ? "Follow discovered keyword branches, priorities and source evidence."
               : "Monitor Windows Scout synchronization, warnings and processing errors."}
@@ -1802,7 +1803,7 @@ export function EtsySpyPage() {
             {activeTab === "products" ? "Product Intelligence" : TABS.find(tab => tab.id === activeTab)?.title}
           </h2>}
           center={
-        <section className="etsy-stats" aria-label="Etsy Spy overview filters">
+        <section className="etsy-stats" aria-label="Tiktok Spy overview filters">
           {overviewCards.map((card, index) => <button type="button"
             className={`etsy-stat etsy-stat-${card.tone}${card.selected ? " active" : ""}`}
             key={card.title} aria-pressed={card.selected}
@@ -2115,7 +2116,7 @@ export function EtsySpyPage() {
       <p className="etsy-later-help">Later groups similar design themes from your saved examples.
         Automatically matched products include a reason. Remove a seed to update its group,
         or dismiss one suggestion without affecting Scout.</p>}
-    {error && <div role="alert" className="etsy-error">Cannot load Etsy Spy data: {error}
+    {error && <div role="alert" className="etsy-error">Cannot load Tiktok Spy data: {error}
       <button onClick={() => setRefresh(n => n + 1)}>Retry</button></div>}
     {activeTab !== "products" && <div className="etsy-table-section-header">
       <h2>{TABS.find(x => x.id === activeTab)?.title} <span>({activeTab === "keywords"

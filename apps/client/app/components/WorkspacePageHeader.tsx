@@ -45,14 +45,9 @@ export const WORKSPACE_PAGE_HEADERS: Record<WorkspaceRoute, WorkspacePageHeaderD
     description: "Independent TikTokShop source library and UGC workspace.",
   },
   "etsy-spy": {
-    eyebrow: "Etsy market intelligence",
-    title: "Etsy Spy",
-    description: "Eligible apparel demand, keyword discovery, trademark evidence, and Windows sync diagnostics.",
-  },
-  "amazon-spy": {
-    eyebrow: "Amazon market intelligence",
-    title: "Amazon Spy",
-    description: "Eligible POD apparel demand, Merch vs 3P velocity, BSR signals, and Picked-only AI Redesign.",
+    eyebrow: "Market intelligence",
+    title: "Tiktok Spy",
+    description: "Unified Etsy & Amazon apparel demand, keyword discovery, trademark evidence, and Windows sync diagnostics.",
   },
   "pod-production": {
     eyebrow: "POD Production",
@@ -108,7 +103,7 @@ export function WorkspacePageHeader({
 }: WorkspacePageHeaderProps) {
   const definition = WORKSPACE_PAGE_HEADERS[route];
   const account = useWorkspaceAccount();
-  const showAccount = account && (route === "etsy-spy" || route === "amazon-spy" || route === "tiktokshop" || route === "realistic-review-ugc");
+  const showAccount = account && (route === "etsy-spy" || route === "tiktokshop" || route === "realistic-review-ugc");
   return <header className={["workspace-page-header", className || "", showAccount ? "workspace-page-header-has-avatar" : ""].filter(Boolean).join(" ")}>
     <div className="workspace-page-header-copy">
       <small className="workspace-page-header-eyebrow">{eyebrow ?? definition.eyebrow}</small>

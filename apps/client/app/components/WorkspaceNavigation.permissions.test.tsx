@@ -5,7 +5,7 @@ import { POD_SECTIONS, podHref } from "../pod-production/navigation";
 import { workspaceRouteForApplicationRoute, requiredPermissionForApplicationRoute } from "../AppRoute";
 
 describe("WorkspaceNavigation permissions", () => {
-  it.each<WorkspaceRoute>(["assets", "inventory", "operations", "branding-dna", "realistic-review-ugc", "tiktokshop", "etsy-spy", "amazon-spy", "pod-production", "queue", "generation", "review-board", "access"])("opens every authorized group by default with %s active", (active) => {
+  it.each<WorkspaceRoute>(["assets", "inventory", "operations", "branding-dna", "realistic-review-ugc", "tiktokshop", "etsy-spy", "pod-production", "queue", "generation", "review-board", "access"])("opens every authorized group by default with %s active", (active) => {
     const markup = renderToStaticMarkup(<WorkspaceNavigation active={active}
       permissions={["ai_operations.read", "realistic_review_ugc.read", "etsy_spy.read", "pod_production.read", "inventory.read", "public_review.read", "tenant_members.read"]}
       navigationModules={null}
@@ -19,8 +19,12 @@ describe("WorkspaceNavigation permissions", () => {
     expect(markup).toContain("Pipeline overview");
     expect(markup).toContain("GatorHats Products");
     expect(markup).toContain("Scout &amp; UGC");
-    if (active === "etsy-spy") expect(markup).toMatch(/href="\/etsy-spy"[^>]*aria-current="page"/);
-    if (active === "amazon-spy") expect(markup).toMatch(/href="\/amazon-spy"[^>]*aria-current="page"/);
+    if (active === "etsy-spy") {
+      expect(markup).toMatch(/href="\/etsy-spy"[^>]*aria-current="page"/);
+      expect(markup).toContain(">Tiktok Spy</span>");
+    }
+    expect(markup).not.toContain('href="/amazon-spy"');
+    expect(markup).not.toContain(">Amazon Spy</span>");
   });
 
   it("does not expand groups that are excluded by module grants", () => {
@@ -120,12 +124,8 @@ describe("WorkspaceNavigation permissions", () => {
       showOperations={false} showReviewBoard={false} />);
     expect(missingGrant).not.toContain('href="/etsy-spy"');
     expect(roleBasedNavbarModules(["etsy_spy.read"])).toContain("etsy-spy");
-    expect(roleBasedNavbarModules(["etsy_spy.read"])).toContain("amazon-spy");
-    const amazonOnly = renderToStaticMarkup(<WorkspaceNavigation active="amazon-spy"
-      permissions={["etsy_spy.read"]} navigationModules={["amazon-spy"]}
-      showOperations={false} showReviewBoard={false} />);
-    expect(amazonOnly).toContain('href="/amazon-spy"');
-    expect(amazonOnly).not.toContain('href="/etsy-spy"');
+    expect(roleBasedNavbarModules(["etsy_spy.read"])).not.toContain("amazon-spy" as WorkspaceRoute);
+    expect(allowed).toContain(">Tiktok Spy</span>");
     expect(allowed).not.toContain('href="/amazon-spy"');
   });
 

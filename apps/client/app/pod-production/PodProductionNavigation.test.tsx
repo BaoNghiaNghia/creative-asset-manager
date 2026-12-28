@@ -7,10 +7,10 @@ import { isWorkspaceRouteAuthorized } from "../routePermissionGate";
 import { POD_SECTIONS, podHref, podSectionForPath } from "./navigation";
 
 describe("POD Production integration",()=>{
-  it("shows all nine sections after Etsy Spy and before Job Queue for granted users",()=>{
+  it("shows all nine sections after Tiktok Spy and before Job Queue for granted users",()=>{
     const permissions=["pod_production.read","pod_production.run","etsy_spy.read","ai_operations.read"];
     const html=renderToStaticMarkup(<WorkspaceNavigation active="pod-production" permissions={permissions} showReviewBoard={false}/>);
-    expect(html.indexOf(">Etsy Spy</span>")).toBeLessThan(html.indexOf(">POD Production</span>"));
+    expect(html.indexOf(">Tiktok Spy</span>")).toBeLessThan(html.indexOf(">POD Production</span>"));
     expect(html.indexOf(">POD Production</span>")).toBeLessThan(html.indexOf(">Job Queue</span>"));
     for(const s of POD_SECTIONS)expect(html).toContain('href="'+podHref(s.id)+'"');
   });

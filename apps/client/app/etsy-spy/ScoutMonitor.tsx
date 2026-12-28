@@ -77,7 +77,7 @@ export function ScoutMonitor() {
       }}>Scout</button>
     {createPortal(<dialog className="scout-monitor" aria-labelledby="scout-heading" ref={dialog}
       onClose={() => { setOpen(false); setFailed(false); setReport(null); }}>
-      <header><div><h2 id="scout-heading">Tiến độ Etsy Spy</h2>
+      <header><div><h2 id="scout-heading">Tiến độ Tiktok Spy</h2>
         <small>Giờ Việt Nam · Cập nhật mỗi 30 giây{report && " · " + stamp(report.at)}</small></div>
         <button type="button" onClick={() => dialog.current?.close()}>Đóng</button>
       </header>

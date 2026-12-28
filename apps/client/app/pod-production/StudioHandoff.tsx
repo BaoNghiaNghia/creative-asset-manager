@@ -62,7 +62,7 @@ export function StudioHandoff({section,canRun,canSpy}:{section:Tool;canRun:boole
       <label>Print position<select disabled={!canRun} value={placement} onChange={e=>setPlacement(e.target.value)}>{["detect","front","back","left-chest","right-chest","other"].map(v=><option key={v}>{v}</option>)}</select></label>
       <label>Output preset<select disabled={!canRun} value={preset} onChange={e=>setPreset(e.target.value)}><option value="4k">4K · 300 DPI</option><option value="shirt">4500 × 5400 · 300 DPI</option></select></label>
       <p className="pod-notice">Local request preparation only. No AI job is submitted from this page.</p>
-      <div className="pod-actions"><button className="pod-primary" disabled={!canRun||!files.length} onClick={exportRequest}>Export request</button>{canSpy&&section==="extract"&&<a href="/etsy-spy">Open Etsy Spy</a>}</div>
+      <div className="pod-actions"><button className="pod-primary" disabled={!canRun||!files.length} onClick={exportRequest}>Export request</button>{canSpy&&section==="extract"&&<a href="/etsy-spy">Open Tiktok Spy</a>}</div>
       {message&&<p role="status" className="pod-notice">{message}</p>}
     </>} results={<>
       <StudioHeading title="Source gallery" description="Review the original images before handing them off."/>

@@ -11,7 +11,6 @@ import shopifyIcon from "../../assets/navigation/shopify.svg";
 import videoGenerationIcon from "../../assets/navigation/video-generation.svg";
 import tiktokshopIcon from "../../assets/navigation/tiktokshop.svg";
 import etsySpyIcon from "../../assets/navigation/etsy-spy.svg";
-import amazonSpyIcon from "../../assets/navigation/amazon-spy.svg";
 import podProductionIcon from "../../assets/navigation/pod-production.svg";
 import { PodProductionNavigation } from "../pod-production/PodProductionNavigation";
 import { ShopifyNavigation } from "./ShopifyNavigation";
@@ -23,7 +22,7 @@ import {
   type AiOpsTab,
 } from "../ai-operations/navigation";
 
-export type WorkspaceRoute = "assets" | "inventory" | "operations" | "branding-dna" | "queue" | "generation" | "realistic-review-ugc" | "tiktokshop" | "etsy-spy" | "amazon-spy" | "pod-production" | "review-board" | "access";
+export type WorkspaceRoute = "assets" | "inventory" | "operations" | "branding-dna" | "queue" | "generation" | "realistic-review-ugc" | "tiktokshop" | "etsy-spy" | "pod-production" | "review-board" | "access";
 
 export const mayViewReviewBoard = (permissions: readonly string[]) =>
   permissions.includes("public_review.read")
@@ -43,7 +42,7 @@ export function roleBasedNavbarModules(permissions: readonly string[]): Workspac
     ...(allowed.has("realistic_review_ugc.read") ? [
       "realistic-review-ugc" as const, "tiktokshop" as const,
     ] : []),
-    ...(allowed.has("etsy_spy.read") ? ["etsy-spy" as const, "amazon-spy" as const] : []),
+    ...(allowed.has("etsy_spy.read") ? ["etsy-spy" as const] : []),
     ...(allowed.has("pod_production.read") ? ["pod-production" as const] : []),
     ...(canViewOperations ? ["queue" as const] : []),
     "generation",
@@ -62,7 +61,6 @@ const navigationIconSources: Record<WorkspaceRoute, string> = {
   "realistic-review-ugc": shopifyIcon,
   tiktokshop: tiktokshopIcon,
   "etsy-spy": etsySpyIcon,
-  "amazon-spy": amazonSpyIcon,
   "pod-production": podProductionIcon,
   "review-board": reviewBoardIcon,
   access: accessManagementIcon,
@@ -137,7 +135,6 @@ export function WorkspaceNavigation({
   // Legacy role-based members still see both when their role permits UGC.
   const canViewTiktokshop = granted("tiktokshop") && allowed("realistic_review_ugc.read");
   const canViewEtsySpy = granted("etsy-spy") && allowed("etsy_spy.read");
-  const canViewAmazonSpy = granted("amazon-spy") && allowed("etsy_spy.read");
   // New sensitive workspace: never show before identity is resolved.
   const canViewPodProduction = granted("pod-production") && permissionAware && allowed("pod_production.read");
   const canViewAccess = granted("access") && allowed("tenant_members.read");
@@ -158,10 +155,7 @@ export function WorkspaceNavigation({
       { id: "tiktokshop" as const, href: "/tiktokshop/scout-ugc", label: "Tiktokshop" },
     ] : []),
     ...(canViewEtsySpy ? [
-      { id: "etsy-spy" as const, href: "/etsy-spy", label: "Etsy Spy" },
-    ] : []),
-    ...(canViewAmazonSpy ? [
-      { id: "amazon-spy" as const, href: "/amazon-spy", label: "Amazon Spy" },
+      { id: "etsy-spy" as const, href: "/etsy-spy", label: "Tiktok Spy" },
     ] : []),
     ...(canViewPodProduction ? [{ id: "pod-production" as const, href: "/pod-production/orders", label: "POD Production" }] : []),
     ...(granted("queue") && allowed("ai_operations.read") ? [

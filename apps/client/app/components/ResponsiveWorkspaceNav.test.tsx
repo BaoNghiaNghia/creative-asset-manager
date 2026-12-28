@@ -37,9 +37,9 @@ describe("responsive mobile workspace navigation", () => {
     expect(availableMobileDestinations(["realistic_review_ugc.read"], ["tiktokshop"])
       .map(item => item.id)).toEqual(["tiktokshop"]);
     expect(availableMobileDestinations(["etsy_spy.read"]).map(item => item.id))
-      .toEqual(["assets", "etsy-spy", "amazon-spy", "generation"]);
-    expect(availableMobileDestinations(["etsy_spy.read"], ["amazon-spy"]).map(item => item.id))
-      .toEqual(["amazon-spy"]);
+      .toEqual(["assets", "etsy-spy", "generation"]);
+    expect(availableMobileDestinations(["etsy_spy.read"], ["etsy-spy"]))
+      .toEqual([{ id: "etsy-spy", href: "/etsy-spy", title: "Tiktok Spy", shortTitle: "Tiktok Spy" }]);
   });
 
   it("keeps at most four discoverable tabs and exposes the rest in More", () => {

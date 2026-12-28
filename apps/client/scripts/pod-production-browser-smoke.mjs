@@ -62,7 +62,7 @@ try{
  await page.goto(base+"/pod-production/upscale");
  await page.getByRole("heading",{name:"Batch raster upscale"}).waitFor();
  await verifyExpandedTree(nav);
- assert.ok((await nav.innerText()).indexOf("Etsy Spy")<(await nav.innerText()).indexOf("POD Production"));
+ assert.ok((await nav.innerText()).indexOf("Tiktok Spy")<(await nav.innerText()).indexOf("POD Production"));
  await page.getByRole("button",{name:"Collapse POD Production navigation"}).first().click();
  assert.equal(await nav.getByRole("link",{name:"Upscale 4K",exact:true}).count(),0);
  await page.getByRole("button",{name:"Expand POD Production navigation"}).first().click();

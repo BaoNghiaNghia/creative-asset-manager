@@ -37,7 +37,7 @@ const row = `<tr class="etsy-product-row">
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0} ${css}</style></head>
 <body><main class="etsy-spy-page" style="width:100%;max-width:100%;"><section class="etsy-stage-canvas" style="width:100%;max-width:100%;">
 <header class="workspace-page-header etsy-spy-topbar">
-<div class="workspace-page-header-copy"><small class="workspace-page-header-eyebrow">ETSY MARKET INTELLIGENCE</small><div class="workspace-page-header-title-row"><h1>Etsy Spy</h1><h2 class="etsy-spy-context">Product Intelligence</h2></div></div>
+<div class="workspace-page-header-copy"><small class="workspace-page-header-eyebrow">MARKET INTELLIGENCE</small><div class="workspace-page-header-title-row"><h1>Tiktok Spy</h1><h2 class="etsy-spy-context">Product Intelligence</h2></div></div>
 <div class="workspace-page-header-center"><section class="etsy-stats">${["Eligible", "Picked", "Later", "Blacklist", "Win Keyword"].map(x => `<button class="etsy-stat"><span class="etsy-stat-heading">${x}</span><strong>353</strong></button>`).join("")}</section></div>
 <div class="workspace-page-header-actions"><div class="etsy-stage-heading-actions">
 <form class="etsy-blacklist-form"><span class="etsy-blacklist-icon">⊘</span><input type="text" placeholder="Blacklist keywords · Enter" /></form>

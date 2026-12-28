@@ -411,7 +411,8 @@ export function AmazonSpyPage() {
   return (
     <main className="amazon-spy-page" data-testid="amazon-spy-page">
       <WorkspacePageHeader
-        route="amazon-spy"
+        route="etsy-spy"
+        title="Amazon Spy"
         actions={
           <div className="amz-header-actions">
             <span className={`amz-connection-pill is-${summary?.source_status || "unpaired"}`}>

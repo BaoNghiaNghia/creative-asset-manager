@@ -13,7 +13,7 @@ vi.mock("../components/WorkspacePageHeader", () => ({
   }) => <header className={"workspace-page-header " + (className || "")}>
     <div className="workspace-page-header-copy">
       <small className="workspace-page-header-eyebrow">{eyebrow}</small>
-      <div className="workspace-page-header-title-row"><h1>Etsy Spy</h1>{titleAddon}</div>
+      <div className="workspace-page-header-title-row"><h1>Tiktok Spy</h1>{titleAddon}</div>
       {description && <p className="workspace-page-header-description">{description}</p>}
     </div>
     {center && <div className="workspace-page-header-center">{center}</div>}
@@ -1756,7 +1756,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-header-shell")).toBeNull();
     expect(container?.querySelector(".etsy-stage-heading-row")).toBeNull();
     expect(header?.querySelectorAll("h1")).toHaveLength(1);
-    expect(header?.querySelector("h1")?.textContent).toBe("Etsy Spy");
+    expect(header?.querySelector("h1")?.textContent).toBe("Tiktok Spy");
     expect(header?.querySelector(".etsy-spy-context")?.textContent).toBe("Product Intelligence");
     expect(header?.querySelector(".etsy-connection")).toBeNull();
     expect(header?.querySelector(".etsy-refresh")).toBeNull();
@@ -2617,5 +2617,13 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(amzImg).toBeTruthy();
     expect(amzImg?.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
+  });
+
+  it("defaults legacy /amazon-spy bookmarks directly into Tiktok Spy filtered to Amazon", async () => {
+    await start({ initialUrl: "/amazon-spy" });
+    const amzPill = container?.querySelector<HTMLButtonElement>('button[data-marketplace-filter="amazon"]');
+    expect(amzPill?.getAttribute("aria-pressed")).toBe("true");
+    expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
+    expect(window.location.pathname).toBe("/etsy-spy");
   });
 });

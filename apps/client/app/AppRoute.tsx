@@ -30,10 +30,9 @@ const RealisticReviewUgcPage = lazy(() => import("./realistic-review-ugc/Realist
 const TiktokShopScoutUgcPage = lazy(() => import("./tiktokshop/TiktokShopScoutUgcPage").then(module => ({ default: module.TiktokShopScoutUgcPage })));
 const PodProductionPage = lazy(() => import("./pod-production/PodProductionPage").then(module => ({ default: module.PodProductionPage })));
 const EtsySpyPage = lazy(() => import("./etsy-spy/EtsySpyPage").then(module => ({ default: module.EtsySpyPage })));
-const AmazonSpyPage = lazy(() => import("./amazon-spy/AmazonSpyPage").then(module => ({ default: module.AmazonSpyPage })));
 const VideoGenerationPage = lazy(() => import("./video-generation/VideoGenerationPage").then(module => ({ default: module.VideoGenerationPage })));
 
-export type ApplicationRoute = "public-review" | "review-board" | "explorer" | "ai-operations" | "access-management" | "mcp-connect" | "privacy" | "terms" | "inventory" | "job-queue" | "video-generation" | "realistic-review-ugc" | "tiktokshop-scout-ugc" | "etsy-spy" | "amazon-spy" | "pod-production" | "branding-dna" | "under-construction";
+export type ApplicationRoute = "public-review" | "review-board" | "explorer" | "ai-operations" | "access-management" | "mcp-connect" | "privacy" | "terms" | "inventory" | "job-queue" | "video-generation" | "realistic-review-ugc" | "tiktokshop-scout-ugc" | "etsy-spy" | "pod-production" | "branding-dna" | "under-construction";
 
 export function routeForPath(pathname: string): ApplicationRoute {
   if (/^\/share\/[A-Za-z0-9_-]{1,128}(?:\/folder\/[^/]{1,1024})?\/?$/.test(pathname)) return "public-review";
@@ -45,8 +44,11 @@ export function routeForPath(pathname: string): ApplicationRoute {
     || pathname === "/branding-character" || pathname.startsWith("/branding-character/")) return "branding-dna";
   if (pathname === "/realistic-review-ugc" || pathname === "/realistic-review-ugc/") return "realistic-review-ugc";
   if (pathname === "/tiktokshop/scout-ugc" || pathname === "/tiktokshop/scout-ugc/") return "tiktokshop-scout-ugc";
-  if (pathname === "/etsy-spy" || pathname === "/etsy-spy/") return "etsy-spy";
-  if (pathname === "/amazon-spy" || pathname === "/amazon-spy/") return "amazon-spy";
+  if (
+    pathname === "/etsy-spy" || pathname === "/etsy-spy/"
+    || pathname === "/tiktok-spy" || pathname === "/tiktok-spy/"
+    || pathname === "/amazon-spy" || pathname === "/amazon-spy/"
+  ) return "etsy-spy";
   if (pathname === "/pod-production" || pathname.startsWith("/pod-production/")) return "pod-production";
   if (pathname === "/video-generation" || pathname.startsWith("/video-generation/")) return "video-generation";
   if (pathname.startsWith("/inventory")) return "inventory";
@@ -67,7 +69,6 @@ export function workspaceRouteForApplicationRoute(route: ApplicationRoute): Work
   if (route === "realistic-review-ugc") return "realistic-review-ugc";
   if (route === "tiktokshop-scout-ugc") return "tiktokshop";
   if (route === "etsy-spy") return "etsy-spy";
-  if (route === "amazon-spy") return "amazon-spy";
   if (route === "pod-production") return "pod-production";
   if (route === "review-board") return "review-board";
   if (route === "access-management" || route === "mcp-connect") return "access";
@@ -77,14 +78,14 @@ export function workspaceRouteForApplicationRoute(route: ApplicationRoute): Work
 /** Reuse CAM's permission-aware desktop sidebar on workspace routes that
  * need persistent left navigation. Tablets and phones use ResponsiveWorkspaceNav. */
 export function usesDesktopWorkspaceSidebar(route: ApplicationRoute): boolean {
-  return route === "inventory" || route === "branding-dna" || route === "etsy-spy" || route === "amazon-spy" || route === "pod-production";
+  return route === "inventory" || route === "branding-dna" || route === "etsy-spy" || route === "pod-production";
 }
 
 export function requiredPermissionForApplicationRoute(route: ApplicationRoute): string | null {
   if (route === "ai-operations" || route === "job-queue" || route === "branding-dna") return "ai_operations.read";
   if (route === "inventory") return "inventory.read";
   if (route === "realistic-review-ugc" || route === "tiktokshop-scout-ugc") return "realistic_review_ugc.read";
-  if (route === "etsy-spy" || route === "amazon-spy") return "etsy_spy.read";
+  if (route === "etsy-spy") return "etsy_spy.read";
   if (route === "pod-production") return "pod_production.read";
   if (route === "access-management") return "tenant_members.read";
   return null;
@@ -94,7 +95,7 @@ export function requiredPermissionForApplicationRoute(route: ApplicationRoute): 
 export function shouldUnmountForMaintenance(
   route: ApplicationRoute, accessStatus: string, backendUnavailable: boolean,
 ): boolean {
-  return accessStatus === "maintenance" || (backendUnavailable && route !== "etsy-spy" && route !== "amazon-spy");
+  return accessStatus === "maintenance" || (backendUnavailable && route !== "etsy-spy");
 }
 
 export function AppRoute() {
@@ -141,7 +142,6 @@ export function AppRoute() {
     : route === "realistic-review-ugc" ? <RealisticReviewUgcPage />
     : route === "tiktokshop-scout-ugc" ? <TiktokShopScoutUgcPage />
     : route === "etsy-spy" ? <EtsySpyPage />
-    : route === "amazon-spy" ? <AmazonSpyPage />
     : route === "pod-production" ? <PodProductionPage permissions={access.status === "allowed" ? access.permissions : []} />
     : route === "job-queue" ? <JobQueuePage />
     : route === "branding-dna" ? <BrandingDnaPage />
@@ -151,11 +151,11 @@ export function AppRoute() {
     : route === "ai-operations" ? <AiOperationsPage />
     : route === "mcp-connect" ? <McpConnectPage />
     : route === "access-management" ? <AccessManagementPage /> : <App />;
-  return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Etsy Spy workspace sidebar" : route === "amazon-spy" ? "Amazon Spy workspace sidebar" : route === "pod-production" ? "POD Production workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" || route === "amazon-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
+  return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Tiktok Spy workspace sidebar" : route === "pod-production" ? "POD Production workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
     kind="application"
     title="Loading application…"
     detail="Preparing the workspace and interface."
-  />}><WorkspaceAccountContext.Provider value={access.status === "allowed" ? access.account ?? null : null}>{page}</WorkspaceAccountContext.Provider></Suspense></div><DesktopUpdateNotice />{backendUnavailable && (route === "etsy-spy" || route === "amazon-spy") &&
+  />}><WorkspaceAccountContext.Provider value={access.status === "allowed" ? access.account ?? null : null}>{page}</WorkspaceAccountContext.Provider></Suspense></div><DesktopUpdateNotice />{backendUnavailable && route === "etsy-spy" &&
     <div role="status" aria-live="polite" className="workspace-backend-connection-banner">
       CAM đang kết nối lại máy chủ. Dữ liệu hiện tại và cửa sổ đang mở được giữ nguyên.
     </div>}</>;

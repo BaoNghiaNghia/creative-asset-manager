@@ -16,8 +16,8 @@ const titles = ["Products", "Keyword Tree", "Trademark", "System Logs"];
 const html = `<main class="etsy-spy-page">
   <header class="workspace-page-header">
     <div class="workspace-page-header-copy">
-      <small class="workspace-page-header-eyebrow">ETSY MARKET INTELLIGENCE</small>
-      <div class="workspace-page-header-title-row"><h1>Etsy Spy</h1></div>
+      <small class="workspace-page-header-eyebrow">MARKET INTELLIGENCE</small>
+      <div class="workspace-page-header-title-row"><h1>Tiktok Spy</h1></div>
       <p class="workspace-page-header-description">Eligible apparel demand, keyword discovery, trademark evidence, and Windows sync diagnostics.</p>
     </div>
   </header>
