@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { fetchAccessIdentity } from "../../features/access_management";
 import {
-  spyFetch, readableTime,
+  spyFetch, readableTime, garmentQuerySuffix, updatePickedListingGarments, advancePickedGarmentBundle,
   type SpyTab, type Page, type Summary, type ExtractionOverview, type ImageAgentStatus, type Listing, type ReviewAssessment,
-  type Keyword, type SpyLog, type AgentStatus,
+  type Keyword, type SpyLog, type AgentStatus, type GarmentCode,
   type ObservedDaysSummary, type ObservedDayBucket, type DayGroupsSummary, type MarketplaceScope,
 } from "./api";
 import "./EtsySpyPage.css";
@@ -43,6 +43,8 @@ import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 import "./EtsySpyOccasionBadges.css";
 import "./EtsySpyTableLayout.css";
 import { EtsyProductTableSkeleton } from "./EtsyProductTableSkeleton";
+import { GarmentPickModal } from "./GarmentPickModal";
+import { GarmentBundleBar, resolveActiveGarment, resolveTargetGarments } from "./GarmentBundleBar";
 
 // Keep the service workflows and handlers intact, but hide these four admin panels
 // from Etsy Spy. Actions remain available through the rest of CAM and APIs.
@@ -512,7 +514,8 @@ function ReviewAssessmentBadge({ audit, itemReviews, cartLowerBound, inCarts }: 
 }
 
 const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPick, onLater, selectable, selectDisabled, selected,
-  onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign, showTrademark, mediaSort }: {
+  onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign, showTrademark, mediaSort,
+  onAddGarment, onAdvanceBundle, advancingBundle }: {
   item: Listing; canPick: boolean; busy: boolean; pending?: "pick" | "later";
   onPick: (item: Listing) => void; onLater: (item: Listing) => void;
   selectable: boolean; selectDisabled: boolean; selected: boolean;
@@ -520,8 +523,14 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
   onListingQueued: () => void; optimizerEnabled: boolean;
   onInspect: (item: Listing) => void; isInspected: boolean; showDesign: boolean; showTrademark: boolean;
   mediaSort?: "muse" | "extension" | "recent";
+  onAddGarment?: (item: Listing) => void;
+  onAdvanceBundle?: (item: Listing, sku: GarmentCode) => void;
+  advancingBundle?: boolean;
 }) {
   const isAmazon = isAmazonListingItem(item);
+  const [manualGarment, setManualGarment] = useState<GarmentCode | null>(null);
+  useEffect(() => { setManualGarment(null); }, [item.listingKey]);
+  const activeGarment = resolveActiveGarment(item, manualGarment);
   const externalUrl = resolveProductExternalUrl(item, isAmazon);
   const [imagePreview, setImagePreview] = useState<{
     left: number; bottom: number; width: number; maxHeight: number; imageMaxHeight: number;
@@ -656,6 +665,15 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             title={item.laterReason || "Grouped by Later keyword theme"}>
             {item.laterManual ? "Later mẫu" : item.laterAutoKeyword ? "Theo mùa" : "Tự gom"} · {item.laterReason || "Chủ đề thiết kế liên quan"}
           </small>}
+          {item.picked && <GarmentBundleBar
+            item={item}
+            activeGarment={activeGarment}
+            canManage={canPick}
+            advancing={advancingBundle}
+            onSelectGarment={setManualGarment}
+            onAddGarment={onAddGarment ? () => onAddGarment(item) : undefined}
+            onAdvanceBundle={onAdvanceBundle ? sku => onAdvanceBundle(item, sku) : undefined}
+          />}
         </div>
       </div>
     </td>
@@ -667,11 +685,13 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
     {showDesign && <td className="etsy-redesign-cell" data-etsy-col="redesign">
       <span className="etsy-redesign-placeholder" title="Chưa có dữ liệu Redesign riêng">—</span>
     </td>}
-    {item.picked && <TikTokListingCell item={item} canManage={canPick}
-      optimizerEnabled={optimizerEnabled} onQueued={onListingQueued} />}
-    {item.picked && <ListingImageCell item={item} canDelete={canPick} sourceSort={mediaSort}
+    {item.picked && <TikTokListingCell item={item} garmentCode={activeGarment} onSelectGarment={setManualGarment}
+      canManage={canPick} optimizerEnabled={optimizerEnabled} onQueued={onListingQueued} />}
+    {item.picked && <ListingImageCell item={item} garmentCode={activeGarment} onSelectGarment={setManualGarment}
+      canDelete={canPick} sourceSort={mediaSort}
       onImageDeleted={onListingQueued} onPreviewStart={() => setImagePreview(null)} />}
-    {item.picked && <VideoUGCCell item={item} canDelete={canPick} onRegenerated={onListingQueued} />}
+    {item.picked && <VideoUGCCell item={item} garmentCode={activeGarment} onSelectGarment={setManualGarment}
+      canDelete={canPick} onRegenerated={onListingQueued} />}
     <td className="etsy-sms-cell" data-etsy-col="keywordSms">
       {smsText ? <div className="etsy-sms-preview"
         title={smsStatus === "title_fallback" ? "Keyword mặc định lấy từ title · " + smsText : smsText}>
@@ -993,6 +1013,15 @@ export function EtsySpyPage() {
     return () => window.clearTimeout(timer);
   }, [savedVersion, decisionRefresh]);
   const [pickError, setPickError] = useState("");
+  const [pickModal, setPickModal] = useState<
+    | { mode: "single"; item: Listing }
+    | { mode: "bulk"; listingKeys: string[] }
+    | { mode: "append"; item: Listing }
+    | null
+  >(null);
+  const [bundleActionBusy, setBundleActionBusy] = useState(false);
+  const [bundleModalError, setBundleModalError] = useState("");
+  const [advancingListingKey, setAdvancingListingKey] = useState<string | null>(null);
   const [extractionBackfillBusy, setExtractionBackfillBusy] = useState(false);
   const [extractionBackfillMessage, setExtractionBackfillMessage] = useState("");
   const [laterError, setLaterError] = useState("");
@@ -1059,9 +1088,13 @@ export function EtsySpyPage() {
   const selectable = options.tab === "products" &&
     (options.pickState === "eligible" || isPickedSelection) &&
     !options.blacklistView && !options.winKeywordsView;
+  const activeRowTikTokStatus = (item: Listing) => {
+    const sku = resolveActiveGarment(item);
+    return (item.tiktokListingByGarment?.[sku] ?? (sku === "C1717" ? item.tiktokListing : undefined))?.status;
+  };
   const pageListingKeys = selectable && rows ? Array.from(new Set(
     (rows.items as Listing[]).filter(item => !isPickedSelection ||
-      (item.picked && canQueueTikTokDraft(item.tiktokListing?.status)))
+      (item.picked && canQueueTikTokDraft(activeRowTikTokStatus(item))))
       .map(item => item.listingKey))) : [];
   const selectedOnPage = pageListingKeys.filter(key => selectedListings.has(key));
   const selectionLimit = isPickedSelection ? Math.min(5, pageListingKeys.length) : pageListingKeys.length;
@@ -1460,7 +1493,7 @@ export function EtsySpyPage() {
     });
     setSavedVersion(++decisionVersion.current);
   }, [selectionScope]);
-  const decide = useCallback(async (item: Listing, action: "pick" | "later") => {
+  const decide = useCallback(async (item: Listing, action: "pick" | "later", garments?: GarmentCode[]) => {
     const key = item.listingKey;
     if (!canManage || bulkBusy || tiktokSelectedBusy || inFlight.current.has(key) ||
         (action === "later" && (item.picked || item.laterAutoKeyword))) return;
@@ -1470,10 +1503,14 @@ export function EtsySpyPage() {
     report("");
     const field = action === "pick" ? "picked" : "later";
     const desired = !item[field];
+    const bodyPayload: Record<string, unknown> = { [field]: desired };
+    if (action === "pick" && desired && garments?.length) {
+      bodyPayload.garments = garments;
+    }
     try {
       const result = await spyFetch<{listingKey: string; picked?: boolean; later?: boolean}>(
         "/listings/" + encodeURIComponent(key) + "/" + action, {
-          method: "PUT", body: JSON.stringify({[field]: desired}),
+          method: "PUT", body: JSON.stringify(bodyPayload),
         });
       if (result.listingKey !== key || result[field] !== desired) {
         throw new Error("CAM chưa xác nhận thay đổi");
@@ -1486,21 +1523,50 @@ export function EtsySpyPage() {
       setPending(new Map(inFlight.current));
     }
   }, [canManage, bulkBusy, tiktokSelectedBusy, confirmDecision]);
-  const togglePicked = useCallback((item: Listing) => decide(item, "pick"), [decide]);
+  const togglePicked = useCallback((item: Listing) => {
+    if (!canManage || bulkBusy || tiktokSelectedBusy || inFlight.current.has(item.listingKey)) return;
+    if (!item.picked) {
+      setBundleModalError("");
+      setPickModal({ mode: "single", item });
+      return;
+    }
+    void decide(item, "pick");
+  }, [canManage, bulkBusy, tiktokSelectedBusy, decide]);
   const toggleLater = useCallback((item: Listing) => decide(item, "later"), [decide]);
-  const applyBulk = async (action: "pick" | "later") => {
-    const ids = pageListingKeys.filter(key => selectedListings.has(key));
+  const openAppendGarmentModal = useCallback((item: Listing) => {
+    if (!canManage || !item.picked) return;
+    setBundleModalError("");
+    setPickModal({ mode: "append", item });
+  }, [canManage]);
+  const handleAdvanceBundle = useCallback(async (item: Listing, sku: GarmentCode) => {
+    if (!canManage || advancingListingKey) return;
+    setAdvancingListingKey(item.listingKey);
+    setPickError("");
+    try {
+      await advancePickedGarmentBundle(item.listingKey, sku);
+      setRefresh(v => v + 1);
+    } catch (err) {
+      setPickError("#" + item.listingKey + " · " + (err instanceof Error ? err.message : "Không thể mở khóa bộ kế tiếp"));
+    } finally {
+      setAdvancingListingKey(null);
+    }
+  }, [canManage, advancingListingKey]);
+  const executeBulkDecision = async (action: "pick" | "later", ids: string[], garments?: GarmentCode[]) => {
     if (!selectable || options.pickState !== "eligible" || !canManage || bulkBusy ||
       inFlight.current.size || !ids.length) return;
     setBulkBusy(true); setBulkError(""); setBulkMessage("");
     try {
+      const payload: Record<string, unknown> = { action, listingKeys: ids };
+      if (action === "pick" && garments?.length) payload.garments = garments;
       const result = await spyFetch<{
         requested: number; applied: number; appliedListingKeys: string[]; skippedCount: number;
         skipped: Array<{listingKey: string; reason: string}>;
       }>("/listings/bulk", {
-        method: "POST", body: JSON.stringify({action, listingKeys: ids}),
+        method: "POST", body: JSON.stringify(payload),
       });
-      const label = action === "pick" ? "Picked" : "Later";
+      const label = action === "pick"
+        ? ("Picked" + (garments?.length ? ` (${garments.join(" → ")})` : ""))
+        : "Later";
       setBulkMessage("Đã chuyển " + result.applied + "/" + result.requested +
         " sản phẩm sang " + label + (result.skippedCount
           ? " · Bỏ qua " + result.skippedCount + " không đủ điều kiện." : "."));
@@ -1512,12 +1578,49 @@ export function EtsySpyPage() {
       setBulkBusy(false);
     }
   };
+  const applyBulk = async (action: "pick" | "later") => {
+    const ids = pageListingKeys.filter(key => selectedListings.has(key));
+    if (!selectable || options.pickState !== "eligible" || !canManage || bulkBusy ||
+      inFlight.current.size || !ids.length) return;
+    if (action === "pick") {
+      setBundleModalError("");
+      setPickModal({ mode: "bulk", listingKeys: ids });
+      return;
+    }
+    await executeBulkDecision("later", ids);
+  };
+  const confirmGarmentModal = async (garments: GarmentCode[]) => {
+    if (!pickModal || !garments.length) return;
+    if (pickModal.mode === "single") {
+      const targetItem = pickModal.item;
+      setPickModal(null);
+      await decide(targetItem, "pick", garments);
+      return;
+    }
+    if (pickModal.mode === "bulk") {
+      const ids = pickModal.listingKeys;
+      setPickModal(null);
+      await executeBulkDecision("pick", ids, garments);
+      return;
+    }
+    setBundleActionBusy(true);
+    setBundleModalError("");
+    try {
+      await updatePickedListingGarments(pickModal.item.listingKey, garments, "append");
+      setPickModal(null);
+      setRefresh(v => v + 1);
+    } catch (err) {
+      setBundleModalError(err instanceof Error ? err.message : "Không thể thêm bộ mẫu áo");
+    } finally {
+      setBundleActionBusy(false);
+    }
+  };
   const queueSelectedTikTok = async () => {
     if (!isPickedSelection || !canManage || !tiktokOverview?.enabled || tiktokSelectedBusy || inFlight.current.size ||
       !rows || selectedOnPage.length === 0 || selectedOnPage.length > 5) return;
     const currentRows = rows.items as Listing[];
     const candidates = selectedOnPage.map(key => currentRows.find(item =>
-      item.listingKey === key && item.picked && canQueueTikTokDraft(item.tiktokListing?.status)))
+      item.listingKey === key && item.picked && canQueueTikTokDraft(activeRowTikTokStatus(item))))
       .filter((item): item is Listing => Boolean(item));
     if (!candidates.length) return;
     setTiktokSelectedBusy(true); setBulkMessage(""); setBulkError("");
@@ -1529,9 +1632,11 @@ export function EtsySpyPage() {
       for (const [index, item] of candidates.entries()) {
         setTiktokSelectedProgress("Đang tạo job " + (index + 1) + "/" + candidates.length);
         try {
+          const rowSku = resolveActiveGarment(item);
+          const rowStatus = activeRowTikTokStatus(item);
           await spyFetch("/listings/" + encodeURIComponent(item.listingKey) +
-            (item.tiktokListing?.status === "failed"
-              ? "/tiktok-listing/retry" : "/tiktok-listing/queue"), {method: "POST"});
+            (rowStatus === "failed"
+              ? "/tiktok-listing/retry" : "/tiktok-listing/queue") + garmentQuerySuffix(rowSku), {method: "POST"});
           created++;
         } catch (error) {
           failures.push("#" + item.listingKey + ": " +
@@ -2238,12 +2343,15 @@ export function EtsySpyPage() {
                 busy={pending.has(item.listingKey) || bulkBusy || tiktokSelectedBusy}
                 selectable={selectable}
                 selectDisabled={isPickedSelection && (!tiktokOverview?.enabled ||
-                  !canQueueTikTokDraft(item.tiktokListing?.status))}
+                  !canQueueTikTokDraft(activeRowTikTokStatus(item)))}
                 selected={selectedListings.has(item.listingKey)}
                 onSelect={updateSelection}
                 onInspect={inspectProduct}
                 isInspected={inspectedKey === item.listingKey && !!inspectedListing}
                 onPick={togglePicked} onLater={toggleLater}
+                onAddGarment={openAppendGarmentModal}
+                onAdvanceBundle={handleAdvanceBundle}
+                advancingBundle={advancingListingKey === item.listingKey}
                 optimizerEnabled={Boolean(tiktokOverview?.enabled)}
                 onListingQueued={listingQueued} />)}</ObservedClock>
               : (rows.items as SpyLog[]).map(item => <LogRow key={item.eventId} item={item} />)}
@@ -2277,6 +2385,17 @@ export function EtsySpyPage() {
             busy={pending.has(inspectedListing.listingKey) || bulkBusy || tiktokSelectedBusy}
             onClose={() => setInspectedKey(null)} onPicked={togglePicked} onLater={toggleLater} />
         </div>}
+        <GarmentPickModal
+          open={pickModal !== null}
+          mode={pickModal?.mode || "single"}
+          listing={pickModal && pickModal.mode !== "bulk" ? pickModal.item : null}
+          bulkCount={pickModal?.mode === "bulk" ? pickModal.listingKeys.length : 0}
+          lockedGarments={pickModal?.mode === "append" ? resolveTargetGarments(pickModal.item) : []}
+          busy={bundleActionBusy || bulkBusy}
+          error={bundleModalError}
+          onClose={() => { if (!bundleActionBusy && !bulkBusy) setPickModal(null); }}
+          onConfirm={garments => void confirmGarmentModal(garments)}
+        />
     </div>}
         </>}
     {canManage && windowsPairRequested && <details open className="etsy-agents" aria-label="Windows synchronization agents">

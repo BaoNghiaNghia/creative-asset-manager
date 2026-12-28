@@ -1,10 +1,11 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { spyFetch, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
+import { garmentQuerySuffix, spyFetch, type GarmentCode, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import { previewUrl, ReviewViewer } from "./ImageProgress";
+import { GarmentModalTabs, resolveGarmentBundles, resolveTargetGarments } from "./GarmentBundleBar";
 import "./ListingImageCell.css";
 
 const MODEL = /^(C1717|G500|G180|G185)$/;
@@ -131,6 +132,8 @@ function ImageColorSelector({image,garment,listingKey,onSaved}: {
 
 type Props = {
   item: Listing;
+  garmentCode?: GarmentCode;
+  onSelectGarment?: (sku: GarmentCode) => void;
   sourceSort?: "muse" | "extension" | "recent";
   onPreviewStart?: () => void;
   canDelete?: boolean;
@@ -306,12 +309,19 @@ function orderedPacks(images: ListingImageOutput[], source?: "muse" | "extension
     return Number(y.match)-Number(x.match) || y.recent-x.recent;
   });
 }
-function preferredGalleryImage(gallery: ListingImageGallery, source?: "muse" | "extension" | "recent") {
-  const images = gallery.groups.flatMap(group => group.images);
+function preferredGalleryImage(gallery: ListingImageGallery, source?: "muse" | "extension" | "recent", preferredGarment?: GarmentCode) {
+  const scopedGroup = preferredGarment
+    ? gallery.groups.find(group => group.garmentCode === preferredGarment)
+    : undefined;
+  const images = (scopedGroup ? scopedGroup.images : gallery.groups.flatMap(group => group.images));
   if (!source) {
+    if (scopedGroup && scopedGroup.images.length > 0) {
+      return scopedGroup.images.find(image => image.slot === 1) ||
+        [...scopedGroup.images].sort((a, b) => a.slot - b.slot)[0] || null;
+    }
     // Keep the normal table's historical C1717 Main preference.
     return gallery.groups.find(group => group.garmentCode === "C1717")
-      ?.images.find(image => image.slot === 1) || images[0] || null;
+      ?.images.find(image => image.slot === 1) || gallery.groups.flatMap(g => g.images)[0] || null;
   }
   const pack = orderedPacks(images, source)[0]?.[1] || [];
   const matching = source === "recent" ? pack : pack.filter(image => image.generationSource === source);
@@ -331,24 +341,27 @@ const SEO_STATUS: Record<string, string> = {
 /** Render the existing TikTok listing draft, never an invented SEO draft.
  * Detail is fetched only after this gallery is opened, not on Picked rows.
  */
-function TikTokSeoAside({ item }: { item: Listing }) {
+function TikTokSeoAside({ item, garmentCode }: { item: Listing; garmentCode?: GarmentCode }) {
   const [detail, setDetail] = useState<TikTokListingView | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
-  const rowSeo = item.tiktokListing;
+  const sku = garmentCode || "C1717";
+  const gQuery = garmentQuerySuffix(sku);
+  const rowSeo = item.tiktokListingByGarment?.[sku] ?? (sku === "C1717" ? item.tiktokListing : undefined);
   const hasDetail = Boolean(rowSeo && (rowSeo.status !== "not_queued" ||
     rowSeo.title_preview || rowSeo.search_terms_preview?.length));
 
   useEffect(() => {
+    setDetail(null);
     if (!hasDetail) return;
     const controller = new AbortController();
     setLoading(true);
     setError("");
     void spyFetch<TikTokListingView>(
-      "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing",
+      "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing" + gQuery,
       { signal: controller.signal },
     ).then(result => {
       if (!controller.signal.aborted) setDetail(result);
@@ -359,7 +372,7 @@ function TikTokSeoAside({ item }: { item: Listing }) {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [item.listingKey, hasDetail, retry]);
+  }, [item.listingKey, gQuery, hasDetail, retry]);
 
   const status = detail?.status || rowSeo?.status || "not_queued";
   useEffect(() => {
@@ -442,7 +455,7 @@ function reviewSlot(label: string) {
   return match ? Number(match[1]) : null;
 }
 
-export const ListingImageCell = memo(function ListingImageCell({item, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
+export const ListingImageCell = memo(function ListingImageCell({item, garmentCode, onSelectGarment, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
   const [open, setOpen] = useState(false);
   const [gallery, setGallery] = useState<ListingImageGallery | null>(null);
   const [error, setError] = useState("");
@@ -466,19 +479,30 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
     .sort((a,b) => Number(b.garmentCode === "C1717") -
                     Number(a.garmentCode === "C1717") ||
                     a.garmentCode.localeCompare(b.garmentCode));
-  // Prefer a genuine C1717 Main when available; otherwise show a saved
-  // thumbnail from any position/model. A finished slot 02+ is still a
-  // visible ImageGen asset even while Main is pending publication.
-  const primaryBadge = badges.find(b => b.garmentCode === "C1717" &&
-    (b.mainThumbnailUrl || b.previewThumbnailUrl)) ||
-    badges.find(b => b.mainThumbnailUrl || b.previewThumbnailUrl);
+  const isScopedBundleView = Boolean(
+    garmentCode && (resolveTargetGarments(item).length > 1 || garmentCode !== "C1717")
+  );
+  const scopedBundle = isScopedBundleView
+    ? resolveGarmentBundles(item).find(b => b.garmentCode === garmentCode)
+    : undefined;
+  // Prefer the active/selected bundle's garment when viewing a multi-garment row;
+  // otherwise keep historical C1717 Main -> fallback saved badge behavior.
+  const primaryBadge = isScopedBundleView
+    ? badges.find(b => b.garmentCode === garmentCode && (b.mainThumbnailUrl || b.previewThumbnailUrl))
+    : (badges.find(b => b.garmentCode === "C1717" &&
+        (b.mainThumbnailUrl || b.previewThumbnailUrl)) ||
+       badges.find(b => b.mainThumbnailUrl || b.previewThumbnailUrl));
   const primaryUrl = primaryBadge?.mainThumbnailUrl || primaryBadge?.previewThumbnailUrl;
   const isMain = Boolean(primaryBadge?.mainThumbnailUrl);
   const primarySource = isMain ? primaryBadge?.mainGenerationSource : primaryBadge?.previewGenerationSource;
   const primaryColor = isMain ? primaryBadge?.mainColorObservation : primaryBadge?.previewColorObservation;
   const primaryColorDisplay = isMain ? primaryBadge?.mainColorDisplay : primaryBadge?.previewColorDisplay;
-  const leadingBadge = primaryBadge || badges[0];
-  const otherGarmentCount = Math.max(0, badges.length - (leadingBadge ? 1 : 0));
+  const leadingBadge = isScopedBundleView
+    ? (primaryBadge || badges.find(b => b.garmentCode === garmentCode))
+    : (primaryBadge || badges[0]);
+  const otherGarmentCount = isScopedBundleView
+    ? 0
+    : Math.max(0, badges.length - (leadingBadge ? 1 : 0));
   const allGarmentsTooltip = badges.map(b => b.count + " ảnh " + b.garmentCode).join(" · ");
   const galleryIdentity = item.listingKey + "|" + (sourceSort || "") + "|" + badges.map(b =>
     b.garmentCode + ":" + (b.mainPackId || "") + ":" + (b.previewPackId || "") +
@@ -648,7 +672,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
       setSelected(previous => {
         return (previous && (images.find(image => imageSelectionKey(image) === imageSelectionKey(previous))
           || images.find(image => image.packId === previous.packId && image.slot === previous.slot)))
-          || preferredGalleryImage(result, sourceSort);
+          || preferredGalleryImage(result, sourceSort, garmentCode);
       });
     };
     const refresh = async () => {
@@ -674,7 +698,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
       setSelected(previous => {
         const images=cached.value.groups.flatMap(group=>group.images);
         return (previous && images.find(image=>imageSelectionKey(image)===imageSelectionKey(previous)))
-          || preferredGalleryImage(cached.value, sourceSort);
+          || preferredGalleryImage(cached.value, sourceSort, garmentCode);
       });
     } else {
       void refresh();
@@ -747,7 +771,9 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
               <path d="m5 18 5.5-5.5 3.5 3 2.5-2.5 2.5 3" />
             </svg>
             <span className="etsy-listing-image-pending-label">
-              {badges.length ? "Chưa có preview" : "Chưa có ảnh"}
+              {isScopedBundleView && !leadingBadge
+                ? (scopedBundle?.state === "queued" ? `Chờ bộ trước (${garmentCode})` : `Chưa có ảnh ${garmentCode}`)
+                : badges.length ? "Chưa có preview" : "Chưa có ảnh"}
             </span>
           </span>}
         </div>
@@ -839,6 +865,17 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
                 aria-label="Đóng Listing Image">×</button>
             </div>
           </header>
+          <GarmentModalTabs
+            item={item}
+            activeGarment={(selectedGarment as GarmentCode | undefined) || garmentCode || "C1717"}
+            onSelect={sku => {
+              onSelectGarment?.(sku);
+              if (gallery) {
+                const target = preferredGalleryImage(gallery, sourceSort, sku);
+                if (target) setSelected(target);
+              }
+            }}
+          />
           {(rerunError || rerunNotice) && <p className={"etsy-listing-image-rerun-notice" + (rerunError ? " is-error" : "")}
             role={rerunError ? "alert" : "status"}>{rerunError || rerunNotice}</p>}
           {deleteNotice && <p className="etsy-listing-image-delete-notice" role="status">
@@ -977,7 +1014,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, sourceSort
                     onClick={() => moveImage(1)} aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo">›</button>
                 </>}
               </section>
-              <TikTokSeoAside item={item} />
+              <TikTokSeoAside item={item} garmentCode={(selectedGarment as GarmentCode | undefined) || garmentCode} />
             </div>}
           </div>}
         </section>

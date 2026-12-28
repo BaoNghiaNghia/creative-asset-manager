@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
-import { spyFetch, type Listing, type VideoUgcItem, type VideoUgcView } from "./api";
+import { garmentQuerySuffix, spyFetch, type GarmentCode, type Listing, type VideoUgcItem, type VideoUgcView } from "./api";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
+import { GarmentModalTabs, resolveGarmentBundles, resolveTargetGarments } from "./GarmentBundleBar";
 import "./VideoUGCCell.css";
 
 type VideoState = {
@@ -143,8 +144,8 @@ function VideoUgcActivePlayer({
 
 type CoverCandidate = { src: string; source: "frame" | "poster" | "product" };
 
-function VideoUgcCover({ item, files, posters }: {
-  item: Listing; files: VideoUgcItem[]; posters: Record<string, string>;
+function VideoUgcCover({ item, files, posters, preferredGarment = "C1717" }: {
+  item: Listing; files: VideoUgcItem[]; posters: Record<string, string>; preferredGarment?: string;
 }) {
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
   const ordered = [...files].sort((a, b) =>
@@ -158,6 +159,7 @@ function VideoUgcCover({ item, files, posters }: {
     add(file.thumbnailUrl || file.posterUrl, "poster");
   }
   const listingImages = [...(item.listingImages ?? [])].sort((a, b) =>
+    Number(b.garmentCode === preferredGarment) - Number(a.garmentCode === preferredGarment) ||
     Number(b.garmentCode === "C1717") - Number(a.garmentCode === "C1717"));
   for (const image of listingImages) add(image.mainThumbnailUrl || image.previewThumbnailUrl, "product");
   add(item.thumbnailUrl, "product");
@@ -182,23 +184,49 @@ function versionedMedia(file: VideoUgcItem): VideoUgcItem {
   return {...file, url: version(file.url)!, posterUrl: version(file.posterUrl), thumbnailUrl: version(file.thumbnailUrl)};
 }
 
-export function VideoUGCCell({ item, canDelete = false, onRegenerated }: {
+export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCode, onSelectGarment }: {
   item: Listing; canDelete?: boolean; onRegenerated?: () => void;
+  garmentCode?: GarmentCode; onSelectGarment?: (sku: GarmentCode) => void;
 }) {
   const [show, setShow] = useState(false);
+  const [localGarment, setLocalGarment] = useState<GarmentCode | null>(null);
   const [deleted, setDeleted] = useState<Record<string, string>>({});
   const [confirmSelection, setConfirmSelection] = useState<VideoUgcItem[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const confirming = confirmSelection !== null;
   const [deleteError, setDeleteError] = useState("");
-  const incoming = item.videoUgc?.videos ?? [];
-  const files = incoming.filter(file => !deleted[file.aspectRatio] || deleted[file.aspectRatio] !== file.sha256).map(versionedMedia);
+  const activeGarment: GarmentCode = localGarment ?? garmentCode ?? "C1717";
+  useEffect(() => { setLocalGarment(null); }, [garmentCode, item.listingKey]);
+  const multiGarment = resolveTargetGarments(item).length > 1;
+  const activeBundle = (multiGarment || activeGarment !== "C1717")
+    ? resolveGarmentBundles(item).find(b => b.garmentCode === activeGarment)
+    : undefined;
+  const ugcView = item.videoUgcByGarment?.[activeGarment] ??
+    (activeGarment === "C1717" ? item.videoUgc : undefined);
+  const incoming = ugcView?.videos ?? [];
+  const delPrefix = activeGarment + ":";
+  const files = incoming
+    .filter(file => !deleted[delPrefix + file.aspectRatio] || deleted[delPrefix + file.aspectRatio] !== file.sha256)
+    .map(versionedMedia);
   const saved = files.length;
-  const regenerating = [...new Set([...(item.videoUgc?.regeneratingAspectRatios ?? []),
-    ...Object.keys(deleted).filter(ratio => !files.some(file => file.aspectRatio === ratio))])];
-  const status = regenerating.length && !saved ? "regenerating" : item.videoUgc?.status ?? "not_queued";
-  const state = getVideoUgcState(status);
-  const label = saved ? (saved + "/2 video") : state.label;
+  const regenerating = [...new Set([...(ugcView?.regeneratingAspectRatios ?? []),
+    ...Object.keys(deleted)
+      .filter(k => k.startsWith(delPrefix))
+      .map(k => k.slice(delPrefix.length))
+      .filter(ratio => !files.some(file => file.aspectRatio === ratio))])];
+  const status = regenerating.length && !saved ? "regenerating" : ugcView?.status ?? "not_queued";
+  const baseState = getVideoUgcState(status);
+  const state = !saved && status === "not_queued" && activeBundle
+    ? (activeBundle.state === "queued"
+        ? { label: "Chờ bộ trước", tone: "waiting" as const, hint: `Bộ áo trước hoàn tất sẽ mở khóa video 9:16 cho ${activeGarment}.` }
+        : activeBundle.state === "running_images"
+          ? { label: `Chờ 10 ảnh ${activeGarment}`, tone: "waiting" as const, hint: `Cần đủ 10/10 ảnh ${activeGarment} trước khi tạo video 9:16.` }
+          : baseState)
+    : baseState;
+  const targetCount = ugcView?.targetCount ?? 2;
+  const label = saved
+    ? (targetCount === 1 ? `${saved}/1 video · 9:16` : `${saved}/${targetCount} video`)
+    : state.label;
   const [activeAspect, setActiveAspect] = useState<VideoUgcItem["aspectRatio"]>("9:16");
   const [retryToken, setRetryToken] = useState(0);
   const [posters, setPosters] = useState<Record<string, string>>({});
@@ -265,14 +293,14 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated }: {
     setDeleteError("");
     try {
       const result = await spyFetch<{ok: boolean; queued: boolean; commandId: string; deletedAspectRatios: string[]; videoUgc: VideoUgcView}>(
-        "/video-ugc/" + encodeURIComponent(item.listingKey) + "/regenerate",
+        "/video-ugc/" + encodeURIComponent(item.listingKey) + "/regenerate" + garmentQuerySuffix(activeGarment),
         {method: "POST", body: JSON.stringify(expected)});
       if (!result.ok || !result.queued || !result.commandId || !result.videoUgc ||
           result.deletedAspectRatios.length !== confirmSelection.length ||
           !confirmSelection.every(file => result.deletedAspectRatios.includes(file.aspectRatio))) {
         throw new Error("CAM chưa xác nhận đã xóa và đưa video vào hàng đợi Muse.");
       }
-      setDeleted(previous => ({...previous, ...Object.fromEntries(confirmSelection.map(file => [file.aspectRatio, file.sha256!]))}));
+      setDeleted(previous => ({...previous, ...Object.fromEntries(confirmSelection.map(file => [delPrefix + file.aspectRatio, file.sha256!]))}));
       setPosters(previous => Object.fromEntries(Object.entries(previous).filter(([ratio]) => !result.deletedAspectRatios.includes(ratio))));
       setConfirmSelection(null);
       if (!result.videoUgc.videos.length) setShow(false);
@@ -330,8 +358,8 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated }: {
           : "Mở các video đã xác minh của listing " + item.listingKey)}
       aria-label={"Xem " + label + " đã lưu trên Drive cho listing " + item.listingKey}>
       <span className="etsy-video-ugc-thumb" aria-hidden="true">
-        <VideoUgcCover key={item.listingKey + ":" + files.map(file => file.url + ":" + (file.thumbnailUrl ?? "") + ":" + (file.posterUrl ?? "")).join("|")}
-          item={item} files={files} posters={posters}/>
+        <VideoUgcCover key={item.listingKey + ":" + activeGarment + ":" + files.map(file => file.url + ":" + (file.thumbnailUrl ?? "") + ":" + (file.posterUrl ?? "")).join("|")}
+          item={item} files={files} posters={posters} preferredGarment={activeGarment}/>
         <span className="etsy-video-ugc-thumb-play">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="m8 5 12 7-12 7V5Z" />
@@ -370,7 +398,7 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated }: {
               </div>
             </div>
             <div className="etsy-video-ugc-modal-head-actions">
-              <span className="etsy-video-ugc-modal-count">{saved}/2 video</span>
+              <span className="etsy-video-ugc-modal-count">{targetCount === 1 ? `${saved}/1 · 9:16` : `${saved}/${targetCount} video`}</span>
               <button ref={closeButtonRef} type="button" className="etsy-video-ugc-close"
                 aria-label="Đóng video UGC" title="Đóng (Esc)" onClick={closeModal} disabled={deleting}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -380,6 +408,17 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated }: {
               </button>
             </div>
           </header>
+          <GarmentModalTabs
+            item={item}
+            activeGarment={activeGarment}
+            onSelect={sku => {
+              pausePlayer();
+              setConfirmSelection(null);
+              setDeleteError("");
+              setLocalGarment(sku);
+              onSelectGarment?.(sku);
+            }}
+          />
           <div className="etsy-video-ugc-modal-content">
             {confirmSelection ? <div className="etsy-video-ugc-delete-confirm" role="group" aria-label="Xác nhận xóa và tạo lại video">
               <h3>Xóa và tạo lại video</h3>

@@ -187,9 +187,9 @@ function installFetch() {
     }
     if (url.includes("/listings/") && url.endsWith("/pick") && init?.method === "PUT") {
       const id = url.split("/listings/")[1]?.split("/")[0] || "";
-      const body = JSON.parse(String(init.body)) as { picked: boolean };
+      const body = JSON.parse(String(init.body)) as { picked: boolean; garments?: string[] };
       if (body.picked) pickedKeys.add(id); else pickedKeys.delete(id);
-      return json({listingKey: id, picked: body.picked});
+      return json({listingKey: id, picked: body.picked, ...(body.picked ? {targetGarments: body.garments || ["C1717"]} : {})});
     }
     if (url.includes("/listings/observed-day-groups?")) {
       if (occasionFacetsUnavailable) return new Response("Temporarily unavailable", {status:503});
@@ -1950,7 +1950,10 @@ describe("Etsy Spy native CAM dashboard", () => {
     observed.length = 0;
     const first = container!.querySelector<HTMLButtonElement>(".etsy-pick-button")!;
     const later = container!.querySelectorAll<HTMLButtonElement>(".etsy-later-button");
-    await act(async () => { first.click(); first.click(); later[0].click(); });
+    await act(async () => { first.click(); });
+    const confirmBtn = document.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]")!;
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => { confirmBtn.click(); first.click(); later[0].click(); });
     expect(writes).toHaveLength(1);
     expect(first.getAttribute("aria-busy")).toBe("true");
     expect(later[0].disabled).toBe(true);
@@ -1988,6 +1991,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(3);
     await act(async () => { window.dispatchEvent(new Event("cam:etsy-spy:refresh")); });
     await act(async () => { container!.querySelector<HTMLButtonElement>(".etsy-pick-button")!.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]")!.click(); });
     await act(async () => { resume(); });
     expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(2);
     expect(container!.querySelector('[aria-label="Pick Rudolph Shirt"]')).toBeNull();
@@ -2091,7 +2095,10 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(all?.indeterminate).toBe(false);
     const pick = container?.querySelector<HTMLButtonElement>(".etsy-bulk-actions .etsy-primary");
     expect(pick?.textContent).toContain("Pick (3)");
-    await act(async () => {pick?.click(); await new Promise(resolve => setTimeout(resolve, 100));});
+    await act(async () => { pick?.click(); });
+    const bulkConfirm = document.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]");
+    expect(bulkConfirm).toBeTruthy();
+    await act(async () => { bulkConfirm?.click(); await new Promise(resolve => setTimeout(resolve, 100)); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.size).toBe(3);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(0);
@@ -2498,8 +2505,13 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(button?.querySelector("svg")).toBeTruthy();
     expect(button?.querySelector("span")?.textContent).toBe("Pick");
     expect(button?.textContent).toBe("Pick");
+    await act(async () => { button?.click(); });
+    const modal = document.querySelector(".etsy-garment-pick-modal");
+    expect(modal).toBeTruthy();
+    expect(Array.from(modal!.querySelectorAll("[data-garment-option]")).map(el => el.getAttribute("data-garment-option"))).toEqual(["C1717", "G180", "G185", "G500"]);
+    expect(modal!.querySelector('[data-garment-option="C1717"]')?.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
-      button?.click();
+      modal!.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]")?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });

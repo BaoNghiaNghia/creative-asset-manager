@@ -4,8 +4,16 @@ const ACTIVE_TIKTOK_STATUSES = new Set(["pending", "retry", "processing"]);
 
 /** Active jobs need fresher visible statuses; idle Picked pages can poll less. */
 export function pickedPollInterval(items: readonly Listing[]): number {
-  return items.some(item => ACTIVE_TIKTOK_STATUSES.has(item.tiktokListing?.status || ""))
-    ? 15_000 : 30_000;
+  const hasActiveWork = items.some(item =>
+    ACTIVE_TIKTOK_STATUSES.has(item.tiktokListing?.status || "") ||
+    Object.values(item.tiktokListingByGarment || {}).some(view =>
+      ACTIVE_TIKTOK_STATUSES.has(view?.status || "")
+    ) ||
+    (item.garmentBundles || []).some(bundle =>
+      bundle.state === "running_images" || bundle.state === "running_video"
+    )
+  );
+  return hasActiveWork ? 15_000 : 30_000;
 }
 
 /**

@@ -1,8 +1,9 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
-import {spyFetch, type Listing, type TikTokListingDraft, type TikTokListingView} from "./api";
+import {garmentQuerySuffix, spyFetch, type GarmentCode, type Listing, type TikTokListingDraft, type TikTokListingView} from "./api";
 import "./TikTokListingModalV4.css";
 import {ListingIdeaPreflightPanel} from "./ListingIdeaPreflightPanel";
+import {GarmentModalTabs, resolveActiveGarment, resolveGarmentBundles, resolveTargetGarments} from "./GarmentBundleBar";
 
 const LABELS: Record<string, string> = {
   not_queued: "Chưa tạo", pending: "Đang chờ", retry: "Chờ retry",
@@ -106,10 +107,12 @@ function CopyField({label, value, count, richDescription = false}: {
   </section>;
 }
 
-export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}: {
+export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, garmentCode, onSelectGarment}: {
   item: Listing; canManage: boolean; optimizerEnabled: boolean; onQueued: () => void;
+  garmentCode?: GarmentCode; onSelectGarment?: (sku: GarmentCode) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [localGarment, setLocalGarment] = useState<GarmentCode | null>(null);
   const [detail, setDetail] = useState<TikTokListingView | null>(null);
   const [loading, setLoading] = useState(false);
   const [queueing, setQueueing] = useState(false);
@@ -123,7 +126,18 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const dialogRef = useRef<HTMLElement>(null);
   const queuedInDialog = useRef(false);
 
-  const listing = item.tiktokListing;
+  const activeGarment = localGarment ?? garmentCode ?? resolveActiveGarment(item);
+  useEffect(() => { setLocalGarment(null); }, [garmentCode, item.listingKey]);
+  const selectBundleGarment = (sku: GarmentCode) => {
+    setDetail(null);
+    setLocalGarment(sku);
+    onSelectGarment?.(sku);
+  };
+  const gQuery = garmentQuerySuffix(activeGarment);
+  const multiGarment = resolveTargetGarments(item).length > 1;
+  const activeBundle = resolveGarmentBundles(item).find(b => b.garmentCode === activeGarment);
+  const listing = item.tiktokListingByGarment?.[activeGarment] ??
+    (activeGarment === "C1717" ? item.tiktokListing : undefined);
   const status = listing?.status || "not_queued";
   // The Picked table already displays the Etsy product title. Use only
   // TikTok-specific search terms here; keep the full draft in the detail modal.
@@ -140,7 +154,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     setLoading(true); setError("");
     try {
       const next = await spyFetch<TikTokListingView>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing");
+        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing" + gQuery);
       setDetail(next);
       return next;
     } catch (err) {
@@ -149,7 +163,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     } finally {
       setLoading(false);
     }
-  }, [item.listingKey]);
+  }, [item.listingKey, gQuery]);
   const closeDialog = () => {
     setOpen(false);
     if (queuedInDialog.current) {
@@ -202,7 +216,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     try {
       await spyFetch(
         "/listings/" + encodeURIComponent(item.listingKey) +
-        (currentStatus === "failed" ? "/tiktok-listing/retry" : "/tiktok-listing/queue"),
+        (currentStatus === "failed" ? "/tiktok-listing/retry" : "/tiktok-listing/queue") + gQuery,
         {method: "POST"});
       if (open) {
         // Refresh the parent row only when the dialog closes; otherwise a
@@ -241,7 +255,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     setRegenerating(true); setError("");
     try {
       await spyFetch<TikTokListingView>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/regenerate",
+        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/regenerate" + gQuery,
         {method: "POST"});
       queuedInDialog.current = true;
       await loadDetail();
@@ -256,7 +270,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     setResearching(true); setError("");
     try {
       const next = await spyFetch<TikTokListingView>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/ytrends/refresh",
+        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/ytrends/refresh" + gQuery,
         {method: "POST"});
       setDetail(next);
     } catch (err) {
@@ -305,8 +319,10 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
         </> : <span className="etsy-tiktok-empty-preview">
           {ACTIVE_STATUSES.includes(status) ? "Đang tạo nội dung SEO…"
             : status === "failed" ? "Chưa tạo được nội dung SEO"
+            : multiGarment && activeBundle?.state === "queued" ? `Chờ bộ trước (${activeGarment})`
             : "Chưa có bản nháp SEO"}
         </span>}
+        {multiGarment && <span className="etsy-sku-inline-chip">{activeGarment}</span>}
         {status !== "needs_fact_check" && status !== "not_queued" &&
           <span className="etsy-tiktok-preview-footer">
             <span className={"etsy-tiktok-state is-" + status}>
@@ -334,6 +350,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
             <button type="button" ref={closeRef} aria-label="Close TikTok listing"
               onClick={closeDialog}>×</button>
           </div>
+          <GarmentModalTabs item={item} activeGarment={activeGarment} onSelect={selectBundleGarment} />
           <div className="etsy-tiktok-dialog-body">
             <ListingIdeaPreflightPanel key={item.listingKey} listingKey={item.listingKey} canManage={canManage}/>
             {loading && <p role="status" className="etsy-tiktok-loading">Đang cập nhật trạng thái…</p>}

@@ -132,6 +132,15 @@ export function EtsySpyQuickInspect({
           <span><span>Listing Image</span><strong>{imageCount} <small>ảnh</small></strong></span>
           <span><span>Video UGC</span><strong>{videoCount} <small>video</small></strong></span>
         </div>
+        {listing.picked && listing.targetGarments && listing.targetGarments.length > 0 && (
+          <div className="etsy-v2-inspector-tags" style={{ marginTop: 8 }}>
+            {listing.targetGarments.map((sku, idx) => (
+              <span key={sku}>
+                {idx + 1}. {sku}{listing.activeBundleGarment === sku ? " (đang chạy)" : ""}
+              </span>
+            ))}
+          </div>
+        )}
       </section>
       <div className="etsy-v2-inspector-keywords">
         <section className="etsy-v2-inspector-section">
