@@ -713,6 +713,22 @@ class AmazonSpyModuleTests(unittest.TestCase):
                             "fullImageUrl": "https://m.media-amazon.com/images/I/715YaASD7uL._AC_SL1500_.jpg",
                         },
                         {
+                            "listingKey": "B0COLLAR01",
+                            "pageTitle": "Men's Casual Sweatshirt Pullover Sweater Casual Long Sleeve Stand Collar Quarter Button Sweaters",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 1000,
+                            "itemReviews": 2167,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71collar._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0TODDLER1",
+                            "pageTitle": "Toddler Baby Girls Sweatshirts Crewneck Pullover Long Sleeve Shirts Tops Girl Fall Winter Clothes 2-8T",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 200,
+                            "itemReviews": 1058,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71toddler._AC_SL1500_.jpg",
+                        },
+                        {
                             "listingKey": "B0ACIDWSH1",
                             "pageTitle": "Men Oversized Acid Wash Hoodie Vintage Heavyweight Cotton Top",
                             "fulfillmentClass": "FBA_3P",

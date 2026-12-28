@@ -53,7 +53,7 @@ NON_POD_CONSTRUCTION_RE = re.compile(
     r"compression|base[\s-]?layer|activewear|sportswear|athletic\s+(?:shirts?|t[\s-]?shirts?|tees?|tops?|hoodies?)|"
     r"workout\s+(?:mens?\s+|womens?\s+|long\s+sleeve\s+|short\s+sleeve\s+|fitted\s+|lightweight\s+|gym\s+)*(?:shirts?|t[\s-]?shirts?|tees?|tops?|hoodies?)|"
     r"muscle\s+(?:workout|sport|gym|shirts?|hoodies?|tees?|tops?)|fishing\s+shirts?|"
-    r"polos?|collared|button[\s-]?(?:up|down)|buttoned|hawaiian|bowling\s+shirts?|henleys?|oxford|dress\s+shirts?|business\s+casual\s+shirts?|wrinkle[\s-]?free|4[\s-]?way\s+stretch|tuxedo|wing\s+collar|french\s+cuffs?|fake\s+collar|dickey\s+collar|half\s+shirt|"
+    r"polos?|collared|stand\s+collars?|lapel\s+collars?|turn[\s-]?down\s+collars?|spread\s+collars?|quarter[\s-]?buttons?|half[\s-]?buttons?|1/4[\s-]?buttons?|henley\s+buttons?|button\s+placket|button\s+neck|button\s+collar|button[\s-]?(?:up|down)|buttoned|hawaiian|bowling\s+shirts?|henleys?|oxford|dress\s+shirts?|business\s+casual\s+shirts?|wrinkle[\s-]?free|4[\s-]?way\s+stretch|tuxedo|wing\s+collar|french\s+cuffs?|fake\s+collar|dickey\s+collar|half\s+shirt|"
     r"blouses?|tunics?|camisoles?|cami|tank[\s-]?tops?|sleeveless|halter|tube\s+tops?|crop[\s-]?tops?|cropped|crop\s+(?:sweatshirts?|hoodies?|sweaters?|shirts?|tees?|tops?)|"
     r"3/4\s+sleeves?|raglans?|undershirts?|"
     r"sheer|mesh|lace|chiffon|satin|silk|velvet|corduroy|flannel|plaid\s+shirts?|chambray|denim|leather|faux[\s-]?fur|sherpa|fuzzy|plush|chenille|crochet|crocheted|quilted|"
@@ -95,7 +95,7 @@ GENERIC_DESCRIPTOR_WORDS = frozenset({
     "sweatshirt", "sweatshirts", "crewneck", "crewnecks", "pullover", "pullovers",
     "tank", "top", "tops", "long", "sleeve", "sleeves", "raglan", "vneck", "sweater", "sweaters",
     "cotton", "comfort", "colors", "color", "colours", "colour", "blank", "blanks",
-    "apparel", "clothing", "softstyle", "style", "fit", "heavy", "blend", "oversized", "plus", "size",
+    "apparel", "clothing", "softstyle", "style", "fit", "heavy", "blend", "oversized", "oversize", "plus", "size",
     "men", "mens", "women", "womens", "kids", "youth", "boys", "girls", "adult", "unisex", "teen",
     "graphic", "printed", "streetwear", "casual", "aesthetic", "workout", "summer", "winter", "fall",
     "funny", "cute", "retro", "vintage", "gift", "gifts", "for", "with", "and", "the",
@@ -160,13 +160,14 @@ def is_generic_fashion_phrase(value: str | None) -> bool:
     distinct = [
         w
         for w in words
-        if w not in GENERIC_DESCRIPTOR_WORDS and not re.fullmatch(r"\d+(?:xl|x)?", w)
+        if w not in GENERIC_DESCRIPTOR_WORDS and not re.fullmatch(r"\d+(?:xl|x|t|m|y|yrs?)?", w)
     ]
     if not distinct:
         return True
     if len(distinct) == 1 and distinct[0] in {
         "mom", "moms", "mama", "dad", "dads", "papa", "man", "woman",
         "girl", "boy", "kid", "baby", "wife", "husband", "teacher", "nurse",
+        "floral", "flower", "flowers", "cartoon", "nature",
     }:
         return True
     return False
