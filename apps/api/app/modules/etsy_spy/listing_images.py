@@ -764,6 +764,23 @@ async def delete_listing_image(
         ListingImage.listing_key == listing_key,
         ListingImage.pack_id == pack_id,
     ).values(drive_manifest_id=None))
+    picked_for_evict = db.scalar(
+        select(Picked)
+        .where(Picked.tenant_id == tenant, Picked.listing_key == listing_key)
+        .with_for_update()
+    )
+    if picked_for_evict is not None:
+        from .listing_image_exif_sanitizer import evict_clean_export_slot
+
+        evicted_draft = evict_clean_export_slot(
+            picked_for_evict.listing_idea_draft
+            if isinstance(picked_for_evict.listing_idea_draft, dict)
+            else None,
+            pack_id=pack_id,
+            slot=slot,
+        )
+        if evicted_draft is not None:
+            picked_for_evict.listing_idea_draft = evicted_draft
     db.commit()
     return {
         "ok": True, "deleted": True, "drive_deleted": True,

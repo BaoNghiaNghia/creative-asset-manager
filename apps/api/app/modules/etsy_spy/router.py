@@ -2375,7 +2375,7 @@ def _listing_idea_preflight_view(
     valid_packs: set[str] = set()
     if image_rows:
         picked_iso = pf.when(picked.picked_at).isoformat()
-        blocked = lifecycle.render_blocked(db, tenant, key)
+        blocked: bool | None = None
         candidate_skus = list(dict.fromkeys([
             *garments,
             sku,
@@ -2392,10 +2392,12 @@ def _listing_idea_preflight_view(
                     isinstance(p_json.get("pack"), str)
                     and p_json["pack"]
                     and p_json.get("picked_at") == picked_iso
-                    and not blocked
                 ):
-                    valid_plans_by_sku[g_sku] = p_json
-                    valid_packs.add(p_json["pack"])
+                    if blocked is None:
+                        blocked = lifecycle.render_blocked(db, tenant, key)
+                    if not blocked:
+                        valid_plans_by_sku[g_sku] = p_json
+                        valid_packs.add(p_json["pack"])
     active = valid_plans_by_sku.get(sku)
     if plans_by_sku or any(ten.marked(r) for r in image_rows):
         # A previous pack may still supply a gallery preview. Never offer it for SMS.
@@ -2456,6 +2458,13 @@ def _listing_idea_preflight_view(
         "automatic_sms_writes":False}
     active_pack_id = active.get("pack") if isinstance(active, dict) else None
     view["sms_clean_exports"] = public_clean_export_summary(draft.get(CLEAN_EXPORT_KEY), pack_id=active_pack_id)
+    view["sms_clean_exports_by_pack"] = {
+        p["pack_id"]: public_clean_export_summary(
+            draft.get(CLEAN_EXPORT_KEY), pack_id=p["pack_id"], include_slots=False
+        )
+        for p in view["sms_mockups_v4"]["packs"]
+        if isinstance(p.get("pack_id"), str)
+    }
     view["marketplace_blockers"] = list(view["blockers"])
     return view
 
@@ -2545,11 +2554,14 @@ def listing_media_audit(response: Response, after: str | None = Query(None),
         view = _listing_idea_preflight_view(db, tenant, picked)
         plan = view["sms_sync_v2"]
         media = view["media_integrity"]
+        clean_exp = view.get("sms_clean_exports")
         items.append({"listing_key": picked.listing_key,
                       "media_integrity": media,
                       "ready_for_idea_review": plan["ready_for_idea_review"],
                       "idea_blockers": plan["blockers"],
-                      "readback_state": plan["readback_state"]})
+                      "readback_state": plan["readback_state"],
+                      "sms_clean_ready": bool(isinstance(clean_exp, dict) and clean_exp.get("complete_ten")),
+                      "sms_clean_software": clean_exp.get("software") if isinstance(clean_exp, dict) else None})
     response.headers["Cache-Control"] = "no-store"
     return {"policy": "CAM_SMS_SYNC_V2", "items": items, "read_only": True,
             "next_after": picked_rows[limit - 1].listing_key if len(picked_rows) > limit else None}
@@ -2635,7 +2647,7 @@ def _sms_mockup_pack(db, tenant, listing_key, body, *, lock=False):
     picked=db.scalar(stmt.with_for_update() if lock else stmt)
     if picked is None:
         raise HTTPException(404,"Picked listing not found")
-    view=_listing_idea_preflight_view(db,tenant,picked)
+    view=_listing_idea_preflight_view(db,tenant,picked,garment_code=body["garment_code"])
     matches=[p for p in view["sms_mockups_v4"]["packs"] if p["pack_id"]==body["pack_id"]
              and p["garment_code"]==body["garment_code"]]
     if (len(matches)!=1 or not matches[0]["matches_current_master"]
@@ -2696,7 +2708,7 @@ async def prepare_sms_mockups(listing_key:str,request:Request,response:Response,
     db.rollback()
     try:
         clean_state=await ensure_pack_sms_clean_exports(
-            db,tenant_id=tenant,listing_key=listing_key,pack_id=body["pack_id"],requested_profile=metadata_profile
+            db,tenant_id=tenant,listing_key=listing_key,pack_id=body["pack_id"],garment_code=body["garment_code"],requested_profile=metadata_profile
         )
         db.rollback()
         result=await prepare(pack,refs,body["color_choices"],target_id=body["target_id"],shop=body["shop"],
@@ -2765,7 +2777,7 @@ async def prepare_sms_mockups_incremental(listing_key:str,request:Request,respon
         db.rollback()
         if slots:
             clean_state=await ensure_pack_sms_clean_exports(
-                db,tenant_id=tenant,listing_key=listing_key,pack_id=body["pack_id"],requested_profile=metadata_profile
+                db,tenant_id=tenant,listing_key=listing_key,pack_id=body["pack_id"],garment_code=body["garment_code"],requested_profile=metadata_profile
             )
             db.rollback()
         evidence,total=await verify_incremental_originals(

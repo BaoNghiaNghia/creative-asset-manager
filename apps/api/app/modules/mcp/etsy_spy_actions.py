@@ -43,6 +43,7 @@ ETSY_SPY_ACTIONS = (
     "lookup_trademark",
     "inspect_listing_images_metadata",
     "sanitize_listing_images_metadata",
+    "backfill_clean_listing_images_metadata",
     "prepare_clean_sms_mockups",
     "record_sms_mockups_readback",
 )
@@ -187,7 +188,7 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                         "minimum": 1,
                         "maximum": 200,
                         "default": 1,
-                        "description": "Max jobs (1..200) for backfill_extractions.",
+                        "description": "Max jobs (1..200) for backfill_extractions, or max packs (1..20) for backfill_clean_listing_images_metadata.",
                     },
                     "queue_only": {
                         "type": "boolean",
@@ -218,9 +219,21 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "metadata_profile": {
                         "type": "string",
-                        "enum": ["auto", "photoshop", "pts", "photoshop_win", "photoshop_mac", "canva", "canvas"],
+                        "enum": [
+                            "auto",
+                            "photoshop",
+                            "pts",
+                            "photoshop_win",
+                            "photoshop_win_26",
+                            "photoshop_win_259",
+                            "photoshop_mac",
+                            "photoshop_mac_264",
+                            "photoshop_mac_2512",
+                            "canva",
+                            "canvas",
+                        ],
                         "default": "auto",
-                        "description": "Export metadata software profile ('auto'=70% PTS / 30% Canva per listing, or explicit PTS/Canva) for sanitize_listing_images_metadata / prepare_clean_sms_mockups.",
+                        "description": "Export metadata software profile ('auto'=70% PTS / 30% Canva per listing, or explicit PTS/Canva) for sanitize / backfill / prepare_clean_sms_mockups.",
                     },
                     "force_reexport": {
                         "type": "boolean",
@@ -230,7 +243,7 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                     "garment_code": {
                         "type": "string",
                         "enum": ["C1717", "G500", "G180", "G185"],
-                        "description": "Target garment SKU for prepare_clean_sms_mockups.",
+                        "description": "Target garment SKU for inspect / sanitize / backfill_clean_listing_images_metadata / prepare_clean_sms_mockups.",
                     },
                     "expected_pack_sha256": {
                         "type": "string",
@@ -451,23 +464,33 @@ async def _run_etsy_spy_action(
 
     if action == "queue_tiktok_listing":
         lk = _req_listing_key(arguments)
-        raw = etsy_router.queue_listing_tiktok_skill(listing_key=lk, principal=principal, db=session)
+        g_arg = str(arguments.get("garment_code") or "").strip()
+        raw = etsy_router.queue_listing_tiktok_skill(
+            listing_key=lk, garment=g_arg, principal=principal, db=session
+        )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
     if action == "retry_tiktok_listing":
         lk = _req_listing_key(arguments)
-        raw = etsy_router.retry_listing_tiktok_skill(listing_key=lk, principal=principal, db=session)
+        g_arg = str(arguments.get("garment_code") or "").strip()
+        raw = etsy_router.retry_listing_tiktok_skill(
+            listing_key=lk, garment=g_arg, principal=principal, db=session
+        )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
     if action == "regenerate_tiktok_listing":
         lk = _req_listing_key(arguments)
-        raw = etsy_router.regenerate_listing_tiktok_skill(listing_key=lk, principal=principal, db=session)
+        g_arg = str(arguments.get("garment_code") or "").strip()
+        raw = etsy_router.regenerate_listing_tiktok_skill(
+            listing_key=lk, garment=g_arg, principal=principal, db=session
+        )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
     if action == "refresh_tiktok_ytrends":
         lk = _req_listing_key(arguments)
+        g_arg = str(arguments.get("garment_code") or "").strip()
         raw = await etsy_router.refresh_listing_tiktok_ytrends(
-            listing_key=lk, principal=principal, db=session
+            listing_key=lk, garment=g_arg, principal=principal, db=session
         )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **(raw or {})}))
 
@@ -478,8 +501,13 @@ async def _run_etsy_spy_action(
 
         lk = _req_listing_key(arguments)
         pack_id = str(arguments.get("pack_id") or "").strip() or None
+        garment_arg = str(arguments.get("garment_code") or "").strip() or None
         raw = await inspect_pack_listing_images_metadata(
-            session, tenant_id=tenant, listing_key=lk, pack_id=pack_id
+            session,
+            tenant_id=tenant,
+            listing_key=lk,
+            pack_id=pack_id,
+            garment_code=garment_arg,
         )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
@@ -492,6 +520,7 @@ async def _run_etsy_spy_action(
 
         lk = _req_listing_key(arguments)
         pack_id = str(arguments.get("pack_id") or "").strip() or None
+        garment_arg = str(arguments.get("garment_code") or "").strip() or None
         try:
             prof = normalize_profile_choice(str(arguments.get("metadata_profile") or "auto"))
         except ValueError as exc:
@@ -502,6 +531,7 @@ async def _run_etsy_spy_action(
             tenant_id=tenant,
             listing_key=lk,
             pack_id=pack_id,
+            garment_code=garment_arg,
             requested_profile=prof,
             force_reexport=force_reexport,
         )
@@ -518,6 +548,33 @@ async def _run_etsy_spy_action(
                 }
             )
         )
+
+    if action == "backfill_clean_listing_images_metadata":
+        from app.modules.etsy_spy.listing_image_exif_sanitizer import (
+            backfill_clean_exports_batch,
+            normalize_profile_choice,
+        )
+
+        garment_arg = str(arguments.get("garment_code") or "").strip() or None
+        try:
+            prof = normalize_profile_choice(str(arguments.get("metadata_profile") or "auto"))
+        except ValueError as exc:
+            raise McpToolExecutionError("invalid_arguments", str(exc)) from exc
+        batch_limit = int(arguments.get("limit") or 5)
+        if not 1 <= batch_limit <= 20:
+            raise McpToolExecutionError(
+                "invalid_arguments",
+                "'limit' must be between 1 and 20 for backfill_clean_listing_images_metadata.",
+            )
+        raw = await backfill_clean_exports_batch(
+            session,
+            tenant_id=tenant,
+            limit=batch_limit,
+            garment_code=garment_arg,
+            requested_profile=prof,
+            dry_run=bool(arguments.get("backfill_dry_run", False)),
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
     if action == "prepare_clean_sms_mockups":
         from fastapi import Response

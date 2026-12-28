@@ -74,6 +74,10 @@ GARMENT_BY_CODE: dict[str, dict[str, Any]] = {g["code"]: g for g in GARMENT_CATA
 
 
 def normalize_garment_code(value: Any, *, default: str = "C1717") -> str:
+    from fastapi.params import Param
+
+    if isinstance(value, Param):
+        value = value.default
     if value is None or (isinstance(value, str) and not value.strip()):
         return default
     if not isinstance(value, str):

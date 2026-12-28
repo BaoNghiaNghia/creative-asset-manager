@@ -2,6 +2,7 @@
 
 Never grant public permission, proxy private media, change SMS, or infer color.
 """
+import asyncio
 import hashlib
 import re
 from urllib.parse import urljoin, urlsplit
@@ -12,6 +13,7 @@ ID = re.compile(r"[A-Za-z0-9_-]{10,128}\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 MAX_PNG = 32 * 1024 * 1024
 MAX_PACK = 160 * 1024 * 1024
+VERIFY_CONCURRENCY = 4
 
 
 def _safe_host(url):
@@ -106,32 +108,40 @@ async def prepare(pack, rows, choices, *, target_id, shop, clean_exports=None):
     expected = {p["slot"]: p for p in pack["photos"]}
     if not pack.get("verified_ten") or len(rows) != 10 or {r.slot for r in rows} != set(expected):
         raise ValueError("pack_changed")
-    evidence = {}
-    total = 0
+
+    sorted_rows = sorted(rows, key=lambda x: x.slot)
+    slot_specs = []
+    for r in sorted_rows:
+        if (
+            r.output_sha256 != expected[r.slot]["output_sha256"]
+            or not ID.fullmatch(r.drive_file_id or "")
+            or r.drive_file_id == r.drive_thumbnail_id
+        ):
+            raise ValueError("original_identity_changed")
+        if clean_exports is not None:
+            ce = _resolve_clean_slot_entry(clean_exports, r.slot, r)
+            url = "https://drive.google.com/uc?export=download&id=" + ce["clean_drive_file_id"]
+            slot_specs.append((r, url, ce["clean_sha256"], True, ce))
+        else:
+            url = "https://drive.google.com/uc?export=download&id=" + r.drive_file_id
+            slot_specs.append((r, url, r.output_sha256, False, None))
+
+    sem = asyncio.Semaphore(VERIFY_CONCURRENCY)
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(25, connect=5),
         trust_env=False,
         follow_redirects=False,
         headers={"Cache-Control": "no-store"},
     ) as client:
-        for r in sorted(rows, key=lambda x: x.slot):
-            if (
-                r.output_sha256 != expected[r.slot]["output_sha256"]
-                or not ID.fullmatch(r.drive_file_id or "")
-                or r.drive_file_id == r.drive_thumbnail_id
-            ):
-                raise ValueError("original_identity_changed")
-            if clean_exports is not None:
-                ce = _resolve_clean_slot_entry(clean_exports, r.slot, r)
-                url = "https://drive.google.com/uc?export=download&id=" + ce["clean_drive_file_id"]
-                total += await verify_public_png(
-                    client,
-                    url,
-                    ce["clean_sha256"],
-                    min(MAX_PNG, MAX_PACK - total),
-                    forbid_ai_metadata=True,
+
+        async def _verify_one(spec):
+            r, url, expected_sha, forbid_ai, ce = spec
+            async with sem:
+                sz = await verify_public_png(
+                    client, url, expected_sha, MAX_PNG, forbid_ai_metadata=forbid_ai
                 )
-                evidence[r.slot] = {
+            if ce is not None:
+                ev = {
                     "url": url,
                     "output_sha256": r.output_sha256,
                     "clean_sha256": ce["clean_sha256"],
@@ -140,15 +150,19 @@ async def prepare(pack, rows, choices, *, target_id, shop, clean_exports=None):
                     "verified_original": True,
                 }
             else:
-                url = "https://drive.google.com/uc?export=download&id=" + r.drive_file_id
-                total += await verify_public_png(
-                    client, url, r.output_sha256, min(MAX_PNG, MAX_PACK - total)
-                )
-                evidence[r.slot] = {
+                ev = {
                     "url": url,
                     "output_sha256": r.output_sha256,
                     "verified_original": True,
                 }
+            return r.slot, sz, ev
+
+        verified = await asyncio.gather(*[_verify_one(sp) for sp in slot_specs])
+
+    total = sum(sz for _, sz, _ in verified)
+    if total > MAX_PACK:
+        raise ValueError("original_png_size_limit")
+    evidence = {slot: ev for slot, _, ev in verified}
     result = plan_chunks(pack, evidence, choices, target_id=target_id, shop=shop)
     return {
         **result,
@@ -161,7 +175,7 @@ async def prepare(pack, rows, choices, *, target_id, shop, clean_exports=None):
 
 
 async def verify_incremental_originals(pack, rows, slots, *, clean_exports=None):
-    """Verify only the next selected PNGs (preferring sanitized PTS/Canva Drive exports)."""
+    """Verify only the next selected PNGs concurrently (preferring sanitized PTS/Canva exports)."""
     if not slots:
         return {}, 0
     from .imagegen_root_sharing import run_root_sharing
@@ -172,33 +186,40 @@ async def verify_incremental_originals(pack, rows, slots, *, clean_exports=None)
     by_slot = {r.slot: r for r in rows}
     if set(by_slot) != set(expected) or len(rows) != len(expected) or len(slots) > 6:
         raise ValueError("pack_changed")
-    evidence = {}
-    total = 0
+
+    slot_specs = []
+    for slot in slots:
+        r = by_slot[slot]
+        if (
+            r.output_sha256 != expected[slot]["output_sha256"]
+            or not ID.fullmatch(r.drive_file_id or "")
+            or r.drive_file_id == r.drive_thumbnail_id
+        ):
+            raise ValueError("original_identity_changed")
+        if clean_exports is not None:
+            ce = _resolve_clean_slot_entry(clean_exports, slot, r)
+            url = "https://drive.google.com/uc?export=download&id=" + ce["clean_drive_file_id"]
+            slot_specs.append((slot, r, url, ce["clean_sha256"], True, ce))
+        else:
+            url = "https://drive.google.com/uc?export=download&id=" + r.drive_file_id
+            slot_specs.append((slot, r, url, r.output_sha256, False, None))
+
+    sem = asyncio.Semaphore(VERIFY_CONCURRENCY)
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(25, connect=5),
         trust_env=False,
         follow_redirects=False,
         headers={"Cache-Control": "no-store"},
     ) as client:
-        for slot in slots:
-            r = by_slot[slot]
-            if (
-                r.output_sha256 != expected[slot]["output_sha256"]
-                or not ID.fullmatch(r.drive_file_id or "")
-                or r.drive_file_id == r.drive_thumbnail_id
-            ):
-                raise ValueError("original_identity_changed")
-            if clean_exports is not None:
-                ce = _resolve_clean_slot_entry(clean_exports, slot, r)
-                url = "https://drive.google.com/uc?export=download&id=" + ce["clean_drive_file_id"]
-                total += await verify_public_png(
-                    client,
-                    url,
-                    ce["clean_sha256"],
-                    min(MAX_PNG, MAX_PACK - total),
-                    forbid_ai_metadata=True,
+
+        async def _verify_one(spec):
+            slot, r, url, expected_sha, forbid_ai, ce = spec
+            async with sem:
+                sz = await verify_public_png(
+                    client, url, expected_sha, MAX_PNG, forbid_ai_metadata=forbid_ai
                 )
-                evidence[slot] = {
+            if ce is not None:
+                ev = {
                     "url": url,
                     "output_sha256": r.output_sha256,
                     "clean_sha256": ce["clean_sha256"],
@@ -207,13 +228,17 @@ async def verify_incremental_originals(pack, rows, slots, *, clean_exports=None)
                     "verified_original": True,
                 }
             else:
-                url = "https://drive.google.com/uc?export=download&id=" + r.drive_file_id
-                total += await verify_public_png(
-                    client, url, r.output_sha256, min(MAX_PNG, MAX_PACK - total)
-                )
-                evidence[slot] = {
+                ev = {
                     "url": url,
                     "output_sha256": r.output_sha256,
                     "verified_original": True,
                 }
+            return slot, sz, ev
+
+        verified = await asyncio.gather(*[_verify_one(sp) for sp in slot_specs])
+
+    total = sum(sz for _, sz, _ in verified)
+    if total > MAX_PACK:
+        raise ValueError("original_png_size_limit")
+    evidence = {slot: ev for slot, _, ev in verified}
     return evidence, total

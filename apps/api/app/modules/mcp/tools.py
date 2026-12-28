@@ -523,7 +523,7 @@ async def _dispatch_mcp_tool_raw(
     if name == "cam_etsy_spy_query":
         return execute_etsy_spy_query(arguments, context.principal)
     if name == "cam_etsy_spy_get_listing":
-        return execute_etsy_spy_get_listing(arguments, context.principal)
+        return await execute_etsy_spy_get_listing(arguments, context.principal)
     if name == "cam_gatorhats_query":
         return execute_gatorhats_query(arguments, context.principal)
     if name == "cam_gatorhats_get_item":

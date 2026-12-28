@@ -299,6 +299,16 @@ def etsy_spy_tool_definitions(read_only_annotations: dict[str, Any]) -> list[dic
                         "default": True,
                         "description": "Include full SMS Listing Idea preflight, media integrity, and mockup pack plan when Picked.",
                     },
+                    "garment_code": {
+                        "type": "string",
+                        "enum": ["C1717", "G500", "G180", "G185"],
+                        "description": "Optional target garment SKU to scope preflight and image forensics.",
+                    },
+                    "include_image_forensics": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "When true on a Picked listing, inspects raw Google Drive PNG EXIF/XMP/C2PA caBX chunks vs sanitized PTS/Canva exports in read-only mode.",
+                    },
                     "include_inline_image": {
                         "type": "boolean",
                         "default": False,
@@ -1033,7 +1043,7 @@ def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipa
         raise _translate_http_exc(exc) from exc
 
 
-def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPrincipal) -> dict[str, Any]:
+async def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPrincipal) -> dict[str, Any]:
     from app.modules.mcp import tools as mcp_tools
     from app.modules.mcp.tools import McpToolExecutionError
 
@@ -1045,6 +1055,14 @@ def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPr
             "'listing_key' must be a numeric Etsy Listing ID (4..20 digits).",
         )
     include_preflight = bool(arguments.get("include_preflight", True))
+    include_image_forensics = bool(arguments.get("include_image_forensics", False))
+    raw_garment = str(arguments.get("garment_code") or "").strip().upper()
+    if raw_garment and raw_garment not in {"C1717", "G500", "G180", "G185"}:
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            "'garment_code' must be one of C1717, G500, G180, G185.",
+        )
+    garment_arg = raw_garment or None
     tenant = principal.active_tenant_id
 
     try:
@@ -1210,10 +1228,15 @@ def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPr
                 gallery = galleries[0] if galleries else {"listingKey": listing_key, "total": 0, "groups": []}
                 if len(listing_key) >= 5:
                     tiktok_detail = etsy_router.listing_tiktok_skill_detail(
-                        listing_key=listing_key, principal=principal, db=session
+                        listing_key=listing_key,
+                        garment=garment_arg or "",
+                        principal=principal,
+                        db=session,
                     )
                 if include_preflight:
-                    preflight_view = etsy_router._listing_idea_preflight_view(session, tenant, picked)
+                    preflight_view = etsy_router._listing_idea_preflight_view(
+                        session, tenant, picked, garment_code=garment_arg
+                    )
 
             muse_job = session.get(CamMuseJob, (tenant, listing_key))
             video_ugc = (
@@ -1319,8 +1342,37 @@ def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: CurrentPr
                     }
                     for row in sms_lifecycle_rows
                 ],
-                "listing_idea_preflight": preflight_view,
             }
+            if include_image_forensics:
+                if not is_picked:
+                    payload["listing_images_forensics"] = {
+                        "available": False,
+                        "reason": "Listing is not Picked.",
+                    }
+                else:
+                    from app.modules.etsy_spy.listing_image_exif_sanitizer import (
+                        inspect_pack_listing_images_metadata,
+                    )
+
+                    try:
+                        forensics = await inspect_pack_listing_images_metadata(
+                            session,
+                            tenant_id=tenant,
+                            listing_key=listing_key,
+                            garment_code=garment_arg,
+                            compact_slots=True,
+                        )
+                        payload["listing_images_forensics"] = {"available": True, **forensics}
+                    except HTTPException as f_exc:
+                        if f_exc.status_code in (404, 409):
+                            payload["listing_images_forensics"] = {
+                                "available": False,
+                                "status_code": f_exc.status_code,
+                                "reason": str(f_exc.detail),
+                            }
+                        else:
+                            raise
+            payload["listing_idea_preflight"] = preflight_view
             return bounded(sanitize_mcp_payload(payload))
     except McpToolExecutionError:
         raise
