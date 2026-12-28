@@ -990,10 +990,10 @@ function SpyTools({ searching, children }: { searching: boolean; children: React
       if (target instanceof Element && !target.closest("dialog") &&
         !toggle.current?.contains(target) && !panel.current?.contains(target)) setOpen(false);
     };
-    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("click", dismiss, true);
     document.addEventListener("focusin", dismiss);
     return () => {
-      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("click", dismiss, true);
       document.removeEventListener("focusin", dismiss);
     };
   }, [open]);

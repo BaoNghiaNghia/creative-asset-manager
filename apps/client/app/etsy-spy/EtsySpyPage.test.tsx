@@ -2583,6 +2583,19 @@ describe("Etsy Spy native CAM dashboard", () => {
       'button[aria-label="Pick Rudolph Shirt"]')?.disabled).toBe(true);
   });
 
+  it("dismisses compact tools on an outside click without a preceding pointer event", async () => {
+    await start();
+    const toggle = container!.querySelector<HTMLButtonElement>(".etsy-tools-toggle")!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const input = container!.querySelector<HTMLInputElement>(".etsy-search-box input")!;
+    expect(document.activeElement).toBe(input);
+    await act(async () => input.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => document.body.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("keeps marketplace and overview filters together and shares selection with compact controls", async () => {
     await start();
     const bar = container!.querySelector(".etsy-spy-topbar")!;
