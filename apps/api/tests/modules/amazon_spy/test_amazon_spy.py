@@ -666,7 +666,49 @@ class AmazonSpyModuleTests(unittest.TestCase):
                             "fulfillmentClass": "FBA_3P",
                             "boughtPastMonth": 100,
                             "itemReviews": 14,
+                            "observedAt": "2026-12-28T06:00:00Z",
                             "fullImageUrl": "https://m.media-amazon.com/images/I/71fast._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0NONPOD01",
+                            "pageTitle": "Men's Hawaiian Button Up Shirt with Chest Pocket, Beach Top",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 200,
+                            "itemReviews": 310,
+                            "bsrClothing": 35000,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71hawaii._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0PLAIN001",
+                            "pageTitle": "Womens Casual Hoodies Long Sleeve Sweatshirt Drawstring Hooded Pullover Top",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 100,
+                            "itemReviews": 2734,
+                            "bsrClothing": 60832,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71plain._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0DEADBSR1",
+                            "pageTitle": "Cute Dachshund Dinosaur Funny Wiener Dog T-Shirt",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": None,
+                            "itemReviews": 150,
+                            "bsrClothing": 1344107,
+                            "daysOnMarket": 1500,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71dead._AC_SL1500_.jpg",
+                        },
+                        {
+                            "listingKey": "B0OUTSEAS1",
+                            "pageTitle": "My Favorite People Call Me Papa - Funny Fathers Day T Shirt for Papa",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 500,
+                            "itemReviews": 8510,
+                            "bsrClothing": 15617,
+                            "observedAt": "2026-12-28T06:00:00Z",
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71papa._AC_SL1500_.jpg",
                         },
                     ]
                 },
@@ -693,7 +735,8 @@ class AmazonSpyModuleTests(unittest.TestCase):
             "https://www.amazon.com/dp/B0REV101CH",
         )
 
-        # Searching excluded B0LOWPROOF explains qualification_or_source_evidence
+        # Searching excluded B0LOWPROOF & B0NONPOD01 explains qualification_or_source_evidence,
+        # while out-of-season B0OUTSEAS1 routes to Later!
         diag_res = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible&q=B0LOWPROOF")
         self.assertEqual(diag_res.status_code, 200)
         self.assertEqual(diag_res.json()["total"], 0)
@@ -701,6 +744,18 @@ class AmazonSpyModuleTests(unittest.TestCase):
             diag_res.json()["visibilityDiagnostic"],
             {"listingKey": "B0LOWPROOF", "reason": "qualification_or_source_evidence"},
         )
+
+        nonpod_diag = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible&q=B0NONPOD01")
+        self.assertEqual(nonpod_diag.status_code, 200)
+        self.assertEqual(nonpod_diag.json()["total"], 0)
+        self.assertEqual(
+            nonpod_diag.json()["visibilityDiagnostic"],
+            {"listingKey": "B0NONPOD01", "reason": "qualification_or_source_evidence"},
+        )
+
+        later_res = self.client.get("/api/v1/etsy-spy/listings?pick_state=later")
+        self.assertEqual(later_res.status_code, 200)
+        self.assertEqual({it["amazonAsin"] for it in later_res.json()["items"]}, {"B0OUTSEAS1"})
 
 
 if __name__ == "__main__":

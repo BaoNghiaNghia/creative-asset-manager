@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 
+from .eligibility import classify_amazon_listing, core_occasion_for_title, extract_design_phrase
 from .model import (
     AmazonSpyAgent,
     AmazonSpyBatch,
@@ -387,46 +388,89 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
             db.add(current_listing)
         seen_listings[asin] = current_listing
 
+        raw_phrase = clean_text(l_row.get("designPhrase"), 320)
+        brand_val = clean_text(l_row.get("brandName"), 220)
+        fc_val = clean_text(l_row.get("fulfillmentClass"), 40)
+        src_kind = "shop" if l_row.get("sourceKind") == "shop" else "search"
+        sbadge_val = clean_text(l_row.get("searchBadge"), 120)
+        bestseller_val = bool(l_row.get("bestseller") is True)
+        bought_val = clean_int(l_row.get("boughtPastMonth"))
+        bsr_val = clean_int(l_row.get("bsrClothing"))
+        dom_val = clean_int(l_row.get("daysOnMarket"))
+        rev_val = clean_int(l_row.get("itemReviews"))
+        occ_val = clean_text(l_row.get("occasionLane"), 64) or core_occasion_for_title(title) or "evergreen"
+        tm_risk_val = clean_text(l_row.get("tmRisk"), 40) or "clear"
+        obs_moment = clean_moment(l_row.get("observedAt")) or now
+        resolved_img = full_img or thumb_img
+
+        incoming_bucket = clean_text(l_row.get("qualificationBucket"), 32) or "eligible"
+        verified_bucket, verified_reason = classify_amazon_listing(
+            title=title,
+            brand_name=brand_val,
+            fulfillment_class=fc_val,
+            source_kind=src_kind,
+            occasion_lane=occ_val,
+            tm_risk=tm_risk_val,
+            bought_past_month=bought_val,
+            bsr_clothing=bsr_val,
+            days_on_market=dom_val,
+            item_reviews=rev_val,
+            search_badge=sbadge_val,
+            bestseller=bestseller_val,
+            has_image=bool(resolved_img),
+            ref_dt=obs_moment,
+        )
+        if incoming_bucket in ("observed", "rejected"):
+            final_bucket = incoming_bucket
+        elif incoming_bucket == "later" and verified_bucket != "observed":
+            final_bucket = "later"
+        else:
+            final_bucket = verified_bucket
+
         current_listing.representative_asin = rep_asin
         current_listing.agent_id = agent.id
         current_listing.source_session_id = sid
         current_listing.keyword = kw
-        current_listing.source_kind = "shop" if l_row.get("sourceKind") == "shop" else "search"
+        current_listing.source_kind = src_kind
         current_listing.title = title
-        current_listing.design_phrase = clean_text(l_row.get("designPhrase"), 320)
+        current_listing.design_phrase = raw_phrase or (extract_design_phrase(title, brand_val) or None)
         current_listing.apparel_type = clean_text(l_row.get("apparelType"), 64)
-        current_listing.fulfillment_class = clean_text(l_row.get("fulfillmentClass"), 40)
-        current_listing.brand_name = clean_text(l_row.get("brandName"), 220)
+        current_listing.fulfillment_class = fc_val
+        current_listing.brand_name = brand_val
         current_listing.seller_name = clean_text(l_row.get("sellerName"), 220)
         current_listing.merchant_id = clean_text(l_row.get("merchantId"), 80)
         current_listing.url = prod_url
         current_listing.source_shop_url = shop_url
-        current_listing.full_image_url = full_img or thumb_img
+        current_listing.full_image_url = resolved_img
         current_listing.thumbnail_url = thumb_img or full_img
-        current_listing.search_badge = clean_text(l_row.get("searchBadge"), 120)
-        current_listing.bestseller = bool(l_row.get("bestseller") is True)
+        current_listing.search_badge = sbadge_val
+        current_listing.bestseller = bestseller_val
         current_listing.price_usd = clean_float(l_row.get("priceUsd"))
-        current_listing.bought_past_month = clean_int(l_row.get("boughtPastMonth"))
-        current_listing.bsr_clothing = clean_int(l_row.get("bsrClothing"))
+        current_listing.bought_past_month = bought_val
+        current_listing.bsr_clothing = bsr_val
         current_listing.bsr_sub = clean_int(l_row.get("bsrSub"))
         current_listing.bsr_sub_category = clean_text(l_row.get("bsrSubCategory"), 160)
         current_listing.date_first_available = clean_text(l_row.get("dateFirstAvailable"), 64)
-        current_listing.days_on_market = clean_int(l_row.get("daysOnMarket"))
+        current_listing.days_on_market = dom_val
         current_listing.rating = clean_float(l_row.get("rating"))
-        current_listing.item_reviews = clean_int(l_row.get("itemReviews"))
+        current_listing.item_reviews = rev_val
         current_listing.demand_score = clean_int(l_row.get("demandScore")) or 0
-        current_listing.qualification_bucket = clean_text(l_row.get("qualificationBucket"), 32) or "eligible"
-        current_listing.eligibility_gate = clean_text(l_row.get("eligibilityGate"), 64)
+        current_listing.qualification_bucket = final_bucket
+        current_listing.eligibility_gate = (
+            clean_text(l_row.get("eligibilityGate"), 64) or verified_reason
+            if final_bucket == "eligible"
+            else verified_reason
+        )
         current_listing.eligibility_label = clean_text(l_row.get("eligibilityLabel"), 160)
-        current_listing.occasion_lane = clean_text(l_row.get("occasionLane"), 64) or "evergreen"
+        current_listing.occasion_lane = occ_val
         current_listing.tm_key = clean_text(l_row.get("tmKey"), 180)
-        current_listing.tm_risk = clean_text(l_row.get("tmRisk"), 40) or "clear"
+        current_listing.tm_risk = tm_risk_val
         current_listing.occurrences = max(1, clean_int(l_row.get("occurrences")) or 1)
         current_listing.keyword_count = max(1, clean_int(l_row.get("keywordCount")) or 1)
         current_listing.variation_count = max(1, clean_int(l_row.get("variationCount")) or 1)
-        current_listing.is_current = current_listing.qualification_bucket != "rejected"
+        current_listing.is_current = final_bucket != "rejected"
         current_listing.metadata_json = _bounded_metadata(l_row)
-        current_listing.observed_at = clean_moment(l_row.get("observedAt")) or now
+        current_listing.observed_at = obs_moment
         current_listing.updated_at = clean_moment(l_row.get("updatedAt")) or now
 
     seen_trademarks: dict[str, AmazonSpyTrademark] = {}

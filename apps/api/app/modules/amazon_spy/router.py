@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.modules.authorization.principal import CurrentPrincipal, require_permission
 from app.modules.etsy_spy.extraction import lock_extraction_queue
+from .eligibility import amazon_eligible_sql_conditions
 from .model import (
     AmazonSpyAgent,
     AmazonSpyBlacklist,
@@ -131,18 +132,7 @@ def _state_predicates(tenant_id: str, state: str, phrases: list[str]) -> list[An
     else:
         preds.append(not_(picked_exists))
         preds.append(not_(later_exists))
-        preds.append(
-            or_(
-                AmazonSpyListing.qualification_bucket.is_(None),
-                AmazonSpyListing.qualification_bucket.in_(("eligible", "picked")),
-            )
-        )
-        preds.append(
-            or_(
-                func.coalesce(AmazonSpyListing.item_reviews, 0) > 100,
-                func.coalesce(AmazonSpyListing.bought_past_month, 0) >= 100,
-            )
-        )
+        preds.extend(amazon_eligible_sql_conditions())
     return preds
 
 
