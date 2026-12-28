@@ -622,6 +622,86 @@ class AmazonSpyModuleTests(unittest.TestCase):
             self.assertIsNotNone(s.get(AmazonSpyPicked, (self.tenant_a.id, "B0CATDOG99")))
             self.assertIsNotNone(s.get(EtsySpyPicked, (self.tenant_a.id, amz_rkey)))
 
+    def test_amazon_rating_or_bought_100_eligibility_gate_and_first_image_projection(self):
+        pair_res = self.client.post("/api/v1/amazon-spy/agents", json={"name": "Gate-Scout"})
+        self.assertEqual(pair_res.status_code, 201)
+        agent_id = pair_res.json()["agent_id"]
+        token = pair_res.json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        sync_res = self.client.post(
+            f"/api/v1/amazon-spy/agents/{agent_id}/sync",
+            headers=headers,
+            json={
+                "schema_version": 1,
+                "marketplace": "amazon",
+                "batch_id": "batch-gate-100",
+                "records": {
+                    "listings": [
+                        {
+                            "listingKey": "B0LOWPROOF",
+                            "pageTitle": "Low Proof Funny Cat Shirt",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": 50,
+                            "itemReviews": 100,
+                            "imageUrls": [
+                                "https://m.media-amazon.com/images/I/71low._AC_SL1500_.jpg"
+                            ],
+                        },
+                        {
+                            "listingKey": "B0REV101OK",
+                            "representativeAsin": "B0REV101CH",
+                            "pageTitle": "High Rating Retro Goose Shirt",
+                            "fulfillmentClass": "MERCH_ON_DEMAND",
+                            "boughtPastMonth": None,
+                            "itemReviews": 101,
+                            "imageUrls": [
+                                "https://m.media-amazon.com/images/I/71firstHero._AC_UF1000,1000_QL80_.jpg",
+                                "https://m.media-amazon.com/images/I/71secondChart._AC_SL1500_.jpg",
+                            ],
+                        },
+                        {
+                            "listingKey": "B0BUY100OK",
+                            "pageTitle": "Fast Mover Valentine Bow Sweatshirt",
+                            "fulfillmentClass": "FBA_3P",
+                            "boughtPastMonth": 100,
+                            "itemReviews": 14,
+                            "fullImageUrl": "https://m.media-amazon.com/images/I/71fast._AC_SL1500_.jpg",
+                        },
+                    ]
+                },
+            },
+        )
+        self.assertEqual(sync_res.status_code, 200)
+
+        # Both /api/v1/amazon-spy/listings and unified /api/v1/etsy-spy/listings
+        # must surface ONLY B0REV101OK (>100 ratings) and B0BUY100OK (Bought >= 100).
+        amz_elig = self.client.get("/api/v1/amazon-spy/listings?state=eligible")
+        self.assertEqual(amz_elig.status_code, 200)
+        self.assertEqual({it["listingKey"] for it in amz_elig.json()["items"]}, {"B0REV101OK", "B0BUY100OK"})
+
+        uni_elig = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible")
+        self.assertEqual(uni_elig.status_code, 200)
+        uni_items = {it["amazonAsin"]: it for it in uni_elig.json()["items"]}
+        self.assertEqual(set(uni_items.keys()), {"B0REV101OK", "B0BUY100OK"})
+        self.assertEqual(
+            uni_items["B0REV101OK"]["thumbnailUrl"],
+            "https://m.media-amazon.com/images/I/71firstHero._AC_UF1000,1000_QL80_.jpg",
+        )
+        self.assertEqual(
+            uni_items["B0REV101OK"]["url"],
+            "https://www.amazon.com/dp/B0REV101CH",
+        )
+
+        # Searching excluded B0LOWPROOF explains qualification_or_source_evidence
+        diag_res = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible&q=B0LOWPROOF")
+        self.assertEqual(diag_res.status_code, 200)
+        self.assertEqual(diag_res.json()["total"], 0)
+        self.assertEqual(
+            diag_res.json()["visibilityDiagnostic"],
+            {"listingKey": "B0LOWPROOF", "reason": "qualification_or_source_evidence"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

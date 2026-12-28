@@ -38,6 +38,7 @@ from app.modules.amazon_spy.redesign_bridge import (
 from app.modules.amazon_spy.service import (
     freshness as amazon_freshness,
     verified_amazon_image_url,
+    verified_amazon_product_url,
 )
 from app.modules.muse_bridge.model import CamMuseJob
 from app.modules.processing.model import ProcessingJobModel
@@ -171,6 +172,14 @@ def amazon_day_condition(
     return and_(AmazonSpyListing.observed_at >= since, AmazonSpyListing.observed_at < before)
 
 
+def amazon_demand_gate_condition():
+    """Amazon Spy Eligible gate: strictly > 100 ratings (item_reviews) OR Bought >= 100."""
+    return or_(
+        func.coalesce(AmazonSpyListing.item_reviews, 0) > 100,
+        func.coalesce(AmazonSpyListing.bought_past_month, 0) >= 100,
+    )
+
+
 def amazon_state_conditions(
     db: Session,
     tenant_id: str,
@@ -255,6 +264,7 @@ def amazon_state_conditions(
                     AmazonSpyListing.qualification_bucket.is_(None),
                     AmazonSpyListing.qualification_bucket.in_(("eligible", "picked")),
                 ),
+                amazon_demand_gate_condition(),
             )
         )
     if observed_bounds is not None:
@@ -840,8 +850,28 @@ def serialize_amazon_unified_item(
             "keywordSmsSourceStatus": meta.get("keywordSmsStatus") or "ready",
         }
 
-    full_img = verified_amazon_image_url(row.full_image_url) or verified_amazon_image_url(row.thumbnail_url)
-    thumb_img = verified_amazon_image_url(row.thumbnail_url) or full_img
+    meta_imgs = meta.get("imageUrls") if isinstance(meta.get("imageUrls"), list) else []
+    first_meta_img = next(
+        (verified_amazon_image_url(u) for u in meta_imgs if verified_amazon_image_url(u)),
+        None,
+    )
+    full_img = (
+        verified_amazon_image_url(row.full_image_url)
+        or verified_amazon_image_url(meta.get("fullImageUrl"))
+        or first_meta_img
+        or verified_amazon_image_url(row.thumbnail_url)
+        or verified_amazon_image_url(meta.get("thumbnailUrl"))
+    )
+    thumb_img = (
+        verified_amazon_image_url(row.thumbnail_url)
+        or verified_amazon_image_url(meta.get("thumbnailUrl"))
+        or first_meta_img
+        or full_img
+    )
+    try:
+        prod_url = verified_amazon_product_url(row.url) or f"https://www.amazon.com/dp/{adapter.rep_asin}"
+    except HTTPException:
+        prod_url = f"https://www.amazon.com/dp/{adapter.rep_asin}"
     badge = _amazon_badge_display(row)
     fulfillment = row.fulfillment_class or "FBM_POD"
     later_manual = adapter.later_row is not None
@@ -887,7 +917,7 @@ def serialize_amazon_unified_item(
         "laterSeedKey": None,
         "laterAutoKeyword": None,
         "pageTitle": row.title or row.design_phrase or adapter.rep_asin,
-        "url": row.url or f"https://www.amazon.com/dp/{adapter.rep_asin}",
+        "url": prod_url,
         "badge": badge,
         "thumbnailUrl": thumb_img,
         "fullImageUrl": full_img,
@@ -1467,6 +1497,8 @@ def diagnose_amazon_visibility(
     hay = " ".join(filter(None, [row.title, row.design_phrase, row.brand_name, row.keyword])).lower()
     if any(p in hay for p in phrases):
         return {"listingKey": asin, "reason": "blacklist"}
+    if not ((row.item_reviews or 0) > 100 or (row.bought_past_month or 0) >= 100):
+        return {"listingKey": asin, "reason": "qualification_or_source_evidence"}
     if observed_bounds is not None:
         since, before = observed_bounds
         obs = row.observed_at

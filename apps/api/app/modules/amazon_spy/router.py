@@ -137,6 +137,12 @@ def _state_predicates(tenant_id: str, state: str, phrases: list[str]) -> list[An
                 AmazonSpyListing.qualification_bucket.in_(("eligible", "picked")),
             )
         )
+        preds.append(
+            or_(
+                func.coalesce(AmazonSpyListing.item_reviews, 0) > 100,
+                func.coalesce(AmazonSpyListing.bought_past_month, 0) >= 100,
+            )
+        )
     return preds
 
 
@@ -165,8 +171,26 @@ def _serialize_listing(
         "merchantId": row.merchant_id,
         "url": row.url or f"https://www.amazon.com/dp/{rep_asin}",
         "sourceShopUrl": row.source_shop_url,
-        "fullImageUrl": verified_amazon_image_url(row.full_image_url),
-        "thumbnailUrl": verified_amazon_image_url(row.thumbnail_url) or verified_amazon_image_url(row.full_image_url),
+        "fullImageUrl": verified_amazon_image_url(row.full_image_url)
+        or next(
+            (
+                verified_amazon_image_url(u)
+                for u in (meta.get("imageUrls") if isinstance(meta.get("imageUrls"), list) else [])
+                if verified_amazon_image_url(u)
+            ),
+            None,
+        )
+        or verified_amazon_image_url(row.thumbnail_url),
+        "thumbnailUrl": verified_amazon_image_url(row.thumbnail_url)
+        or verified_amazon_image_url(row.full_image_url)
+        or next(
+            (
+                verified_amazon_image_url(u)
+                for u in (meta.get("imageUrls") if isinstance(meta.get("imageUrls"), list) else [])
+                if verified_amazon_image_url(u)
+            ),
+            None,
+        ),
         "searchBadge": row.search_badge,
         "bestseller": bool(row.bestseller),
         "priceUsd": row.price_usd,

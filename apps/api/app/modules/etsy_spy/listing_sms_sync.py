@@ -145,8 +145,11 @@ def safe_product_image(value):
         return False
     try:
         p = urlsplit(value)
-        return (p.scheme == "https" and p.netloc == "i.etsystatic.com" and p.path
-                and not p.fragment)
+        if p.scheme != "https" or not p.path or p.fragment or p.query or p.username or p.password:
+            return False
+        if p.netloc in {"i.etsystatic.com", "img.etsystatic.com"}:
+            return True
+        return p.netloc == "m.media-amazon.com" and p.path.startswith("/images/I/")
     except ValueError:
         return False
 

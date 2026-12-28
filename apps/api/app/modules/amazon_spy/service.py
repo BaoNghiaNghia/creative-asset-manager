@@ -33,7 +33,7 @@ MAX_INVENTORY_BYTES = 4 * 1024 * 1024
 MAX_INVENTORY_ROWS = 15000
 SECTIONS = ("sessions", "keywords", "listings", "trademarks")
 
-_AMAZON_IMAGE_PATH_RE = re.compile(r"^/images/I/[A-Za-z0-9._%+-]+\.(?:jpg|jpeg|png|webp|gif)$", re.I)
+_AMAZON_IMAGE_PATH_RE = re.compile(r"^/images/I/[A-Za-z0-9.,_%+-]+\.(?:jpg|jpeg|png|webp|gif)$", re.I)
 _AMAZON_PRODUCT_HOSTS = frozenset({"www.amazon.com", "amazon.com"})
 
 
@@ -249,6 +249,13 @@ def _bounded_metadata(row: dict[str, Any]) -> dict[str, Any]:
                 for item in raw[:24]
                 if isinstance(item, (str, int)) and str(item).strip()
             ]
+    raw_imgs = row.get("imageUrls") or row.get("images")
+    if isinstance(raw_imgs, list):
+        valid_imgs = [
+            u for u in (verified_amazon_image_url(item, strict=False) for item in raw_imgs[:6]) if u
+        ]
+        if valid_imgs:
+            meta["imageUrls"] = valid_imgs
     for scalar_key in ("keywordSmsStatus", "eligibilityLabel", "eligibilityGate", "qualificationBucket"):
         val = row.get(scalar_key)
         if isinstance(val, str) and val.strip():
@@ -355,6 +362,13 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         img_source = l_row.get("imageSource")
         if isinstance(img_source, dict) and img_source.get("url") and not full_img:
             full_img = verified_amazon_image_url(img_source.get("url"), strict=True)
+        gallery_list = l_row.get("imageUrls") or l_row.get("images")
+        if isinstance(gallery_list, list) and not full_img:
+            for candidate_img in gallery_list[:6]:
+                first_valid = verified_amazon_image_url(candidate_img, strict=False)
+                if first_valid:
+                    full_img = first_valid
+                    break
         prod_url = verified_amazon_product_url(l_row.get("url")) or f"https://www.amazon.com/dp/{rep_asin}"
         shop_url = verified_amazon_product_url(l_row.get("sourceShopUrl"))
 

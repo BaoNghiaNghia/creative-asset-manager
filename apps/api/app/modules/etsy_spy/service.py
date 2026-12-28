@@ -137,7 +137,7 @@ def verified_url(value: Any, hosts: set[str] | None = None) -> str | None:
     return url
 
 
-_AMAZON_PICKED_IMAGE_PATH_RE = re.compile(r"^/images/I/[A-Za-z0-9._%+-]+\.(?:jpg|jpeg|png|webp|gif)$", re.I)
+_AMAZON_PICKED_IMAGE_PATH_RE = re.compile(r"^/images/I/[A-Za-z0-9.,_%+-]+\.(?:jpg|jpeg|png|webp|gif)$", re.I)
 
 
 def verified_image_url(value: Any) -> str | None:
