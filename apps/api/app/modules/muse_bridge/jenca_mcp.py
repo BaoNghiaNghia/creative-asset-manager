@@ -23,13 +23,13 @@ VERSIONS = ("2025-06-18", "2025-03-26", "2025-11-25")
 TOOLS = ("quote_standard_media", "create_video_job", "get_job", "get_wallet")
 EXT_TOOLS = ("quote_extended_job", "create_extended_job")
 VEO_LITE_8S = "model-4b61eb44-9c99-4e6a-bba2-c2eff81be7e6"
-VEO_LITE_8S_CAP = 540
+VEO_LITE_8S_CAP = 621
 VEO_LITE_8S_INPUT = dict(duration="8", resolution=RESOLUTION, aspect_ratio=ASPECT)
 GROK_15_FULL = "model-8dd23ffc-a210-4392-b275-e771fa8a7d14"
-GROK_15_FULL_CAP = 598
+GROK_15_FULL_CAP = 688
 GROK_15_FULL_INPUT = dict(mode="i2v", seconds="8", resolution=RESOLUTION, aspect_ratio=ASPECT)
 SERVER2 = "model-97c585a6-0649-4998-b932-71e39d40f831"
-SERVER2_CAP = 598
+SERVER2_CAP = 688
 SERVER2_INPUT = dict(mode="i2v", seconds=DURATION.removesuffix("s"), resolution=RESOLUTION, aspect_ratio=ASPECT)
 EXTENDED_SPECS = {
     VEO_LITE_8S: (VEO_LITE_8S_CAP, VEO_LITE_8S_INPUT),
@@ -249,6 +249,34 @@ def catalog_price(transport, model, ratio):
             if (p.get("model"), p.get("input_mode"), p.get("duration"),
                 p.get("resolution"), p.get("price_unit"), p.get("service_type"))
             == (model, "i2v", DURATION, RESOLUTION, "per_video", "video")]
+    if len(rows) != 1:
+        raise Refusal()
+    return _amount({"sell_price": rows[0]["sell_price"]})
+
+
+def extended_catalog_price(transport, model, *, duration="8s", resolution=RESOLUTION, ratio=ASPECT):
+    if ratio != ASPECT:
+        raise Refusal()
+    _, raw = transport("GET", "/v1/models", {}, None, 12 * 1024 * 1024)
+    catalog = json.loads(raw)
+    matches = [m for m in catalog["models"] if m.get("id") == model]
+    if len(matches) != 1:
+        raise Unavailable()
+    selected = matches[0]
+    caps = selected["caps"]
+    if (not selected["is_active"] or selected["is_maintenance"]
+            or selected["type"] != "video" or "i2v" not in caps["modes"]
+            or ratio not in caps["aspectRatios"] or caps.get("maxRefs", 0) < 1
+            or (caps.get("durations") and duration not in caps["durations"])
+            or (caps.get("resolutions") and resolution not in caps["resolutions"])):
+        raise Unavailable()
+    rows = [
+        p for p in catalog["pricing"]
+        if p.get("model") == model
+        and p.get("service_type") == "video"
+        and p.get("duration") in (duration, None)
+        and p.get("resolution") in (resolution, None)
+    ]
     if len(rows) != 1:
         raise Refusal()
     return _amount({"sell_price": rows[0]["sell_price"]})

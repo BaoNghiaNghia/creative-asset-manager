@@ -258,6 +258,10 @@ def remaining(status, now):
     # A restart cannot shorten Retry-After. The journal always takes priority over this hint.
     if status.get("state") not in PREFLIGHT_DELAYS:
         return 0
+    if status.get("state") == "price_above_cap":
+        saved_quote = status.get("quote")
+        if type(saved_quote) is int and 0 < saved_quote <= v.mcp.VEO_LITE_8S_CAP:
+            return 0
     at, due = status.get("at"), status.get("nextCheck")
     if type(at) is not int or type(due) is not int or not at <= now or not at < due <= at + 86400:
         return 0

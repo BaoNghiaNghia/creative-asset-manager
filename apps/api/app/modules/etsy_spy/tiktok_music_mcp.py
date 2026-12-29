@@ -1,4 +1,4 @@
-"""Opt-in Apify MCP US Commercial Trending Music pool for Jenca 9:16 videos.
+"""Always-on 5-tier US Commercial Trending & CC0 Studio Music pool for Jenca 9:16 videos.
 
 Discovers commercial-cleared, non-original TikTok trending tracks via Apify's
 Streamable HTTP MCP server (`https://mcp.apify.com`), verifies and normalizes
@@ -26,6 +26,7 @@ import ssl
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any, Callable
 from urllib.parse import urljoin, urlsplit
@@ -62,6 +63,8 @@ ALLOWED_AUDIO_HOSTS: tuple[str, ...] = (
     "ibytedns-us.com",
     "byteoversea.com",
     "musical.ly",
+    "cdn.freesound.org",
+    "incompetech.com",
 )
 
 MOOD_BUCKETS: tuple[str, ...] = ("energetic", "playful", "warm", "chill")
@@ -186,7 +189,7 @@ def resolve_music_config(
     if env_flag in ("true", "false"):
         enabled = env_flag == "true"
     else:
-        enabled = bool(getattr(cfg, "TIKTOK_MUSIC_MCP_ENABLED", False))
+        enabled = bool(getattr(cfg, "TIKTOK_MUSIC_MCP_ENABLED", True))
 
     secret_obj = getattr(cfg, "TIKTOK_MUSIC_APIFY_TOKEN", None)
     cfg_token = (
@@ -234,9 +237,19 @@ def _ensure_private_dir(path: Path) -> Path:
     return path
 
 
+def _check_existing_private_dir(path: Path) -> None:
+    if not path.exists():
+        return
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or (info.st_mode & 0o077):
+        raise MusicSyncError("unsafe_pool_directory", "Music pool directory failed ownership or permission check.")
+
+
 def resolve_pool_dir(
     settings: Any = None,
     env: dict[str, str] | None = None,
+    *,
+    create: bool = True,
 ) -> Path:
     environ = env if env is not None else os.environ
     if "STATE_DIRECTORY" in environ:
@@ -248,8 +261,12 @@ def resolve_pool_dir(
         if not staging.is_absolute():
             raise MusicSyncError("invalid_staging_root", "Video staging root must be absolute.")
         pool = staging.resolve().joinpath("tiktok-music-pool")
-    _ensure_private_dir(pool)
-    _ensure_private_dir(pool.joinpath("tracks"))
+    if create:
+        _ensure_private_dir(pool)
+        _ensure_private_dir(pool.joinpath("tracks"))
+    else:
+        _check_existing_private_dir(pool)
+        _check_existing_private_dir(pool.joinpath("tracks"))
     return pool
 
 
@@ -1004,6 +1021,476 @@ def _prune_retired_track_files(tracks_dir: Path, active_filenames: set[str], *, 
         old_path.unlink(missing_ok=True)
 
 
+OPENVERSE_API_HOST = "api.openverse.org"
+OPENVERSE_SOURCE = "openverse/cc0-commercial-music"
+CURATED_CC0_SOURCE = "curated/freesound-cc0-studio"
+CURATED_SECOND_CDN_SOURCE = "curated/incompetech-studio-backup"
+EMERGENCY_SYNTH_SOURCE = "emergency/ffmpeg-harmonic-groove"
+EMERGENCY_CACHE_TTL_SECONDS = 900
+
+OPENVERSE_MOOD_QUERIES: tuple[tuple[str, str], ...] = (
+    ("energetic", "funk beat"),
+    ("playful", "funky guitar"),
+    ("warm", "acoustic guitar"),
+    ("chill", "lofi"),
+)
+
+_OPENVERSE_TUNING_NOISE_RE = re.compile(
+    r"\b(open\s+e\s+and\s+e|tuning|metronome|one[\s-]?shot|single\s+note|test\s+tone|white\s+noise|pink\s+noise)\b",
+    re.IGNORECASE,
+)
+
+CURATED_CC0_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "track_id": "cc0_en_538719",
+        "title": "Funk Beat Groove",
+        "author": "eliot-beats (CC0)",
+        "declared_duration_seconds": 151.4,
+        "audio_url": "https://cdn.freesound.org/previews/538/538719_11865776-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/538719/",
+        "mood_bucket": "energetic",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_en_536250",
+        "title": "Streetwear Hip-Hop Groove",
+        "author": "Cloud-10 (CC0)",
+        "declared_duration_seconds": 79.7,
+        "audio_url": "https://cdn.freesound.org/previews/536/536250_10403690-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/536250/",
+        "mood_bucket": "energetic",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_en_421888",
+        "title": "Retro Runway Beat",
+        "author": "B_Sean (CC0)",
+        "declared_duration_seconds": 90.0,
+        "audio_url": "https://cdn.freesound.org/previews/421/421888_6785762-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/421888/",
+        "mood_bucket": "energetic",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_en_050720",
+        "title": "Upbeat Funk Drums Groove",
+        "author": "RutgerMuller (CC0)",
+        "declared_duration_seconds": 14.4,
+        "audio_url": "https://cdn.freesound.org/previews/50/50720_179538-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/50720/",
+        "mood_bucket": "energetic",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_pl_347989",
+        "title": "Funky Boutique Guitar Groove",
+        "author": "leach237 (CC0)",
+        "declared_duration_seconds": 73.1,
+        "audio_url": "https://cdn.freesound.org/previews/347/347989_5871381-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/347989/",
+        "mood_bucket": "playful",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_pl_614130",
+        "title": "Arcade Aroma Indie Pop",
+        "author": "Touda (CC0)",
+        "declared_duration_seconds": 72.3,
+        "audio_url": "https://cdn.freesound.org/previews/614/614130_5848783-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/614130/",
+        "mood_bucket": "playful",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_pl_347987",
+        "title": "Sunny House Guitar Loop",
+        "author": "leach237 (CC0)",
+        "declared_duration_seconds": 22.5,
+        "audio_url": "https://cdn.freesound.org/previews/347/347987_5871381-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/347987/",
+        "mood_bucket": "playful",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_pl_583698",
+        "title": "Upbeat Major Piano Groove",
+        "author": "deadrobotmusic (CC0)",
+        "declared_duration_seconds": 22.1,
+        "audio_url": "https://cdn.freesound.org/previews/583/583698_11532701-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/583698/",
+        "mood_bucket": "playful",
+        "categories": ["Outfit", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_wm_211963",
+        "title": "Acoustic Guitar Rhythm",
+        "author": "maurolupo (CC0)",
+        "declared_duration_seconds": 21.3,
+        "audio_url": "https://cdn.freesound.org/previews/211/211963_3931578-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/211963/",
+        "mood_bucket": "warm",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_wm_338082",
+        "title": "Warm Acoustic Guitar Melody",
+        "author": "Garuda1982 (CC0)",
+        "declared_duration_seconds": 16.3,
+        "audio_url": "https://cdn.freesound.org/previews/338/338082_2061858-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/338082/",
+        "mood_bucket": "warm",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_wm_449812",
+        "title": "Acoustic Guitar and Keys",
+        "author": "tyballer92 (CC0)",
+        "declared_duration_seconds": 60.2,
+        "audio_url": "https://cdn.freesound.org/previews/449/449812_1696610-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/449812/",
+        "mood_bucket": "warm",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_wm_536488",
+        "title": "Warm Piano and Bass Loop",
+        "author": "Jadis0x_ (CC0)",
+        "declared_duration_seconds": 14.8,
+        "audio_url": "https://cdn.freesound.org/previews/536/536488_11915007-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/536488/",
+        "mood_bucket": "warm",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_ch_629154",
+        "title": "Lofi Jazz Organ 95 BPM",
+        "author": "HoliznaCC0",
+        "declared_duration_seconds": 40.4,
+        "audio_url": "https://cdn.freesound.org/previews/629/629154_12574855-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/629154/",
+        "mood_bucket": "chill",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_ch_629147",
+        "title": "Chill Lofi Melody 95 BPM",
+        "author": "HoliznaCC0",
+        "declared_duration_seconds": 40.4,
+        "audio_url": "https://cdn.freesound.org/previews/629/629147_12574855-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/629147/",
+        "mood_bucket": "chill",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_ch_629150",
+        "title": "Lofi Guitar Groove 119 BPM",
+        "author": "HoliznaCC0",
+        "declared_duration_seconds": 38.3,
+        "audio_url": "https://cdn.freesound.org/previews/629/629150_12574855-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/629150/",
+        "mood_bucket": "chill",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+    {
+        "track_id": "cc0_ch_629170",
+        "title": "Chill Lofi Electric Piano 80 BPM",
+        "author": "HoliznaCC0",
+        "declared_duration_seconds": 24.0,
+        "audio_url": "https://cdn.freesound.org/previews/629/629170_12574855-hq.mp3",
+        "tiktok_sound_url": "https://freesound.org/s/629170/",
+        "mood_bucket": "chill",
+        "categories": ["Daily Life", "CC0 Commercial"],
+    },
+)
+
+CURATED_SECOND_CDN_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "track_id": "inc_en_funkorama",
+        "title": "Funkorama Groove",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 201.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Funkorama.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "energetic",
+        "categories": ["Outfit", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_en_wallpaper",
+        "title": "Wallpaper Upbeat Pop",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 220.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "energetic",
+        "categories": ["Outfit", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_pl_carefree",
+        "title": "Carefree Acoustic Pop",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 205.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Carefree.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "playful",
+        "categories": ["Outfit", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_pl_cheery_monday",
+        "title": "Cheery Monday Strut",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 80.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Cheery%20Monday.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "playful",
+        "categories": ["Outfit", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_wm_bossa_antigua",
+        "title": "Bossa Antigua Warm Groove",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 283.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Bossa%20Antigua.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "warm",
+        "categories": ["Daily Life", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_wm_lobby_time",
+        "title": "Lobby Time Boutique Lounge",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 193.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Lobby%20Time.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "warm",
+        "categories": ["Daily Life", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_ch_chill_wave",
+        "title": "Chill Wave Street Lounge",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 240.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Chill%20Wave.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "chill",
+        "categories": ["Daily Life", "Studio Backup"],
+    },
+    {
+        "track_id": "inc_ch_airport_lounge",
+        "title": "Airport Lounge Mellow Groove",
+        "author": "Studio Instrumental Backup",
+        "declared_duration_seconds": 308.0,
+        "audio_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Airport%20Lounge.mp3",
+        "tiktok_sound_url": "https://incompetech.com/music/royalty-free/",
+        "mood_bucket": "chill",
+        "categories": ["Daily Life", "Studio Backup"],
+    },
+)
+
+
+def _is_test_runtime(settings: Any = None, env: dict[str, str] | None = None) -> bool:
+    environ = env if env is not None else os.environ
+    if str(environ.get("TESTING") or "").strip().lower() == "true":
+        return True
+    if "PYTEST_CURRENT_TEST" in environ:
+        return True
+    cfg = settings if settings is not None else get_settings()
+    app_env = str(getattr(cfg, "APP_ENV", "") or environ.get("APP_ENV") or "").strip().lower()
+    return app_env == "test"
+
+
+def _build_curated_candidates(
+    catalog: tuple[dict[str, Any], ...],
+    *,
+    source_actor: str,
+    country: str = "US",
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(catalog, start=1):
+        out.append(
+            {
+                "track_id": item["track_id"],
+                "title": item["title"],
+                "author": item["author"],
+                "declared_duration_seconds": item["declared_duration_seconds"],
+                "audio_url": item["audio_url"],
+                "tiktok_sound_url": item["tiktok_sound_url"],
+                "mood_bucket": item["mood_bucket"],
+                "commercial": True,
+                "is_original": False,
+                "country": country,
+                "categories": list(item.get("categories") or []),
+                "keyword": None,
+                "rank": idx,
+                "videos_count": None,
+                "sample_plays": None,
+                "source_actor": source_actor,
+            }
+        )
+    return out
+
+
+def fetch_openverse_cc0_candidates(
+    *,
+    per_bucket: int = 4,
+    country: str = "US",
+    transport: Callable[..., tuple[int, dict[str, str], bytes]] = _default_https_transport,
+    pace_seconds: float | None = None,
+) -> list[dict[str, Any]]:
+    """Zero-token live discovery of CC0 / Public-Domain commercial music via Openverse HTTPS API."""
+    from urllib.parse import quote
+
+    delay = (0.9 if transport is _default_https_transport else 0.0) if pace_seconds is None else max(0.0, float(pace_seconds))
+    discovered: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "CAM-TikTok-Music-Pool/1.0",
+    }
+    for q_idx, (bucket, query) in enumerate(OPENVERSE_MOOD_QUERIES):
+        if q_idx > 0 and delay > 0:
+            time.sleep(delay)
+        path_q = f"/v1/audio/?q={quote(query)}&license=cc0,pdm&page_size=20"
+        status, _, raw = transport(
+            "GET",
+            OPENVERSE_API_HOST,
+            path_q,
+            headers,
+            None,
+            MAX_MCP_REPLY_BYTES,
+            timeout=15.0,
+        )
+        if status == 429:
+            raise MusicSyncError("openverse_rate_limited", "Openverse audio discovery API rate-limited request.")
+        if status != 200 or not raw:
+            raise MusicSyncError("openverse_http_error", f"Openverse audio discovery API returned HTTP {status}.")
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise MusicSyncError("openverse_invalid_json", "Openverse audio discovery API returned invalid JSON.") from exc
+        rows = doc.get("results") if isinstance(doc, dict) else None
+        if not isinstance(rows, list):
+            continue
+        bucket_added = 0
+        for row in rows:
+            if bucket_added >= per_bucket or not isinstance(row, dict):
+                break
+            lic = str(row.get("license") or "").strip().lower()
+            if lic not in ("cc0", "pdm"):
+                continue
+            raw_uuid = re.sub(r"[^A-Za-z0-9]", "", str(row.get("id") or ""))[:16].lower()
+            if len(raw_uuid) < 6:
+                continue
+            track_id = f"ov_{bucket[:2]}_{raw_uuid}"
+            if track_id in seen_ids:
+                continue
+            dur_ms = row.get("duration")
+            if not isinstance(dur_ms, (int, float)) or isinstance(dur_ms, bool):
+                continue
+            dur_s = round(float(dur_ms) / 1000.0, 2)
+            if not (10.0 <= dur_s <= 240.0):
+                continue
+            raw_title = re.sub(r"\.(wav|mp3|flac|aiff?|ogg|m4a)$", "", str(row.get("title") or ""), flags=re.IGNORECASE)
+            title = _clean_label(raw_title, max_len=120)
+            author = _clean_label(row.get("creator") or "Openverse CC0 Studio", max_len=90) or "Openverse CC0 Studio"
+            if not title or _UNSUITABLE_AUDIO_RE.search(title) or _UNSUITABLE_AUDIO_RE.search(author) or _OPENVERSE_TUNING_NOISE_RE.search(title):
+                continue
+            audio_url = str(row.get("url") or "").strip()
+            if not audio_url.startswith("https://"):
+                continue
+            try:
+                _validate_audio_url(audio_url)
+            except MusicSyncError:
+                continue
+            landing = str(row.get("foreign_landing_url") or "").strip()
+            if not (landing.startswith("https://") and len(landing) <= 300 and landing.isascii()):
+                landing = f"https://openverse.org/audio/{row.get('id')}"
+            seen_ids.add(track_id)
+            bucket_added += 1
+            discovered.append(
+                {
+                    "track_id": track_id,
+                    "title": title,
+                    "author": f"{author} (CC0)",
+                    "declared_duration_seconds": dur_s,
+                    "audio_url": audio_url,
+                    "tiktok_sound_url": landing,
+                    "mood_bucket": bucket,
+                    "commercial": True,
+                    "is_original": False,
+                    "country": country,
+                    "categories": ["CC0 Commercial", query.title()],
+                    "keyword": query,
+                    "rank": bucket_added,
+                    "videos_count": None,
+                    "sample_plays": None,
+                    "source_actor": OPENVERSE_SOURCE,
+                }
+            )
+    return discovered
+
+
+def synthesize_emergency_harmonic_groove_m4a(mood_bucket: str) -> tuple[bytes, float]:
+    """Offline last-resort warm stereo harmonic electric-piano & soft bass groove (-18 LUFS)."""
+    chords = {
+        "energetic": ("130.81", "261.63", "329.63", "392.00", "493.88", "2.0"),
+        "playful": ("174.61", "261.63", "349.23", "440.00", "523.25", "1.8"),
+        "warm": ("196.00", "246.94", "293.66", "392.00", "493.88", "1.4"),
+        "chill": ("110.00", "220.00", "261.63", "329.63", "493.88", "1.25"),
+    }
+    f0, f1, f2, f3, f4, rate = chords.get(mood_bucket, chords["warm"])
+    expr_l = (
+        f"(0.72+0.28*sin(2*PI*{rate}*t))*"
+        f"(0.24*sin(2*PI*{f0}*t)+0.20*sin(2*PI*{f1}*t)+0.17*sin(2*PI*{f2}*t)+0.14*sin(2*PI*{f3}*t)+0.10*sin(2*PI*{f4}*t))"
+    )
+    expr_r = (
+        f"(0.72+0.28*sin(2*PI*{rate}*t+0.35))*"
+        f"(0.24*sin(2*PI*{f0}*t)+0.19*sin(2*PI*{f1}*1.001*t)+0.17*sin(2*PI*{f2}*t)+0.15*sin(2*PI*{f3}*0.999*t)+0.10*sin(2*PI*{f4}*t))"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = Path(tmp).joinpath("emergency.m4a")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-nostdin",
+                "-y",
+                "-threads",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                f"aevalsrc='{expr_l}|{expr_r}':s=44100:d=12.0",
+                "-af",
+                "lowpass=f=1450,loudnorm=I=-18:TP=-1.5:LRA=7,afade=t=in:st=0:d=0.25,afade=t=out:st=11.15:d=0.85",
+                "-map_metadata",
+                "-1",
+                "-fflags",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+                "-ac",
+                "2",
+                "-ar",
+                "44100",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                str(dst),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+        dur, _ = _probe_audio_file(dst)
+        return dst.read_bytes(), dur
+
+
 def sync_trending_music_pool(
     *,
     settings: Any = None,
@@ -1011,16 +1498,25 @@ def sync_trending_music_pool(
     countries: list[str] | tuple[str, ...] = ("US",),
     force_refresh: bool = False,
     max_tracks: int | None = None,
+    allow_backup: bool = True,
+    allow_emergency_synth: bool = True,
     mcp_transport: Callable[..., tuple[int, dict[str, str], bytes]] = _default_https_transport,
+    openverse_transport: Callable[..., tuple[int, dict[str, str], bytes]] | None = None,
     audio_transport: Callable[..., tuple[int, dict[str, str], bytes]] = _default_https_transport,
     now_fn: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """Synchronize the US commercial trending TikTok music cache via Apify MCP."""
+    """Synchronize commercial background music across 5 resilient tiers (Apify Primary -> Apify Top-up -> Openverse CC0 -> Multi-CDN Curated Studio -> Stale Cache / Offline FFmpeg Groove)."""
     cfg = resolve_music_config(settings=settings, env=env)
-    norm_countries = [str(c).strip().upper() for c in (countries or ("US",)) if _SAFE_COUNTRY_RE.fullmatch(str(c).strip().upper())][:3]
+    ov_tx = openverse_transport if openverse_transport is not None else _default_https_transport
+    norm_countries = [
+        str(c).strip().upper()
+        for c in (countries or ("US",))
+        if _SAFE_COUNTRY_RE.fullmatch(str(c).strip().upper())
+    ][:3]
     if not norm_countries:
         norm_countries = ["US"]
-    cap_tracks = max(5, min(cfg.max_pool_tracks, int(max_tracks or cfg.max_pool_tracks)))
+    cap_tracks = max(4, min(cfg.max_pool_tracks, int(max_tracks or cfg.max_pool_tracks)))
+    target_min = min(cfg.min_pool_tracks, cap_tracks)
     pool_dir = resolve_pool_dir(settings=settings, env=env)
     tracks_dir = pool_dir.joinpath("tracks")
     lock_fd = os.open(
@@ -1037,12 +1533,19 @@ def sync_trending_music_pool(
             if _TRACK_FILENAME_RE.fullmatch(str(t.get("filename") or ""))
             and tracks_dir.joinpath(str(t["filename"])).is_file()
         ]
+        existing_sources = {str(t.get("source_actor") or "") for t in valid_existing}
+        existing_is_emergency = bool(valid_existing) and existing_sources <= {EMERGENCY_SYNTH_SOURCE}
+        existing_has_apify = bool(existing_sources & {PRIMARY_ACTOR, TOPUP_ACTOR})
+        effective_ttl = EMERGENCY_CACHE_TTL_SECONDS if existing_is_emergency else cfg.cache_ttl_seconds
+        should_upgrade_to_apify = bool(cfg.apify_token) and not existing_has_apify
+
         age = max(0, now - int(existing.get("synced_at") or 0)) if existing.get("synced_at") else None
         if (
             not force_refresh
+            and not should_upgrade_to_apify
             and valid_existing
             and age is not None
-            and age < cfg.cache_ttl_seconds
+            and age < effective_ttl
             and existing.get("countries") == norm_countries
         ):
             return {
@@ -1051,164 +1554,329 @@ def sync_trending_music_pool(
                 "age_seconds": age,
                 "total_tracks": len(valid_existing),
                 "countries": norm_countries,
+                "actors_queried": sorted(existing_sources),
                 "counts_by_mood_bucket": _counts_by_bucket(valid_existing),
+                "tier_warnings": {},
             }
 
-        if not cfg.apify_token:
+        if not cfg.apify_token and not allow_backup:
             raise MusicSyncError(
                 "missing_apify_token",
-                "TIKTOK_MUSIC_APIFY_TOKEN (or APIFY_TOKEN) is required to sync from Apify MCP.",
+                "TIKTOK_MUSIC_APIFY_TOKEN (or APIFY_TOKEN) is required when backup tiers are disabled.",
             )
-
-        client = ApifyMcpClient(cfg.apify_token, mcp_url=cfg.mcp_url, transport=mcp_transport)
-        candidates: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
-        actors_queried: list[str] = []
-
-        try:
-            primary_rows = client.run_actor_and_fetch_items(
-                PRIMARY_ACTOR,
-                {
-                    "countries": norm_countries,
-                    "categories": ["Outfit", "Daily Life"],
-                    "commercialOnly": True,
-                    "excludeOriginalSounds": True,
-                    "minVideos": 1,
-                    "maxSounds": cap_tracks,
-                    "downloadAudio": True,
-                },
-                max_items=cap_tracks + 10,
-                max_charge_usd=cfg.max_charge_usd,
-            )
-            actors_queried.append(PRIMARY_ACTOR)
-            for idx, raw_row in enumerate(primary_rows):
-                cand = normalize_candidate_row(
-                    raw_row,
-                    source_actor=PRIMARY_ACTOR,
-                    fallback_index=idx,
-                    trusted_commercial_pre_filter=False,
-                )
-                if cand and cand["track_id"] not in seen_ids:
-                    seen_ids.add(cand["track_id"])
-                    candidates.append(cand)
-
-            if len(candidates) < min(cfg.min_pool_tracks, cap_tracks):
-                needed = max(8, cap_tracks - len(candidates))
-                per_kw = max(3, min(10, (needed + 3) // 4))
-                topup_rows = client.run_actor_and_fetch_items(
-                    TOPUP_ACTOR,
-                    {
-                        "keywords": [kw for kw, _ in TOPUP_KEYWORD_TO_BUCKET],
-                        "region": norm_countries[0],
-                        "onlyCommercial": True,
-                        "excludeOriginal": True,
-                        "minDurationSeconds": 10,
-                        "maxDurationSeconds": 240,
-                        "maxSoundsPerKeyword": per_kw,
-                        "maxItems": needed + 8,
-                        "compact": True,
-                    },
-                    max_items=needed + 12,
-                    max_charge_usd=cfg.max_charge_usd,
-                )
-                actors_queried.append(TOPUP_ACTOR)
-                for idx, raw_row in enumerate(topup_rows):
-                    cand = normalize_candidate_row(
-                        raw_row,
-                        source_actor=TOPUP_ACTOR,
-                        fallback_index=len(candidates) + idx,
-                        trusted_commercial_pre_filter=True,
-                    )
-                    if cand and cand["track_id"] not in seen_ids:
-                        seen_ids.add(cand["track_id"])
-                        candidates.append(cand)
-        except MusicSyncError as exc:
-            write_pool_manifest(
-                pool_dir,
-                {
-                    **existing,
-                    "tracks": valid_existing,
-                    "last_failure_at": now,
-                    "last_failure_code": exc.code,
-                },
-            )
-            raise
 
         existing_by_id = {str(t.get("track_id")): t for t in valid_existing}
         verified_tracks: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        actors_queried: list[str] = []
+        tier_warnings: dict[str, str] = {}
         rejected_audio = 0
+        last_apify_exc: MusicSyncError | None = None
 
-        for cand in candidates:
-            if len(verified_tracks) >= cap_tracks:
-                break
-            tid = cand["track_id"]
-            prior = existing_by_id.get(tid)
-            if (
-                prior is not None
-                and _TRACK_FILENAME_RE.fullmatch(str(prior.get("filename") or ""))
-                and tracks_dir.joinpath(str(prior["filename"])).is_file()
-            ):
-                reused = {
-                    ** {k: v for k, v in cand.items() if k != "audio_url"},
-                    "filename": prior["filename"],
-                    "audio_sha256": prior["audio_sha256"],
-                    "duration_seconds": prior["duration_seconds"],
-                    "bytes": prior["bytes"],
-                }
-                verified_tracks.append(reused)
-                continue
-
-            try:
-                raw_audio = download_validated_audio(
-                    cand["audio_url"],
-                    max_bytes=cfg.max_audio_bytes,
-                    transport=audio_transport,
+        def _ingest_candidates(cands: list[dict[str, Any]]) -> int:
+            nonlocal rejected_audio
+            added = 0
+            for cand in cands:
+                if len(verified_tracks) >= cap_tracks:
+                    break
+                tid = str(cand.get("track_id") or "")
+                if not tid or tid in seen_ids:
+                    continue
+                prior = existing_by_id.get(tid)
+                if (
+                    not force_refresh
+                    and prior is not None
+                    and _TRACK_FILENAME_RE.fullmatch(str(prior.get("filename") or ""))
+                    and tracks_dir.joinpath(str(prior["filename"])).is_file()
+                ):
+                    seen_ids.add(tid)
+                    verified_tracks.append(
+                        {
+                            **{k: v for k, v in cand.items() if k != "audio_url"},
+                            "filename": prior["filename"],
+                            "audio_sha256": prior["audio_sha256"],
+                            "duration_seconds": prior["duration_seconds"],
+                            "bytes": prior["bytes"],
+                        }
+                    )
+                    added += 1
+                    continue
+                try:
+                    raw_audio = download_validated_audio(
+                        cand["audio_url"],
+                        max_bytes=cfg.max_audio_bytes,
+                        transport=audio_transport,
+                    )
+                    m4a_bytes, norm_dur = normalize_audio_bytes_to_m4a(raw_audio)
+                except MusicSyncError:
+                    rejected_audio += 1
+                    continue
+                audio_sha = sha256(m4a_bytes).hexdigest()
+                fname = f"track-{tid}-{audio_sha[:16]}.m4a"
+                _write_private_bytes(tracks_dir.joinpath(fname), m4a_bytes)
+                seen_ids.add(tid)
+                verified_tracks.append(
+                    {
+                        **{k: v for k, v in cand.items() if k != "audio_url"},
+                        "filename": fname,
+                        "audio_sha256": audio_sha,
+                        "duration_seconds": norm_dur,
+                        "bytes": len(m4a_bytes),
+                    }
                 )
-                m4a_bytes, norm_dur = normalize_audio_bytes_to_m4a(raw_audio)
-            except MusicSyncError:
-                rejected_audio += 1
-                continue
+                added += 1
+            return added
 
-            audio_sha = sha256(m4a_bytes).hexdigest()
-            fname = f"track-{tid}-{audio_sha[:16]}.m4a"
-            _write_private_bytes(tracks_dir.joinpath(fname), m4a_bytes)
-            stored_entry = {
-                **{k: v for k, v in cand.items() if k != "audio_url"},
-                "filename": fname,
-                "audio_sha256": audio_sha,
-                "duration_seconds": norm_dur,
-                "bytes": len(m4a_bytes),
-            }
-            verified_tracks.append(stored_entry)
+        def _needs_more_tracks() -> bool:
+            if len(verified_tracks) < target_min:
+                return True
+            if target_min < len(MOOD_BUCKETS):
+                return False
+            counts = _counts_by_bucket(verified_tracks)
+            return any(counts[b] == 0 for b in MOOD_BUCKETS) and len(verified_tracks) < cap_tracks
 
-        if not verified_tracks:
+        # Tier 1 & Tier 2: Apify MCP Live TikTok Trending Commercial Sounds
+        if cfg.apify_token:
+            try:
+                client = ApifyMcpClient(cfg.apify_token, mcp_url=cfg.mcp_url, transport=mcp_transport)
+                primary_rows = client.run_actor_and_fetch_items(
+                    PRIMARY_ACTOR,
+                    {
+                        "countries": norm_countries,
+                        "categories": ["Outfit", "Daily Life"],
+                        "commercialOnly": True,
+                        "excludeOriginalSounds": True,
+                        "minVideos": 1,
+                        "maxSounds": cap_tracks,
+                        "downloadAudio": True,
+                    },
+                    max_items=cap_tracks + 10,
+                    max_charge_usd=cfg.max_charge_usd,
+                )
+                actors_queried.append(PRIMARY_ACTOR)
+                p_cands = [
+                    c
+                    for idx, raw_row in enumerate(primary_rows)
+                    if (
+                        c := normalize_candidate_row(
+                            raw_row,
+                            source_actor=PRIMARY_ACTOR,
+                            fallback_index=idx,
+                            trusted_commercial_pre_filter=False,
+                        )
+                    )
+                    is not None
+                ]
+                _ingest_candidates(p_cands)
+            except MusicSyncError as exc:
+                last_apify_exc = exc
+                tier_warnings["apify_primary"] = exc.code
+
+            if _needs_more_tracks() and (last_apify_exc is None or last_apify_exc.code not in ("apify_auth_failed", "apify_quota_exceeded")):
+                try:
+                    client = ApifyMcpClient(cfg.apify_token, mcp_url=cfg.mcp_url, transport=mcp_transport)
+                    needed = max(8, cap_tracks - len(verified_tracks))
+                    per_kw = max(3, min(10, (needed + 3) // 4))
+                    topup_rows = client.run_actor_and_fetch_items(
+                        TOPUP_ACTOR,
+                        {
+                            "keywords": [kw for kw, _ in TOPUP_KEYWORD_TO_BUCKET],
+                            "region": norm_countries[0],
+                            "onlyCommercial": True,
+                            "excludeOriginal": True,
+                            "minDurationSeconds": 10,
+                            "maxDurationSeconds": 240,
+                            "maxSoundsPerKeyword": per_kw,
+                            "maxItems": needed + 8,
+                            "compact": True,
+                        },
+                        max_items=needed + 12,
+                        max_charge_usd=cfg.max_charge_usd,
+                    )
+                    actors_queried.append(TOPUP_ACTOR)
+                    t_cands = [
+                        c
+                        for idx, raw_row in enumerate(topup_rows)
+                        if (
+                            c := normalize_candidate_row(
+                                raw_row,
+                                source_actor=TOPUP_ACTOR,
+                                fallback_index=len(verified_tracks) + idx,
+                                trusted_commercial_pre_filter=True,
+                            )
+                        )
+                        is not None
+                    ]
+                    _ingest_candidates(t_cands)
+                except MusicSyncError as exc:
+                    last_apify_exc = exc
+                    tier_warnings["apify_topup"] = exc.code
+        else:
+            tier_warnings["apify"] = "no_apify_token_using_backup"
+
+        if not allow_backup:
+            if not verified_tracks:
+                err = last_apify_exc or MusicSyncError(
+                    "no_valid_commercial_tracks",
+                    "Apify sync returned zero verified commercial non-original audio tracks.",
+                )
+                write_pool_manifest(
+                    pool_dir,
+                    {
+                        **existing,
+                        "tracks": valid_existing,
+                        "last_failure_at": now,
+                        "last_failure_code": err.code,
+                    },
+                )
+                raise err
+
+        # Tier 3: Zero-key Live Openverse CC0 / Public-Domain Commercial Music Discovery
+        if allow_backup and _needs_more_tracks():
+            try:
+                per_bkt = max(2, min(6, (max(target_min, 8) + 3) // 4))
+                ov_cands = fetch_openverse_cc0_candidates(
+                    per_bucket=per_bkt,
+                    country=norm_countries[0],
+                    transport=ov_tx,
+                )
+                actors_queried.append(OPENVERSE_SOURCE)
+                _ingest_candidates(ov_cands)
+            except MusicSyncError as exc:
+                tier_warnings["openverse"] = exc.code
+
+        # Tier 4A: Curated Direct CC0 Studio Loops on cdn.freesound.org (no search API dependency)
+        if allow_backup and _needs_more_tracks():
+            actors_queried.append(CURATED_CC0_SOURCE)
+            cur_cc0 = _build_curated_candidates(
+                CURATED_CC0_CATALOG,
+                source_actor=CURATED_CC0_SOURCE,
+                country=norm_countries[0],
+            )
+            counts_now = _counts_by_bucket(verified_tracks)
+            prioritized_cc0 = sorted(
+                cur_cc0,
+                key=lambda item: (counts_now.get(item["mood_bucket"], 0), item["rank"] or 99),
+            )
+            _ingest_candidates(prioritized_cc0)
+
+        # Tier 4B: Independent Second-CDN Studio Instrumentals on incompetech.com
+        counts_after_4a = _counts_by_bucket(verified_tracks)
+        if allow_backup and (len(verified_tracks) < 4 or any(counts_after_4a[b] == 0 for b in MOOD_BUCKETS)):
+            actors_queried.append(CURATED_SECOND_CDN_SOURCE)
+            cur_inc = _build_curated_candidates(
+                CURATED_SECOND_CDN_CATALOG,
+                source_actor=CURATED_SECOND_CDN_SOURCE,
+                country=norm_countries[0],
+            )
+            prioritized_inc = sorted(
+                cur_inc,
+                key=lambda item: (counts_after_4a.get(item["mood_bucket"], 0), item["rank"] or 99),
+            )
+            _ingest_candidates(prioritized_inc)
+
+        # Tier 5A: Stale-While-Revalidate local verified .m4a preservation
+        if not verified_tracks and valid_existing:
+            fail_code = (
+                (last_apify_exc.code if last_apify_exc else None)
+                or tier_warnings.get("openverse")
+                or "all_upstreams_unreachable"
+            )
             write_pool_manifest(
                 pool_dir,
                 {
                     **existing,
                     "tracks": valid_existing,
                     "last_failure_at": now,
-                    "last_failure_code": "no_valid_commercial_tracks",
+                    "last_failure_code": fail_code,
+                },
+            )
+            return {
+                "outcome": "stale_preserved",
+                "synced_at": existing.get("synced_at") or now,
+                "age_seconds": age or 0,
+                "total_tracks": len(valid_existing),
+                "rejected_candidates": rejected_audio,
+                "actors_queried": actors_queried,
+                "countries": norm_countries,
+                "counts_by_mood_bucket": _counts_by_bucket(valid_existing),
+                "tier_warnings": tier_warnings,
+            }
+
+        # Tier 5B: 100% Offline Multi-Chord Warm Harmonic Groove Synthesizer (cold disk + total network blackout)
+        outcome_label = "synced"
+        if not verified_tracks and allow_backup and allow_emergency_synth:
+            actors_queried.append(EMERGENCY_SYNTH_SOURCE)
+            for idx, bkt in enumerate(MOOD_BUCKETS, start=1):
+                if len(verified_tracks) >= cap_tracks:
+                    break
+                try:
+                    m4a_bytes, norm_dur = synthesize_emergency_harmonic_groove_m4a(bkt)
+                except (subprocess.SubprocessError, MusicSyncError, OSError):
+                    continue
+                tid = f"em_{bkt}_groove_v1"
+                audio_sha = sha256(m4a_bytes).hexdigest()
+                fname = f"track-{tid}-{audio_sha[:16]}.m4a"
+                _write_private_bytes(tracks_dir.joinpath(fname), m4a_bytes)
+                verified_tracks.append(
+                    {
+                        "track_id": tid,
+                        "title": f"CAM Warm {bkt.title()} Studio Groove",
+                        "author": "CAM Emergency Harmonic Synth",
+                        "declared_duration_seconds": norm_dur,
+                        "tiktok_sound_url": "",
+                        "mood_bucket": bkt,
+                        "commercial": True,
+                        "is_original": False,
+                        "country": norm_countries[0],
+                        "categories": ["Offline Backup"],
+                        "keyword": bkt,
+                        "rank": idx,
+                        "videos_count": None,
+                        "sample_plays": None,
+                        "source_actor": EMERGENCY_SYNTH_SOURCE,
+                        "filename": fname,
+                        "audio_sha256": audio_sha,
+                        "duration_seconds": norm_dur,
+                        "bytes": len(m4a_bytes),
+                    }
+                )
+            if verified_tracks:
+                outcome_label = "emergency_synthesized"
+
+        if not verified_tracks:
+            fail_code = (last_apify_exc.code if last_apify_exc else None) or "no_valid_commercial_tracks"
+            write_pool_manifest(
+                pool_dir,
+                {
+                    **existing,
+                    "tracks": valid_existing,
+                    "last_failure_at": now,
+                    "last_failure_code": fail_code,
                 },
             )
             raise MusicSyncError(
-                "no_valid_commercial_tracks",
-                "Apify sync returned zero verified commercial non-original audio tracks.",
+                fail_code,
+                "All configured music discovery and backup tiers returned zero verified tracks.",
             )
 
         active_files = {t["filename"] for t in verified_tracks}
+        warn_code = next(
+            (v for k, v in tier_warnings.items() if v != "no_apify_token_using_backup"),
+            None,
+        )
         new_manifest = {
             "schema": POOL_SCHEMA_VERSION,
             "synced_at": now,
             "countries": norm_countries,
             "tracks": verified_tracks,
             "last_failure_at": 0,
-            "last_failure_code": None,
+            "last_failure_code": warn_code,
         }
         write_pool_manifest(pool_dir, new_manifest)
         _prune_retired_track_files(tracks_dir, active_files, now=float(now))
         return {
-            "outcome": "synced",
+            "outcome": outcome_label,
             "synced_at": now,
             "age_seconds": 0,
             "total_tracks": len(verified_tracks),
@@ -1216,6 +1884,7 @@ def sync_trending_music_pool(
             "actors_queried": actors_queried,
             "countries": norm_countries,
             "counts_by_mood_bucket": _counts_by_bucket(verified_tracks),
+            "tier_warnings": tier_warnings,
         }
     finally:
         os.close(lock_fd)
@@ -1234,14 +1903,17 @@ def maybe_auto_sync_pool(
     settings: Any = None,
     env: dict[str, str] | None = None,
     *,
+    allow_in_tests: bool = False,
     now_fn: Callable[[], float] = time.time,
 ) -> bool:
-    """Non-fatal background 24h refresh check for the Jenca worker."""
+    """Non-fatal background 24h refresh check for Jenca workers (always works with or without Apify token via 5-tier backup)."""
     cfg = resolve_music_config(settings=settings, env=env)
-    if not cfg.enabled or not cfg.apify_token:
+    if not cfg.enabled:
+        return False
+    if not allow_in_tests and _is_test_runtime(settings=settings, env=env):
         return False
     try:
-        pool_dir = resolve_pool_dir(settings=settings, env=env)
+        pool_dir = resolve_pool_dir(settings=settings, env=env, create=False)
         manifest = read_pool_manifest(pool_dir)
         now = int(now_fn())
         last_fail = int(manifest.get("last_failure_at") or 0)
@@ -1249,12 +1921,17 @@ def maybe_auto_sync_pool(
             return False
         synced_at = int(manifest.get("synced_at") or 0)
         tracks_dir = pool_dir.joinpath("tracks")
-        has_valid = any(
-            _TRACK_FILENAME_RE.fullmatch(str(t.get("filename") or ""))
+        valid_rows = [
+            t for t in manifest["tracks"]
+            if _TRACK_FILENAME_RE.fullmatch(str(t.get("filename") or ""))
             and tracks_dir.joinpath(str(t["filename"])).is_file()
-            for t in manifest["tracks"]
-        )
-        if has_valid and synced_at and 0 <= now - synced_at < cfg.cache_ttl_seconds:
+        ]
+        sources = {str(t.get("source_actor") or "") for t in valid_rows}
+        is_emergency = bool(valid_rows) and sources <= {EMERGENCY_SYNTH_SOURCE}
+        has_apify = bool(sources & {PRIMARY_ACTOR, TOPUP_ACTOR})
+        ttl = EMERGENCY_CACHE_TTL_SECONDS if is_emergency else cfg.cache_ttl_seconds
+        upgrade_apify = bool(cfg.apify_token) and not has_apify
+        if valid_rows and not upgrade_apify and synced_at and 0 <= now - synced_at < ttl:
             return False
         sync_trending_music_pool(settings=settings, env=env, now_fn=now_fn)
         return True
@@ -1263,6 +1940,54 @@ def maybe_auto_sync_pool(
         control.LOG.info("TikTok music pool background sync skipped reason=%s", str(code)[:48])
         return False
 
+
+_WARMUP_STARTED = False
+_WARMUP_LOCK = threading.Lock()
+
+
+def start_background_pool_warmup(
+    settings: Any = None,
+    *,
+    logger: Any = None,
+) -> bool:
+    """Start a single non-blocking daemon thread to warm the commercial music pool on live video-worker startup."""
+    global _WARMUP_STARTED
+    cfg = resolve_music_config(settings=settings)
+    if not cfg.enabled or _is_test_runtime(settings=settings):
+        return False
+    with _WARMUP_LOCK:
+        if _WARMUP_STARTED:
+            return False
+        _WARMUP_STARTED = True
+
+    def _runner() -> None:
+        try:
+            synced = maybe_auto_sync_pool(settings=settings)
+            snap = query_pool_status(settings=settings)
+            if logger is not None:
+                logger.info(
+                    "tiktok_music_pool_warmup_ready",
+                    extra={
+                        "synced": synced,
+                        "pool_status": snap.get("pool_status"),
+                        "active_tier": snap.get("active_tier"),
+                        "total_tracks": snap.get("total_tracks"),
+                        "counts_by_mood_bucket": snap.get("counts_by_mood_bucket"),
+                    },
+                )
+        except Exception as exc:
+            if logger is not None:
+                logger.warning(
+                    "tiktok_music_pool_warmup_skipped",
+                    extra={"reason": type(exc).__name__},
+                )
+
+    threading.Thread(
+        target=_runner,
+        name="cam-tiktok-music-warmup",
+        daemon=True,
+    ).start()
+    return True
 
 def _verified_track_bytes_and_meta(
     tracks_dir: Path,
@@ -1295,7 +2020,7 @@ def load_pinned_track(
     if not _SAFE_TRACK_ID_RE.fullmatch(str(track_id or "")) or not re.fullmatch(r"[0-9a-f]{64}", str(audio_sha256 or "")):
         return None
     try:
-        pool_dir = resolve_pool_dir(settings=settings, env=env)
+        pool_dir = resolve_pool_dir(settings=settings, env=env, create=False)
     except MusicSyncError:
         return None
     tracks_dir = pool_dir.joinpath("tracks")
@@ -1337,7 +2062,7 @@ def select_cached_track(
     if not cfg.enabled:
         return None
     try:
-        pool_dir = resolve_pool_dir(settings=settings, env=env)
+        pool_dir = resolve_pool_dir(settings=settings, env=env, create=False)
     except MusicSyncError:
         return None
     manifest = read_pool_manifest(pool_dir)
@@ -1382,6 +2107,23 @@ def public_track_summary(track: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _resolve_active_tier(valid_rows: list[dict[str, Any]], *, enabled: bool) -> str:
+    if not enabled:
+        return "disabled"
+    if not valid_rows:
+        return "standby_auto_sync"
+    sources = {str(t.get("source_actor") or "") for t in valid_rows}
+    if sources & {PRIMARY_ACTOR, TOPUP_ACTOR}:
+        return "apify_tiktok_trending"
+    if sources & {OPENVERSE_SOURCE, CURATED_CC0_SOURCE}:
+        return "backup_commercial_cc0"
+    if CURATED_SECOND_CDN_SOURCE in sources:
+        return "backup_multi_cdn"
+    if EMERGENCY_SYNTH_SOURCE in sources:
+        return "emergency_synth"
+    return "backup_commercial_cc0"
+
+
 def query_pool_status(
     *,
     mood: str | None = None,
@@ -1394,11 +2136,11 @@ def query_pool_status(
     env: dict[str, str] | None = None,
     now_fn: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
-    """Read-only snapshot of the TikTok Trending Commercial Music pool for CAM MCP."""
+    """Read-only snapshot of the 5-tier Commercial Music pool for CAM MCP."""
     cfg = resolve_music_config(settings=settings, env=env)
     now = int(now_fn())
     try:
-        pool_dir = resolve_pool_dir(settings=settings, env=env)
+        pool_dir = resolve_pool_dir(settings=settings, env=env, create=False)
         manifest = read_pool_manifest(pool_dir)
         tracks_dir = pool_dir.joinpath("tracks")
         valid_rows = [
@@ -1410,13 +2152,16 @@ def query_pool_status(
         manifest = {"synced_at": 0, "countries": ["US"], "last_failure_at": 0, "last_failure_code": "pool_unavailable"}
         valid_rows = []
 
+    sources_present = sorted({str(t.get("source_actor") or PRIMARY_ACTOR) for t in valid_rows})
+    is_emergency = bool(valid_rows) and set(sources_present) <= {EMERGENCY_SYNTH_SOURCE}
+    effective_ttl = EMERGENCY_CACHE_TTL_SECONDS if is_emergency else cfg.cache_ttl_seconds
     synced_at = int(manifest.get("synced_at") or 0)
     age = max(0, now - synced_at) if synced_at else None
     if not cfg.enabled:
         status = "disabled"
     elif not valid_rows:
-        status = "missing_token" if not cfg.apify_token else "empty"
-    elif age is not None and age >= cfg.cache_ttl_seconds:
+        status = "empty"
+    elif age is not None and age >= effective_ttl:
         status = "stale"
     else:
         status = "ready"
@@ -1448,14 +2193,25 @@ def query_pool_status(
         "schema": POOL_SCHEMA_VERSION,
         "enabled": cfg.enabled,
         "token_configured": bool(cfg.apify_token),
+        "active_tier": _resolve_active_tier(valid_rows, enabled=cfg.enabled),
+        "sources_present": sources_present,
+        "backup_tiers": [
+            PRIMARY_ACTOR,
+            TOPUP_ACTOR,
+            OPENVERSE_SOURCE,
+            CURATED_CC0_SOURCE,
+            CURATED_SECOND_CDN_SOURCE,
+            "stale_cache_preserve",
+            EMERGENCY_SYNTH_SOURCE,
+        ],
         "mcp_server": "https://mcp.apify.com",
         "actors": [PRIMARY_ACTOR, TOPUP_ACTOR],
         "pool_status": status,
         "countries": manifest.get("countries", ["US"]),
-        "cache_ttl_seconds": cfg.cache_ttl_seconds,
+        "cache_ttl_seconds": effective_ttl,
         "last_synced_at": datetime.fromtimestamp(synced_at, tz=timezone.utc).isoformat() if synced_at else None,
         "expires_at": (
-            datetime.fromtimestamp(synced_at + cfg.cache_ttl_seconds, tz=timezone.utc).isoformat()
+            datetime.fromtimestamp(synced_at + effective_ttl, tz=timezone.utc).isoformat()
             if synced_at
             else None
         ),

@@ -278,9 +278,9 @@ class Settings(BaseSettings):
     ETSY_TIKTOK_YTRENDS_ENABLED: bool = True
     ETSY_TIKTOK_YTRENDS_BEARER_TOKEN: SecretStr = SecretStr("")
     ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS: float = 8.0
-    # Opt-in Apify MCP US commercial trending music cache for Jenca 9:16 videos.
-    # Falls back deterministically to silent stereo AAC when disabled or empty.
-    TIKTOK_MUSIC_MCP_ENABLED: bool = False
+    # Always-on 5-tier US commercial trending & CC0 studio music pool for Jenca 9:16 videos.
+    # Cascades Apify MCP -> Openverse CC0 -> Multi-CDN studio backup -> stale cache -> offline harmonic groove.
+    TIKTOK_MUSIC_MCP_ENABLED: bool = True
     TIKTOK_MUSIC_APIFY_TOKEN: SecretStr = SecretStr("")
     TIKTOK_MUSIC_MCP_URL: str = "https://mcp.apify.com?tools=call-actor,get-actor-run,get-dataset-items"
     TIKTOK_MUSIC_CACHE_TTL_SECONDS: int = 86400

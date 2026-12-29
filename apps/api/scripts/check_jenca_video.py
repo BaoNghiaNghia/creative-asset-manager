@@ -11,7 +11,17 @@ import warnings
 API = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(API))
 from app.modules.muse_bridge import jenca_control as control, jenca_story as story
-from app.modules.muse_bridge.jenca_mcp import CONTENT_MIMES, MAX_REFERENCE, Jenca, Rejected, request, catalog_price
+from app.modules.muse_bridge.jenca_mcp import (
+    CONTENT_MIMES,
+    MAX_REFERENCE,
+    VEO_LITE_8S,
+    Jenca,
+    Rejected,
+    Unavailable,
+    catalog_price,
+    extended_catalog_price,
+    request,
+)
 from app.modules.muse_bridge.jenca_video import MODEL, configured, contract
 
 
@@ -92,8 +102,12 @@ def check():
     if key:
         summary(control.inspect_key(key))
         return
-    cost = catalog_price(request, MODEL, story.ASPECT)
-    print("catalog", MODEL, "i2v", story.DURATION, story.RESOLUTION, story.ASPECT, cost, "credits per output")
+    try:
+        cost = catalog_price(request, MODEL, story.ASPECT)
+        print("catalog", MODEL, "i2v", story.DURATION, story.RESOLUTION, story.ASPECT, cost, "credits per output")
+    except Unavailable:
+        cost = extended_catalog_price(request, VEO_LITE_8S, duration="8s")
+        print("catalog", VEO_LITE_8S, "i2v", "8s", story.RESOLUTION, story.ASPECT, cost, "credits per output")
     try:
         request("POST", "/mcp", {"Content-Type": "application/json",
                                   "Accept": "application/json, text/event-stream"},

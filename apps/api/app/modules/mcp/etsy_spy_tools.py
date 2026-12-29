@@ -1400,7 +1400,7 @@ def tiktok_music_tool_definitions(read_only_annotations: dict[str, Any]) -> list
         {
             "name": "cam_tiktok_trending_music",
             "description": (
-                "Inspect the CAM TikTok Trending Commercial Music pool (synced via Apify MCP for US "
+                "Inspect the 5-tier CAM Commercial Music pool (Apify MCP US TikTok Trending + zero-key Openverse CC0 & multi-CDN studio backups for US "
                 "Outfit & Daily Life feeds with commercial-use clearance and original-voiceover exclusion), "
                 "filter cached tracks by story_mood ('energetic', 'playful', 'warm', 'chill'), check 24h "
                 "cache freshness, or preview the deterministic 8s background music track selected for an "
