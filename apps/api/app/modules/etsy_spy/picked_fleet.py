@@ -732,7 +732,12 @@ def details(plan, images, ticket):
     label = ({"render_policy": SKILL_ONLY} if d.get("render_policy") == SKILL_ONLY
              else {"title": d["title"]})
     garment_field = {"garment_code": sku} if sku != "C1717" else {}
-    return {"ticket": ticket, "listing": lkey, **garment_field, "references": refs, **label,
+    base_field = (
+        {"explicit_base": d["explicit_base"]}
+        if isinstance(d.get("explicit_base"), str) and d["explicit_base"] in anchor.choices_for(sku)
+        else {}
+    )
+    return {"ticket": ticket, "listing": lkey, **garment_field, **base_field, "references": refs, **label,
             **{k: d[k] for k in ("source", "design", "placement", "pack", "slot", "state", "child")}}
 
 
@@ -1173,6 +1178,14 @@ def command(db, device, body):
             return {"task":None, "reason":"main_anchor_worker_required"}
         from .image_agent import design_storage_capacity
         can_store = design_storage_capacity()["ready"]
+        if can_store and strict_render(body):
+            try:
+                from . import spy_garment_color as spy_color
+                spy_color.prefetch_claim_candidates(
+                    db, t, listing_filter=body.listing, garment_filter=body.garment_code
+                )
+            except Exception:
+                pass
     lock(db, t)
     db.refresh(device)
     require(device.active and device.tenant_id == t and device.token_hash==auth and not _gemini_web_agent(device))
@@ -1659,6 +1672,27 @@ def command(db, device, body):
                 "picked_at":when(picked[k].picked_at).isoformat(), "child":None,
                 "state":"reserved", "slot":slot, "token_hash":proof(ticket), "retry_at":0,
                 **({"garment_code": sku, "listing_key": k} if sku != "C1717" else {})}
+        if (
+            strict_render(body)
+            and slot == 1
+            and not revising
+            and not sku_imgs
+            and not data.get("saved")
+            and not data.get(colors10.KEY)
+            and not data.get("anchor_shades")
+            and "explicit_base" not in data
+        ):
+            from . import spy_garment_color as spy_color
+            sel = spy_color.select_base_color_for_plan(
+                sku=sku,
+                job=h[k][0],
+                master=master,
+                listing_row=latest_listing(db, t, k),
+                allow_network=False,
+            )
+            if sel and sel.get("selected_color") in anchor.choices_for(sku):
+                data["explicit_base"] = sel["selected_color"]
+                data["spy_color_selection"] = sel
         if revising:
             require(old.payload_json["pack"] == pack and not repair, "neck_pack_changed")
             data["neck_revision"] = revising

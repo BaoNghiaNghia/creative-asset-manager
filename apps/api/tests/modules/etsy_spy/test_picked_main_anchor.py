@@ -47,4 +47,4 @@ def test_strict_merchant_override_and_missing_image():
         a.changes([],list(a.AVAILABLE))
     assert a.valid(list(a.AVAILABLE))
     assert not a.valid([a.AVAILABLE[0]]*7)
-    assert a.grant({"anchor_shades":list(a.AVAILABLE)})["choices"] == list(a.AVAILABLE)
+    assert a.grant({"anchor_shades":list(a.AVAILABLE)})["choices"] == list(a.C1717_AVAILABLE)

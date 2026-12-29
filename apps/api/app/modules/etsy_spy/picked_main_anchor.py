@@ -5,8 +5,16 @@ VERSION = 1
 # Supplier fronts intersected with C1717-No Custom v3. The live target is
 # checked independently before preparing either batch. No approximate aliases.
 AVAILABLE = ("Pepper", "Ivory", "Blue Jean", "Bay", "Moss", "Sandstone", "Grey")
+C1717_AVAILABLE = (
+    *AVAILABLE,
+    "Black", "White", "Sage", "Denim", "Navy", "True Navy",
+    "Blue Spruce", "Light Green", "Espresso", "Ice Blue", "Berry",
+    "Red", "Seafoam", "Butter", "Chambray", "Khaki", "Granite",
+    "Violet", "Blossom", "Chalky Mint", "Crimson", "Orchid",
+    "Watermelon", "Terracotta", "Mustard", "Flo Blue",
+)
 AVAILABLE_BY_GARMENT = {
-    "C1717": AVAILABLE,
+    "C1717": C1717_AVAILABLE,
     "G500": (
         "Black", "White", "Navy", "Sport Gray", "Sand",
         "Light Blue", "Light Pink", "Royal", "Ash", "Indigo Blue",
@@ -26,7 +34,7 @@ AVAILABLE_BY_GARMENT = {
     ),
 }
 LEGACY_SHADES_BY_GARMENT = {
-    "C1717": AVAILABLE,
+    "C1717": (*C1717_AVAILABLE, "Sapphire"),
     "G500": (*AVAILABLE_BY_GARMENT["G500"], "Dark Heather", "Charcoal", "Orange", "Sapphire"),
     "G180": (*AVAILABLE_BY_GARMENT["G180"], "Indigo Blue", "Carolina Blue", "Heliconia", "Orange", "Irish Green"),
     "G185": (*AVAILABLE_BY_GARMENT["G185"], "Sport Gray", "Dark Heather", "Ash", "Indigo Blue", "Carolina Blue", "Orange"),
@@ -54,8 +62,6 @@ def valid(shades, garment_code: str = "C1717", *, allow_legacy: bool = True):
         and len(set(shades)) == 7
     ):
         return False
-    if sku == "C1717":
-        return set(shades) == set(AVAILABLE)
     return set(shades).issubset(set(allowed))
 
 
