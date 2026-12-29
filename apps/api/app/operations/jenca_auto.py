@@ -111,11 +111,12 @@ def plan(
 
 
 def pack_stock_renderer(db, tenant, listing, artwork, *, lock=False, garment_code="C1717") -> str:
+    from app.modules.etsy_spy.garment_bundles import plan_entity_id
     sku = str(garment_code or "C1717").strip().upper()
-    if sku != "C1717" or not isinstance(db, Session) or not (tenant and listing and artwork):
+    if sku not in ("C1717", "G180", "G185", "G500") or not isinstance(db, Session) or not (tenant and listing and artwork):
         return ""
     try:
-        query = picked_fleet.rows(tenant).where(picked_fleet.Job.entity_id == listing)
+        query = picked_fleet.rows(tenant).where(picked_fleet.Job.entity_id == plan_entity_id(listing, sku))
         if lock:
             query = query.with_for_update(read=True)
         plan_row = db.scalars(query.execution_options(populate_existing=True)).one_or_none()

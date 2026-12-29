@@ -8,20 +8,28 @@ AVAILABLE = ("Pepper", "Ivory", "Blue Jean", "Bay", "Moss", "Sandstone", "Grey")
 AVAILABLE_BY_GARMENT = {
     "C1717": AVAILABLE,
     "G500": (
-        "Black", "White", "Navy", "Sport Gray", "Dark Heather", "Sand",
-        "Light Blue", "Light Pink", "Royal", "Charcoal", "Ash", "Indigo Blue",
-        "Irish Green", "Orange", "Heliconia", "Sapphire",
+        "Black", "White", "Navy", "Sport Gray", "Sand",
+        "Light Blue", "Light Pink", "Royal", "Ash", "Indigo Blue",
+        "Irish Green", "Heliconia", "Military Green", "Maroon", "Heather red",
+        "Dark Chocolate", "Red", "Forest Green", "Graphite Heather", "Purple",
     ),
     "G180": (
         "Black", "White", "Navy", "Sport Gray", "Dark Heather", "Sand",
-        "Light Pink", "Ash", "Forest Green", "Maroon", "Royal", "Indigo Blue",
-        "Carolina Blue", "Heliconia", "Orange", "Irish Green", "Light Blue",
+        "Light Pink", "Ash", "Forest Green", "Maroon", "Royal", "Light Blue",
+        "Heather Dark Green", "Heather Scarlet Red", "Dark Chocolate",
+        "Military Green", "Red", "Heather Dark Navy",
     ),
     "G185": (
-        "Black", "White", "Navy", "Sport Gray", "Dark Heather", "Sand",
-        "Light Pink", "Ash", "Forest Green", "Maroon", "Royal", "Indigo Blue",
-        "Carolina Blue", "Heliconia", "Orange", "Irish Green", "Light Blue",
+        "Black", "White", "Navy", "Sand", "Light Pink",
+        "Forest Green", "Maroon", "Royal", "Heliconia", "Irish Green",
+        "Light Blue", "Dark Chocolate", "Purple", "Cardinal Red", "Sapphire",
     ),
+}
+LEGACY_SHADES_BY_GARMENT = {
+    "C1717": AVAILABLE,
+    "G500": (*AVAILABLE_BY_GARMENT["G500"], "Dark Heather", "Charcoal", "Orange", "Sapphire"),
+    "G180": (*AVAILABLE_BY_GARMENT["G180"], "Indigo Blue", "Carolina Blue", "Heliconia", "Orange", "Irish Green"),
+    "G185": (*AVAILABLE_BY_GARMENT["G185"], "Sport Gray", "Dark Heather", "Ash", "Indigo Blue", "Carolina Blue", "Orange"),
 }
 WEAR = frozenset(range(4, 11))
 
@@ -33,9 +41,10 @@ def choices_for(garment_code: str = "C1717") -> tuple[str, ...]:
     return AVAILABLE_BY_GARMENT[sku]
 
 
-def valid(shades, garment_code: str = "C1717"):
+def valid(shades, garment_code: str = "C1717", *, allow_legacy: bool = True):
     sku = str(garment_code or "C1717").strip().upper()
-    allowed = AVAILABLE_BY_GARMENT.get(sku)
+    table = LEGACY_SHADES_BY_GARMENT if allow_legacy else AVAILABLE_BY_GARMENT
+    allowed = table.get(sku)
     if not allowed:
         return False
     if not (
@@ -60,8 +69,10 @@ def grant(d):
     if names is not None and not valid(names, sku):
         raise ValueError("template_palette_changed")
     choices = list(choices_for(sku))
-    if sku != "C1717":
-        return dict(choices=choices, shades=names, stock=None)
+    if names is not None:
+        for name in names:
+            if name not in choices:
+                choices.append(name)
     from .picked_stock import FITTED_RENDERERS
     stock = d.get("stock_main", {})
     result = dict(choices=choices, shades=names, stock=stock.get("shade"))
@@ -109,6 +120,6 @@ def changes(images, names, *, replace_primary=False, garment_code: str = "C1717"
         redo.update(n for n, image in slots.items() if n in WEAR and image.created_at < slots[1].created_at)
     if (3 in slots and target != names) or redo or (3 in slots and any(slots[n].created_at > slots[3].created_at for n in (4,5,6,7) if n in slots)):
         redo.add(3)
-    if not valid(target, garment_code):
+    if not valid(target, garment_code, allow_legacy=False):
         raise ValueError("no_palette")
     return target, sorted(redo.intersection(slots))

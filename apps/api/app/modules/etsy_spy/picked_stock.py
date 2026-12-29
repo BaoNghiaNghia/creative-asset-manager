@@ -15,7 +15,10 @@ FIT_VERSION = "C1717_STOCK_INK_2"
 TOP_FIT_VERSION = "C1717_STOCK_INK_3"
 COLLAR_CLEAR_VERSION = "C1717_STOCK_INK_4"
 AUTO_FRAME_VERSION = "C1717_STOCK_INK_5"
-FITTED_RENDERERS = (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION, AUTO_FRAME_VERSION)
+MULTI_STOCK_VERSION = "GILDAN_STOCK_INK_1"
+C1717_FITTED_RENDERERS = (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION, AUTO_FRAME_VERSION)
+FITTED_RENDERERS = (*C1717_FITTED_RENDERERS, MULTI_STOCK_VERSION)
+C1717_RENDERERS = (VERSION, *C1717_FITTED_RENDERERS)
 RENDERERS = (VERSION, *FITTED_RENDERERS)
 REQUIRED = "creative-assets-prod"
 PINS = {
@@ -28,6 +31,84 @@ PINS = {
     "Ivory": "12ac55515deb84b1e25fd3d1716cbf0c9c3cacb0205c1e6e6d414484dd8b3f8d",
     "Sandstone": "7991355a0b6e91816160698a4f6fb1815bafd1d22289b7892f0411b07f33a3e6"
 }
+G500_PINS = {
+    "Black": "3e8a5d225e54f1caf550e1cc37f152fbced620932eb6572d4aec67ab3dc21086",
+    "White": "62c0742e26afa0c2ab3ee60827d9ded1596d3491fbff342a23216be92688f349",
+    "Navy": "476f3665fe9d74340935434d6110519977dc355737f12a6531cc3c5f950f8ac8",
+    "Sport Gray": "8715ae301df74a63fe454459369b64fd5d70e016c56873af7ce7a51793a26c51",
+    "Sand": "f0f04a846628fc9c436d423eeb71c4d4e7efc0024649b2f20aeaaaa1168c8703",
+    "Light Blue": "cda93c424fab71a7462df51e983a7467582609cf039e158901d856007b0c0a42",
+    "Light Pink": "2011c5013ab7e54421228be37070b579b6a262d5a274fa4b598a379d271cc6d0",
+    "Royal": "6e81316009a73d5cf081c1a44e3dfda667f2925636b3f86d4363a27656bad4cb",
+    "Ash": "4f62e81bde36decfb37e37f04b3d84f957bec91eb29615b4b21869059c1a55f5",
+    "Indigo Blue": "e26eb733cd0f39d0f84f4ef3bdb5861ff033fb3ee7105784f22eb34c30626a70",
+    "Irish Green": "0aead5f3465299653df363a81e6fc793f27b56fdde0bb81a936d885631db97f0",
+    "Heliconia": "a55d07ccdc5ffd54b6592bd99516a2e0628a4eef2877bde0fb1742e3a6ce1c07",
+    "Military Green": "f5bfb16fb6d248ea57f3399334fa53516c63cd878111f3512a01b45996591e86",
+    "Maroon": "84ef27a3fcac375d9362f63bc0a36441eb13d2c14eb5668d27e9e1f2e1803b62",
+    "Heather red": "2d59e2aea391255d449d4ba7234305ccec7a4a68aaa122a7f91890a200f661f4",
+    "Dark Chocolate": "6feccf783ed0b2238339046ec510f5b46cdecc4ca2e0c0bde70ec780745f5bea",
+    "Red": "bd07750bde1ad63ea22423da0682f172a7a74be5d75ed9ee824ffcf1b5f6df6e",
+    "Forest Green": "f29d08939f8c5a44a8ea6420c1c91c43d93f1836055d2ca8014cef93e8d77ba8",
+    "Graphite Heather": "48c8b74e899673aa451ba1951260b5deb487ba7f09940e8fb49995ede7f6c061",
+    "Purple": "adad054a6ef8295176b6f70fd791b454f1df9eb77221ea8d3c50f222465def79",
+}
+G180_PINS = {
+    "Black": "f22e0e8d23090d86022de95b2fdfc45fa0caff59c79f127daecb6b6bec080842",
+    "White": "3cb858da44bfbfd3f9f79c3b37a79525f95f19e9cf0fd81e9d807d8f2ca605e7",
+    "Navy": "919852fa12e82e6a18499b3dd5dee8f7097781814d401b60ce1f7558f6edcaf8",
+    "Sport Gray": "d79a2e88fc195bccec38da381796d54e9da915a3dc4770880c5e0d81d73d293a",
+    "Dark Heather": "1cce8fc6ef7fc525133272d32959aa7044752748a55f42afcde6eb951c13ad05",
+    "Sand": "3b31f29432b103ffd078e6277e05c44aa45d177590191fbd8a77964cae210e24",
+    "Light Pink": "b91c02634d22d613ac44d9b94a2275d45ac10e1e8bbbbe0cbf6fb44717b6b44d",
+    "Ash": "b0194daabe5b2f0fb760408db327bc9a9223cd2477d37a47e4608d6daf271fc1",
+    "Forest Green": "9917eed2bdd593d7de2bd019e071fbc68dbacfbea162da1dec1ec01011d4697f",
+    "Maroon": "0469a80a688f9c6d55c07f6b98fe4e68683be2e373a9d0eb0133707cd5f08be7",
+    "Royal": "b225f1935fb0c075d38b5c8f7d8b8a896a0e647f0b5e26b394aa9d26f69c864a",
+    "Light Blue": "5a8ce7a2c72949ee968c870a862572126dd78bc4d775f9c9050971a3f39ae27b",
+    "Heather Dark Green": "0b1559d556726fb326c6d3d0915eb09140cbb443a71e9d2f5ec35829eb991f95",
+    "Heather Scarlet Red": "c59a27ebb671cc2d6c50527d3e41acaaf13bbdda9fe36d8c70fce1c5bfeb2be2",
+    "Dark Chocolate": "64fba31c73ebb373367141bde5f4c9fd3767958699405d885b74ac69b56919e7",
+    "Military Green": "63a12cc5e71d0ce21dbf9238879174bd8a55fc6665a2c4340be6fcd1dfecf36c",
+    "Red": "50fde89ee30b38e4f0515fdf7749d41b9e01991f65539a582f83ba47a98469c0",
+    "Heather Dark Navy": "d75cc87cb93edb4d5c0f452d4f430e8d21054462d88db40389466b415ecbbc38",
+}
+G185_PINS = {
+    "Black": "eb25c1a1ae1de4c670d482ed4f83661488172c7f123d8e71402c774b5fc4adb8",
+    "White": "0443583144c6c5395b7c032d7b47a9ee0c95e681e873330b2d55cdd0c9279cea",
+    "Navy": "d857641ca9d6dee5978f2b80e82cf9dbe1528ac4d81f0a098ff67d1397aaaab9",
+    "Sand": "bba4d2cfa1b183102ee91bd4c4da0c4e5a197db7eb73c7eae74e61e1f801e248",
+    "Light Pink": "2445a5b1e4c61f35b84aafb1b4daa2c1686952c9bc28c95aed340c8173d15f98",
+    "Forest Green": "f3094fd267b661bf106a57785fbab58818a511bd8016e2305cb3e643b8958ec0",
+    "Maroon": "ff7a928d958df0174b9f4ab43a157ec6ad927dd47cd41ca0e4c694e4fb244eb7",
+    "Royal": "97608c78f4538936473fd5741fccd14c4bbfccf25a4cf3eb7a20a9c29cb0df45",
+    "Heliconia": "c7cbf538c05aa076aefa71f355593cc42a119a41bcf9b8278daec8af20ef20f0",
+    "Irish Green": "76e475a245f1c8f5a4641120060874adacd7ec076098d43db7a81965f870070a",
+    "Light Blue": "0580d8bfff1f089c947ce0ae286d9e9c79bbcf4b4af996614bd0a4ce6dee8f5c",
+    "Dark Chocolate": "6a3109a005721dbfe6a1966c7ce16596aca39de0fbf8968ba4848ddb7a8b4344",
+    "Purple": "a2e4cb313c4d0b347957be6a1380b32563157fdbc67d70ee613ce65d4716c4c3",
+    "Cardinal Red": "5eb285b7dad4a64bf2d5ad3e439026cc4b19f8eb63842fdfdee56b0891101dd2",
+    "Sapphire": "d25dec53e9529f9f6836ca2761ed417dc3c9aefbb4024cdf55e7170b32f7ab2b",
+}
+PINS_BY_GARMENT = {
+    "C1717": PINS,
+    "G500": G500_PINS,
+    "G180": G180_PINS,
+    "G185": G185_PINS,
+}
+BRAND_BY_GARMENT = {
+    "C1717": "COMFORT COLORS",
+    "G500": "GILDAN",
+    "G180": "GILDAN",
+    "G185": "GILDAN",
+}
+NECK_ROWS_BY_GARMENT = {
+    "C1717": 400,
+    "G500": 470,
+    "G180": 480,
+    "G185": 730,
+}
+G180_HIGH_COLLAR = frozenset({"White", "Light Pink", "Light Blue"})
 # Specific historical holds. No generic authorization to replace a different role.
 HOLDS = frozenset({
     "12df48b7bcb1d5a9db130fe7584af88b6ee399009f240587a2342a070a0c4ee8",
@@ -67,18 +148,30 @@ def fingerprint(*values):
     return digest("|".join(values).encode())
 
 
+def renderer_allowed(sku, renderer, placement):
+    if placement not in ("front", "left_chest", "right_chest"):
+        return False
+    if sku == "C1717":
+        return renderer in C1717_RENDERERS and (renderer != AUTO_FRAME_VERSION or placement == "front")
+    if sku in ("G500", "G180", "G185"):
+        return renderer == MULTI_STOCK_VERSION
+    return False
+
+
 def parse(listing, item, data):
     p = data["stock_main"]
-    if (not isinstance(p, dict) or "set_id" in data or "neck_review" in data
+    sku = item.get("garment_code") or "C1717"
+    pins = PINS_BY_GARMENT.get(sku)
+    if (not isinstance(p, dict) or "set_id" in data or "neck_review" in data or not pins
             or item["placement"] not in ("front", "left_chest", "right_chest")
-            or not isinstance(p.get("shade"), str) or p["shade"] not in PINS
+            or not isinstance(p.get("shade"), str) or p["shade"] not in pins
             or not isinstance(p.get("dispatch"), str)
             or not re.fullmatch("sg-[0-9a-f]{40}", p["dispatch"])):
         raise HTTPException(422, "Invalid stock identity")
     shade = p["shade"]
-    stock = PINS[shade]
+    stock = pins[shade]
     renderer = p.get("renderer")
-    if renderer not in RENDERERS or (renderer == AUTO_FRAME_VERSION and item["placement"] != "front"):
+    if not renderer_allowed(sku, renderer, item["placement"]):
         raise HTTPException(422, "Invalid stock renderer")
     child = "sg-" + fingerprint(renderer, listing, item["pack_id"], item["source_sha256"],
         item["design_sha256"], item["placement"], shade, stock, item["output_sha256"])[:40]
@@ -90,12 +183,16 @@ def parse(listing, item, data):
 
 def allowed(tenant, key, d, item, pf):
     p = item["stock_main"]
+    sku = item.get("garment_code") or "C1717"
     palette = d.get(pf.colors10.KEY, {}).get("shades", [])
-    if (tenant != REQUIRED or d.get("render_policy") != pf.SKILL_ONLY or not palette
+    if (tenant != REQUIRED or (d.get("garment_code") or "C1717") != sku
+            or d.get("render_policy") != pf.SKILL_ONLY or not palette
             or palette[0] != p["shade"] or d.get("child") != p["dispatch"]):
         return False
     if p["dispatch"] == item["source_job_id"]:
         return d["slot"] == 1 and (not d.get("neck_revision") or neck.active(tenant, key, d))
+    if sku != "C1717":
+        return False
     scope = neck.target(tenant, key, d)
     if not scope or fingerprint(scope, d["child"], str(d["slot"])) not in HOLDS:
         return False
@@ -146,6 +243,42 @@ def geometry(w, h, ivory, placement, *, renderer=FIT_VERSION):
     return x, y, W, H
 
 
+def geometry_for_sku(sku, w, h, shade, placement, *, renderer=MULTI_STOCK_VERSION):
+    if sku == "C1717":
+        return geometry(w, h, shade == "Ivory", placement, renderer=renderer)
+    if (sku not in ("G500", "G180", "G185") or renderer != MULTI_STOCK_VERSION
+            or placement not in ("front", "left_chest", "right_chest") or min(w, h) < 2):
+        raise ValueError
+    high = sku == "G180" and shade in G180_HIGH_COLLAR
+    if sku == "G500":
+        px_num, px_den, origin, chest_x, chest_y, max_bottom = 506, 27940, 552, (1200, 800), 588, 1650
+    elif sku == "G180":
+        px_num, px_den, origin = 491, 30480, (524 if high else 572)
+        chest_x, chest_y, max_bottom = (1195, 805), (573 if high else 621), 1650
+    else:
+        px_num, px_den, origin, chest_x, chest_y, max_bottom = 485, 30480, 810, (1195, 805), 848, 1388
+    neck_rows = NECK_ROWS_BY_GARMENT[sku]
+    if placement == "front":
+        from .print_frames import choose_print_frame
+        selected = choose_print_frame(sku, "front", int(w), int(h), size="M")
+        if selected is None:
+            raise ValueError
+        width, height, drop = selected.frame_width_01mm, selected.frame_height_01mm, selected.drop_01mm
+        scale = min(0.85, (px_num*width)/(px_den*w), (px_num*height)/(px_den*h))
+        W, H = math.floor(w*scale + .5), math.floor(h*scale + .5)
+        x = math.floor(1000 - W/2 + .5)
+        y = origin + math.floor((px_num*drop)/px_den + .5)
+    else:
+        scale = min(0.85, (px_num*10160)/(px_den*w), (px_num*10160)/(px_den*h))
+        W, H = math.floor(w*scale + .5), math.floor(h*scale + .5)
+        cx = chest_x[0] if placement == "left_chest" else chest_x[1]
+        x = math.floor(cx - W/2 + .5)
+        y = chest_y
+    if min(W, H) <= 12 or x < 480 or x+W > 1520 or y < neck_rows or y+H > max_bottom:
+        raise ValueError
+    return x, y, W, H
+
+
 def areas(plane, W, H):
     """Exact integrated samples via prefix sums, independently of the worker's overlap loops."""
     import numpy as np
@@ -168,17 +301,21 @@ def verify(listing, item, data, png):
     """Compare only. No edited, recompressed or resampled output is saved by the API."""
     import numpy as np
     p = item["stock_main"]
+    sku = item.get("garment_code") or "C1717"
     try:
+        if not renderer_allowed(sku, p.get("renderer"), item.get("placement")):
+            raise ValueError
         stock = verify_input(data.pop("stock_base64", None), 7_000_000, p["stock"])
         master = verify_input(data.pop("master_base64", None), 8_000_000, item["design_sha256"])
-        ivory = p["shade"] == "Ivory"
+        ivory = sku == "C1717" and p["shade"] == "Ivory"
+        expected_stock_size = ((1888, 1843) if ivory else (2000, 2500)) if sku == "C1717" else (1600, 2000)
         with Image.open(io.BytesIO(master), formats=["PNG"]) as m:
             if (m.is_animated or m.width*m.height > 12_000_000
                     or max(m.size) > 8192 or m.mode not in ("RGBA", "LA", "P")):
                 raise ValueError
             ink = np.asarray(m.convert("RGBA"))
         with Image.open(io.BytesIO(stock), formats=["PNG"]) as s:
-            if s.size != ((1888, 1843) if ivory else (2000, 2500)):
+            if s.size != expected_stock_size:
                 raise ValueError
             photo = np.asarray(s.convert("RGBA"))
         with Image.open(io.BytesIO(png), formats=["PNG"]) as f:
@@ -204,14 +341,18 @@ def verify(listing, item, data, png):
         else:
             raise ValueError
         h, w = ink.shape[:2]
-        x, y, W, H = geometry(w, h, ivory, item["placement"], renderer=p["renderer"])
+        x, y, W, H = geometry_for_sku(sku, w, h, p["shade"], item["placement"], renderer=p["renderer"])
         weight = areas(ink[:, :, 3], W, H)
         denominator = 255*int(w)*int(h)
         changed = 0
         for c in range(3):
             background = np.full((2000, 2000), 255, dtype=np.uint8)
-            src = photo if ivory else photo[250:2250]
-            region = background[78:1921, 56:1944] if ivory else background
+            if sku == "C1717":
+                src = photo if ivory else photo[250:2250]
+                region = background[78:1921, 56:1944] if ivory else background
+            else:
+                src = photo
+                region = background[:, 200:1800]
             region[:] = 255 - ((255-src[:, :, c].astype(np.uint16))*src[:, :, 3]+127)//255
             actual = out[:, :, c]
             if (not np.array_equal(actual[:y], background[:y]) or
@@ -227,9 +368,10 @@ def verify(listing, item, data, png):
             changed += int(np.count_nonzero(ground != expected))
         if changed < 250:
             raise ValueError
+        neck_rows = NECK_ROWS_BY_GARMENT[sku]
         item["neck_review"] = dict(policy=p["renderer"], id=item["source_job_id"], listing=listing,
             pack=item["pack_id"], slot=1, placement=item["placement"], design=item["design_sha256"],
-            output=item["output_sha256"], stock=p["stock"], neck=digest(out[:400].tobytes()),
-            box=[x, y, W, H], differences=0, brand="COMFORT COLORS", passed=True)
+            output=item["output_sha256"], stock=p["stock"], neck=digest(out[:neck_rows].tobytes()),
+            box=[x, y, W, H], differences=0, brand=BRAND_BY_GARMENT[sku], passed=True)
     except (TypeError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
         raise HTTPException(422, "Stock or design mismatch") from None

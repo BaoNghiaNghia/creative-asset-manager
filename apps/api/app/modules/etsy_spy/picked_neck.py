@@ -56,7 +56,7 @@ SUPERSEDED = {
 
 def front(tenant, slot, placement, garment_code="C1717"):
     return (
-        (garment_code or "C1717") == "C1717"
+        (garment_code or "C1717") in ("C1717", "G180", "G185", "G500")
         and tenant == TENANT
         and slot == 1
         and placement in ("front", "left_chest", "right_chest")
@@ -65,18 +65,22 @@ def front(tenant, slot, placement, garment_code="C1717"):
 
 def verified(listing, item):
     p = item.get("neck_review")
+    sku = item.get("garment_code") or "C1717"
     if "stock_main" in item:
         from . import picked_stock as stock
         s = item["stock_main"]
-        return (isinstance(p, dict) and s.get("renderer") in stock.RENDERERS
-                and s["stock"] == stock.PINS.get(s["shade"])
-                and p.get("passed") is True and p.get("brand") == "COMFORT COLORS"
+        pins = stock.PINS_BY_GARMENT.get(sku, {})
+        return (isinstance(p, dict) and stock.renderer_allowed(sku, s.get("renderer"), item.get("placement"))
+                and s["stock"] == pins.get(s["shade"])
+                and p.get("passed") is True and p.get("brand") == stock.BRAND_BY_GARMENT.get(sku)
                 and p.get("policy") == s["renderer"] and p.get("id") == item["source_job_id"]
                 and p.get("listing") == listing and p.get("pack") == item["pack_id"]
                 and p.get("slot") == item["slot"] == 1 and p.get("placement") == item["placement"]
                 and p.get("stock") == s["stock"] and p.get("design") == item["design_sha256"]
                 and p.get("output") == item["output_sha256"] and p.get("differences") == 0
                 and re.fullmatch("[a-f0-9]{64}", p.get("neck", "")) is not None)
+    if sku != "C1717":
+        return False
     return (isinstance(p, dict) and p.get("passed") is True and type(p.get("slot")) is int
             and isinstance(p.get("review"), str) and re.fullmatch(
                 r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", p["review"]) is not None

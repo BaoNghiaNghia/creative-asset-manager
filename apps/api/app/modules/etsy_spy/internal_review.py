@@ -117,7 +117,7 @@ def _parse(data):
         # One immutable receipt per pack slot across all delivery paths.
         key = f"{pack}:{slot}"
         if "stock_main" in data:
-            if not picked or slot != 1 or garment != "C1717":
+            if not picked or slot != 1 or garment not in ("C1717", "G180", "G185", "G500"):
                 raise HTTPException(422, "Invalid stock role")
             stock.parse(listing, evidence, data)
             key += ":stock:" + evidence["stock_main"]["dispatch"]
@@ -147,7 +147,7 @@ def _picked_allowed(db, tenant, listing, item, owner, lock, ticket):
     child = item["parent_job_id"] if is_set else item["source_job_id"]
     parent_slot = 2 if is_set else slot
     if "stock_main" in item:
-        if sku != "C1717" or not stock.allowed(tenant, listing, d, item, pf):
+        if sku not in ("C1717", "G180", "G185", "G500") or not stock.allowed(tenant, listing, d, item, pf):
             return False
         parent_slot, child = d["slot"], item["stock_main"]["dispatch"]
         revising = revising or parent_slot != 1

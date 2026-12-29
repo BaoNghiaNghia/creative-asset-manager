@@ -728,6 +728,8 @@ def _clean_color_hint(garment_color: str | None) -> str:
 
 
 AUTO_FRAME_STOCK_RENDERER = "C1717_STOCK_INK_5"
+GILDAN_STOCK_RENDERER = "GILDAN_STOCK_INK_1"
+AUTO_FRAME_STOCK_RENDERERS = (AUTO_FRAME_STOCK_RENDERER, GILDAN_STOCK_RENDERER)
 TOP_FIT_STOCK_RENDERER = "C1717_STOCK_INK_3"
 COLLAR_CLEAR_STOCK_RENDERER = "C1717_STOCK_INK_4"
 TOP_FIT_STOCK_RENDERERS = (TOP_FIT_STOCK_RENDERER, COLLAR_CLEAR_STOCK_RENDERER)
@@ -787,11 +789,17 @@ def compose_prompts(
         )
 
     if source_kind == "drive_slot4":
-        if stock_renderer == AUTO_FRAME_STOCK_RENDERER:
+        if stock_renderer in AUTO_FRAME_STOCK_RENDERERS and norm == "front":
             scale_clause = (
                 "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed print size. "
                 "Preserve the approved Front or Middle Chest position from the supplied photo, including "
                 "the visible neckline gap, horizontal center and side margins. Never resize the print again."
+            )
+        elif stock_renderer == GILDAN_STOCK_RENDERER and norm in ("left_chest", "right_chest"):
+            scale_clause = (
+                "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed compact chest-crest print size. "
+                f"Preserve the approved {norm.replace('_', ' ')} upper-chest position and visible neckline clearance from the supplied photo. "
+                "Never resize or recenter the print."
             )
         elif stock_renderer in TOP_FIT_STOCK_RENDERERS:
             gap_note = (
@@ -878,13 +886,32 @@ def compose_prompts(
             else (" Keep ribbed long-sleeve cuffs and waistband hem intact with no hood or pocket." if sku == "G180" else "")
         )
         if source_kind == "drive_slot4":
+            sku_scale_clause = (
+                scale_clause
+                if stock_renderer in (*AUTO_FRAME_STOCK_RENDERERS, *TOP_FIT_STOCK_RENDERERS)
+                else (
+                    "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed compact chest-crest print size. "
+                    f"Preserve the approved {norm.replace('_', ' ')} upper-chest position and visible neckline clearance from the supplied photo. "
+                    "Never resize or recenter the print."
+                    if norm in ("left_chest", "right_chest")
+                    else (
+                        "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed back print size. "
+                        "Preserve the approved upper-to-mid back position, neckline clearance, horizontal center and side margins from the supplied photo. "
+                        "Never resize the print again."
+                        if norm == "back"
+                        else (
+                            "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed print size. "
+                            "Preserve the approved Front or Middle Chest position from the supplied photo, including "
+                            "the visible neckline gap, horizontal center and side margins. Never resize the print again."
+                        )
+                    )
+                )
+            )
             opening = (
                 "Extend the first on-body photo vertically into a native 9:16 candid phone still. "
                 f"Use its exact wearer and {sku} {noun} color, construction ({full_desc}), and fit unchanged, "
                 "preserving its incident daylight direction, color temperature, and shadow falloff on skin and fabric. "
-                "Keep the exact ink pixels, text, graphic details, aspect ratio, and photographed Front or Middle Chest "
-                "print size and position intact, including the visible neckline gap, horizontal center, and side margins "
-                "(never resize the print again)."
+                f"{sku_scale_clause}"
                 f"{hoodie_guard} "
                 "The second image is a close reference for ink detail only. "
                 "Never copy its garment color or pose. Frame from head through mid-thigh in a 3/4 vertical street shot, "
