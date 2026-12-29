@@ -102,7 +102,7 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                 "backfill Design extractions, queue/retry/regenerate/refresh TikTok Shop SEO "
                 "listing drafts, run cached USPTO trademark batch lookups, inspect/strip EXIF & C2PA "
                 "AI metadata on 10-slot Listing Images and stamp Adobe Photoshop (PTS) or Canva export "
-                "metadata, prepare/reconcile clean SMS mockup sync batches, and sync the US commercial TikTok Trending Music pool via Apify MCP. Requires an MCP key "
+                "metadata, prepare/reconcile clean SMS mockup sync batches, and sync the 5-tier US commercial TikTok Trending & CC0 Studio Music pool (Apify MCP + zero-key CC0 & multi-CDN backups). Requires an MCP key "
                 "with allow_mutations=true and etsy_spy.manage."
             ),
             "annotations": ETSY_SPY_ACTION_ANNOTATIONS,

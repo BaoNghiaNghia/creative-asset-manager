@@ -205,6 +205,15 @@ def prepare_auto_mp4_audio(
         garment_code=garment_code,
         story_mood=story_mood,
     )
+    if selected is None and tiktok_music_mcp.is_enabled():
+        if tiktok_music_mcp.maybe_auto_sync_pool():
+            selected = tiktok_music_mcp.select_cached_track(
+                tenant_id=tenant,
+                listing_key=listing,
+                artwork_sha256=artwork,
+                garment_code=garment_code,
+                story_mood=story_mood,
+            )
     if selected is not None:
         audio_bytes, meta = selected
         try:

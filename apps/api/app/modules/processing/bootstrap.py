@@ -491,6 +491,10 @@ def run_worker(
             settings.WORKER_HEALTH_PORT,
         )
         health_server.start()
+        if runtime.config.worker_role.strip().casefold() == "video-heavy":
+            from app.modules.etsy_spy.tiktok_music_mcp import start_background_pool_warmup
+
+            start_background_pool_warmup(settings, logger=worker_logger)
         if runtime.config.worker_role.strip().casefold() == "visual":
             visual_backfill_scheduler = VisualSearchBackfillScheduler(
                 session_factory,

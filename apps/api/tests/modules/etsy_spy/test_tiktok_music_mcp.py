@@ -111,6 +111,9 @@ def _synthesize_8s_vertical_mp4(tmp_path: Path) -> bytes:
 
 
 def test_settings_validation_enforces_apify_mcp_https_and_bounds():
+    default_cfg = Settings()
+    assert default_cfg.TIKTOK_MUSIC_MCP_ENABLED is True
+
     ok = Settings(
         TIKTOK_MUSIC_MCP_ENABLED=True,
         TIKTOK_MUSIC_APIFY_TOKEN="apify_api_test_token_123",
@@ -430,6 +433,7 @@ def test_apify_mcp_two_stage_sync_audio_normalization_and_8s_ffmpeg_muxing(tmp_p
         tm.sync_trending_music_pool(
             settings=fake_settings,
             force_refresh=True,
+            allow_backup=False,
             mcp_transport=failing_mcp,
             now_fn=lambda: 1_800_100_000.0,
         )
@@ -594,7 +598,6 @@ def test_cam_mcp_tiktok_trending_music_rbac_preview_and_mutation_gate(tmp_path: 
 
         # Seed one verified track via mocked sync through CAM MCP mutation gate
         mp3_bytes = _synthesize_mp3_bytes(tmp_path, freq_hz=587, duration_s=11.0)
-
         orig_sync_pool = tm.sync_trending_music_pool
 
         def fake_sync_pool(*, countries=("US",), force_refresh=False, max_tracks=30):
@@ -662,6 +665,7 @@ def test_cam_mcp_tiktok_trending_music_rbac_preview_and_mutation_gate(tmp_path: 
                 countries=countries,
                 force_refresh=force_refresh,
                 max_tracks=max_tracks,
+                allow_backup=False,
                 mcp_transport=_mcp_tx,
                 audio_transport=lambda *a, **k: (200, {"content-type": "audio/mpeg"}, mp3_bytes),
             )
@@ -827,3 +831,239 @@ def test_cam_mcp_tiktok_trending_music_rbac_preview_and_mutation_gate(tmp_path: 
                 assert audits[0].detail_json["etsy_spy_action"] == "sync_tiktok_trending_music"
     finally:
         engine.dispose()
+
+
+def test_five_tier_backup_cascade_always_finds_music_and_upgrades_cleanly(tmp_path: Path, monkeypatch):
+    # Read-only status/selection on a non-existent pool directory must NEVER mkdir on disk
+    uncreated_state = tmp_path.joinpath("readonly_probe_state")
+    uncreated_state.mkdir(mode=0o700)
+    os.chmod(uncreated_state, 0o700)
+    ro_env = {"STATE_DIRECTORY": str(uncreated_state), "TESTING": "true"}
+    ro_settings = SimpleNamespace(
+        TIKTOK_MUSIC_MCP_ENABLED=True,
+        TIKTOK_MUSIC_APIFY_TOKEN="",
+        TIKTOK_MUSIC_MCP_URL=tm.DEFAULT_APIFY_MCP_URL,
+        TIKTOK_MUSIC_CACHE_TTL_SECONDS=86400,
+        TIKTOK_MUSIC_MIN_POOL_TRACKS=4,
+        TIKTOK_MUSIC_MAX_POOL_TRACKS=12,
+        TIKTOK_MUSIC_MAX_AUDIO_BYTES=10 * 1024 * 1024,
+        TIKTOK_MUSIC_SYNC_MAX_CHARGE_USD=0.35,
+        VIDEO_GENERATION_STAGING_ROOT=str(tmp_path),
+        APP_ENV="test",
+    )
+    ro_snap = tm.query_pool_status(settings=ro_settings, env=ro_env)
+    assert ro_snap["enabled"] is True
+    assert ro_snap["pool_status"] == "empty"
+    assert ro_snap["active_tier"] == "standby_auto_sync"
+    assert not uncreated_state.joinpath("tiktok-music-pool").exists()
+    assert (
+        tm.select_cached_track(
+            tenant_id="t1",
+            listing_key="10001",
+            artwork_sha256="a" * 64,
+            settings=ro_settings,
+            env=ro_env,
+        )
+        is None
+    )
+    assert not uncreated_state.joinpath("tiktok-music-pool").exists()
+
+    mp3_a = _synthesize_mp3_bytes(tmp_path, freq_hz=523, duration_s=12.0)
+    mp3_b = _synthesize_mp3_bytes(tmp_path, freq_hz=440, duration_s=12.0)
+    mp3_c = _synthesize_mp3_bytes(tmp_path, freq_hz=349, duration_s=12.0)
+    mp3_d = _synthesize_mp3_bytes(tmp_path, freq_hz=294, duration_s=12.0)
+    raw_mp4 = _synthesize_8s_vertical_mp4(tmp_path)
+
+    # Case D first: Cold empty disk + 100% total Internet outage -> Tier 5B Offline Emergency Harmonic Groove Synth!
+    cold_state = tmp_path.joinpath("cold_blackout_state")
+    cold_state.mkdir(mode=0o700)
+    os.chmod(cold_state, 0o700)
+    monkeypatch.setenv("STATE_DIRECTORY", str(cold_state))
+
+    no_token_settings = SimpleNamespace(
+        TIKTOK_MUSIC_MCP_ENABLED=True,
+        TIKTOK_MUSIC_APIFY_TOKEN="",
+        TIKTOK_MUSIC_MCP_URL=tm.DEFAULT_APIFY_MCP_URL,
+        TIKTOK_MUSIC_CACHE_TTL_SECONDS=86400,
+        TIKTOK_MUSIC_MIN_POOL_TRACKS=4,
+        TIKTOK_MUSIC_MAX_POOL_TRACKS=8,
+        TIKTOK_MUSIC_MAX_AUDIO_BYTES=10 * 1024 * 1024,
+        TIKTOK_MUSIC_SYNC_MAX_CHARGE_USD=0.35,
+        VIDEO_GENERATION_STAGING_ROOT=str(tmp_path),
+        APP_ENV="production",
+    )
+    monkeypatch.setattr(tm, "get_settings", lambda: no_token_settings)
+
+    def blackout_tx(*args, **kwargs):
+        return 503, {}, b""
+
+    em_sync = tm.sync_trending_music_pool(
+        settings=no_token_settings,
+        mcp_transport=blackout_tx,
+        openverse_transport=blackout_tx,
+        audio_transport=blackout_tx,
+        now_fn=lambda: 1_900_000_000.0,
+    )
+    assert em_sync["outcome"] == "emergency_synthesized"
+    assert em_sync["total_tracks"] == 4
+    assert em_sync["counts_by_mood_bucket"] == {"energetic": 1, "playful": 1, "warm": 1, "chill": 1}
+
+    em_snap = tm.query_pool_status(settings=no_token_settings, now_fn=lambda: 1_900_000_100.0)
+    assert em_snap["active_tier"] == "emergency_synth"
+    assert em_snap["cache_ttl_seconds"] == tm.EMERGENCY_CACHE_TTL_SECONDS
+
+    # Verify Emergency Harmonic Groove muxes into real 8s 720x1280 MP4 and passes 90-frame QA with 0 silent warnings
+    em_mp4, em_meta = vision.prepare_auto_mp4_audio(
+        raw_mp4,
+        tenant="tenant-em",
+        listing="1999000111",
+        artwork="e" * 64,
+        garment_code="C1717",
+        story_mood="warm",
+    )
+    assert em_meta["mode"] == "tiktok_commercial_pool"
+    assert em_meta["sourceActor"] == tm.EMERGENCY_SYNTH_SOURCE
+    em_qa = vision.verify_mp4_media(em_mp4, main_sha="f" * 64)
+    assert em_qa["samples"] == 90
+    assert em_qa["issues"] == []
+    assert em_qa["warnings"] == []
+
+    # Case A: Network recovers (still zero Apify token!) -> after 15m emergency TTL, auto-upgrades to Tier 3 Openverse CC0 + Tier 4A Curated CC0!
+    def openverse_ok_tx(method, host, path_q, headers, body, limit, **kw):
+        assert host == tm.OPENVERSE_API_HOST
+        assert headers.get("User-Agent") == "CAM-TikTok-Music-Pool/1.0"
+        items = [
+            {
+                "id": f"11111111-2222-3333-4444-{abs(hash(path_q)) % 10**12:012d}",
+                "title": "Openverse Boutique Groove.wav",
+                "creator": "Studio CC0",
+                "license": "cc0",
+                "duration": 24500,
+                "url": "https://cdn.freesound.org/previews/999/999001_11111-hq.mp3",
+                "foreign_landing_url": "https://freesound.org/s/999001/",
+            },
+            # Tuning test note must be rejected automatically
+            {
+                "id": "99999999-8888-7777-6666-555555555555",
+                "title": "Open E and e tuning test",
+                "creator": "Tech",
+                "license": "cc0",
+                "duration": 15000,
+                "url": "https://cdn.freesound.org/previews/999/999002_11111-hq.mp3",
+            },
+        ]
+        return 200, {"content-type": "application/json"}, json.dumps({"results": items}).encode("utf-8")
+
+    def freesound_audio_tx(method, host, path_q, headers, body, limit, **kw):
+        assert "Authorization" not in headers
+        if host == "cdn.freesound.org":
+            return 200, {"content-type": "audio/mpeg"}, mp3_a
+        return 503, {}, b""
+
+    cc0_sync = tm.sync_trending_music_pool(
+        settings=no_token_settings,
+        openverse_transport=openverse_ok_tx,
+        audio_transport=freesound_audio_tx,
+        now_fn=lambda: 1_900_001_000.0,  # > 900s emergency TTL -> auto-upgrades!
+    )
+    assert cc0_sync["outcome"] == "synced"
+    assert cc0_sync["total_tracks"] >= 4
+    assert tm.OPENVERSE_SOURCE in cc0_sync["actors_queried"]
+    cc0_snap = tm.query_pool_status(settings=no_token_settings, now_fn=lambda: 1_900_001_010.0)
+    assert cc0_snap["active_tier"] == "backup_commercial_cc0"
+    assert cc0_snap["pool_status"] == "ready"
+    assert all(cc0_snap["counts_by_mood_bucket"][b] >= 1 for b in tm.MOOD_BUCKETS)
+
+    # Case B: Apify returns 401 + Openverse returns 429 + cdn.freesound.org returns 503 -> cascades to Tier 4B (incompetech.com second CDN)!
+    multi_cdn_state = tmp_path.joinpath("multi_cdn_state")
+    multi_cdn_state.mkdir(mode=0o700)
+    os.chmod(multi_cdn_state, 0o700)
+    monkeypatch.setenv("STATE_DIRECTORY", str(multi_cdn_state))
+
+    expired_apify_settings = SimpleNamespace(
+        TIKTOK_MUSIC_MCP_ENABLED=True,
+        TIKTOK_MUSIC_APIFY_TOKEN="apify_expired_token_xyz",
+        TIKTOK_MUSIC_MCP_URL=tm.DEFAULT_APIFY_MCP_URL,
+        TIKTOK_MUSIC_CACHE_TTL_SECONDS=86400,
+        TIKTOK_MUSIC_MIN_POOL_TRACKS=4,
+        TIKTOK_MUSIC_MAX_POOL_TRACKS=8,
+        TIKTOK_MUSIC_MAX_AUDIO_BYTES=10 * 1024 * 1024,
+        TIKTOK_MUSIC_SYNC_MAX_CHARGE_USD=0.35,
+        VIDEO_GENERATION_STAGING_ROOT=str(tmp_path),
+        APP_ENV="production",
+    )
+    monkeypatch.setattr(tm, "get_settings", lambda: expired_apify_settings)
+
+    def apify_401_tx(*args, **kwargs):
+        return 401, {}, b'{"error":"invalid apify_expired_token_xyz"}'
+
+    def openverse_429_tx(*args, **kwargs):
+        return 429, {"retry-after": "60"}, b'{"detail":"throttled"}'
+
+    def second_cdn_only_audio_tx(method, host, path_q, headers, body, limit, **kw):
+        assert "Authorization" not in headers
+        if host == "cdn.freesound.org":
+            return 503, {}, b""
+        if host == "incompetech.com":
+            idx = abs(hash(path_q)) % 4
+            return 200, {"content-type": "audio/mpeg"}, (mp3_a, mp3_b, mp3_c, mp3_d)[idx]
+        return 404, {}, b""
+
+    inc_sync = tm.sync_trending_music_pool(
+        settings=expired_apify_settings,
+        mcp_transport=apify_401_tx,
+        openverse_transport=openverse_429_tx,
+        audio_transport=second_cdn_only_audio_tx,
+        now_fn=lambda: 1_900_010_000.0,
+    )
+    assert inc_sync["outcome"] == "synced"
+    assert "apify_expired_token_xyz" not in json.dumps(inc_sync)
+    assert inc_sync["tier_warnings"]["apify_primary"] == "apify_auth_failed"
+    assert inc_sync["tier_warnings"]["openverse"] == "openverse_rate_limited"
+    assert tm.CURATED_SECOND_CDN_SOURCE in inc_sync["actors_queried"]
+    assert all(inc_sync["counts_by_mood_bucket"][b] >= 1 for b in tm.MOOD_BUCKETS)
+
+    inc_snap = tm.query_pool_status(settings=expired_apify_settings, now_fn=lambda: 1_900_010_005.0)
+    assert inc_snap["active_tier"] == "backup_multi_cdn"
+    assert inc_snap["pool_status"] == "ready"
+
+    # Case C: Total Internet outage AFTER studio tracks are cached -> Tier 5A stale_preserved keeps real studio tracks!
+    stale_sync = tm.sync_trending_music_pool(
+        settings=expired_apify_settings,
+        force_refresh=True,
+        mcp_transport=blackout_tx,
+        openverse_transport=blackout_tx,
+        audio_transport=blackout_tx,
+        now_fn=lambda: 1_900_200_000.0,
+    )
+    assert stale_sync["outcome"] == "stale_preserved"
+    assert stale_sync["total_tracks"] == inc_sync["total_tracks"]
+
+    # Case E: On-demand auto-sync inside prepare_auto_mp4_audio when Jenca collect() runs on an empty live pool
+    ondemand_state = tmp_path.joinpath("ondemand_collect_state")
+    ondemand_state.mkdir(mode=0o700)
+    os.chmod(ondemand_state, 0o700)
+    monkeypatch.setenv("STATE_DIRECTORY", str(ondemand_state))
+    monkeypatch.setattr(tm, "get_settings", lambda: no_token_settings)
+
+    def fast_live_auto_sync(*, settings=None, env=None, allow_in_tests=False, now_fn=tm.time.time):
+        tm.sync_trending_music_pool(
+            settings=no_token_settings,
+            openverse_transport=openverse_ok_tx,
+            audio_transport=freesound_audio_tx,
+            max_tracks=4,
+        )
+        return True
+
+    with patch.object(tm, "maybe_auto_sync_pool", side_effect=fast_live_auto_sync) as mocked_auto:
+        od_mp4, od_meta = vision.prepare_auto_mp4_audio(
+            raw_mp4,
+            tenant="tenant-od",
+            listing="1999000222",
+            artwork="b" * 64,
+            garment_code="C1717",
+            story_mood="playful",
+        )
+        assert mocked_auto.call_count == 1
+        assert od_meta["mode"] == "tiktok_commercial_pool"
+        assert len(od_mp4) > 10000
