@@ -53,7 +53,7 @@ def _check(ok):
 def _authorize(authorization, a):
     from . import jenca_auto as auto
     tenant = bridge._operator(authorization)
-    _check(a.model == v.MODEL or (a.campaign == auto.CAMPAIGN and a.model in (auto.BACKUP, auto.LEGACY_BACKUP)))
+    _check(a.model == v.MODEL or (a.campaign == auto.CAMPAIGN and a.model in auto.MODELS))
     _check(re.fullmatch(r"[a-z0-9-]{8,64}", a.campaign)
            and bridge.LISTING_ID.fullmatch(a.listing)
            and a.garment_code in ("C1717", "G180", "G185", "G500")
@@ -215,12 +215,12 @@ def submit(db, authorization, approval, image, *, execute=False, live_quote=None
     cap = min(MAX_QUOTE, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
     from . import jenca_auto as auto
     if a.campaign == auto.CAMPAIGN:
-        _check(a.model in (v.MODEL, auto.BACKUP))
+        _check(a.model in auto.SUBMIT_MODELS)
         _check(type(live_quote) is int and live_quote > 0)
         cap = live_quote  # Hold a price rise during image review until the next live check.
     args, quote = api.prepare(a.model, RATIO, cap, image, "image/png", script)
     if a.model != v.MODEL:
-        _check(args.get("model") == a.model)
+        _check(not args or args.get("model") == a.model)
     cmd, job, current, _ = _candidate(db, tenant, a, quote)
     _check(command_id == cmd.command_id and current == script and quote <= cap)
     if a.retry_of:
@@ -301,8 +301,12 @@ def collect(db, authorization, approval):
     data = v.mcp.Jenca(v.render_key()).poll(item["id"], a.model)
     if data is None:
         return None
-    digest = hashlib.sha256(data).hexdigest()
     metadata = v.validate_mp4(data, "vertical")
+    from . import jenca_auto as auto, jenca_inspection as vision
+    if a.campaign == auto.CAMPAIGN:
+        data = vision.sanitize_mp4_audio(data)
+        metadata = v.validate_mp4(data, "vertical")
+    digest = hashlib.sha256(data).hexdigest()
     _check(item.get("sha256", digest) == digest)
     _attach(db, tenant, a, item, state="operator_review", sha256=digest,
             width=metadata.get("width"), height=metadata.get("height"),

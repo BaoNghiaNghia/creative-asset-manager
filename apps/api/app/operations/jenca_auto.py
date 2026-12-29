@@ -23,9 +23,14 @@ STORY_PROFILE = design_story.TREATMENT
 CREDIT_SECONDS = 600
 # December 23 owner amendment. Only this existing approved wallet and reviewed
 # pilot can use this Jenca model. A new tenant or campaign retains its primary.
+PRIMARY = v.mcp.VEO_LITE_8S
+BACKUP = v.mcp.GROK_15_FULL
+LEGACY_PRIMARY = v.MODEL
+LEGACY_SERVER2 = v.mcp.SERVER2
 LEGACY_BACKUP = "xai/grok-imagine-video"  # collect/refund only
-BACKUP = v.mcp.SERVER2
-MODELS = (v.MODEL, BACKUP, LEGACY_BACKUP)
+SUBMIT_MODELS = (PRIMARY, BACKUP, LEGACY_PRIMARY, LEGACY_SERVER2)
+MODELS = (*SUBMIT_MODELS, LEGACY_BACKUP)
+AUTO_BOUNDS = (5.5, 15.5)
 MODEL_SECONDS = 1800
 BOTH_SECONDS = 3600
 AMBIGUOUS_SUBMIT_SECONDS = 900
@@ -128,7 +133,7 @@ def grant(tenant):
     from . import jenca_batch as batch
     data = control.read_private(batch.folder().joinpath(APPROVAL))
     _check(bool(tenant) and data.get("enabled") is True and data.get("tenant") == tenant and data.get("campaign") == CAMPAIGN
-           and data.get("scope") == "all_eligible_front_c1717" and data.get("model") == v.MODEL
+           and data.get("scope") == "all_eligible_front_c1717" and data.get("model") in (v.MODEL, PRIMARY)
            and data.get("motion") in AUTO_MOTIONS and data.get("budget") == "available_wallet"
            and data.get("creditCheckSeconds") == CREDIT_SECONDS and data.get("pilotRequired") is True
            and data.get("delivery") == "private_drive_review" and data.get("recharge") is False)
@@ -1376,7 +1381,7 @@ def _terminal_time(it):
 
 def route(pilot, history, now):
     """Replay durable results, including replaced attempts. Return model, wait and reason."""
-    primary = v.MODEL
+    primary = PRIMARY
     enabled = bool(pilot and rollout_ready(pilot) and
                    (pilot.get("listing"), pilot.get("id"), pilot.get("sha256")) == HELD_PILOT)
     strikes = {primary: 0, BACKUP: 0}
@@ -1393,7 +1398,8 @@ def route(pilot, history, now):
             # A finished render can still be quarantined by visual QA. Never publish it here.
             down.clear()
             blocked = credit = 0
-            strikes[model] = until[model] = 0
+            if model in strikes:
+                strikes[model] = until[model] = 0
             continue
         if it.get("state") != "operator_failed" or it.get("failure") != "provider_failed":
             continue
@@ -1403,10 +1409,8 @@ def route(pilot, history, now):
             continue
         if kind in ("content", "reference", "settings"):
             continue
-        if model == LEGACY_BACKUP:
-            # This was a different endpoint. Carry a recent outage forward for
-            # the first Server 2 probe, without counting it as a Server 2 failure.
-            if primary in down and strikes[primary] >= 2 and BACKUP not in down:
+        if model not in strikes:
+            if model == LEGACY_BACKUP and primary in down and strikes[primary] >= 2 and BACKUP not in down:
                 until[primary] = stamp + MODEL_SECONDS
             continue
         strikes[model] += 1
@@ -1598,7 +1602,7 @@ def snapshot(db, tenant):
                and all(it.get(k) == mark[k] for k in ("listing", "artwork", "hero", "pilot", "main", "reserved")))
         _check(it.get("model") == mark.get("model", v.MODEL)
                and it.get("model") in MODELS
-               and (not mark["pilot"] or it["model"] == v.MODEL))
+               and (not mark["pilot"] or it["model"] in (v.MODEL, PRIMARY)))
         listings.add(b_listing)
         artwork.add(b_artwork)
         if mark["pilot"] is True:
@@ -1664,10 +1668,10 @@ def authorize(db, tenant, a, quote, job):
         model = a.model
     else:
         model = pick_model(db, tenant, listings, pilot)
-    _check(model in (v.MODEL, BACKUP) and getattr(a, "model", v.MODEL) == model
-           and (model != BACKUP or quote <= v.mcp.SERVER2_CAP))
+    _check(model in SUBMIT_MODELS and getattr(a, "model", v.MODEL) == model
+           and (model not in v.mcp.EXTENDED_SPECS or quote <= v.mcp.EXTENDED_SPECS[model][0]))
     return {"pilot": pilot is None, "main": a.main, "reserved": quote,
-            **({"model": BACKUP} if model == BACKUP else {}),
+            **({"model": model} if model != v.MODEL else {}),
             **({"garmentCode": sku} if sku != "C1717" else {})}
 
 

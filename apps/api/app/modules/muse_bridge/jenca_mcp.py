@@ -22,9 +22,21 @@ CONTENT_MIMES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 VERSIONS = ("2025-06-18", "2025-03-26", "2025-11-25")
 TOOLS = ("quote_standard_media", "create_video_job", "get_job", "get_wallet")
 EXT_TOOLS = ("quote_extended_job", "create_extended_job")
+VEO_LITE_8S = "model-4b61eb44-9c99-4e6a-bba2-c2eff81be7e6"
+VEO_LITE_8S_CAP = 540
+VEO_LITE_8S_INPUT = dict(duration="8", resolution=RESOLUTION, aspect_ratio=ASPECT)
+GROK_15_FULL = "model-8dd23ffc-a210-4392-b275-e771fa8a7d14"
+GROK_15_FULL_CAP = 598
+GROK_15_FULL_INPUT = dict(mode="i2v", seconds="8", resolution=RESOLUTION, aspect_ratio=ASPECT)
 SERVER2 = "model-97c585a6-0649-4998-b932-71e39d40f831"
 SERVER2_CAP = 598
 SERVER2_INPUT = dict(mode="i2v", seconds=DURATION.removesuffix("s"), resolution=RESOLUTION, aspect_ratio=ASPECT)
+EXTENDED_SPECS = {
+    VEO_LITE_8S: (VEO_LITE_8S_CAP, VEO_LITE_8S_INPUT),
+    GROK_15_FULL: (GROK_15_FULL_CAP, GROK_15_FULL_INPUT),
+    SERVER2: (SERVER2_CAP, SERVER2_INPUT),
+}
+EXTENDED_MODELS = tuple(EXTENDED_SPECS)
 
 
 class Unavailable(Exception):
@@ -101,6 +113,8 @@ class ContentRejected(Refusal):
 REFUNDED_ERRORS = (
     "Máy chủ AI gặp lỗi khi tạo, tiền đã được hoàn lại vào ví, bạn có thể tạo lại ngay.",
     "Nội dung yêu cầu vi phạm chính sách của Grok nên không thể tạo video. Số dư đã được hoàn lại. Vui lòng chỉnh sửa prompt hoặc ảnh rồi thử lại.",
+    "Nội dung yêu cầu vi phạm chính sách của Veo nên không thể tạo video. Số dư đã được hoàn lại. Vui lòng chỉnh sửa prompt hoặc ảnh rồi thử lại.",
+    "Nội dung yêu cầu vi phạm chính sách nên không thể tạo video. Số dư đã được hoàn lại. Vui lòng chỉnh sửa prompt hoặc ảnh rồi thử lại.",
 )
 
 
@@ -352,13 +366,14 @@ class Jenca:
             raise Refusal()
         try:
             self.connect()
-            if model == SERVER2:
+            if model in EXTENDED_SPECS:
                 # A real quote requires the reviewed image. First check the fixed
                 # ceiling and both schemas without uploading any product data.
+                ext_cap, _ = EXTENDED_SPECS[model]
                 for name, keys in zip(EXT_TOOLS, (("model", "inputs"), ("model", "inputs", "expectedCost"))):
                     if name not in self.schemas or set(self.args(name, dict.fromkeys(keys))) != set(keys):
                         raise PreflightHold("provider_wait")
-                params, cost = {"model": model}, SERVER2_CAP
+                params, cost = {"model": model}, ext_cap
             else:
                 params, cost = self.quote(model, ratio)
             if type(cost) is not int or cost <= 0:
@@ -462,7 +477,7 @@ class Jenca:
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
             raise Refusal()
         # Reject incompatible tool schemas before any customer image leaves CAM.
-        if model != SERVER2:
+        if model not in EXTENDED_SPECS:
             values = {**params, "prompt": prompt, "referenceImages": []}
             args = self.args(TOOLS[1], values)
             if not values.keys() <= args.keys():
@@ -481,8 +496,9 @@ class Jenca:
         except Rejected as exc:
             raise PreflightHold.provider(exc) from None
         ref = BASE + media_path(json.loads(raw)["url"])
-        if model == SERVER2:
-            args = dict(model=model, inputs=dict(SERVER2_INPUT, prompt=prompt, image_url=ref))
+        if model in EXTENDED_SPECS:
+            ext_cap, ext_input = EXTENDED_SPECS[model]
+            args = dict(model=model, inputs=dict(ext_input, prompt=prompt, image_url=ref))
             phase = "extended_quote"
             try:
                 quote = self.call(EXT_TOOLS[0], args)
@@ -491,7 +507,7 @@ class Jenca:
                 charge = quote.get("charge")
                 if type(cost) is not int or type(charge) is not int or not 0 < charge <= cost:
                     raise Refusal()
-                if cost > min(cap, SERVER2_CAP):
+                if cost > min(cap, ext_cap):
                     raise PreflightHold("price_above_cap", cost=cost)
                 phase = "credit_recheck"
                 if self.balance() < cost:
@@ -510,12 +526,13 @@ class Jenca:
         return args, cost
 
     def create(self, args):
-        if args.get("model") == SERVER2:
+        if args.get("model") in EXTENDED_SPECS:
+            ext_cap, ext_input = EXTENDED_SPECS[args["model"]]
             inputs, price = args.get("inputs"), args.get("expectedCost")
             if (set(args) != {"model", "inputs", "expectedCost"} or type(price) is not int
-                    or not 0 < price <= SERVER2_CAP or not isinstance(inputs, dict)
-                    or set(inputs) != set(SERVER2_INPUT) | {"prompt", "image_url"}
-                    or any(inputs[k] != val for k, val in SERVER2_INPUT.items())
+                    or not 0 < price <= ext_cap or not isinstance(inputs, dict)
+                    or set(inputs) != set(ext_input) | {"prompt", "image_url"}
+                    or any(inputs[k] != val for k, val in ext_input.items())
                     or not isinstance(inputs["prompt"], str) or not inputs["prompt"].strip()
                     or inputs["image_url"] != BASE + media_path(inputs["image_url"])):
                 raise Refusal()

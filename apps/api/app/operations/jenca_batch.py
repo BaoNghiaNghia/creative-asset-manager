@@ -375,9 +375,11 @@ def hold_opening_unavailable(listing, artwork="", *, story_variant=0, phase="", 
     report("opening_deferred", listing, storyVariant=cur_v, nextStoryVariant=next_v)
 
 
-async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of=""):
+async def start(db, tenant, auth, job, *, automatic=False, model=None, retry_of=""):
     if remaining(previous(), int(time.time())):
         return
+    if model is None:
+        model = auto.PRIMARY if automatic else v.MODEL
     from app.modules.etsy_spy.garment_bundles import job_active_garment
     listing = job.listing_key
     art = getattr(job, "artwork_sha256", "") or ""
@@ -406,7 +408,9 @@ async def start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_
         hold_opening_unavailable(listing, art, story_variant=cur_variant, phase=str(last.get("state") or ""), **gkw)
 
 
-async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry_of="", story_variant=None):
+async def _start(db, tenant, auth, job, *, automatic=False, model=None, retry_of="", story_variant=None):
+    if model is None:
+        model = auto.PRIMARY if automatic else v.MODEL
     from app.modules.etsy_spy.garment_bundles import job_active_garment
     listing, art = job.listing_key, job.artwork_sha256
     sku = job_active_garment(job) if automatic else "C1717"
@@ -448,7 +452,7 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=v.MODEL, retry
         _check(listing != PILOT)
         report("preflight", listing, storyVariant=active_variant)
     cap = None if automatic else min(RESERVATION, int(os.environ["CAM_JENCA_MAX_CREDITS"]))
-    _check(model == v.MODEL or (automatic and model == auto.BACKUP))
+    _check(model == v.MODEL or (automatic and model in auto.SUBMIT_MODELS))
     _, cost = v.mcp.Jenca(v.render_key()).funded_quote(model, op.RATIO, cap)
     if listing == PILOT:
         _check(single.allowed(item(job)))
@@ -643,16 +647,20 @@ async def finish(db, tenant, auth, job):
                                    failure="provider_failed", failureKind="timeout", failedAt=now)
                 return report("provider_failed", listing, job=it["id"], reason="timeout")
             return
+        bounds = auto.AUTO_BOUNDS if automatic else v.story.BOUNDS
         try:
             meta = v.validate_mp4(mp4, "vertical")
-        except HTTPException as exc:
-            if exc.status_code == 422:
+            if automatic:
+                mp4 = vision.sanitize_mp4_audio(mp4)
+                meta = v.validate_mp4(mp4, "vertical")
+        except (HTTPException, subprocess.CalledProcessError, ValueError) as exc:
+            if not isinstance(exc, HTTPException) or exc.status_code == 422:
                 op._attach_listing(db, tenant, listing, a, it, state="operator_quarantined",
                                    failure="invalid_media", failureReason="mp4_container", failedAt=now)
                 return report("media_quarantined", listing, job=it["id"], reason="mp4_container")
             raise
         if ((meta.get("width"), meta.get("height")) != (720, 1280)
-                or not (v.story.BOUNDS[0] <= (meta.get("durationSeconds") or 0) <= v.story.BOUNDS[1])):
+                or not (bounds[0] <= (meta.get("durationSeconds") or 0) <= bounds[1])):
             op._attach_listing(db, tenant, listing, a, it, state="operator_quarantined",
                                failure="invalid_media", failureReason="mp4_bounds", failedAt=now)
             return report("media_quarantined", listing, job=it["id"], reason="mp4_bounds")
@@ -696,8 +704,9 @@ async def finish(db, tenant, auth, job):
     _, current = op._locked(db, tenant, a)
     db.rollback()
     _check(current["sha256"] == sha256(mp4).hexdigest())
+    bounds = auto.AUTO_BOUNDS if automatic else v.story.BOUNDS
     valid_bounds = (current.get("width") == 720 and current.get("height") == 1280
-                    and v.story.BOUNDS[0] <= (current.get("durationSeconds") or 0) <= v.story.BOUNDS[1])
+                    and bounds[0] <= (current.get("durationSeconds") or 0) <= bounds[1])
     if not valid_bounds:
         if non_pilot_auto:
             op._attach(db, tenant, a, current, state="operator_quarantined",

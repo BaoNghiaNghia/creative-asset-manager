@@ -53,11 +53,91 @@ def findings(result, keys):
             "warnings": [key for key in failed if key in ADVISORY]}
 
 
+def _has_decodable_video_track(data: bytes) -> bool:
+    try:
+        from app.modules.muse_bridge.native_mp4 import _boxes, inspect_native_mp4
+        inspect_native_mp4(data)
+        top = list(_boxes(data, 0, len(data)))
+        moov = next(((s, e) for name, s, e in top if name == b"moov" and s < e), None)
+        if moov is None:
+            return False
+        for name, start, end in _boxes(data, *moov):
+            if name != b"trak":
+                continue
+            for kind, s, e in _boxes(data, start, end):
+                if kind != b"mdia":
+                    continue
+                mdia_children = list(_boxes(data, s, e))
+                is_vide = any(
+                    h == b"hdlr" and he - hs >= 12 and data[hs + 8:hs + 12] == b"vide"
+                    for h, hs, he in mdia_children
+                )
+                if not is_vide:
+                    continue
+                for m_name, ms, me in mdia_children:
+                    if m_name == b"minf" and any(c_name == b"stbl" for c_name, _, _ in _boxes(data, ms, me)):
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def sanitize_mp4_audio(data: bytes) -> bytes:
+    """Copy native H.264/H.265 video stream bit-for-bit and replace noisy raw AI audio with deterministic silent stereo AAC."""
+    if not isinstance(data, bytes) or not _has_decodable_video_track(data):
+        return data
+    from app.modules.muse_bridge.native_mp4 import MAX_VIDEO_BYTES, MIN_VIDEO_BYTES, inspect_native_mp4
+    meta = inspect_native_mp4(data)
+    dur = meta.get("durationSeconds")
+    dur_arg = f":d={float(dur):.3f}" if isinstance(dur, (int, float)) and 0.5 <= float(dur) <= 60.0 else ""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        folder = Path(tmp_dir)
+        src = folder.joinpath("raw.mp4")
+        dst = folder.joinpath("clean.mp4")
+        src.write_bytes(data)
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-nostdin", "-y",
+                "-i", str(src),
+                "-f", "lavfi", "-i", f"anullsrc=channel_layout=stereo:sample_rate=44100{dur_arg}",
+                "-map", "0:V:0", "-map", "1:a:0",
+                "-map_metadata", "-1", "-map_chapters", "-1",
+                "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "64k",
+                "-shortest", "-movflags", "+faststart",
+                str(dst),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=45,
+        )
+        cleaned = dst.read_bytes()
+    if not MIN_VIDEO_BYTES <= len(cleaned) <= MAX_VIDEO_BYTES:
+        raise ValueError("invalid_sanitized_mp4")
+    return cleaned
+
+
+def _sample_rates(data: bytes) -> tuple[str, str]:
+    try:
+        from app.modules.muse_bridge.native_mp4 import inspect_native_mp4
+        dur = inspect_native_mp4(data).get("durationSeconds")
+    except Exception:
+        dur = None
+    if isinstance(dur, (int, float)) and 1.0 <= float(dur) < 14.5:
+        sheet_fps = f"{max(6.0, round(92.0 / float(dur), 3)):g}"
+        detail_fps = f"{max(0.2, round(3.2 / float(dur), 4)):g}"
+        return sheet_fps, detail_fps
+    return "6", "1/5"
+
+
 def details(data):
     # Three native-resolution examples supplement the timeline. Never edit the delivered MP4.
+    _, detail_fps = _sample_rates(data)
     return subprocess.check_output(
         ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-threads", "2", "-i", "pipe:0",
-         "-map", "0:V:0", "-vf", "fps=1/5,tile=3x1", "-frames:v", "1", "-threads", "1",
+         "-map", "0:V:0", "-vf", f"fps={detail_fps},tile=3x1", "-frames:v", "1", "-threads", "1",
          "-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "pipe:1"], input=data, timeout=45)
 
 
@@ -92,11 +172,12 @@ def verify_mp4_media(data, *, main_sha=""):
 
 
 def frames(data):
-    """Six ordered sheets, six samples per second across all three shots, plus audio QA issues."""
+    """Six ordered sheets (90 total samples across clip duration), plus audio QA issues."""
     # Decode through stdin, never persist an MP4. No crop or transcode of the delivered asset.
+    sheet_fps, _ = _sample_rates(data)
     raw = subprocess.check_output(
         ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-threads", "2", "-i", "pipe:0",
-         "-map", "0:V:0", "-vf", "fps=6,scale=270:480,tile=5x3",
+         "-map", "0:V:0", "-vf", f"fps={sheet_fps},scale=270:480,tile=5x3",
          "-frames:v", "6", "-threads", "2", "-c:v", "mjpeg", "-q:v", "2",
          "-f", "image2pipe", "pipe:1"], input=data, timeout=45)
     sheets = [b"\xff\xd8" + part for part in raw.split(b"\xff\xd8")[1:]]

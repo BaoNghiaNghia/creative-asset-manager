@@ -70,7 +70,7 @@ def recover(old, remote):
     """Pre-cache jobs only. Caller verified a full refund and unchanged inputs."""
     try:
         params = remote.get("params") or {}
-        if old["model"] == mcp.SERVER2:
+        if old["model"] in mcp.EXTENDED_MODELS:
             ref = params["inputs"]["image_url"]
         else:
             refs = params["referenceImages"]

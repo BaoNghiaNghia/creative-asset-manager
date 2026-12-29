@@ -97,8 +97,8 @@ def test_prompt_anchors_ink_keeps_listing_data_private():
     job = SimpleNamespace(title="PRIVATE tshirt", keyword="PRIVATE", listing_key="12345", artwork_sha256="h")
     p = auto.plan(job, "outdoors")
     assert "PRIVATE" not in p["prompt"] and "PRIVATE" not in p["referenceImagePrompt"]
-    assert "handheld phone" in p["prompt"]
-    assert "0-4s HOOK:" in p["prompt"] and "4-11s ACTION:" in p["prompt"] and "11-15s PAYOFF:" in p["prompt"]
+    assert "phone" in p["prompt"].lower()
+    assert "0-3s HOOK:" in p["prompt"] and "3-6s ACTION:" in p["prompt"] and "6-8s PAYOFF:" in p["prompt"]
     assert p["storyBeats"]["hook"] in p["prompt"]
     assert p["storyBeats"]["action"] in p["prompt"]
     assert p["storyBeats"]["payoff"] in p["prompt"]
@@ -164,7 +164,7 @@ def setup():
 @pytest.mark.parametrize("lost", [False, True])
 def test_first_reservation_survives_ambiguous_post(setup, lost):
     base = setup
-    a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64,
+    a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64, model=auto.PRIMARY,
                 opening_sha=batch.plan_for(base.db.get(op.Job, (regular.fixture.TENANT, base.a.listing)), automatic=True)["openingSha"])
     tenant = regular.fixture.TENANT
     with patch.object(auto, "grant"), patch.object(auto,"main_photo",return_value=("p","f",a.main)):
@@ -184,11 +184,11 @@ def test_first_reservation_survives_ambiguous_post(setup, lost):
 
 
 def test_wallet_only_no_daily_or_legacy_ceiling(setup):
-    a = replace(setup.a, campaign=auto.CAMPAIGN, main="d"*64)
+    a = replace(setup.a, campaign=auto.CAMPAIGN, main="d"*64, model=auto.PRIMARY)
     many = {str(i) for i in range(140)}
     with patch.object(auto, "grant"), patch.object(auto, "main_photo",return_value=("p","f",a.main)), \
             patch.object(auto, "history_for", return_value=[]), patch.object(auto, "snapshot",return_value=(many, set(), proof(), None)):
-        assert auto.authorize(None, "tenant", a, 650, None) == dict(pilot=False, main=a.main, reserved=650)
+        assert auto.authorize(None, "tenant", a, 540, None) == dict(pilot=False, main=a.main, reserved=540, model=auto.PRIMARY)
         with pytest.raises(HTTPException):
             auto.authorize(None, "tenant", replace(a, listing="8"), 480, None)
 
@@ -204,7 +204,7 @@ def test_no_retry_when_402_contains_job_evidence():
 
 def test_confirmed_rejection_archived_without_replaying_ambiguous_job(setup, state):
     base = setup
-    a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64,
+    a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64, model=auto.PRIMARY,
                 opening_sha=batch.plan_for(base.db.get(op.Job, (regular.fixture.TENANT, base.a.listing)), automatic=True)["openingSha"])
     base.client.create.side_effect = mcp.Rejected(status=402)
     with patch.object(auto, "grant"), patch.object(auto, "main_photo",return_value=("p","f",a.main)):
@@ -312,8 +312,8 @@ def test_pilot_ignores_visual_issues_and_cannot_authorize_duplicate_copy():
         assert not auto.rollout_ready({**p, **changed})
     with patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p", "f", "a")), \
             patch.object(auto, "history_for", return_value=[]), patch.object(auto, "snapshot", return_value=({listing}, {"old"}, p, None)):
-        a = SimpleNamespace(campaign=auto.CAMPAIGN, listing="12345", artwork="new", main="a")
-        assert auto.authorize(None, "t", a, 555, None)["pilot"] is False
+        a = SimpleNamespace(campaign=auto.CAMPAIGN, listing="12345", artwork="new", main="a", model=auto.PRIMARY)
+        assert auto.authorize(None, "t", a, 540, None)["pilot"] is False
         for duplicate in ({"listing": listing}, {"artwork": "old"}):
             with pytest.raises(HTTPException):
                 auto.authorize(None, "t", SimpleNamespace(**{**vars(a), **duplicate}), 555, None)
@@ -435,8 +435,9 @@ def sealed_pilot():
     return p
 
 
-def failure(n, model=op.v.MODEL, **kw):
-    return dict(dict(model=model, state="operator_failed", failure="provider_failed", listing="123456",
+def failure(n, model=None, **kw):
+    chosen = auto.PRIMARY if model is None else model
+    return dict(dict(model=chosen, state="operator_failed", failure="provider_failed", listing="123456",
                      id=str(n), failedAt=n, failureKind="refunded"), **kw)
 
 
@@ -453,7 +454,7 @@ def test_backoff_is_timed_and_does_not_replay(state):
         asyncio.run(auto.advance(db, "t", "auth"))
         assert batch.delay() == 3580 and batch.previous()["reason"] == "both_servers"
         assert batch.previous()["state"] == "provider_backoff"
-        assert auto.route(p, rows, 4600) == (op.v.MODEL, 0, "probe")
+        assert auto.route(p, rows, 4600) == (auto.PRIMARY, 0, "probe")
         batch.report("provider_failed")
         rows[:] = [failure(1020, failureKind="credit")]
         asyncio.run(auto.advance(db, "t", "auth"))
@@ -464,13 +465,14 @@ def test_backoff_is_timed_and_does_not_replay(state):
 def test_owner_backup_needs_exact_review_and_consecutive_primary_failures():
     p = sealed_pilot()
     rows = [failure(99), failure(100)]
-    assert auto.route(p, rows, 150)[0] == auto.BACKUP == mcp.SERVER2
-    assert auto.route(p, rows, 1900)[0] == op.v.MODEL
+    assert auto.PRIMARY == mcp.VEO_LITE_8S
+    assert auto.route(p, rows, 150)[0] == auto.BACKUP == mcp.GROK_15_FULL
+    assert auto.route(p, rows, 1900)[0] == auto.PRIMARY
     assert auto.route(proof(), rows, 150)[0] is None
-    assert auto.route(p, rows[:1], 150)[0] == op.v.MODEL
+    assert auto.route(p, rows[:1], 150)[0] == auto.PRIMARY
     for change in (dict(state="operator_submitting"), dict(state="operator_review"), dict(failureKind="content"),
                    dict(failureKind="settings"), dict(failureKind="reference"), dict(id=None), dict(id="99")):
-        assert auto.route(p, [rows[0], dict(rows[1], **change)], 150)[0] == op.v.MODEL
+        assert auto.route(p, [rows[0], dict(rows[1], **change)], 150)[0] == auto.PRIMARY
 
 
 def test_recovery_survives_restart_and_reopens_only_on_one_completed_job():
@@ -479,11 +481,11 @@ def test_recovery_survives_restart_and_reopens_only_on_one_completed_job():
     assert auto.route(p, rows, 2100)[0] == auto.BACKUP
     rows.append(failure(2120, auto.BACKUP))
     assert auto.route(p, rows[::-1], 5719) == (None, 1, "both_servers")
-    assert auto.route(p, rows, 5720) == (op.v.MODEL, 0, "probe")
+    assert auto.route(p, rows, 5720) == (auto.PRIMARY, 0, "probe")
     rows.append(failure(5800))
     assert auto.route(p, rows, 5801) == (None, 3599, "both_servers")
     done = dict(failure(9401), state="operator_review", reviewDrive={"storageVerified": True})
-    assert auto.route(p, rows + [done], 9402) == (op.v.MODEL, 0, "primary")
+    assert auto.route(p, rows + [done], 9402) == (auto.PRIMARY, 0, "primary")
     done.update(model=auto.BACKUP, failedAt=2110)
     assert auto.route(p, rows[:3] + [done], 2111)[0] == auto.BACKUP
 
@@ -1389,9 +1391,9 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     assert len(codex_calls) == 1
     sent_prompt = base.client.prepare.call_args.args[5]
     assert "humorous mahjong club tile graphic" in sent_prompt
-    assert "0-4s HOOK: steps casually up to the wooden game table" in sent_prompt
-    assert "4-11s ACTION: picks up one mahjong tile low" in sent_prompt
-    assert "11-15s PAYOFF: leans back slightly toward the handheld phone" in sent_prompt
+    assert "0-3s HOOK: steps casually up to the wooden game table" in sent_prompt
+    assert "3-6s ACTION: picks up one mahjong tile low" in sent_prompt
+    assert "6-8s PAYOFF: leans back slightly toward the handheld phone" in sent_prompt
     assert "crisp ceramic mahjong tile clicks on wood" in sent_prompt
 
     # Cached story is reused without a second Codex Vision subprocess call
@@ -1406,9 +1408,9 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     assert batch.previous()["state"] == "drive_verified"
     refreshed = db.get(op.Job, (tenant, a.listing))
     rec = refreshed.output_receipts[op.v.JOURNAL]["9:16"]
-    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_DESIGN_STORY_1"
+    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_STREET_WALK_1"
     assert rec["direction"]["storySource"] == "codex_vision_v1"
-    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_DESIGN_STORY_1"
+    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_STREET_WALK_1"
     assert video_ugc_view(refreshed)["count"] == 1
 
 
@@ -1420,9 +1422,9 @@ def test_beat_timecode_prefixes_stripped_without_duplicate_labels():
         "story_mood": "playful",
         "setting": "a sunlit wooden game table corner with stacked mahjong tiles",
         "prop_detail": "a single ceramic mahjong tile held low above the tabletop",
-        "beat1_hook": "0-4s: steps casually up to the wooden game table while scanning the tile rack",
-        "beat2_action": "4-11s ACTION: picks up one mahjong tile low with one hand and playfully rethinks",
-        "beat3_payoff": "Beat 3 - 11-15s PAYOFF: sets the tile down and chuckles warmly toward the phone",
+        "beat1_hook": "0-3s: steps casually up to the wooden game table while scanning the tile rack",
+        "beat2_action": "3-6s ACTION: picks up one mahjong tile low with one hand and playfully rethinks",
+        "beat3_payoff": "Beat 3 - 6-8s PAYOFF: sets the tile down and chuckles warmly toward the phone",
         "reaction": "a playful self-aware grin",
         "ambient_audio": "crisp ceramic tile clicks on wood and a light chuckle",
     }
@@ -1432,10 +1434,10 @@ def test_beat_timecode_prefixes_stripped_without_duplicate_labels():
     assert cleaned["beat2_action"].startswith("picks up one mahjong tile")
     assert cleaned["beat3_payoff"].startswith("sets the tile down")
     _, prompt = ds.compose_prompts(cleaned, placement="front")
-    assert "0-4s HOOK: steps casually" in prompt
-    assert "0-4s HOOK: 0-4s" not in prompt
-    assert "4-11s ACTION: 4-11s" not in prompt
-    assert "11-15s PAYOFF: Beat" not in prompt
+    assert "0-3s HOOK: steps casually" in prompt
+    assert "0-3s HOOK: 0-3s" not in prompt
+    assert "3-6s ACTION: 3-6s" not in prompt
+    assert "6-8s PAYOFF: Beat" not in prompt
 
 
 def test_multi_refund_retries_and_vietnamese_policy_refund_supported(state, setup):
@@ -2367,7 +2369,7 @@ def test_opening_unavailable_and_refunded_grok_retries_advance_to_backup_stories
 
     base.client.job_status.return_value = {
         "id": 123,
-        "model": op.v.MODEL,
+        "model": auto.PRIMARY,
         "status": "failed",
         "outputs": [],
         "cost_credits": 480,
@@ -2492,3 +2494,206 @@ def test_same_artwork_drive_video_auto_reconciles_and_closes_command(state, setu
     cmd = db.get(op.Command, (tenant, regular.fixture.CID))
     assert cmd.status == "receipt_submitted"
     assert "9:16" in (cmd.details or {}).get("completedVideoAspectRatios", [])
+
+
+
+def test_street_walk_mid_thigh_framing_dolly_and_garment_anchoring_all_skus_and_placements():
+    from app.operations import jenca_design_story as ds
+
+    assert ds.SCHEMA_VERSION == "cam_jenca_street_walk_schema_v1"
+    assert auto.MOTION == "CAM_JENCA_STREET_WALK_1"
+    assert "CAM_JENCA_DESIGN_STORY_1" in auto.AUTO_MOTIONS
+    assert "CAM_JENCA_NATURAL_1" in auto.AUTO_MOTIONS
+
+    job = SimpleNamespace(
+        title="Funny Retro Cat Coffee Shirt",
+        keyword="coffee",
+        listing_key="4599001122",
+        artwork_sha256="a" * 64,
+    )
+
+    for sku in ("C1717", "G500", "G180", "G185"):
+        for placement in ("front", "back", "left_chest", "right_chest"):
+            for sk in ("drive_slot4", "etsy_cdn", "drive_slot1"):
+                p = auto.plan(
+                    job,
+                    "coffee",
+                    placement=placement,
+                    source_kind=sk,
+                    garment_color="pepper",
+                    garment_code=sku,
+                )
+                ref_p = p["referenceImagePrompt"]
+                vid_p = p["prompt"]
+                assert "head through mid-thigh" in ref_p.lower()
+                assert "head through hem" not in ref_p.lower()
+                assert any(tok in ref_p.lower() for tok in ("jeans", "denim", "trousers"))
+                assert "8s" in vid_p and "15s" not in vid_p
+                assert "0-3s HOOK:" in vid_p and "3-6s ACTION:" in vid_p and "6-8s PAYOFF:" in vid_p
+                assert "no speech" in vid_p.lower()
+                if placement == "back":
+                    assert "follow-camera" in vid_p.lower() or "follows smoothly behind" in vid_p.lower()
+                    assert "over-the-shoulder" in vid_p.lower()
+                else:
+                    assert "dolly-back" in vid_p.lower() or "backward-tracking" in vid_p.lower()
+                assert "parallax" in vid_p.lower()
+                assert len(vid_p) <= 1650
+
+    for cue in ds.CUE_STORIES:
+        setting_text = auto.occasions.CUES[cue][0].lower()
+        assert not any(trap in setting_text for trap in ("kitchen counter", "dining table", "study desk", "console table"))
+        for pl in ("front", "back", "left_chest", "right_chest"):
+            _, _, _, _, st = ds.fallback_story(job, cue, placement=pl)
+            assert ds.validate_story_payload(st) is not None
+            _, pr = ds.compose_prompts(st, placement=pl, source_kind="drive_slot4")
+            assert len(pr) <= 1650
+
+    for _, b_story in ds.UNIVERSAL_BACKUP_STORIES:
+        assert ds.validate_story_payload(b_story) is not None
+
+    vis_inst = ds._vision_instruction("front", source_kind="drive_slot4", garment_code="C1717").lower()
+    assert "8-second" in vis_inst and "mid-thigh" in vis_inst and "dolly-back" in vis_inst
+
+
+def test_8s_real_mp4_sanitizes_noisy_ai_audio_dynamically_samples_90_frames_and_saves(state, setup, monkeypatch, tmp_path):
+    import re
+    import subprocess
+    from app.modules.muse_bridge import ugc_media_cache as cache, video_storage as vs
+
+    noisy_path = tmp_path / "noisy_8s.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=olive:s=720x1280:r=24:d=8",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+            "-c:a", "aac", "-b:a", "96k", str(noisy_path),
+        ],
+        check=True,
+    )
+    noisy_mp4 = noisy_path.read_bytes()
+
+    # 1. sanitize_mp4_audio deterministically replaces loud 440Hz tone with silent stereo AAC (-c:v copy)
+    clean_a = batch.vision.sanitize_mp4_audio(noisy_mp4)
+    clean_b = batch.vision.sanitize_mp4_audio(noisy_mp4)
+    assert clean_a == clean_b and clean_a != noisy_mp4
+    vol_check = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-i", "pipe:0",
+            "-map", "0:V:0", "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
+        ],
+        input=clean_a,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        check=True,
+    )
+    vol_match = re.search(rb"max_volume: (-?\d+(?:\.\d+)?) dB", vol_check.stderr)
+    assert vol_match and float(vol_match[1]) <= -70.0
+
+    # 2. verify_mp4_media dynamically samples 6 sheets (90 tiles) + 3x1 detail strip on an 8s clip
+    verdict = batch.vision.verify_mp4_media(clean_a, main_sha="b" * 64)
+    assert verdict["samples"] == 90 and verdict["issues"] == [] and "silent" in verdict["warnings"]
+
+    # 3. End-to-end auto.advance() on 8s noisy MP4 delivers clean silent 8s MP4 to Google Drive
+    base = setup
+    tenant = regular.fixture.TENANT
+    db = base.db
+    a = base.a
+    main_bytes = b"main-8s-street-walk"
+    main_sha = auto.sha256(main_bytes).hexdigest()
+    job = db.get(op.Job, (tenant, a.listing))
+    opening = SimpleNamespace(
+        png=base.png,
+        source_sha=a.source,
+        opening_sha=batch.plan_for(job, automatic=True)["openingSha"],
+    )
+    monkeypatch.setattr(auto, "grant", Mock())
+    monkeypatch.setattr(auto, "main_photo", Mock(return_value=("pack", "m", main_sha)))
+    monkeypatch.setattr(auto, "main_bytes", AsyncMock(return_value=main_bytes))
+    monkeypatch.setattr(batch, "source", Mock(return_value=("pack", "r", a.source)))
+    monkeypatch.setattr(batch.drive, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch.drive, "original", AsyncMock(return_value=b"worn-slot4"))
+    monkeypatch.setattr(
+        batch,
+        "get_settings",
+        lambda: SimpleNamespace(CODEX_IMAGE_GENERATION_ENABLED=False, IMAGE_GENERATION_ENABLED=False),
+    )
+    monkeypatch.setattr(batch.jenca_opening, "generate", AsyncMock(return_value=opening))
+    monkeypatch.setattr(batch.drive, "stage_cache", AsyncMock())
+
+    uploaded_payloads = []
+
+    async def fake_store_asset(arg):
+        body_bytes = b"".join([chunk async for chunk in arg.body])
+        uploaded_payloads.append(body_bytes)
+        return SimpleNamespace(remote_file_id="drive_8s_clean_123", remote_folder_id="folder_8s_123")
+
+    fake_provider = SimpleNamespace(store_asset=AsyncMock(side_effect=fake_store_asset))
+    folders = {
+        "video_folder_id": "folder_8s_123",
+        "listing_folder_id": "listing_8s_123",
+        "relative_path": f"listing_{a.listing}/design_{job.artwork_sha256[:16]}_front/video_ugc",
+    }
+    monkeypatch.setattr(vs, "provider_and_folder", lambda: (fake_provider, vs.ROOT_FOLDER_ID))
+    monkeypatch.setattr(vs, "verify_private_drive_destination", AsyncMock())
+    monkeypatch.setattr(vs, "ensure_listing_video_folder", AsyncMock(return_value=folders))
+    monkeypatch.setattr(vs, "verify_listing_file_provenance", AsyncMock(return_value=True))
+    monkeypatch.setattr(cache, "config_for_tenant", lambda _t: None)
+
+    base.client.funded_quote.return_value = ({"model": mcp.VEO_LITE_8S}, 540)
+    base.client.prepare.return_value = ({"model": mcp.VEO_LITE_8S}, 540)
+    base.client.poll.return_value = noisy_mp4
+
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "accepted" and batch.previous()["model"] == mcp.VEO_LITE_8S
+    asyncio.run(auto.advance(db, tenant, base.auth))
+    assert batch.previous()["state"] == "drive_verified"
+    assert len(uploaded_payloads) == 1 and uploaded_payloads[0] == clean_a
+    saved_rec = db.get(op.Job, (tenant, a.listing)).output_receipts["drive_uploads"]["9:16"]
+    assert saved_rec["sha256"] == auto.sha256(clean_a).hexdigest()
+    assert 7.5 <= saved_rec["durationSeconds"] <= 8.5
+
+    # 4. Negative check: legacy op.BATCH still rejects 8s clips (requires 14.75..15.25s)
+    legacy_approval = op.Approval(op.BATCH, a.listing, a.artwork, a.source, a.hero, True, True)
+    with pytest.raises(HTTPException) as legacy_err:
+        asyncio.run(batch.drive.save(tenant, legacy_approval, clean_a))
+    assert legacy_err.value.status_code == 422
+
+
+def test_historical_grok_lite_server2_and_design_story_receipts_stay_compatible(state, setup):
+    file = batch.folder().joinpath(auto.APPROVAL)
+    # 1. Both production legacy grant (op.v.MODEL + CAM_JENCA_DESIGN_STORY_1) and Veo grant pass
+    for m_name, mot_name in (
+        (op.v.MODEL, "CAM_JENCA_DESIGN_STORY_1"),
+        (mcp.VEO_LITE_8S, "CAM_JENCA_STREET_WALK_1"),
+    ):
+        batch.control.write_private(file, dict(permit(), model=m_name, motion=mot_name))
+        assert auto.grant("tenant")["campaign"] == auto.CAMPAIGN
+
+    # 2. Historical op.v.MODEL strikes do not falsely put Veo 3.1 Lite into cooldown, while credit failures still pause
+    p = sealed_pilot()
+    legacy_strikes = [failure(100, op.v.MODEL), failure(110, op.v.MODEL)]
+    assert auto.route(p, legacy_strikes, 150) == (mcp.VEO_LITE_8S, 0, "primary")
+    legacy_credit = [failure(100, op.v.MODEL, failureKind="credit")]
+    assert auto.route(p, legacy_credit, 150) == (None, 550, "credit")
+
+    # 3. Historical op.v.MODEL and SERVER2 receipts with CAM_JENCA_DESIGN_STORY_1 remain verified & publishable
+    base = setup
+    tenant = regular.fixture.TENANT
+    job = base.db.get(op.Job, (tenant, base.a.listing))
+    for hist_model in (op.v.MODEL, mcp.SERVER2, mcp.VEO_LITE_8S, mcp.GROK_15_FULL):
+        drive_rec = _full_drive_receipt(job.listing_key, job.artwork_sha256, b"hist-mp4-" + hist_model.encode())
+        entry = {
+            "campaign": auto.CAMPAIGN,
+            "state": "operator_review",
+            "id": "9901",
+            "listing": job.listing_key,
+            "artwork": job.artwork_sha256,
+            "model": hist_model,
+            "direction": {"motion": "CAM_JENCA_DESIGN_STORY_1"},
+            "sha256": drive_rec["sha256"],
+            "main": "a" * 64,
+            "visual": {"sha256": drive_rec["sha256"], "main": "a" * 64, "issues": [], "samples": 90},
+            "reviewDrive": drive_rec,
+        }
+        assert auto.verified(entry) and auto.publishable(entry, job)

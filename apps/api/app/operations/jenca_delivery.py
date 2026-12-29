@@ -7,6 +7,8 @@ import httpx
 from app.providers.google import drive_io
 from app.modules.muse_bridge import video_storage as storage
 from app.modules.muse_bridge.jenca_story import BOUNDS
+
+AUTO_BOUNDS = (5.5, 15.5)
 from app.modules.etsy_spy.imagegen_drive import read_design_from_drive
 from .jenca_portrait import _check
 
@@ -97,7 +99,7 @@ async def existing_vertical_receipt(tenant, listing, artwork, *, garment_code="C
     provider, folder = storage.provider_and_folder()
     _check(folder == storage.ROOT_FOLDER_ID)
     await storage.verify_private_drive_destination(provider, folder)
-    minimum, maximum = BOUNDS
+    minimum, maximum = AUTO_BOUNDS
     async with httpx.AsyncClient(headers={"Authorization": "Bearer " + await provider.get_access_token()},
             transport=drive_io.transport(), timeout=25) as client:
         folders = await _query(
@@ -190,11 +192,13 @@ async def existing_vertical_receipt(tenant, listing, artwork, *, garment_code="C
 
 
 async def save(tenant, approval, mp4):
+    from . import jenca_auto as auto
     digest = sha256(mp4).hexdigest()
     revision = digest[:32]
     sku = str(getattr(approval, "garment_code", "C1717") or "C1717").strip().upper()
+    bounds = AUTO_BOUNDS if getattr(approval, "campaign", "") == auto.CAMPAIGN else BOUNDS
     saved = await storage.store_muse_video(tenant_id=tenant, listing_id=approval.listing,
-        artwork_sha256=approval.artwork, aspect="vertical", mp4=mp4, required_duration_seconds=BOUNDS,
+        artwork_sha256=approval.artwork, aspect="vertical", mp4=mp4, required_duration_seconds=bounds,
         storage_revision=revision, drive_only=True,
         **({"garment_code": sku} if sku != "C1717" else {}))
     _check(saved["storageVerified"] is True and saved["sha256"] == digest

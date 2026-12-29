@@ -173,3 +173,64 @@ def test_content_check_runs_before_upload_and_blocks_extended_server2():
         assert hold.value.reason == "provider_wait" and hold.value.phase == phase
         assert [c.args[1] for c in down_api._http.call_args_list] == ["/v1/check-content"]
         down_api.call.assert_not_called()
+
+
+def test_veo_lite_8s_and_grok_15_full_extended_contracts():
+    assert mcp.VEO_LITE_8S == "model-4b61eb44-9c99-4e6a-bba2-c2eff81be7e6"
+    assert mcp.GROK_15_FULL == "model-8dd23ffc-a210-4392-b275-e771fa8a7d14"
+
+    veo_api = server(price=540, charge=540)
+    veo_args, veo_amount = veo_api.prepare(mcp.VEO_LITE_8S, "9:16", 540, b"image", "image/png", "street walk")
+    expected_veo = dict(
+        model=mcp.VEO_LITE_8S,
+        inputs=dict(
+            duration="8",
+            resolution="720p",
+            aspect_ratio="9:16",
+            prompt="street walk",
+            image_url=mcp.BASE + "/media/fixture",
+        ),
+    )
+    assert [c.args[1] for c in veo_api._http.call_args_list] == ["/v1/check-content", "/v1/media/upload"]
+    veo_api.call.assert_called_once_with("quote_extended_job", expected_veo)
+    assert veo_amount == 540 and veo_args == dict(expected_veo, expectedCost=540)
+    assert "mode" not in veo_args["inputs"] and "seconds" not in veo_args["inputs"]
+    assert veo_api.create(veo_args) == "42"
+    for drifted in (
+        dict(veo_args, expectedCost=541),
+        dict(veo_args, inputs=dict(veo_args["inputs"], duration="15")),
+        dict(veo_args, inputs=dict(veo_args["inputs"], mode="i2v")),
+    ):
+        with pytest.raises(mcp.Refusal):
+            veo_api.create(drifted)
+
+    over_veo = server(price=541, charge=541)
+    with pytest.raises(mcp.PreflightHold) as veo_hold:
+        over_veo.prepare(mcp.VEO_LITE_8S, "9:16", 598, b"image", "image/png", "street walk")
+    assert veo_hold.value.reason == "price_above_cap"
+
+    grok_api = server(price=598, charge=598)
+    grok_args, grok_amount = grok_api.prepare(mcp.GROK_15_FULL, "9:16", 598, b"image", "image/png", "street walk")
+    expected_grok = dict(
+        model=mcp.GROK_15_FULL,
+        inputs=dict(
+            mode="i2v",
+            seconds="8",
+            resolution="720p",
+            aspect_ratio="9:16",
+            prompt="street walk",
+            image_url=mcp.BASE + "/media/fixture",
+        ),
+    )
+    grok_api.call.assert_called_once_with("quote_extended_job", expected_grok)
+    assert grok_amount == 598 and grok_args == dict(expected_grok, expectedCost=598)
+    assert grok_api.create(grok_args) == "42"
+    with pytest.raises(mcp.Refusal):
+        grok_api.create(dict(grok_args, inputs=dict(grok_args["inputs"], seconds="15")))
+
+    digest = sha256(b"approved-frame").hexdigest()
+    remote_ext = {"params": {"inputs": {"image_url": mcp.BASE + "/media/opening-veo"}}}
+    with patch.object(mcp, "request", return_value=({}, b"approved-frame")) as fetch:
+        for ext_model in (mcp.VEO_LITE_8S, mcp.GROK_15_FULL, mcp.SERVER2):
+            assert frames.recover({"model": ext_model, "hero": digest}, remote_ext) == b"approved-frame"
+        assert fetch.call_count == 3
