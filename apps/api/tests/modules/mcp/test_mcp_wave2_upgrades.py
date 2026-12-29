@@ -492,7 +492,7 @@ class McpWave2UpgradesTest(unittest.TestCase):
 
             # tools/list(only_authorized=True) filters down strictly to authorized tools for narrow key
             narrow_all = self._rpc(client, self.review_only_no_assets_token, "tools/list").json()["result"]["tools"]
-            self.assertEqual(len(narrow_all), 19)
+            self.assertEqual(len(narrow_all), 20)
             narrow_auth = self._rpc(
                 client,
                 self.review_only_no_assets_token,

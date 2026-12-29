@@ -44,6 +44,7 @@ FEATURE_FLAG_NAMES = (
     "SEARCH_QUERY_PARSER_V2_ENABLED",
     "EXTERNAL_INGESTION_API_ENABLED",
     "CAM_MCP_ENABLED",
+    "TIKTOK_MUSIC_MCP_ENABLED",
     "DRIVE_METADATA_SIDECAR_ENABLED",
     "AI_EMERGENCY_STOP_ENABLED",
     "GEMINI_EMERGENCY_STOP_ENABLED",
@@ -277,6 +278,16 @@ class Settings(BaseSettings):
     ETSY_TIKTOK_YTRENDS_ENABLED: bool = True
     ETSY_TIKTOK_YTRENDS_BEARER_TOKEN: SecretStr = SecretStr("")
     ETSY_TIKTOK_YTRENDS_TIMEOUT_SECONDS: float = 8.0
+    # Opt-in Apify MCP US commercial trending music cache for Jenca 9:16 videos.
+    # Falls back deterministically to silent stereo AAC when disabled or empty.
+    TIKTOK_MUSIC_MCP_ENABLED: bool = False
+    TIKTOK_MUSIC_APIFY_TOKEN: SecretStr = SecretStr("")
+    TIKTOK_MUSIC_MCP_URL: str = "https://mcp.apify.com?tools=call-actor,get-actor-run,get-dataset-items"
+    TIKTOK_MUSIC_CACHE_TTL_SECONDS: int = 86400
+    TIKTOK_MUSIC_MIN_POOL_TRACKS: int = 15
+    TIKTOK_MUSIC_MAX_POOL_TRACKS: int = 36
+    TIKTOK_MUSIC_MAX_AUDIO_BYTES: int = 15 * 1024 * 1024
+    TIKTOK_MUSIC_SYNC_MAX_CHARGE_USD: float = 0.35
     # Manual Picked draft engine is Codex-only; Gemini settings are rejected.
     # Codex uses the existing ChatGPT CLI login, not OPENAI_API_KEY,
     # and is serialised across the worker host.
@@ -1767,6 +1778,24 @@ class Settings(BaseSettings):
             raise ValueError(
                 "A configured batch-capable AI provider is required for batch analysis"
             )
+        if not 300 <= self.TIKTOK_MUSIC_CACHE_TTL_SECONDS <= 7 * 86400:
+            raise ValueError("TIKTOK_MUSIC_CACHE_TTL_SECONDS must be between 300 and 604800")
+        if not (1 <= self.TIKTOK_MUSIC_MIN_POOL_TRACKS <= self.TIKTOK_MUSIC_MAX_POOL_TRACKS <= 100):
+            raise ValueError("TIKTOK_MUSIC_MIN_POOL_TRACKS and TIKTOK_MUSIC_MAX_POOL_TRACKS are invalid")
+        if not 262144 <= self.TIKTOK_MUSIC_MAX_AUDIO_BYTES <= 25 * 1024 * 1024:
+            raise ValueError("TIKTOK_MUSIC_MAX_AUDIO_BYTES must be between 262144 and 26214400")
+        if not 0.02 <= self.TIKTOK_MUSIC_SYNC_MAX_CHARGE_USD <= 5.0:
+            raise ValueError("TIKTOK_MUSIC_SYNC_MAX_CHARGE_USD must be between 0.02 and 5.0")
+        tt_mcp = urlsplit(self.TIKTOK_MUSIC_MCP_URL)
+        if (
+            tt_mcp.scheme != "https"
+            or (tt_mcp.hostname or "").lower() != "mcp.apify.com"
+            or tt_mcp.port not in (None, 443)
+            or tt_mcp.username is not None
+            or tt_mcp.password is not None
+            or tt_mcp.fragment
+        ):
+            raise ValueError("TIKTOK_MUSIC_MCP_URL must use https on mcp.apify.com without credentials")
         return self
 
 @lru_cache

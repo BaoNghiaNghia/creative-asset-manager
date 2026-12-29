@@ -46,6 +46,7 @@ ETSY_SPY_ACTIONS = (
     "backfill_clean_listing_images_metadata",
     "prepare_clean_sms_mockups",
     "record_sms_mockups_readback",
+    "sync_tiktok_trending_music",
 )
 
 
@@ -101,7 +102,7 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                 "backfill Design extractions, queue/retry/regenerate/refresh TikTok Shop SEO "
                 "listing drafts, run cached USPTO trademark batch lookups, inspect/strip EXIF & C2PA "
                 "AI metadata on 10-slot Listing Images and stamp Adobe Photoshop (PTS) or Canva export "
-                "metadata, and prepare/reconcile clean SMS mockup sync batches. Requires an MCP key "
+                "metadata, prepare/reconcile clean SMS mockup sync batches, and sync the US commercial TikTok Trending Music pool via Apify MCP. Requires an MCP key "
                 "with allow_mutations=true and etsy_spy.manage."
             ),
             "annotations": ETSY_SPY_ACTION_ANNOTATIONS,
@@ -279,6 +280,24 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["applied", "partially_applied", "not_applied"],
                         "description": "SMS update_listing_idea outcome for record_sms_mockups_readback.",
+                    },
+                    "countries": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 2, "maxLength": 2},
+                        "maxItems": 3,
+                        "description": "1-3 two-letter ISO country codes (default ['US']) for sync_tiktok_trending_music.",
+                    },
+                    "force_refresh": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Bypass 24h TTL cache when true for sync_tiktok_trending_music.",
+                    },
+                    "max_tracks": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 50,
+                        "default": 30,
+                        "description": "Max verified commercial tracks to cache (5..50) for sync_tiktok_trending_music.",
                     },
                     "idempotency_key": {
                         "type": "string",
@@ -618,6 +637,45 @@ async def _run_etsy_spy_action(
             db=session,
         )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
+
+    if action == "sync_tiktok_trending_music":
+        import asyncio
+        from app.modules.etsy_spy import tiktok_music_mcp
+
+        raw_countries = arguments.get("countries")
+        if raw_countries is None:
+            countries_arg = ["US"]
+        else:
+            if not isinstance(raw_countries, list) or not (1 <= len(raw_countries) <= 3):
+                raise McpToolExecutionError(
+                    "invalid_arguments",
+                    "'countries' must contain 1 to 3 two-letter ISO country codes.",
+                )
+            countries_arg = [str(c).strip().upper() for c in raw_countries]
+            if any(not re.fullmatch(r"[A-Z]{2}", c) for c in countries_arg):
+                raise McpToolExecutionError(
+                    "invalid_arguments",
+                    "Each country code in 'countries' must be two uppercase ASCII letters (e.g. 'US').",
+                )
+        raw_max = arguments.get("max_tracks", 30)
+        if isinstance(raw_max, bool) or not isinstance(raw_max, int) or not (5 <= raw_max <= 50):
+            raise McpToolExecutionError(
+                "invalid_arguments",
+                "'max_tracks' must be an integer between 5 and 50.",
+            )
+        force_ref = arguments.get("force_refresh", False)
+        if not isinstance(force_ref, bool):
+            raise McpToolExecutionError("invalid_arguments", "'force_refresh' must be a boolean.")
+        try:
+            sync_res = await asyncio.to_thread(
+                tiktok_music_mcp.sync_trending_music_pool,
+                countries=countries_arg,
+                force_refresh=force_ref,
+                max_tracks=raw_max,
+            )
+        except tiktok_music_mcp.MusicSyncError as exc:
+            raise McpToolExecutionError(exc.code, exc.message) from exc
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **sync_res}))
 
     # lookup_trademark
     queries = list(arguments.get("queries") or [])

@@ -303,12 +303,30 @@ def collect(db, authorization, approval):
         return None
     metadata = v.validate_mp4(data, "vertical")
     from . import jenca_auto as auto, jenca_inspection as vision
+    music_extra = {}
     if a.campaign == auto.CAMPAIGN:
-        data = vision.sanitize_mp4_audio(data)
+        pinned = (
+            item["music"]
+            if isinstance(item.get("music"), dict)
+            else ({"mode": "silent_aac"} if item.get("sha256") else None)
+        )
+        story_mood = str((item.get("direction") or {}).get("storyMood") or "warm")
+        sku = getattr(a, "garment_code", "C1717") or "C1717"
+        data, music_meta = vision.prepare_auto_mp4_audio(
+            data,
+            tenant=tenant,
+            listing=a.listing,
+            artwork=a.artwork,
+            garment_code=sku,
+            story_mood=story_mood,
+            pinned_music=pinned,
+        )
         metadata = v.validate_mp4(data, "vertical")
+        if music_meta.get("mode") == "tiktok_commercial_pool" or "music" in item:
+            music_extra = {"music": music_meta}
     digest = hashlib.sha256(data).hexdigest()
     _check(item.get("sha256", digest) == digest)
     _attach(db, tenant, a, item, state="operator_review", sha256=digest,
             width=metadata.get("width"), height=metadata.get("height"),
-            durationSeconds=metadata.get("durationSeconds"))
+            durationSeconds=metadata.get("durationSeconds"), **music_extra)
     return data

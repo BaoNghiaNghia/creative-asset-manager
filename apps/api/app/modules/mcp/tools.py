@@ -57,6 +57,8 @@ from app.modules.mcp.etsy_spy_tools import (
     etsy_spy_tool_definitions,
     execute_etsy_spy_get_listing,
     execute_etsy_spy_query,
+    execute_tiktok_trending_music_query,
+    tiktok_music_tool_definitions,
 )
 from app.modules.mcp.explorer_actions import (
     execute_explorer_asset_action,
@@ -146,6 +148,7 @@ _TOOL_AUTH_RULES: dict[str, tuple[tuple[str, ...], frozenset[str] | None, bool]]
     ),
     "cam_etsy_spy_query": (("etsy_spy.read",), frozenset({"etsy-spy"}), False),
     "cam_etsy_spy_get_listing": (("etsy_spy.read",), frozenset({"etsy-spy"}), False),
+    "cam_tiktok_trending_music": (("etsy_spy.read",), frozenset({"etsy-spy"}), False),
     "cam_etsy_spy_action": (("etsy_spy.manage",), frozenset({"etsy-spy"}), True),
     "cam_review_board_query": (
         ("public_review.read", "public_review.manage"),
@@ -493,6 +496,7 @@ def list_tool_definitions() -> list[dict[str, Any]]:
         },
         *explorer_action_tool_definitions(),
         *etsy_spy_tool_definitions(read_only_annotations),
+        *tiktok_music_tool_definitions(read_only_annotations),
         *etsy_spy_action_tool_definitions(),
         *gatorhats_tool_definitions(read_only_annotations),
         *gatorhats_action_tool_definitions(),
@@ -524,6 +528,8 @@ async def _dispatch_mcp_tool_raw(
         return execute_etsy_spy_query(arguments, context.principal)
     if name == "cam_etsy_spy_get_listing":
         return await execute_etsy_spy_get_listing(arguments, context.principal)
+    if name == "cam_tiktok_trending_music":
+        return execute_tiktok_trending_music_query(arguments, context.principal)
     if name == "cam_gatorhats_query":
         return execute_gatorhats_query(arguments, context.principal)
     if name == "cam_gatorhats_get_item":

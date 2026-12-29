@@ -469,6 +469,9 @@ async def _start(db, tenant, auth, job, *, automatic=False, model=None, retry_of
     data = await drive.original(tenant, pack, remote, digest)
     settings = get_settings()
     if automatic:
+        from app.modules.etsy_spy import tiktok_music_mcp
+        if tiktok_music_mcp.is_enabled(settings):
+            tiktok_music_mcp.maybe_auto_sync_pool(settings)
         if active_variant == 0:
             report("story_planning", listing, storyVariant=0)
             auto.ensure_story(

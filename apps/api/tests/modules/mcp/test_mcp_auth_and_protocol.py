@@ -245,6 +245,7 @@ class McpAuthAndProtocolTest(unittest.TestCase):
                 "cam_get_asset_metadata_batch",
                 "cam_etsy_spy_query",
                 "cam_etsy_spy_get_listing",
+                "cam_tiktok_trending_music",
                 "cam_gatorhats_query",
                 "cam_gatorhats_get_item",
                 "cam_review_board_query",

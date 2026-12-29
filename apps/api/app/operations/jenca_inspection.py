@@ -119,6 +119,112 @@ def sanitize_mp4_audio(data: bytes) -> bytes:
     return cleaned
 
 
+def mux_mp4_background_music(data: bytes, audio_m4a: bytes) -> bytes:
+    """Copy native H.264/H.265 video stream bit-for-bit and mux pre-normalized 44.1kHz stereo AAC music with smooth fades."""
+    if (
+        not isinstance(data, bytes)
+        or not isinstance(audio_m4a, bytes)
+        or len(audio_m4a) < 1024
+        or not _has_decodable_video_track(data)
+    ):
+        raise ValueError("invalid_mux_inputs")
+    from app.modules.muse_bridge.native_mp4 import MAX_VIDEO_BYTES, MIN_VIDEO_BYTES, inspect_native_mp4
+    meta = inspect_native_mp4(data)
+    raw_dur = meta.get("durationSeconds")
+    dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and 1.0 <= float(raw_dur) <= 60.0 else 8.0
+    fade_out_dur = min(0.85, max(0.25, round(dur * 0.11, 3)))
+    fade_out_start = max(0.25, round(dur - fade_out_dur, 3))
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        folder = Path(tmp_dir)
+        src_vid = folder.joinpath("raw.mp4")
+        src_aud = folder.joinpath("track.m4a")
+        dst = folder.joinpath("muxed.mp4")
+        src_vid.write_bytes(data)
+        src_aud.write_bytes(audio_m4a)
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-nostdin", "-y",
+                "-threads", "1",
+                "-i", str(src_vid),
+                "-stream_loop", "-1", "-i", str(src_aud),
+                "-map", "0:V:0", "-map", "1:a:0",
+                "-map_metadata", "-1", "-map_chapters", "-1",
+                "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
+                "-af", f"aresample=44100,afade=t=in:st=0:d=0.25,afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.3f}",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100",
+                "-t", f"{dur:.3f}",
+                "-shortest", "-movflags", "+faststart",
+                str(dst),
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=45,
+        )
+        muxed = dst.read_bytes()
+    if not MIN_VIDEO_BYTES <= len(muxed) <= MAX_VIDEO_BYTES:
+        raise ValueError("invalid_muxed_mp4")
+    return muxed
+
+
+def prepare_auto_mp4_audio(
+    data: bytes,
+    *,
+    tenant: str = "",
+    listing: str = "",
+    artwork: str = "",
+    garment_code: str = "C1717",
+    story_mood: str = "warm",
+    pinned_music: dict | None = None,
+) -> tuple[bytes, dict]:
+    """Mux deterministic mood-matched TikTok commercial trending music when enabled, falling back safely to silent stereo AAC."""
+    if not isinstance(data, bytes) or not _has_decodable_video_track(data):
+        return data, {"mode": "passthrough"}
+    from app.modules.etsy_spy import tiktok_music_mcp
+
+    if isinstance(pinned_music, dict):
+        if pinned_music.get("mode") == "silent_aac":
+            return sanitize_mp4_audio(data), {"mode": "silent_aac"}
+        if pinned_music.get("mode") == "tiktok_commercial_pool":
+            loaded = tiktok_music_mcp.load_pinned_track(
+                track_id=str(pinned_music.get("trackId") or ""),
+                audio_sha256=str(pinned_music.get("audioSha256") or ""),
+            )
+            if loaded is not None:
+                try:
+                    return mux_mp4_background_music(data, loaded[0]), dict(pinned_music)
+                except (subprocess.SubprocessError, ValueError, OSError):
+                    pass
+
+    selected = tiktok_music_mcp.select_cached_track(
+        tenant_id=tenant,
+        listing_key=listing,
+        artwork_sha256=artwork,
+        garment_code=garment_code,
+        story_mood=story_mood,
+    )
+    if selected is not None:
+        audio_bytes, meta = selected
+        try:
+            muxed = mux_mp4_background_music(data, audio_bytes)
+            return muxed, {
+                "mode": "tiktok_commercial_pool",
+                "trackId": meta["track_id"],
+                "title": meta["title"],
+                "author": meta["author"],
+                "moodBucket": meta["mood_bucket"],
+                "commercial": True,
+                "audioSha256": meta["audio_sha256"],
+                "sourceActor": meta["source_actor"],
+            }
+        except (subprocess.SubprocessError, ValueError, OSError):
+            pass
+
+    return sanitize_mp4_audio(data), {"mode": "silent_aac"}
+
+
 def _sample_rates(data: bytes) -> tuple[str, str]:
     try:
         from app.modules.muse_bridge.native_mp4 import inspect_native_mp4

@@ -75,6 +75,7 @@ ETSY_SPY_DATASETS = (
     "sms_ideas",
     "media_audit",
     "agents_and_muse",
+    "tiktok_trending_music",
     "logs",
 )
 
@@ -999,6 +1000,16 @@ def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipa
                     )
                 )
 
+            if dataset == "tiktok_trending_music":
+                from app.modules.etsy_spy import tiktok_music_mcp
+
+                doc = tiktok_music_mcp.query_pool_status(
+                    mood=query or None,
+                    tenant_id=tenant,
+                    limit=min(page_size, 50),
+                )
+                return bounded(sanitize_mcp_payload({"dataset": "tiktok_trending_music", **doc}))
+
             # dataset == "logs"
             level = str(arguments.get("level") or "").strip()
             source = str(arguments.get("source") or "").strip()
@@ -1381,3 +1392,102 @@ async def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: Cur
         raise
     except HTTPException as exc:
         raise _translate_http_exc(exc) from exc
+
+
+
+def tiktok_music_tool_definitions(read_only_annotations: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "cam_tiktok_trending_music",
+            "description": (
+                "Inspect the CAM TikTok Trending Commercial Music pool (synced via Apify MCP for US "
+                "Outfit & Daily Life feeds with commercial-use clearance and original-voiceover exclusion), "
+                "filter cached tracks by story_mood ('energetic', 'playful', 'warm', 'chill'), check 24h "
+                "cache freshness, or preview the deterministic 8s background music track selected for an "
+                "Etsy listing_key in Jenca Studio 9:16 videos."
+            ),
+            "annotations": read_only_annotations,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mood": {
+                        "type": "string",
+                        "maxLength": 32,
+                        "default": "all",
+                        "description": "Optional mood filter ('all', 'energetic', 'playful', 'warm', 'chill', or any CAM story_mood).",
+                    },
+                    "listing_key": {
+                        "type": "string",
+                        "maxLength": 24,
+                        "description": "Optional numeric Etsy Listing ID to preview deterministic track selection.",
+                    },
+                    "garment_code": {
+                        "type": "string",
+                        "enum": ["C1717", "G500", "G180", "G185"],
+                        "default": "C1717",
+                        "description": "Optional garment SKU for deterministic track selection preview.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "default": 25,
+                        "description": "Maximum number of cached tracks to return (1..50).",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        }
+    ]
+
+
+def execute_tiktok_trending_music_query(
+    arguments: dict[str, Any],
+    principal: CurrentPrincipal,
+) -> dict[str, Any]:
+    from app.modules.etsy_spy import tiktok_music_mcp
+    from app.modules.mcp import tools as mcp_tools
+    from app.modules.mcp.tools import McpToolExecutionError, _clamp_int
+
+    require_etsy_spy_access(principal)
+    limit = _clamp_int(arguments.get("limit"), default=25, minimum=1, maximum=50, field_name="limit")
+    mood = str(arguments.get("mood") or "all").strip().lower()
+    if len(mood) > 32 or not re.fullmatch(r"[a-z_]*", mood):
+        raise McpToolExecutionError("invalid_arguments", "'mood' contains unsupported characters.")
+    listing_key = str(arguments.get("listing_key") or "").strip()
+    if listing_key and not re.fullmatch(r"[0-9]{4,20}", listing_key):
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            "'listing_key' must be a numeric Etsy Listing ID (4..20 digits).",
+        )
+    sku = str(arguments.get("garment_code") or "C1717").strip().upper()
+    if sku not in {"C1717", "G500", "G180", "G185"}:
+        raise McpToolExecutionError(
+            "invalid_arguments",
+            "'garment_code' must be one of C1717, G500, G180, G185.",
+        )
+
+    tenant = principal.active_tenant_id
+    artwork_sha = ""
+    resolved_mood = mood
+    if listing_key:
+        with mcp_tools.SessionLocal() as session:
+            mjob = session.get(CamMuseJob, (tenant, listing_key))
+            if mjob is not None:
+                artwork_sha = str(mjob.artwork_sha256 or "")
+                if resolved_mood in ("", "all"):
+                    rec = mjob.output_receipts if isinstance(mjob.output_receipts, dict) else {}
+                    j_entry = ((rec.get("jencaVideoV1") or {}).get("9:16") or {})
+                    saved_mood = str((j_entry.get("direction") or {}).get("storyMood") or "").strip().lower()
+                    if saved_mood:
+                        resolved_mood = saved_mood
+
+    doc = tiktok_music_mcp.query_pool_status(
+        mood=None if mood in ("", "all") and not listing_key else resolved_mood,
+        tenant_id=tenant,
+        listing_key=listing_key,
+        artwork_sha256=artwork_sha,
+        garment_code=sku,
+        limit=limit,
+    )
+    return bounded(sanitize_mcp_payload(doc))
