@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.modules.authorization.principal import CurrentPrincipal, require_permission
-from app.modules.etsy_spy.extraction import lock_extraction_queue
+from app.modules.etsy_spy.extraction import eligible_extraction_enabled, lock_extraction_queue
 from .eligibility import amazon_eligible_sql_conditions
 from .model import (
     AmazonSpyAgent,
@@ -471,6 +471,13 @@ def list_amazon_listings(
             tenant,
             {asin: p.redesign_listing_key for asin, p in picked_map.items()},
         )
+    elif state in ("eligible", "later") and row_keys:
+        redesign_map = project_amazon_picked_redesign(
+            db,
+            tenant,
+            {asin: asin_to_redesign_key(asin) for asin in row_keys},
+            default_unqueued_status="not_queued" if eligible_extraction_enabled() else "disabled",
+        )
 
     items = [
         _serialize_listing(
@@ -511,6 +518,10 @@ def _apply_pick_decision(
                 if len(listing_keys) == 1:
                     raise HTTPException(404, "Amazon listing not found")
                 continue
+            if isinstance(listing.metadata_json, dict) and listing.metadata_json.get("cloudUnpicked"):
+                cleaned_meta = dict(listing.metadata_json)
+                cleaned_meta.pop("cloudUnpicked", None)
+                listing.metadata_json = cleaned_meta
             picked_at = existing.picked_at if existing is not None else now
             redesign_key, job = enqueue_amazon_picked_redesign(db, tenant_id, listing, picked_at)
             if existing is None:
@@ -534,6 +545,14 @@ def _apply_pick_decision(
         else:
             if existing is not None:
                 db.delete(existing)
+            listing = db.get(AmazonSpyListing, (tenant_id, asin))
+            if listing is not None:
+                if listing.qualification_bucket == "picked":
+                    listing.qualification_bucket = "eligible"
+                meta = dict(listing.metadata_json) if isinstance(listing.metadata_json, dict) else {}
+                if meta.get("extensionPickSynced"):
+                    meta["cloudUnpicked"] = True
+                    listing.metadata_json = meta
             cancel_amazon_unpicked_redesign(db, tenant_id, asin)
             cancel_tiktok_skill_on_unpick(db, tenant_id, asin_to_redesign_key(asin))
             updated_keys.append(asin)

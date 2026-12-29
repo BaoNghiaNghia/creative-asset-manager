@@ -290,10 +290,9 @@ class AmazonSpyModuleTests(unittest.TestCase):
                 self.assertEqual(replay_res.status_code, 200)
                 self.assertTrue(replay_res.json().get("duplicate"))
 
-                # 5. CRITICAL INVARIANT: Unpicked Amazon Eligible listings NEVER enter auto-extraction!
+                # 5. Unpicked Amazon Eligible listings are discoverable on-demand by Eligible auto-extraction
                 with self.SessionLocal() as s:
-                    self.assertEqual(eligible_available_count(s, self.tenant_a.id), 0)
-                    self.assertIsNone(enqueue_next_eligible(s, self.tenant_a.id))
+                    self.assertEqual(eligible_available_count(s, self.tenant_a.id), 2)
                     jobs = list(
                         s.scalars(
                             select(ProcessingJobModel).where(
@@ -823,6 +822,204 @@ class AmazonSpyModuleTests(unittest.TestCase):
         later_res = self.client.get("/api/v1/etsy-spy/listings?pick_state=later")
         self.assertEqual(later_res.status_code, 200)
         self.assertEqual({it["amazonAsin"] for it in later_res.json()["items"]}, {"B0OUTSEAS1"})
+
+
+    def test_amazon_eligible_auto_extraction_claim_reuse_on_pick_and_extension_pick_sync(self):
+        from uuid import uuid4
+        from app.modules.etsy_spy import image_agent
+        from app.modules.etsy_spy.service import IMAGE_AGENT_NAME_PREFIX, create_agent
+
+        with tempfile.TemporaryDirectory() as tmp_storage:
+            env_overrides = {
+                "CAM_ETSY_EXTRACTION_WORKER_ENABLED": "1",
+                "CAM_ETSY_ELIGIBLE_EXTRACTION_ENABLED": "1",
+                "CAM_ETSY_EXTRACTION_STORAGE_ROOT": tmp_storage,
+                "CAM_ETSY_IMAGE_ORCHESTRATOR_ENABLED": "1",
+            }
+            with patch.dict(os.environ, env_overrides, clear=False), patch.object(
+                image_agent, "design_storage_capacity", return_value={"ready": True}
+            ):
+                pair_res = self.client.post("/api/v1/amazon-spy/agents", json={"name": "AutoExtract-Scout"})
+                self.assertEqual(pair_res.status_code, 201)
+                amz_agent_id = pair_res.json()["agent_id"]
+                amz_headers = {"Authorization": f"Bearer {pair_res.json()['token']}"}
+
+                with self.SessionLocal() as s:
+                    img_agent, img_tkn = create_agent(
+                        s,
+                        self.tenant_a.id,
+                        f"{IMAGE_AGENT_NAME_PREFIX}DESKTOP-DV7AHB9-ChatGPT-01",
+                    )
+                    img_agent_id = img_agent.id
+
+                sync_res = self.client.post(
+                    f"/api/v1/amazon-spy/agents/{amz_agent_id}/sync",
+                    headers=amz_headers,
+                    json={
+                        "schema_version": 1,
+                        "marketplace": "amazon",
+                        "batch_id": "batch-auto-elig-1",
+                        "records": {
+                            "listings": [
+                                {
+                                    "listingKey": "B0ELIGNEW1",
+                                    "pageTitle": "Funny Retro Goose Coffee Lover T-Shirt",
+                                    "fulfillmentClass": "MERCH_ON_DEMAND",
+                                    "boughtPastMonth": 500,
+                                    "itemReviews": 220,
+                                    "bsrClothing": 12000,
+                                    "demandScore": 95,
+                                    "observedAt": "2026-12-29T08:30:00Z",
+                                    "fullImageUrl": "https://m.media-amazon.com/images/I/71gooseNew._AC_SL1500_.jpg",
+                                },
+                                {
+                                    "listingKey": "B0ELIGOLD2",
+                                    "pageTitle": "Vintage Raccoon Trash Club Funny T-Shirt",
+                                    "fulfillmentClass": "FBA_3P",
+                                    "boughtPastMonth": 250,
+                                    "itemReviews": 140,
+                                    "bsrClothing": 35000,
+                                    "demandScore": 82,
+                                    "observedAt": "2026-12-29T07:00:00Z",
+                                    "fullImageUrl": "https://m.media-amazon.com/images/I/71raccoonOld._AC_SL1500_.jpg",
+                                },
+                            ]
+                        },
+                    },
+                )
+                self.assertEqual(sync_res.status_code, 200)
+
+                with self.SessionLocal() as s:
+                    self.assertEqual(eligible_available_count(s, self.tenant_a.id), 2)
+
+                amz_elig_before = self.client.get("/api/v1/amazon-spy/listings?state=eligible")
+                self.assertEqual(amz_elig_before.status_code, 200)
+                before_by_asin = {it["listingKey"]: it for it in amz_elig_before.json()["items"]}
+                self.assertEqual(before_by_asin["B0ELIGNEW1"]["extraction"]["status"], "not_queued")
+
+                exec_session = str(uuid4())
+                claim_res = self.client.post(
+                    f"/api/v1/etsy-spy/image-agents/{img_agent_id}/claim",
+                    headers={
+                        "Authorization": f"Bearer {img_tkn}",
+                        "X-CAM-Image-Worker": "orchestrator-v1",
+                        "X-CAM-Executor-Session": exec_session,
+                    },
+                )
+                self.assertEqual(claim_res.status_code, 200)
+                task = claim_res.json()["task"]
+                self.assertIsNotNone(task)
+                expected_rkey_new = asin_to_redesign_key("B0ELIGNEW1")
+                self.assertEqual(task["listing_key"], expected_rkey_new)
+                self.assertEqual(
+                    task["source"]["url"],
+                    "https://m.media-amazon.com/images/I/71gooseNew._AC_SL1500_.jpg",
+                )
+                claimed_job_id = task["id"]
+
+                amz_elig_mid = self.client.get("/api/v1/amazon-spy/listings?state=eligible")
+                mid_by_asin = {it["listingKey"]: it for it in amz_elig_mid.json()["items"]}
+                self.assertEqual(mid_by_asin["B0ELIGNEW1"]["extraction"]["job_id"], claimed_job_id)
+                self.assertEqual(mid_by_asin["B0ELIGNEW1"]["extraction"]["status"], "processing")
+
+                uni_elig_mid = self.client.get("/api/v1/etsy-spy/listings?pick_state=eligible")
+                uni_by_asin = {it["amazonAsin"]: it for it in uni_elig_mid.json()["items"]}
+                self.assertEqual(uni_by_asin["B0ELIGNEW1"]["extraction"]["job_id"], claimed_job_id)
+                self.assertEqual(uni_by_asin["B0ELIGNEW1"]["extraction"]["status"], "processing")
+
+                pick_res = self.client.put(
+                    "/api/v1/amazon-spy/listings/B0ELIGNEW1/pick",
+                    json={"picked": True},
+                )
+                self.assertEqual(pick_res.status_code, 200)
+                with self.SessionLocal() as s:
+                    jobs_for_new = list(
+                        s.scalars(
+                            select(ProcessingJobModel).where(
+                                ProcessingJobModel.tenant_id == self.tenant_a.id,
+                                ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+                                ProcessingJobModel.entity_id == expected_rkey_new,
+                            )
+                        )
+                    )
+                    self.assertEqual(len(jobs_for_new), 1)
+                    self.assertEqual(jobs_for_new[0].id, claimed_job_id)
+                    self.assertEqual(eligible_available_count(s, self.tenant_a.id), 1)
+
+                ext_pick_sync = self.client.post(
+                    f"/api/v1/amazon-spy/agents/{amz_agent_id}/sync",
+                    headers=amz_headers,
+                    json={
+                        "schema_version": 1,
+                        "marketplace": "amazon",
+                        "batch_id": "batch-ext-pick-1",
+                        "records": {
+                            "listings": [
+                                {
+                                    "listingKey": "B0EXTPICK1",
+                                    "pageTitle": "Sarcastic Cat Mom Funny Graphic T-Shirt",
+                                    "fulfillmentClass": "MERCH_ON_DEMAND",
+                                    "boughtPastMonth": 350,
+                                    "itemReviews": 180,
+                                    "bsrClothing": 25000,
+                                    "demandScore": 91,
+                                    "qualificationBucket": "picked",
+                                    "observedAt": "2026-12-29T09:00:00Z",
+                                    "fullImageUrl": "https://m.media-amazon.com/images/I/71catMomPick._AC_SL1500_.jpg",
+                                }
+                            ]
+                        },
+                    },
+                )
+                self.assertEqual(ext_pick_sync.status_code, 200)
+                ext_rkey = asin_to_redesign_key("B0EXTPICK1")
+                with self.SessionLocal() as s:
+                    self.assertIsNotNone(s.get(AmazonSpyPicked, (self.tenant_a.id, "B0EXTPICK1")))
+                    ext_job = s.scalar(
+                        select(ProcessingJobModel).where(
+                            ProcessingJobModel.tenant_id == self.tenant_a.id,
+                            ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+                            ProcessingJobModel.entity_id == ext_rkey,
+                            ProcessingJobModel.cancellation_requested.is_(False),
+                        )
+                    )
+                    self.assertIsNotNone(ext_job)
+                    self.assertEqual(ext_job.payload_json["source_scope"], "picked")
+
+                unpick_ext = self.client.put(
+                    "/api/v1/amazon-spy/listings/B0EXTPICK1/pick",
+                    json={"picked": False},
+                )
+                self.assertEqual(unpick_ext.status_code, 200)
+
+                stale_resync = self.client.post(
+                    f"/api/v1/amazon-spy/agents/{amz_agent_id}/sync",
+                    headers=amz_headers,
+                    json={
+                        "schema_version": 1,
+                        "marketplace": "amazon",
+                        "batch_id": "batch-ext-pick-stale-2",
+                        "records": {
+                            "listings": [
+                                {
+                                    "listingKey": "B0EXTPICK1",
+                                    "pageTitle": "Sarcastic Cat Mom Funny Graphic T-Shirt",
+                                    "fulfillmentClass": "MERCH_ON_DEMAND",
+                                    "boughtPastMonth": 360,
+                                    "itemReviews": 182,
+                                    "bsrClothing": 24000,
+                                    "demandScore": 92,
+                                    "qualificationBucket": "picked",
+                                    "observedAt": "2026-12-29T09:05:00Z",
+                                    "fullImageUrl": "https://m.media-amazon.com/images/I/71catMomPick._AC_SL1500_.jpg",
+                                }
+                            ]
+                        },
+                    },
+                )
+                self.assertEqual(stale_resync.status_code, 200)
+                with self.SessionLocal() as s:
+                    self.assertIsNone(s.get(AmazonSpyPicked, (self.tenant_a.id, "B0EXTPICK1")))
 
 
 if __name__ == "__main__":

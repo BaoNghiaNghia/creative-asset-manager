@@ -1,10 +1,9 @@
-"""Picked-only AI Redesign bridge between Amazon Spy ASINs and CAM Image Extension.
+"""AI Redesign & Eligible Extraction bridge between Amazon Spy ASINs and CAM Image Extension.
 
-Unpicked Amazon Eligible listings live exclusively in `amazon_spy_listings` and
-NEVER enter `etsy_spy_listings` or `missing_eligible_query`. Only when an
-authorized operator clicks `Pick` on an Amazon listing do we map its 10-char
-Parent ASIN bijectively to an 18-digit numeric redesign listing key (`98...`)
-and enqueue a Picked-scoped extraction + C1717 10-image redesign workflow.
+Maps 10-char Parent ASINs bijectively to 18-digit numeric redesign listing keys (`98...`)
+so unpicked Amazon Eligible listings participate seamlessly in on-demand Eligible design
+extraction (reusing completed designs upon `Pick`), while C1717/G180/G500 10-image mockup
+generation and TikTok Skill generation execute strictly for Picked items.
 """
 from __future__ import annotations
 
@@ -68,10 +67,22 @@ def redesign_key_to_asin(redesign_key: str) -> str | None:
 def virtual_listing_for_amazon(row: AmazonSpyListing, redesign_key: str | None = None) -> VirtualRedesignListing:
     key = redesign_key or asin_to_redesign_key(row.listing_key)
     meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+    fallback_gallery_url = next(
+        (
+            u
+            for u in (meta.get("imageUrls") if isinstance(meta.get("imageUrls"), list) else [])
+            if isinstance(u, str) and u.strip()
+        ),
+        None,
+    )
     if row.full_image_url:
         meta["fullImageUrl"] = row.full_image_url
+    elif fallback_gallery_url and not meta.get("fullImageUrl"):
+        meta["fullImageUrl"] = fallback_gallery_url
     if row.thumbnail_url:
         meta["thumbnailUrl"] = row.thumbnail_url
+    elif (row.full_image_url or fallback_gallery_url) and not meta.get("thumbnailUrl"):
+        meta["thumbnailUrl"] = row.full_image_url or fallback_gallery_url
     meta["marketplace"] = "amazon"
     meta["amazonAsin"] = row.listing_key
     return VirtualRedesignListing(
@@ -137,8 +148,10 @@ def project_amazon_picked_redesign(
     db: Session,
     tenant_id: str,
     asin_to_key: dict[str, str],
+    *,
+    default_unqueued_status: str = "queued_on_worker",
 ) -> dict[str, dict[str, Any]]:
-    """Batch-read Picked extraction status, separated Design PNGs, and 10-slot C1717 gallery."""
+    """Batch-read extraction status, separated Design PNGs, and 10-slot redesign gallery."""
     if not asin_to_key:
         return {}
     rkeys = set(asin_to_key.values())
@@ -223,7 +236,7 @@ def project_amazon_picked_redesign(
         else:
             extraction_info = {
                 "job_id": None,
-                "status": "queued_on_worker" if enabled else "disabled",
+                "status": default_unqueued_status if enabled else "disabled",
                 "job_status": None,
                 "design_count": 0,
                 "manual_qa_required": True,

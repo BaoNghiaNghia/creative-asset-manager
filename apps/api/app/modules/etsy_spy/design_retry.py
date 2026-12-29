@@ -120,7 +120,7 @@ def _eligibility(db, tenant, keys):
         EtsySpyPicked.tenant_id == tenant, EtsySpyPicked.listing_key.in_(keys))))
     allowed = set(db.scalars(select(Job.id).where(*scope(tenant), Job.entity_id.in_(keys),
         Job.entity_id.not_in(internal_designs(tenant, keys)),
-        extraction_access_condition(tenant), render_allowed(tenant, Job.entity_id))))
+        extraction_access_condition(tenant, db=db), render_allowed(tenant, Job.entity_id))))
     return picked, allowed
 
 
@@ -210,7 +210,7 @@ def prepare(db, tenant, rows, now, *, reviewed=None, eligibility=None, preview=F
         return "ready", None
     identity = f"etsy-extract:{KIND}:{old.id}:{source}"
     child = {k: p[k] for k in ("schema", "listing_key", "listing_title", "source",
-             "source_url_sha256", "source_scope", "thumbnail_override_url") if k in p}
+             "source_url_sha256", "source_scope", "thumbnail_override_url", "marketplace", "amazon_asin") if k in p}
     child.update(engine="auto", fallback="ai_review", rights_status="unverified",
                  manual_qa_required=True, print_ready=False,
                  pick_generation=sha256(identity.encode()).hexdigest()[:24],
@@ -279,7 +279,7 @@ def busy(db, tenant, now):
     pending = and_(
         Job.status.in_(("pending", "retry")),
         Job.attempt_count < Job.max_attempts,
-        extraction_access_condition(tenant),
+        extraction_access_condition(tenant, db=db),
         render_allowed(tenant, Job.entity_id),
     )
     cutoff = now - timedelta(minutes=10)

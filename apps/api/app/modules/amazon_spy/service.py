@@ -19,13 +19,16 @@ from .eligibility import classify_amazon_listing, core_occasion_for_title, extra
 from .model import (
     AmazonSpyAgent,
     AmazonSpyBatch,
+    AmazonSpyBlacklist,
     AmazonSpyKeyword,
+    AmazonSpyLater,
     AmazonSpyListing,
+    AmazonSpyPicked,
     AmazonSpySession,
     AmazonSpyTrademark,
     utcnow,
 )
-from .redesign_bridge import ASIN_RE
+from .redesign_bridge import ASIN_RE, enqueue_amazon_picked_redesign, virtual_listing_for_amazon
 
 MAX_BATCH_BYTES = 2 * 1024 * 1024
 MAX_BATCH_ROWS = 250
@@ -421,10 +424,13 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
             image_url=resolved_img,
             ref_dt=obs_moment,
         )
+        prev_meta = current_listing.metadata_json if isinstance(current_listing.metadata_json, dict) else {}
         if incoming_bucket in ("observed", "rejected"):
             final_bucket = incoming_bucket
         elif incoming_bucket == "later" and verified_bucket != "observed":
             final_bucket = "later"
+        elif incoming_bucket == "picked" and verified_bucket != "rejected" and not prev_meta.get("cloudUnpicked"):
+            final_bucket = "picked" if bool(resolved_img) and "custom" not in title.lower() else verified_bucket
         else:
             final_bucket = verified_bucket
 
@@ -470,9 +476,65 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         current_listing.keyword_count = max(1, clean_int(l_row.get("keywordCount")) or 1)
         current_listing.variation_count = max(1, clean_int(l_row.get("variationCount")) or 1)
         current_listing.is_current = final_bucket != "rejected"
-        current_listing.metadata_json = _bounded_metadata(l_row)
+        new_meta = _bounded_metadata(l_row)
+        if incoming_bucket == "picked":
+            if prev_meta.get("extensionPickSynced"):
+                new_meta["extensionPickSynced"] = True
+            if prev_meta.get("cloudUnpicked"):
+                new_meta["cloudUnpicked"] = True
+        current_listing.metadata_json = new_meta
         current_listing.observed_at = obs_moment
         current_listing.updated_at = clean_moment(l_row.get("updatedAt")) or now
+
+        if (
+            incoming_bucket == "picked"
+            and current_listing.is_current
+            and bool(resolved_img)
+            and "custom" not in title.lower()
+            and tm_risk_val != "potential_conflict"
+            and (fc_val or "").upper() != "AMAZON_RETAIL"
+            and not new_meta.get("cloudUnpicked")
+        ):
+            from app.modules.etsy_spy.extraction import lock_extraction_queue
+            from app.modules.etsy_spy.model import EtsySpyBlacklist
+            from app.modules.etsy_spy.tiktok_skill import queue_on_pick as queue_tiktok_skill_on_pick
+
+            bl_phrases = {
+                p.strip().lower()
+                for p in (
+                    list(db.scalars(select(AmazonSpyBlacklist.phrase).where(AmazonSpyBlacklist.tenant_id == agent.tenant_id)).all())
+                    + list(db.scalars(select(EtsySpyBlacklist.phrase).where(EtsySpyBlacklist.tenant_id == agent.tenant_id)).all())
+                )
+                if p and p.strip()
+            }
+            hay = " ".join(filter(None, [title, current_listing.design_phrase, brand_val, kw])).lower()
+            if not any(p in hay for p in bl_phrases):
+                lock_extraction_queue(db, agent.tenant_id)
+                db.flush()
+                existing_pick = db.get(AmazonSpyPicked, (agent.tenant_id, asin))
+                picked_at = existing_pick.picked_at if existing_pick is not None else now
+                redesign_key, _job = enqueue_amazon_picked_redesign(
+                    db, agent.tenant_id, current_listing, picked_at
+                )
+                if existing_pick is None:
+                    db.add(
+                        AmazonSpyPicked(
+                            tenant_id=agent.tenant_id,
+                            listing_key=asin,
+                            redesign_listing_key=redesign_key,
+                            picked_at=picked_at,
+                        )
+                    )
+                later_row = db.get(AmazonSpyLater, (agent.tenant_id, asin))
+                if later_row is not None:
+                    db.delete(later_row)
+                v_listing = virtual_listing_for_amazon(current_listing, redesign_key)
+                queue_tiktok_skill_on_pick(
+                    db, agent.tenant_id, v_listing, picked_at, automatic=True  # type: ignore[arg-type]
+                )
+                updated_meta = dict(current_listing.metadata_json or {})
+                updated_meta["extensionPickSynced"] = True
+                current_listing.metadata_json = updated_meta
 
     seen_trademarks: dict[str, AmazonSpyTrademark] = {}
     for t_row in records.get("trademarks") or []:

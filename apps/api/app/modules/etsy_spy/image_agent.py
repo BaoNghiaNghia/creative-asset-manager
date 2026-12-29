@@ -686,7 +686,7 @@ def read_agent_extraction_queue(
         job.provider_key == EXTRACTION_ENGINE,
         job.entity_type == "etsy_listing",
         job.cancellation_requested.is_(False),
-        extraction_access_condition(agent.tenant_id),
+        extraction_access_condition(agent.tenant_id, db=db),
     )).one()
     ready, delayed, retries, exhausted, processing, processing_retry, expired, eligible_waiting = map(int, rows)
     return {"protocol": "cam-extraction-queue-v1", "complete": True,
@@ -751,7 +751,7 @@ def claim_image_job(
         ProcessingJobModel.claimed_by == worker,
         ProcessingJobModel.status == "processing",
         ProcessingJobModel.cancellation_requested.is_(False),
-        extraction_access_condition(agent.tenant_id),
+        extraction_access_condition(agent.tenant_id, db=db),
     ).order_by(ProcessingJobModel.claimed_at.desc(),
                ProcessingJobModel.id.desc()).limit(2)))
     if len(owned) > 1:
@@ -818,7 +818,7 @@ def claim_image_job(
             ProcessingJobModel.lease_expires_at <= now,
             ProcessingJobModel.cancellation_requested.is_(False),
             ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
-            extraction_access_condition(agent.tenant_id),
+            extraction_access_condition(agent.tenant_id, db=db),
         ).with_for_update(skip_locked=True).limit(1))
         if job is None:
             return {"task": None, "pause_reason": "existing_lease_not_reclaimable"}
@@ -880,7 +880,7 @@ def claim_image_job(
                 # never silently reroute an ambiguous provider result.
                 ProcessingJobModel.payload_json["execution_provider"].as_string()
                 .is_distinct_from(GEMINI_WEB_PROVIDER),
-                extraction_access_condition(agent.tenant_id),
+                extraction_access_condition(agent.tenant_id, db=db),
             )
             .order_by(desc(ProcessingJobModel.priority), ProcessingJobModel.created_at,
                       ProcessingJobModel.id)

@@ -38,7 +38,7 @@ def recovery_page(db, device, after, gemini):
             "gemini_target_requires_review", "gemini_pre_send_recovery_exhausted",
             "gemini_provider_overload_exhausted",
         ) if gemini else ("imagegen_extension_queued",)),
-        extraction_access_condition(tenant), render_allowed(tenant, Job.entity_id),
+        extraction_access_condition(tenant, db=db), render_allowed(tenant, Job.entity_id),
     )
     if after:
         cursor = re.fullmatch(r"([pe])/(" + UUID + ")", after)

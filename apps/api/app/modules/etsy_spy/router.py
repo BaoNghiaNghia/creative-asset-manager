@@ -1447,11 +1447,9 @@ def listings(
         )
         occ_rank = forced_group_rank if is_amz else occasion_ranks.get(listing.listing_key)
         default_extract_status = (
-            "not_queued"
-            if is_amz and pick_state == "eligible"
-            else (("not_queued" if eligible_extraction_enabled() else "disabled")
-                  if pick_state == "eligible"
-                  else ("source_missing" if extraction_enabled() else "disabled"))
+            ("not_queued" if eligible_extraction_enabled() else "disabled")
+            if pick_state == "eligible"
+            else ("source_missing" if extraction_enabled() else "disabled")
         )
         serialized_rows.append({
             **({"tmSms": flags[listing.listing_key]} if listing.listing_key in flags else {}),

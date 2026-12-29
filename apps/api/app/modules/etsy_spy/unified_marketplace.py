@@ -1,9 +1,9 @@
 """Unified Etsy + Amazon marketplace read/decision bridge for Eligible listings.
 
-Keeps unpicked Amazon listings strictly in `amazon_spy_listings` so background
-Eligible extraction (`missing_eligible_query`) NEVER auto-runs on unpicked
-Amazon candidates, while projecting Etsy + Amazon seamlessly in `/etsy-spy`
-(`Eligible listings`, `Picked`, `Later`, daily buckets, and occasion facets).
+Keeps unpicked Amazon listings in `amazon_spy_listings` while bridging their
+bijective `98...` redesign keys into Eligible auto-extraction and projecting
+Etsy + Amazon seamlessly in `/etsy-spy` (`Eligible listings`, `Picked`, `Later`,
+daily buckets, and occasion facets).
 """
 from __future__ import annotations
 
@@ -1627,6 +1627,10 @@ def write_unified_amazon_pick(
         hay = " ".join(filter(None, [amz.title, amz.design_phrase, amz.brand_name, amz.keyword])).lower()
         if any(p in hay for p in phrases):
             raise HTTPException(404, "Eligible Amazon listing not found")
+        if isinstance(amz.metadata_json, dict) and amz.metadata_json.get("cloudUnpicked"):
+            cleaned_meta = dict(amz.metadata_json)
+            cleaned_meta.pop("cloudUnpicked", None)
+            amz.metadata_json = cleaned_meta
         picked_at = existing.picked_at if existing is not None else now
         redesign_key, _job = enqueue_amazon_picked_redesign(
             db, tenant_id, amz, picked_at, garments=target_garments
@@ -1657,6 +1661,14 @@ def write_unified_amazon_pick(
     else:
         if existing is not None:
             db.delete(existing)
+        amz = db.get(AmazonSpyListing, (tenant_id, asin))
+        if amz is not None:
+            if amz.qualification_bucket == "picked":
+                amz.qualification_bucket = "eligible"
+            meta = dict(amz.metadata_json) if isinstance(amz.metadata_json, dict) else {}
+            if meta.get("extensionPickSynced"):
+                meta["cloudUnpicked"] = True
+                amz.metadata_json = meta
         cancel_amazon_unpicked_redesign(db, tenant_id, asin)
         cancel_tiktok_skill_on_unpick(db, tenant_id, rkey)
 

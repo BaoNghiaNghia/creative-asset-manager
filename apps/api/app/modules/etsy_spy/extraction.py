@@ -10,13 +10,13 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import os
 
-from sqlalchemy import select, func, or_, and_
+from sqlalchemy import select, func, or_, and_, literal, not_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.processing.types import JOB_TYPES
 from app.modules.processing.model import ProcessingJobModel
-from .model import EtsySpyListing, EtsySpyPicked
+from .model import EtsySpyBlacklist, EtsySpyListing, EtsySpyPicked
 from .service import verified_image_url
 
 EXTRACTION_JOB_TYPE = "etsy_design_extract"
@@ -51,6 +51,94 @@ def lock_extraction_queue(db: Session, tenant: str) -> None:
         db.scalar(select(func.pg_advisory_xact_lock(int.from_bytes(digest[:8], "big", signed=True))))
 
 
+def _amazon_tables_present(db: Session) -> bool:
+    from sqlalchemy import inspect as sa_inspect
+    try:
+        return bool(sa_inspect(db.connection()).has_table("amazon_spy_listings"))
+    except Exception:
+        return False
+
+
+def _amazon_sql_blacklist_exclusion(tenant: str):
+    from app.modules.amazon_spy.model import AmazonSpyBlacklist, AmazonSpyListing
+
+    def _matches_table(bl_model):
+        pat = literal("%") + func.lower(func.trim(bl_model.phrase)) + literal("%")
+        return (
+            select(literal(1))
+            .select_from(bl_model)
+            .where(
+                bl_model.tenant_id == tenant,
+                func.length(func.trim(func.coalesce(bl_model.phrase, ""))) > 0,
+                or_(
+                    func.lower(func.coalesce(AmazonSpyListing.title, "")).like(pat),
+                    func.lower(func.coalesce(AmazonSpyListing.design_phrase, "")).like(pat),
+                    func.lower(func.coalesce(AmazonSpyListing.brand_name, "")).like(pat),
+                    func.lower(func.coalesce(AmazonSpyListing.keyword, "")).like(pat),
+                ),
+            )
+            .correlate(AmazonSpyListing)
+            .exists()
+        )
+
+    return and_(not_(_matches_table(AmazonSpyBlacklist)), not_(_matches_table(EtsySpyBlacklist)))
+
+
+def amazon_eligible_listing_conditions(tenant: str):
+    from app.modules.amazon_spy.eligibility import amazon_eligible_sql_conditions
+    from app.modules.amazon_spy.model import AmazonSpyLater, AmazonSpyListing, AmazonSpyPicked
+
+    picked_exists = (
+        select(AmazonSpyPicked.listing_key)
+        .where(
+            AmazonSpyPicked.tenant_id == tenant,
+            AmazonSpyPicked.listing_key == AmazonSpyListing.listing_key,
+        )
+        .correlate(AmazonSpyListing)
+        .exists()
+    )
+    later_exists = (
+        select(AmazonSpyLater.listing_key)
+        .where(
+            AmazonSpyLater.tenant_id == tenant,
+            AmazonSpyLater.listing_key == AmazonSpyListing.listing_key,
+        )
+        .correlate(AmazonSpyListing)
+        .exists()
+    )
+    return (
+        AmazonSpyListing.tenant_id == tenant,
+        AmazonSpyListing.is_current.is_(True),
+        ~AmazonSpyListing.title.ilike("%custom%"),
+        not_(picked_exists),
+        not_(later_exists),
+        _amazon_sql_blacklist_exclusion(tenant),
+        *amazon_eligible_sql_conditions(),
+    )
+
+
+def _amazon_payload_fields(listing_key: str, metadata: dict | None = None) -> dict[str, str]:
+    meta = metadata if isinstance(metadata, dict) else {}
+    if meta.get("marketplace") == "amazon":
+        asin_val = meta.get("amazonAsin") or meta.get("amazon_asin")
+        if isinstance(asin_val, str) and asin_val:
+            return {"marketplace": "amazon", "amazon_asin": asin_val}
+    from app.modules.amazon_spy.redesign_bridge import redesign_key_to_asin
+    asin = redesign_key_to_asin(listing_key)
+    if asin:
+        return {"marketplace": "amazon", "amazon_asin": asin}
+    return {}
+
+
+_MIN_UTC = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _utc_sort_key(dt: datetime | None) -> datetime:
+    if dt is None:
+        return _MIN_UTC
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
 def eligible_listing_conditions(tenant: str):
     # Import lazily to avoid the router/extraction module cycle. Keep discovery,
     # season routing, blacklist and demand filters identical to Eligible UI.
@@ -58,13 +146,23 @@ def eligible_listing_conditions(tenant: str):
     return _listing_state_conditions(tenant, "eligible")
 
 
-def extraction_access_condition(tenant: str, job=ProcessingJobModel):
+def extraction_access_condition(tenant: str, job=ProcessingJobModel, *, db: Session | None = None):
     picked = select(EtsySpyPicked.listing_key).where(
         EtsySpyPicked.tenant_id == tenant, EtsySpyPicked.listing_key == job.entity_id
     ).correlate(job).exists()
-    eligible = select(EtsySpyListing.listing_key).where(
+    etsy_eligible = select(EtsySpyListing.listing_key).where(
         *eligible_listing_conditions(tenant), EtsySpyListing.listing_key == job.entity_id
     ).correlate(job).exists()
+    include_amazon = db is None or _amazon_tables_present(db)
+    if include_amazon:
+        from app.modules.amazon_spy.model import AmazonSpyListing
+        amazon_eligible = select(AmazonSpyListing.listing_key).where(
+            *amazon_eligible_listing_conditions(tenant),
+            AmazonSpyListing.listing_key == job.payload_json["amazon_asin"].as_string(),
+        ).correlate(job).exists()
+        eligible = or_(etsy_eligible, amazon_eligible)
+    else:
+        eligible = etsy_eligible
     return or_(picked, and_(
         or_(eligible_extraction_enabled(), job.payload_json["source_scope"].as_string() == ELIGIBLE_SOURCE),
         eligible,
@@ -77,7 +175,7 @@ def extraction_job_allowed(db: Session, tenant: str, job: ProcessingJobModel) ->
     return db.scalar(select(ProcessingJobModel.id).where(
         ProcessingJobModel.id == job.id,
         ProcessingJobModel.tenant_id == tenant,
-        extraction_access_condition(tenant),
+        extraction_access_condition(tenant, db=db),
     )) is not None
 
 
@@ -94,12 +192,85 @@ def missing_eligible_query(tenant: str):
         render_allowed(tenant, EtsySpyListing.listing_key))
 
 
+def missing_amazon_eligible_query(tenant: str):
+    from app.modules.amazon_spy.model import AmazonSpyListing
+    return select(AmazonSpyListing).where(*amazon_eligible_listing_conditions(tenant))
+
+
+def amazon_eligible_order():
+    from app.modules.amazon_spy.model import AmazonSpyListing
+    return (
+        AmazonSpyListing.observed_at.desc().nulls_last(),
+        AmazonSpyListing.demand_score.desc().nulls_last(),
+        AmazonSpyListing.listing_key.asc(),
+    )
+
+
+def verified_amazon_candidates(db: Session, tenant: str, query):
+    if not _amazon_tables_present(db):
+        return
+    from app.modules.amazon_spy.eligibility import is_amazon_row_eligible
+    from app.modules.amazon_spy.redesign_bridge import asin_to_redesign_key, virtual_listing_for_amazon
+    from .model import EtsySpyListingIdeaLifecycle
+    from .sms_listing_idea_lifecycle import EVIDENCE
+
+    existing_rkeys = set(
+        db.scalars(
+            select(ProcessingJobModel.entity_id).where(
+                ProcessingJobModel.tenant_id == tenant,
+                ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+                ProcessingJobModel.entity_type == "etsy_listing",
+                ProcessingJobModel.entity_id.like("98%"),
+                ProcessingJobModel.cancellation_requested.is_(False),
+            )
+        ).all()
+    )
+    discarded_rkeys = set(
+        db.scalars(
+            select(EtsySpyListingIdeaLifecycle.listing_key).where(
+                EtsySpyListingIdeaLifecycle.tenant_id == tenant,
+                EtsySpyListingIdeaLifecycle.listing_key.like("98%"),
+                EtsySpyListingIdeaLifecycle.status == "discarded",
+                EtsySpyListingIdeaLifecycle.evidence == EVIDENCE["discarded"],
+            )
+        ).all()
+    )
+    rows = db.scalars(query.execution_options(yield_per=128))
+    try:
+        for row in rows:
+            try:
+                rkey = asin_to_redesign_key(row.listing_key)
+            except ValueError:
+                continue
+            if rkey in existing_rkeys or rkey in discarded_rkeys:
+                continue
+            if not is_amazon_row_eligible(row):
+                continue
+            v_listing = virtual_listing_for_amazon(row, rkey)
+            meta = v_listing.metadata_json
+            if verified_image_url(meta.get("fullImageUrl")) or verified_image_url(meta.get("thumbnailUrl")):
+                yield v_listing, row.observed_at, float(row.demand_score or 0)
+    finally:
+        rows.close()
+
+
 def eligible_available_count(db: Session, tenant: str) -> int:
     if not eligible_extraction_enabled():
         return 0
     # Count a key once, even when multiple observations refer to it. Don't
     # advertise rows the worker cannot fetch, or cap discovery at 500 rows.
-    return len({x.listing_key for x in verified_candidates(db, missing_eligible_query(tenant))})
+    etsy_keys = {x.listing_key for x in verified_candidates(db, missing_eligible_query(tenant))}
+    amz_keys = (
+        {
+            v_item.listing_key
+            for v_item, _obs, _score in verified_amazon_candidates(
+                db, tenant, missing_amazon_eligible_query(tenant)
+            )
+        }
+        if _amazon_tables_present(db)
+        else set()
+    )
+    return len(etsy_keys | amz_keys)
 
 
 def verified_candidates(db, query):
@@ -132,17 +303,55 @@ def newest_eligible_job(db: Session, tenant: str, candidates):
     Recovery of an existing lease and explicit high-priority work stay first.
     """
     job, listing = ProcessingJobModel, EtsySpyListing
-    query = (candidates.order_by(None).add_columns(listing.observed_at)
+    etsy_query = (candidates.order_by(None).add_columns(listing.observed_at)
              .join(listing, and_(listing.tenant_id == job.tenant_id,
                                  listing.listing_key == job.entity_id))
              .where(job.tenant_id == tenant, *eligible_listing_conditions(tenant))
              .order_by((job.status == "processing").desc(), (job.priority > 10).desc(),
                        *eligible_order(), job.priority.desc(), job.created_at, job.id)
              .with_for_update(of=job, skip_locked=True))
-    row = db.execute(query).first()
-    if not row:
+    etsy_row = db.execute(etsy_query).first()
+
+    amz_row = None
+    if _amazon_tables_present(db):
+        from app.modules.amazon_spy.model import AmazonSpyListing
+        amz_query = (
+            candidates.order_by(None)
+            .add_columns(AmazonSpyListing.observed_at)
+            .join(
+                AmazonSpyListing,
+                and_(
+                    AmazonSpyListing.tenant_id == job.tenant_id,
+                    AmazonSpyListing.listing_key == job.payload_json["amazon_asin"].as_string(),
+                ),
+            )
+            .where(job.tenant_id == tenant, *amazon_eligible_listing_conditions(tenant))
+            .order_by(
+                (job.status == "processing").desc(),
+                (job.priority > 10).desc(),
+                *amazon_eligible_order(),
+                job.priority.desc(),
+                job.created_at,
+                job.id,
+            )
+            .with_for_update(of=job, skip_locked=True)
+        )
+        amz_row = db.execute(amz_query).first()
+
+    if not etsy_row and not amz_row:
         return enqueue_next_eligible(db, tenant)
-    queued, observed = row
+
+    if etsy_row and amz_row:
+        eq, e_obs = etsy_row
+        aq, a_obs = amz_row
+        e_key = (eq.status == "processing", eq.priority > 10, _utc_sort_key(e_obs), eq.priority, -_utc_sort_key(eq.created_at).timestamp())
+        a_key = (aq.status == "processing", aq.priority > 10, _utc_sort_key(a_obs), aq.priority, -_utc_sort_key(aq.created_at).timestamp())
+        queued, observed = (aq, a_obs) if a_key > e_key else (eq, e_obs)
+    elif amz_row:
+        queued, observed = amz_row
+    else:
+        queued, observed = etsy_row
+
     if queued.status == "processing" or queued.priority > 10:
         return queued
     # An equally recent queued job wins. Never enqueue the rest of the pool.
@@ -154,15 +363,39 @@ def enqueue_next_eligible(db: Session, tenant: str, *, newer_than: datetime | No
     if not eligible_extraction_enabled():
         return None
     lock_extraction_queue(db, tenant)
-    query = missing_eligible_query(tenant)
-    if newer_than is not None:
-        query = query.where(EtsySpyListing.observed_at > newer_than)
     from contextlib import closing
-    with closing(verified_candidates(db, query.order_by(*eligible_order()))) as candidates:
-        listing = next(candidates, None)
-    if listing is None:
+
+    etsy_query = missing_eligible_query(tenant)
+    if newer_than is not None:
+        etsy_query = etsy_query.where(EtsySpyListing.observed_at > newer_than)
+    with closing(verified_candidates(db, etsy_query.order_by(*eligible_order()))) as candidates:
+        etsy_listing = next(candidates, None)
+
+    amz_pair = None
+    if _amazon_tables_present(db):
+        from app.modules.amazon_spy.model import AmazonSpyListing
+        amz_query = missing_amazon_eligible_query(tenant)
+        if newer_than is not None:
+            amz_query = amz_query.where(AmazonSpyListing.observed_at > newer_than)
+        with closing(
+            verified_amazon_candidates(db, tenant, amz_query.order_by(*amazon_eligible_order()))
+        ) as amz_candidates:
+            amz_pair = next(amz_candidates, None)
+
+    chosen = None
+    if etsy_listing is not None and amz_pair is not None:
+        amz_virtual, amz_obs, amz_score = amz_pair
+        e_rank = (_utc_sort_key(getattr(etsy_listing, "observed_at", None)), float(getattr(etsy_listing, "demand_score", 0) or 0))
+        a_rank = (_utc_sort_key(amz_obs), amz_score)
+        chosen = amz_virtual if a_rank > e_rank else etsy_listing
+    elif amz_pair is not None:
+        chosen = amz_pair[0]
+    else:
+        chosen = etsy_listing
+
+    if chosen is None:
         return None
-    return create_extraction_on_pick(db, tenant, listing, datetime.now(timezone.utc), source_scope=ELIGIBLE_SOURCE)
+    return create_extraction_on_pick(db, tenant, chosen, datetime.now(timezone.utc), source_scope=ELIGIBLE_SOURCE)
 
 
 def thumbnail_override_url(job: ProcessingJobModel) -> str | None:
@@ -201,6 +434,10 @@ def create_thumbnail_reextraction(
             "engine": "auto", "fallback": "ai_review", "rights_status": "unverified",
             "print_ready": False, "manual_qa_required": True,
             "retry": {"kind": "thumbnail_override"},
+            **_amazon_payload_fields(
+                listing.listing_key,
+                listing.metadata_json if isinstance(getattr(listing, "metadata_json", None), dict) else None,
+            ),
         },
         provider_key=EXTRACTION_ENGINE, provider_scope="external",
         priority=30, max_attempts=3, status="pending",
@@ -273,6 +510,7 @@ def create_extraction_on_pick(
         "rights_status": "unverified",
         "print_ready": False,
         "manual_qa_required": True,
+        **_amazon_payload_fields(listing.listing_key, metadata),
     }
     job = ProcessingJobModel(
         tenant_id=tenant_id,
@@ -332,6 +570,10 @@ def create_extraction_retry(
         "rights_status": "unverified",
         "print_ready": False,
         "manual_qa_required": True,
+        **_amazon_payload_fields(
+            listing_key,
+            source_job.payload_json if isinstance(source_job.payload_json, dict) else None,
+        ),
         "retry": {
             "source_job_id": source_job.id,
             "asset_id": selected_asset["id"],
