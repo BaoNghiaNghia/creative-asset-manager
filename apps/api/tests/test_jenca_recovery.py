@@ -8,10 +8,10 @@ from app.modules.muse_bridge import jenca_mcp as mcp
 from app.operations import jenca_frames as frames
 
 
-def server(price=598, charge=598):
+def server(price=688, charge=688):
     api = mcp.Jenca("fixture")
     api.connect = Mock()
-    api.balance = Mock(return_value=800)
+    api.balance = Mock(return_value=900)
 
     def transport(method, path, headers, body, limit, **kw):
         if path == "/v1/check-content":
@@ -26,7 +26,7 @@ def server(price=598, charge=598):
 
 
 def prepare(api):
-    return api.prepare(mcp.SERVER2, "9:16", 598, b"image", "image/png", "example")
+    return api.prepare(mcp.SERVER2, "9:16", 688, b"image", "image/png", "example")
 
 
 def test_quote_and_single_paid_call_share_exact_inputs():
@@ -34,17 +34,17 @@ def test_quote_and_single_paid_call_share_exact_inputs():
     args, amount = prepare(api)
     expected = dict(model=mcp.SERVER2, inputs=dict(mode="i2v", seconds="15", resolution="720p",
                     aspect_ratio="9:16", prompt="example", image_url=mcp.BASE + "/media/fixture"))
-    assert api.balance.call_count == 2 and amount == 598
+    assert api.balance.call_count == 2 and amount == 688
     api.call.assert_called_once_with("quote_extended_job", expected)
-    assert args == dict(expected, expectedCost=598)
+    assert args == dict(expected, expectedCost=688)
     assert api.create(args) == "42"
     assert api.call.call_count == 2
     api.call.assert_called_with("create_extended_job", args)
 
 
-@pytest.mark.parametrize("price,charge,reason", [(599, 599, "price_above_cap"), (598, 599, "provider_wait"),
-    (0, 0, "provider_wait"), (None, 598, "provider_wait"), ("598", 598, "provider_wait"),
-    (True, 1, "provider_wait"), (598, None, "provider_wait")])
+@pytest.mark.parametrize("price,charge,reason", [(689, 689, "price_above_cap"), (688, 689, "provider_wait"),
+    (0, 0, "provider_wait"), (None, 688, "provider_wait"), ("688", 688, "provider_wait"),
+    (True, 1, "provider_wait"), (688, None, "provider_wait")])
 def test_bad_quote_never_submits(price, charge, reason):
     api = server(price, charge)
     with pytest.raises(mcp.PreflightHold) as err:
@@ -60,7 +60,7 @@ def test_no_upload_if_tool_or_funds_missing_and_recheck_wallet():
         prepare(api)
     api._http.assert_not_called()
     api = server()
-    api.balance.side_effect = [597, 800, 597]
+    api.balance.side_effect = [687, 900, 687]
     with pytest.raises(mcp.PreflightHold):
         prepare(api)
     api._http.assert_not_called()
@@ -72,7 +72,7 @@ def test_no_upload_if_tool_or_funds_missing_and_recheck_wallet():
 def test_rejects_price_or_input_drift():
     api = server()
     args, _ = prepare(api)
-    for bad in (dict(args, expectedCost=599), dict(args, expectedCost=False),
+    for bad in (dict(args, expectedCost=689), dict(args, expectedCost=False),
                 dict(args, inputs=dict(args["inputs"], aspect_ratio="16:9")),
                 dict(args, inputs=dict(args["inputs"], seconds="15s")),
                 dict(args, inputs=dict(args["inputs"], image_url="https://invalid.example/media/a"))):
@@ -152,7 +152,7 @@ def test_content_check_runs_before_upload_and_blocks_extended_server2():
     api = server()
     args, amount = prepare(api)
     assert [c.args[1] for c in api._http.call_args_list] == ["/v1/check-content", "/v1/media/upload"]
-    assert amount == 598 and args["expectedCost"] == 598
+    assert amount == 688 and args["expectedCost"] == 688
 
     rejected_api = server()
     rejected_api._http = Mock(return_value=({}, b'{"allowed":false,"source":"image","category":"identity_document"}'))
@@ -179,8 +179,9 @@ def test_veo_lite_8s_and_grok_15_full_extended_contracts():
     assert mcp.VEO_LITE_8S == "model-4b61eb44-9c99-4e6a-bba2-c2eff81be7e6"
     assert mcp.GROK_15_FULL == "model-8dd23ffc-a210-4392-b275-e771fa8a7d14"
 
-    veo_api = server(price=540, charge=540)
-    veo_args, veo_amount = veo_api.prepare(mcp.VEO_LITE_8S, "9:16", 540, b"image", "image/png", "street walk")
+    assert mcp.VEO_LITE_8S_CAP == 621 and mcp.GROK_15_FULL_CAP == 688 and mcp.SERVER2_CAP == 688
+    veo_api = server(price=621, charge=621)
+    veo_args, veo_amount = veo_api.prepare(mcp.VEO_LITE_8S, "9:16", 621, b"image", "image/png", "street walk")
     expected_veo = dict(
         model=mcp.VEO_LITE_8S,
         inputs=dict(
@@ -193,24 +194,28 @@ def test_veo_lite_8s_and_grok_15_full_extended_contracts():
     )
     assert [c.args[1] for c in veo_api._http.call_args_list] == ["/v1/check-content", "/v1/media/upload"]
     veo_api.call.assert_called_once_with("quote_extended_job", expected_veo)
-    assert veo_amount == 540 and veo_args == dict(expected_veo, expectedCost=540)
+    assert veo_amount == 621 and veo_args == dict(expected_veo, expectedCost=621)
     assert "mode" not in veo_args["inputs"] and "seconds" not in veo_args["inputs"]
     assert veo_api.create(veo_args) == "42"
     for drifted in (
-        dict(veo_args, expectedCost=541),
+        dict(veo_args, expectedCost=622),
         dict(veo_args, inputs=dict(veo_args["inputs"], duration="15")),
         dict(veo_args, inputs=dict(veo_args["inputs"], mode="i2v")),
     ):
         with pytest.raises(mcp.Refusal):
             veo_api.create(drifted)
 
-    over_veo = server(price=541, charge=541)
+    over_veo = server(price=622, charge=622)
     with pytest.raises(mcp.PreflightHold) as veo_hold:
-        over_veo.prepare(mcp.VEO_LITE_8S, "9:16", 598, b"image", "image/png", "street walk")
+        over_veo.prepare(mcp.VEO_LITE_8S, "9:16", 688, b"image", "image/png", "street walk")
     assert veo_hold.value.reason == "price_above_cap"
 
-    grok_api = server(price=598, charge=598)
-    grok_args, grok_amount = grok_api.prepare(mcp.GROK_15_FULL, "9:16", 598, b"image", "image/png", "street walk")
+    from app.operations import jenca_batch as batch
+    assert batch.remaining({"state": "price_above_cap", "quote": 621, "at": 1000, "nextCheck": 1600}, 1100) == 0
+    assert batch.remaining({"state": "price_above_cap", "quote": 622, "at": 1000, "nextCheck": 1600}, 1100) == 500
+
+    grok_api = server(price=688, charge=688)
+    grok_args, grok_amount = grok_api.prepare(mcp.GROK_15_FULL, "9:16", 688, b"image", "image/png", "street walk")
     expected_grok = dict(
         model=mcp.GROK_15_FULL,
         inputs=dict(
@@ -223,7 +228,7 @@ def test_veo_lite_8s_and_grok_15_full_extended_contracts():
         ),
     )
     grok_api.call.assert_called_once_with("quote_extended_job", expected_grok)
-    assert grok_amount == 598 and grok_args == dict(expected_grok, expectedCost=598)
+    assert grok_amount == 688 and grok_args == dict(expected_grok, expectedCost=688)
     assert grok_api.create(grok_args) == "42"
     with pytest.raises(mcp.Refusal):
         grok_api.create(dict(grok_args, inputs=dict(grok_args["inputs"], seconds="15")))

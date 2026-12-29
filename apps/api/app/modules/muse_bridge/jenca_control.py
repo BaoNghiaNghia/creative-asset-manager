@@ -97,7 +97,11 @@ def inspect_key(key, *, client_factory=mcp.Jenca):
     client = client_factory(key)
     client.connect()
     balance = client.balance()
-    prices = {jenca_story.ASPECT: client.quote(MODEL, jenca_story.ASPECT)[1]}
+    try:
+        price = client.quote(MODEL, jenca_story.ASPECT)[1]
+    except mcp.Unavailable:
+        price = mcp.extended_catalog_price(client._http, mcp.VEO_LITE_8S, duration="8s")
+    prices = {jenca_story.ASPECT: price}
     return balance, prices
 
 

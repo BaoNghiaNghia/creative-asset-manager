@@ -41,6 +41,41 @@ def test_probe_uses_only_free_tools(token):
     assert [m.args for m in client.quote.call_args_list] == [(control.MODEL, "9:16")]
 
 
+def test_probe_falls_back_to_extended_veo_catalog_when_legacy_slug_retired(token):
+    catalog = {
+        "models": [
+            {
+                "id": control.mcp.VEO_LITE_8S,
+                "type": "video",
+                "is_active": 1,
+                "is_maintenance": 0,
+                "caps": {
+                    "modes": ["t2v", "i2v"],
+                    "durations": ["4s", "6s", "8s"],
+                    "resolutions": ["720p"],
+                    "aspectRatios": ["9:16", "16:9"],
+                    "maxRefs": 3,
+                    "livePricing": True,
+                },
+            }
+        ],
+        "pricing": [
+            {
+                "service_type": "video",
+                "model": control.mcp.VEO_LITE_8S,
+                "duration": "8s",
+                "resolution": "720p",
+                "sell_price": 621,
+            }
+        ],
+    }
+    client = Mock(spec_set=["connect", "balance", "quote", "_http"])
+    client.balance.return_value = 1500
+    client.quote.side_effect = control.mcp.Unavailable()
+    client._http.return_value = ({}, json.dumps(catalog).encode("utf-8"))
+    assert control.inspect_key(token, client_factory=lambda k: client) == (1500, {"9:16": 621})
+
+
 def test_no_key_means_no_network(env):
     probe = Mock()
     assert control.check_once(env, now=1000, probe=probe) == "waiting_for_key"
