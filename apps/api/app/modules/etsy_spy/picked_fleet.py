@@ -1182,7 +1182,7 @@ def command(db, device, body):
             try:
                 from . import spy_garment_color as spy_color
                 spy_color.prefetch_claim_candidates(
-                    db, t, listing_filter=body.listing, garment_filter=body.garment_code
+                    db, t, device_id=device.id, listing_filter=body.listing, garment_filter=body.garment_code
                 )
             except Exception:
                 pass
@@ -1678,21 +1678,24 @@ def command(db, device, body):
             and not revising
             and not sku_imgs
             and not data.get("saved")
-            and not data.get(colors10.KEY)
-            and not data.get("anchor_shades")
-            and "explicit_base" not in data
         ):
             from . import spy_garment_color as spy_color
-            sel = spy_color.select_base_color_for_plan(
-                sku=sku,
-                job=h[k][0],
-                master=master,
-                listing_row=latest_listing(db, t, k),
-                allow_network=False,
-            )
-            if sel and sel.get("selected_color") in anchor.choices_for(sku):
-                data["explicit_base"] = sel["selected_color"]
-                data["spy_color_selection"] = sel
+            if spy_color.needs_spy_color_lock(data, sku, master):
+                data.pop(colors10.KEY, None)
+                data.pop("anchor_shades", None)
+                data.pop("stock_main", None)
+                data.pop("explicit_base", None)
+                sel = spy_color.select_base_color_for_plan(
+                    sku=sku,
+                    job=h[k][0],
+                    master=master,
+                    listing_row_loader=lambda k=k: latest_listing(db, t, k),
+                    allow_network=True,
+                )
+                if isinstance(sel, dict):
+                    data["spy_color_selection"] = sel
+                    if sel.get("selected_color") in anchor.choices_for(sku):
+                        data["explicit_base"] = sel["selected_color"]
         if revising:
             require(old.payload_json["pack"] == pack and not repair, "neck_pack_changed")
             data["neck_revision"] = revising

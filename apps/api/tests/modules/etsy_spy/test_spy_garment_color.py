@@ -259,3 +259,65 @@ def test_picked_fleet_details_emits_explicit_base_and_preserves_print_frames():
     wide_box = st.geometry_for_sku("C1717", 1600, 500, "Sage", "front", renderer=st.AUTO_FRAME_VERSION)
     assert tall_box[1] == 488 + 26   # Front drop (1.2 cm -> 26 px)
     assert wide_box[1] == 488 + 68   # Middle Chest drop (3.2 cm -> 68 px)
+
+
+def test_zoomed_cropped_sleeves_and_wide_print_box_consensus():
+    im = Image.new("RGB", (600, 600), (236, 236, 236))
+    draw = ImageDraw.Draw(im)
+    draw.polygon(
+        [(150, 95), (450, 95), (600, 165), (600, 410), (475, 410), (470, 585), (130, 585), (125, 410), (0, 410), (0, 165)],
+        fill=(84, 84, 84),
+    )
+    draw.rectangle((210, 180, 390, 360), fill=(245, 240, 235))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    obs_zoomed = sgc.extract_spy_fabric_color(buf.getvalue())
+    assert obs_zoomed["status"] == "matched"
+    assert sgc.choose_main_color_for_spy(sku="C1717", spy_observation=obs_zoomed)["selected_color"] == "Pepper"
+
+    im_wide = Image.new("RGB", (600, 600), (126, 126, 126))
+    draw_w = ImageDraw.Draw(im_wide)
+    draw_w.polygon(
+        [(90, 70), (510, 70), (585, 190), (540, 575), (60, 575), (15, 190)],
+        fill=(242, 232, 222),
+    )
+    draw_w.rectangle((150, 105, 400, 520), fill=(165, 95, 78))
+    buf_w = io.BytesIO()
+    im_wide.save(buf_w, format="PNG")
+    obs_wide = sgc.extract_spy_fabric_color(buf_w.getvalue(), print_box=[0.246, 0.168, 0.665, 0.873])
+    assert obs_wide["status"] == "matched"
+    assert sgc.choose_main_color_for_spy(sku="C1717", spy_observation=obs_wide)["selected_color"] in ("Ivory", "White")
+
+
+def test_direct_spy_match_preserves_white_shirt_with_chromatic_text_and_needs_lock_rules():
+    white_spy = {"status": "matched", "observed_hex": "#F4F2EB", "observed_lab": sgc.hex_to_lab("#F4F2EB")}
+    cm_chromatic = {
+        "unsafe_colors": ["white", "ash", "sand", "sport-gray"],
+        "color_reasons": {"white": "text_low_contrast", "ash": "text_low_contrast", "sand": "text_low_contrast"},
+        "analysis": {"regions": [{"kind": "probable_text", "pigment": "chromatic-7-1"}]},
+    }
+    sel = sgc.choose_main_color_for_spy(sku="G180", spy_observation=white_spy, color_match=cm_chromatic)
+    assert sel["selected_color"] == "White"
+    assert sel["contrast_override"] is False
+
+    master = {"source": "a" * 64, "design": "b" * 64, "asset": "asset1", "placement": "front"}
+    assert sgc.needs_spy_color_lock({"state": "available", "slot": 1, "saved": {}}, "C1717", master) is True
+    assert sgc.needs_spy_color_lock(
+        {"spy_color_selection": {"schema": sgc.SCHEMA, "status": "fallback_auto", "reason": "no_spy_observation", "garment_code": "C1717"}},
+        "C1717",
+        master,
+    ) is True
+    locked = {
+        "explicit_base": "Pepper",
+        "spy_color_selection": {
+            "schema": sgc.SCHEMA,
+            "status": "selected",
+            "garment_code": "C1717",
+            "selected_color": "Pepper",
+            "source_sha256": "a" * 64,
+            "design_sha256": "b" * 64,
+        },
+    }
+    assert sgc.needs_spy_color_lock(locked, "C1717", master) is False
+    assert sgc.needs_spy_color_lock(locked, "C1717", {**master, "source": "c" * 64}) is True
+

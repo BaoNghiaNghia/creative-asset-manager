@@ -284,6 +284,7 @@ def is_shade_readable_for_artwork(
     *,
     color_match: dict[str, Any] | None = None,
     master_png: bytes | None = None,
+    direct_spy_match: bool = False,
 ) -> tuple[bool, str]:
     """Verify that the extracted master artwork maintains readable contrast on `shade`."""
     stock_hex = CAM_STOCK_OBSERVED_HEX.get(sku, {}).get(shade)
@@ -321,32 +322,41 @@ def is_shade_readable_for_artwork(
                 return False, "master_visibility_low"
 
     if isinstance(color_match, dict):
+        analysis = color_match.get("analysis")
+        regions = (analysis.get("regions") or ()) if isinstance(analysis, dict) else ()
+        text_pigments = {
+            r.get("pigment")
+            for r in regions
+            if isinstance(r, dict) and r.get("kind") == "probable_text"
+        }
+        all_pigments = {
+            r.get("pigment")
+            for r in regions
+            if isinstance(r, dict)
+        }
+        if "dark-ink" in text_pigments and "light-ink" not in text_pigments and bg_luma < 0.045:
+            return False, "dark_text_on_very_dark_garment"
+        if "light-ink" in text_pigments and "dark-ink" not in text_pigments and bg_luma > 0.72:
+            return False, "light_text_on_very_light_garment"
+
         reasons = color_match.get("color_reasons")
         unsafe = set(color_match.get("unsafe_colors") or ())
         if isinstance(reasons, dict) and reasons:
-            # Evaluate both by exact shade name (if Comfort Colors) and by actual stock RGB
-            # so dark studio stock blanks (e.g. dark Moss/Navy) are checked at true lightness.
-            by_rgb_id = _nearest_color_match_id(bg_rgb, "")
-            by_name_id = _nearest_color_match_id(bg_rgb, shade)
-            for probe_id in {by_rgb_id, by_name_id}:
-                why = reasons.get(probe_id)
-                if why == "text_low_contrast":
-                    return False, f"text_low_contrast:{probe_id}"
-                if why == "illustration_low_contrast" and probe_id in unsafe:
-                    return False, f"illustration_low_contrast:{probe_id}"
-
-        analysis = color_match.get("analysis")
-        if isinstance(analysis, dict):
-            regions = analysis.get("regions") or ()
-            text_pigments = {
-                r.get("pigment")
-                for r in regions
-                if isinstance(r, dict) and r.get("kind") == "probable_text"
-            }
-            if "dark-ink" in text_pigments and "light-ink" not in text_pigments and bg_luma < 0.045:
-                return False, "dark_text_on_very_dark_garment"
-            if "light-ink" in text_pigments and "dark-ink" not in text_pigments and bg_luma > 0.72:
-                return False, "light_text_on_very_light_garment"
+            skip_chromatic_proxy = (
+                direct_spy_match
+                and bool(regions)
+                and not (bg_luma > 0.50 and "light-ink" in all_pigments)
+                and not (bg_luma < 0.20 and "dark-ink" in all_pigments)
+            )
+            if not skip_chromatic_proxy:
+                by_rgb_id = _nearest_color_match_id(bg_rgb, "")
+                by_name_id = _nearest_color_match_id(bg_rgb, shade)
+                for probe_id in {by_rgb_id, by_name_id}:
+                    why = reasons.get(probe_id)
+                    if why == "text_low_contrast":
+                        return False, f"text_low_contrast:{probe_id}"
+                    if why == "illustration_low_contrast" and probe_id in unsafe:
+                        return False, f"illustration_low_contrast:{probe_id}"
 
     return True, "ok"
 
@@ -449,15 +459,27 @@ def extract_spy_fabric_color(
         med = np.median(pts, axis=0)
         return med, spread
 
-    border_coords = (
-        [(x, y) for x in (0.04, 0.96) for y in (0.06, 0.22, 0.40, 0.58, 0.76, 0.92)]
-        + [(0.14, 0.04), (0.86, 0.04), (0.04, 0.50), (0.96, 0.50)]
-    )
-    edges = [
+    top_bg_coords = [
+        (0.04, 0.05), (0.12, 0.04),
+        (0.88, 0.04), (0.96, 0.05),
+        (0.04, 0.15), (0.96, 0.15),
+    ]
+    side_bg_coords = [
+        (x, y) for x in (0.04, 0.96) for y in (0.30, 0.46, 0.62, 0.78, 0.92)
+    ]
+    top_edges = [
         p[0]
-        for bx, by in border_coords
+        for bx, by in top_bg_coords
         if (p := sample_patch(bx, by, r=0.032, check_excl=False)) is not None and p[1] <= 10.5
     ]
+    side_edges = [
+        p[0]
+        for bx, by in side_bg_coords
+        if (p := sample_patch(bx, by, r=0.032, check_excl=False)) is not None
+        and p[1] <= 10.5
+        and (not top_edges or any(float(_distance(p[0], te)) < 11.0 for te in top_edges))
+    ]
+    edges = top_edges + side_edges
 
     # Sample exposed neck/chin zone to detect model skin tone if present
     skin_probes = []
@@ -470,12 +492,12 @@ def extract_spy_fabric_color(
 
     # Candidate garment zones:
     # 1. Left & right shoulders
-    shoulder_centers = [(0.31, 0.20), (0.37, 0.19), (0.63, 0.19), (0.69, 0.20)]
-    # 2. Left & right torso flanks (outer and inner flanks outside print_box)
+    shoulder_centers = [(0.25, 0.20), (0.31, 0.20), (0.37, 0.19), (0.63, 0.19), (0.69, 0.20), (0.75, 0.20)]
+    # 2. Left & right torso/sleeve flanks (outer and inner flanks outside print_box)
     torso_centers = [
         (x, y)
         for y in (0.28, 0.38, 0.48, 0.58, 0.67)
-        for x in (0.25, 0.32, 0.38, 0.62, 0.68, 0.75)
+        for x in (0.18, 0.25, 0.32, 0.38, 0.62, 0.68, 0.75, 0.82)
     ]
     # 3. Lower torso / hem band below print_box
     hem_y = max(0.72, min(0.81, excl[3] + 0.06))
@@ -520,13 +542,20 @@ def extract_spy_fabric_color(
     filtered = [c for c in all_raw_patches if c[4] < 2]
     groups = find_consensus(filtered)
 
-    # Fallback for white / cream / light-ash shirt photographed against a matching light backdrop:
+    # Fallback for white / cream / light-stone OR black / dark-charcoal shirt photographed
+    # against a matching studio backdrop of nearly identical luminance:
     if not groups:
         light_interior = [
             c for c in all_raw_patches
-            if 0.27 <= c[0] <= 0.73 and float(c[2][0]) >= 80.0 and math.hypot(float(c[2][1]), float(c[2][2])) <= 18.0
+            if 0.17 <= c[0] <= 0.83 and float(c[2][0]) >= 72.0 and math.hypot(float(c[2][1]), float(c[2][2])) <= 18.0
         ]
         groups = find_consensus(light_interior)
+    if not groups:
+        dark_interior = [
+            c for c in all_raw_patches
+            if 0.22 <= c[0] <= 0.78 and float(c[2][0]) <= 20.0 and math.hypot(float(c[2][1]), float(c[2][2])) <= 10.0
+        ]
+        groups = find_consensus(dark_interior)
 
     if not groups:
         return {
@@ -677,11 +706,13 @@ def choose_main_color_for_spy(
     rejected: list[dict[str, Any]] = []
     chosen: dict[str, Any] | None = None
     for candidate in scored:
+        direct_match = candidate["delta_e_sms"] <= 11.5 and candidate["delta_e_stock"] <= 11.5
         readable, why = is_shade_readable_for_artwork(
             sku_norm,
             candidate["color"],
             color_match=color_match,
             master_png=master_png,
+            direct_spy_match=direct_match,
         )
         candidate["contrast_ok"] = readable
         candidate["contrast_reason"] = why
@@ -754,11 +785,21 @@ def _resolve_master_asset_and_boxes(job, master: dict[str, Any]):
         except Exception:
             crop_box = None
             print_box = None
+        if print_box is None:
+            raw_bbox = raw_asset.get("bbox_normalized")
+            if (
+                isinstance(raw_bbox, (list, tuple))
+                and len(raw_bbox) == 4
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in raw_bbox)
+            ):
+                bx0, by0, bx1, by1 = (round(float(v), 4) for v in raw_bbox)
+                if 0.0 <= bx0 < bx1 <= 1.0 and 0.0 <= by0 < by1 <= 1.0:
+                    print_box = (bx0, by0, bx1, by1)
     color_match = raw_asset.get("color_match") if isinstance(raw_asset, dict) else None
     return raw_asset, crop_box, print_box, color_match
 
 
-def _resolve_verified_spy_url(job, listing_row=None) -> str | None:
+def _resolve_verified_spy_url(job, listing_row=None, listing_row_loader=None) -> str | None:
     from .service import verified_image_url
 
     payload = job.payload_json if job and isinstance(job.payload_json, dict) else {}
@@ -770,6 +811,8 @@ def _resolve_verified_spy_url(job, listing_row=None) -> str | None:
         u = verified_image_url(src.get("url"))
         if u:
             return u
+    if listing_row is None and callable(listing_row_loader):
+        listing_row = listing_row_loader()
     meta = getattr(listing_row, "raw_metadata", None)
     if isinstance(meta, dict):
         return verified_image_url(meta.get("fullImageUrl")) or verified_image_url(meta.get("thumbnailUrl"))
@@ -834,6 +877,7 @@ def observe_spy_for_job(
     master: dict[str, Any],
     *,
     listing_row=None,
+    listing_row_loader=None,
     allow_network: bool = False,
 ) -> dict[str, Any] | None:
     """Return cached spy garment colour observation, optionally fetching outside DB locks."""
@@ -846,7 +890,7 @@ def observe_spy_for_job(
         return cached
     if not allow_network:
         return None
-    url = _resolve_verified_spy_url(job, listing_row=listing_row)
+    url = _resolve_verified_spy_url(job, listing_row=listing_row, listing_row_loader=listing_row_loader)
     if not url:
         res = {"status": "ambiguous", "reason": "no_verified_spy_url"}
         _cache_put(cache_key, res)
@@ -862,44 +906,104 @@ def observe_spy_for_job(
     return res
 
 
+def needs_spy_color_lock(data: dict[str, Any] | None, sku: str, master: dict[str, Any] | None) -> bool:
+    """Return True whenever a zero-image plan has not yet evaluated/locked spy Main color for `master`."""
+    if not isinstance(data, dict) or not isinstance(master, dict):
+        return True
+    sku_norm = str(sku or "C1717").strip().upper()
+    sel = data.get("spy_color_selection")
+    if not isinstance(sel, dict) or sel.get("schema") != SCHEMA:
+        return True
+    if sel.get("garment_code") and str(sel.get("garment_code")).strip().upper() != sku_norm:
+        return True
+    if sel.get("source_sha256") and sel.get("source_sha256") != master.get("source"):
+        return True
+    if sel.get("design_sha256") and sel.get("design_sha256") != master.get("design"):
+        return True
+    if sel.get("status") == "selected":
+        return data.get("explicit_base") not in anchor.choices_for(sku_norm)
+    if sel.get("status") == "fallback_auto":
+        return sel.get("reason") in (None, "", "no_spy_observation", "spy_fetch_unavailable")
+    return True
+
+
 def select_base_color_for_plan(
     *,
     sku: str,
     job,
     master: dict[str, Any],
     listing_row=None,
+    listing_row_loader=None,
     allow_network: bool = False,
 ) -> dict[str, Any]:
     """Select `explicit_base` for Slot 1 using cached spy observation & master `color_match`."""
+    sku_norm = str(sku or "C1717").strip().upper()
     _raw, _crop, _print, color_match = _resolve_master_asset_and_boxes(job, master)
-    obs = observe_spy_for_job(job, master, listing_row=listing_row, allow_network=allow_network)
-    return choose_main_color_for_spy(
-        sku=sku,
+    obs = observe_spy_for_job(
+        job,
+        master,
+        listing_row=listing_row,
+        listing_row_loader=listing_row_loader,
+        allow_network=allow_network,
+    )
+    sel = choose_main_color_for_spy(
+        sku=sku_norm,
         spy_observation=obs,
         color_match=color_match,
     )
+    sel["garment_code"] = sku_norm
+    if isinstance(master, dict):
+        if master.get("source"):
+            sel["source_sha256"] = str(master["source"])
+        if master.get("design"):
+            sel["design_sha256"] = str(master["design"])
+    return sel
 
 
 def prefetch_claim_candidates(
     db,
     tenant_id: str,
     *,
+    device_id: str | None = None,
     listing_filter: str = "",
     garment_filter: str = "",
-    max_fetches: int = 3,
+    max_fetches: int = 24,
 ) -> int:
     """Warm spy-colour cache BEFORE acquiring the tenant lock on `claim`."""
     from . import picked_fleet as pf
-    from .garment_bundles import plan_entity_id
+    from .garment_bundles import parse_plan_entity_id, plan_entity_id
 
     picked, history, gallery, _muse, deleted = pf.snapshot(db, tenant_id, listing_filter or None)
     if not picked:
         return 0
     active_skus = pf._resolve_active_bundle_garments(db, tenant_id, picked, gallery, history)
     plans = {r.entity_id: r for r in db.scalars(pf.rows(tenant_id))}
+
+    preferred_lkey = None
+    if device_id:
+        worker = db.scalar(pf.rows(tenant_id, pf.ROSTER).where(pf.Job.entity_id == device_id))
+        if worker is not None:
+            cont_pk = pf.continuation(worker, plans, pf.utcnow())
+            if cont_pk:
+                preferred_lkey = parse_plan_entity_id(cont_pk)[0]
+
+    def _prefetch_rank(k: str):
+        sku = active_skus.get(k, "C1717")
+        pk = plan_entity_id(k, sku)
+        d = (plans[pk].payload_json or {}) if pk in plans else {}
+        prio = (d.get("renewal") or {}).get("priority", 2) if isinstance(d, dict) else 2
+        return (
+            bool(listing_filter and k != listing_filter),
+            bool(preferred_lkey and k != preferred_lkey),
+            prio >= 0,
+            prio,
+            pk not in plans,
+            pf.when(picked[k].picked_at),
+            k,
+        )
+
     fetched = 0
-    # Order by picked_at ascending (same tie-break order as new packs in `claim`)
-    ordered_keys = sorted(picked, key=lambda k: (pf.when(picked[k].picked_at), k))
+    ordered_keys = sorted(picked, key=_prefetch_rank)
     for k in ordered_keys:
         if fetched >= max_fetches:
             break
@@ -911,20 +1015,24 @@ def prefetch_claim_candidates(
         sku_imgs = [i for i in gallery.get(k, ()) if i.garment_code == sku]
         if sku_imgs:
             continue
+        master, why = pf.design(history.get(k, ()))
+        if not master or why != "ready":
+            continue
         pk = plan_entity_id(k, sku)
         old = plans.get(pk)
         if old is not None:
             d = old.payload_json or {}
-            if d.get("saved") or d.get("explicit_base") or d.get("state") in ("started", "complete", "review"):
+            if d.get("saved") or d.get("state") in ("started", "complete") or not needs_spy_color_lock(d, sku, master):
                 continue
-        master, why = pf.design(history.get(k, ()))
-        if not master or why != "ready":
-            continue
         _raw, crop_box, print_box, _cm = _resolve_master_asset_and_boxes(history[k][0], master)
         cache_key = (str(master["source"]), crop_box, print_box)
         if _cache_get(cache_key) is not None:
             continue
-        listing_row = pf.latest_listing(db, tenant_id, k)
-        observe_spy_for_job(history[k][0], master, listing_row=listing_row, allow_network=True)
+        observe_spy_for_job(
+            history[k][0],
+            master,
+            listing_row_loader=lambda k=k: pf.latest_listing(db, tenant_id, k),
+            allow_network=True,
+        )
         fetched += 1
     return fetched
