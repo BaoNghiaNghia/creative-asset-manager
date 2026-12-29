@@ -41,7 +41,11 @@ NON_APPAREL_RE = re.compile(
     r"lingerie|underwear|bras?|bikinis?|swimsuits?|swimwear|socks?|shoes?|boots?|sandals?|slippers?|"
     r"decals?|patches|iron[\s-]?on|silicone|molds?|balloons?|party[\s-]?supplies|tablecloths?|banners?|"
     r"curtains?|napkins?|plates?|cups?|wrapping[\s-]?paper|gift[\s-]?bags?|jewelry|necklaces?|bracelets?|"
-    r"earrings?|rings?)\b",
+    r"earrings?|rings?|"
+    r"shirt[\s-]?stays?|collar[\s-]?stays?|collar[\s-]?(?:supports?|extenders?|stiffeners?)|"
+    r"shirt[\s-]?(?:garters?|holders?|clips?|tuckers?)|garters?|suspenders?|cuff[\s-]?links?|"
+    r"tie[\s-]?(?:clips?|bars?|pins?|tacks?)|bow[\s-]?ties?|neckties?|belts?|buckles?|"
+    r"hangers?|folding[\s-]?boards?|lint[\s-]?rollers?|sweat[\s-]?pads?|underarm[\s-]?pads?)\b",
     re.I,
 )
 
@@ -66,6 +70,10 @@ NON_POD_CONSTRUCTION_RE = re.compile(
     r"hoodie\s+dress|sweatshirt\s+dress|t[\s-]?shirt\s+dress|shirt\s+dress|pet[\s-]?pouch|dog\s+pouch|cat\s+pouch|maternity|nursing\s+tops?|"
     r"embroidered|embroidery|sequins?|sequined|sparkly|rhinestones?|beaded|applique|"
     r"pajama\s+sets?|matching\s+family\s+pajamas?|sleepwear|nightgowns?|rash[\s-]?guards?|shorts\s+set|pants\s+set|costumes?|"
+    r"square[\s-]?necks?|scoop[\s-]?necks?|sweetheart[\s-]?necks?|halter[\s-]?necks?|"
+    r"double[\s-]?lined|going[\s-]?out\s+tops?|crop\s+t[\s-]?shirts?|"
+    r"patchwork|jacquard|plaid|gingham|houndstooth|checkered|"
+    r"built[\s-]?in\s+eye[\s-]?masks?|eye[\s-]?masks?|"
     r"two[\s-]?piece|2[\s-]?piece|\d+pcs|(?:2|3|4|5|6|7|8|10)[\s-]?pack|pack\s+of\s+\d+|multipack"
     r")\b",
     re.I,
@@ -112,6 +120,8 @@ GENERIC_DESCRIPTOR_WORDS = frozenset({
     "travel", "going", "out", "y2k", "90s", "80s", "2000s", "2024", "2025", "2026", "2027",
     "grunge", "edgy", "preppy", "boho", "harajuku", "goth", "gothic", "hip", "hop", "urban", "designer",
     "slogan", "letter", "letters", "print", "prints", "design", "designs", "pattern", "patterns", "cool", "colorful",
+    "tight", "square", "scoop", "lined", "double", "basics", "hoody", "clamps", "straps",
+    "elastic", "adjustable", "holder", "cufflinks", "garters", "garter", "stays", "stay",
 })
 
 LEADING_SEO_PREFIX_RE = re.compile(

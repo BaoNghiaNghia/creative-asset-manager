@@ -805,6 +805,8 @@ def maybe_yield(db, tenant, agent, now):
 _CODEX_SLOTS = {
     "DESKTOP-3FR0LF0": "01",  # Original paired identity, now hosted on machine 2.
     **{f"DESKTOP-KLNUCK8-ChatGPT-{i:02d}": f"{i:02d}" for i in range(2, 10)},
+    "DESKTOP-DV7AHB9-ChatGPT-10": "10",
+    "DESKTOP-DV7AHB9-ChatGPT-11": "11",
 }
 
 
@@ -818,7 +820,7 @@ def codex_slot(device):
 
 def lane(device):
     # Preserve shared scheduling for 05 and 06. The new pair prefers listings.
-    return "listing" if codex_slot(device) in {"01", "02", "03", "04", "07", "08"} else "shared"
+    return "listing" if codex_slot(device) in {"01", "02", "03", "04", "07", "08", "10", "11"} else "shared"
 
 
 def preparing(db, t, device, now):

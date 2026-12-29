@@ -91,6 +91,51 @@ class AmazonSpyModuleTests(unittest.TestCase):
         self.db.close()
         self.engine.dispose()
 
+    def test_non_pod_shirt_accessories_and_plain_garments_excluded_from_eligible(self):
+        from app.modules.amazon_spy.eligibility import classify_amazon_listing
+
+        non_pod_titles = [
+            "Shirt Stays For Men, Shirt Stays For Police And Military, Elastic Non slip and Durable Shirt Stay For Men",
+            "Mens Shirt Stays Upgrade Adjustable Elastic Garter Military Shirts Holder with Non-slip Locking Clamps",
+            "Shirt Stay for Men, Elastic Adjustable Men Shirt Garters with Anti-slip Locking Clamps Keep Shirt Tucked In",
+            "Y-Style Shirt Stays For Men with Non-Slip Locking Clamps and Adjustable Elastic Straps",
+            "Mens Classic Stainless Steel Initial Cufflinks 26 Alphabet Initial Letter Cufflinks Business Wedding Shirts A-Z",
+            "Shirt Collar Support System set with 3 adjustable, 10 premium Collar Stays & a Durable tin Travel EDC Box Black",
+            "Men’s Sweatshirts Long Sleeve Pullover Patchwork Plaid Jacquard Hoodie Casual Drawstring Hoody Top",
+            "Trendy Queen Womens Square Neck Long Sleeve Shirts Cute Fall Fitted Tops",
+            "Square Neck Shirt for Women - Long Sleeve Going Out Tops Double Lined Tight Crop T Shirt Slim Fit",
+            "Womens Long Sleeve Shirts Tight Going Out Tops Basic Fall Clothes",
+            "Travel Hoodie with Built-In Eye Mask Airplane Sweatshirt",
+        ]
+        for bad_title in non_pod_titles:
+            bucket, reason = classify_amazon_listing(
+                title=bad_title,
+                brand_name="GenericBrand",
+                bought_past_month=500,
+                item_reviews=350,
+                bsr_clothing=15000,
+                has_image=True,
+                image_url="https://m.media-amazon.com/images/I/71sample._AC_SL1500_.jpg",
+            )
+            self.assertEqual(bucket, "observed", f"Expected observed for {bad_title!r}, got {bucket} ({reason})")
+
+        pod_titles = [
+            "Professional Crop Duster - Farting Funny Fart Joke T Shirt for Men",
+            "Some People Just Need A Hug - Brazilian Jiu Jitsu MMA BJJ T-Shirt",
+            "Salted Butter Sweatshirt & Hoodie, Funny Butter Shirt",
+        ]
+        for good_title in pod_titles:
+            bucket, reason = classify_amazon_listing(
+                title=good_title,
+                brand_name="Crazy Dog T-Shirts",
+                bought_past_month=400,
+                item_reviews=250,
+                bsr_clothing=25000,
+                has_image=True,
+                image_url="https://m.media-amazon.com/images/I/71sample._AC_SL1500_.jpg",
+            )
+            self.assertEqual(bucket, "eligible", f"Expected eligible for {good_title!r}, got {bucket} ({reason})")
+
     def test_bijective_asin_redesign_key_mapping(self):
         for asin in ("0000000000", "B0B9ZFL74C", "B0D9XYZ123", "ZZZZZZZZZZ"):
             rkey = asin_to_redesign_key(asin)
