@@ -14,7 +14,9 @@ VERSION = "C1717_STOCK_INK_1"
 FIT_VERSION = "C1717_STOCK_INK_2"
 TOP_FIT_VERSION = "C1717_STOCK_INK_3"
 COLLAR_CLEAR_VERSION = "C1717_STOCK_INK_4"
-RENDERERS = (VERSION, FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION)
+AUTO_FRAME_VERSION = "C1717_STOCK_INK_5"
+FITTED_RENDERERS = (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION, AUTO_FRAME_VERSION)
+RENDERERS = (VERSION, *FITTED_RENDERERS)
 REQUIRED = "creative-assets-prod"
 PINS = {
     "Moss": "0f77af113ae0baaa2d82841e85a61238e27183cd8e7e3a0582c03b8658ef3a00",
@@ -76,7 +78,7 @@ def parse(listing, item, data):
     shade = p["shade"]
     stock = PINS[shade]
     renderer = p.get("renderer")
-    if renderer not in RENDERERS:
+    if renderer not in RENDERERS or (renderer == AUTO_FRAME_VERSION and item["placement"] != "front"):
         raise HTTPException(422, "Invalid stock renderer")
     child = "sg-" + fingerprint(renderer, listing, item["pack_id"], item["source_sha256"],
         item["design_sha256"], item["placement"], shade, stock, item["output_sha256"])[:40]
@@ -112,7 +114,21 @@ def verify_input(encoded, limit, expected):
 def geometry(w, h, ivory, placement, *, renderer=FIT_VERSION):
     full = placement == "front"
     center = 1000 if full else (1260 if placement == "left_chest" else 740)
-    if renderer in (TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
+    if renderer == AUTO_FRAME_VERSION:
+        # Visible ink only. Independently recompute the worker's M reference
+        # envelope in 0.01 mm and map it to the existing 595 px Front zone.
+        from .print_frames import choose_print_frame
+        if not full or min(w, h) < 2:
+            raise ValueError
+        selected = choose_print_frame("C1717", "front", int(w), int(h), size="M")
+        if selected is None:
+            raise ValueError
+        width, height, drop = selected.frame_width_01mm, selected.frame_height_01mm, selected.drop_01mm
+        scale = min(0.85, 595*width/(27940*w), 595*height/(27940*h))
+        W, H = math.floor(w * scale + .5), math.floor(h * scale + .5)
+        x = math.floor(center - W/2 + .5)
+        y = (507 if ivory else 488) + math.floor(595*drop/27940 + .5)
+    elif renderer in (TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
         scale = min(0.85, 0.68 * min((875 if full else 320)/w, (1125 if full else 360)/h))
         W, H = math.floor(w * scale + .5), math.floor(h * scale + .5)
         x = math.floor(center - W/2 + .5)
@@ -176,7 +192,7 @@ def verify(listing, item, data, png):
         cols = np.flatnonzero(alpha.any(axis=0))
         if min(len(rows), len(cols)) < 2 or alpha.min() != 0:
             raise ValueError
-        if p["renderer"] in (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
+        if p["renderer"] in FITTED_RENDERERS:
             from app.common.utils.ink_bounds import visible_ink_bounds
             bounds = visible_ink_bounds(Image.fromarray(alpha))
             if not bounds:

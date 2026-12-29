@@ -2003,6 +2003,20 @@ def test_jenca_opening_and_video_prompts_enforce_15_percent_reduction_and_top_al
     assert "three-to-four finger widths" in p_v4_slot4["referenceImagePrompt"]
     assert "85% of its width" not in p_v4_slot4["referenceImagePrompt"]
 
+    p_v5 = auto.plan(job, "coffee", placement="front", source_kind="drive_slot4",
+                     stock_renderer="C1717_STOCK_INK_5")
+    assert "Front or Middle Chest" in p_v5["referenceImagePrompt"]
+    assert "85% of its width" not in p_v5["referenceImagePrompt"]
+    assert "three-to-four finger widths" not in p_v5["referenceImagePrompt"]
+
+    for g_sku in ("G180", "G185", "G500"):
+        p_mg = auto.plan(job, "coffee", placement="front", source_kind="drive_slot4",
+                         garment_code=g_sku)
+        assert "Front or Middle Chest" in p_mg["referenceImagePrompt"]
+        assert "never resize the print again" in p_mg["referenceImagePrompt"]
+        if g_sku == "G185":
+            assert "kangaroo pouch pocket" in p_mg["referenceImagePrompt"]
+
     # 3. Direct master design (etsy_cdn / drive_slot1): compact 15%-reduced footprint + horizontal center + top-aligned below collar
     for sk in ("etsy_cdn", "drive_slot1"):
         p_direct = auto.plan(job, "coffee", placement="front", source_kind=sk, garment_color="pepper")

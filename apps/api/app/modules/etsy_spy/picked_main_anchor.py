@@ -62,10 +62,10 @@ def grant(d):
     choices = list(choices_for(sku))
     if sku != "C1717":
         return dict(choices=choices, shades=names, stock=None)
-    from .picked_stock import FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION
+    from .picked_stock import FITTED_RENDERERS
     stock = d.get("stock_main", {})
     result = dict(choices=choices, shades=names, stock=stock.get("shade"))
-    if stock.get("renderer") in (FIT_VERSION, TOP_FIT_VERSION, COLLAR_CLEAR_VERSION):
+    if stock.get("renderer") in FITTED_RENDERERS:
         result["stock_renderer"] = stock["renderer"]
     return result
 

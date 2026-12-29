@@ -727,6 +727,7 @@ def _clean_color_hint(garment_color: str | None) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()[:32]
 
 
+AUTO_FRAME_STOCK_RENDERER = "C1717_STOCK_INK_5"
 TOP_FIT_STOCK_RENDERER = "C1717_STOCK_INK_3"
 COLLAR_CLEAR_STOCK_RENDERER = "C1717_STOCK_INK_4"
 TOP_FIT_STOCK_RENDERERS = (TOP_FIT_STOCK_RENDERER, COLLAR_CLEAR_STOCK_RENDERER)
@@ -776,7 +777,13 @@ def compose_prompts(
         )
 
     if source_kind == "drive_slot4":
-        if stock_renderer in TOP_FIT_STOCK_RENDERERS:
+        if stock_renderer == AUTO_FRAME_STOCK_RENDERER:
+            scale_clause = (
+                "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed print size. "
+                "Preserve the approved Front or Middle Chest position from the supplied photo, including "
+                "the visible neckline gap, horizontal center and side margins. Never resize the print again."
+            )
+        elif stock_renderer in TOP_FIT_STOCK_RENDERERS:
             gap_note = (
                 "(topmost visible ink uniformly ~6-6.5 cm / three-to-four finger widths below the lower ribbed collar edge, never enlarged, never crowding the collar, and never shifted lower toward the stomach)."
                 if stock_renderer == COLLAR_CLEAR_STOCK_RENDERER
@@ -866,8 +873,9 @@ def compose_prompts(
                 "Extend the first on-body photo vertically into a native 9:16 candid phone still. "
                 f"Use its exact wearer and {sku} {noun} color, construction ({full_desc}), and fit unchanged, "
                 "preserving its incident daylight direction, color temperature, and shadow falloff on skin and fabric. "
-                "Keep the exact ink pixels, text, graphic details, already-reduced compact print scale, "
-                "horizontal centering, and uniform top-aligned neckline-to-first-ink clearance intact."
+                "Keep the exact ink pixels, text, graphic details, aspect ratio, and photographed Front or Middle Chest "
+                "print size and position intact, including the visible neckline gap, horizontal center, and side margins "
+                "(never resize the print again)."
                 f"{hoodie_guard} "
                 "The second image is a close reference for ink detail only. "
                 "Never copy its garment color or pose. Keep the head through hem in frame, torso large, "
