@@ -2697,3 +2697,42 @@ def test_historical_grok_lite_server2_and_design_story_receipts_stay_compatible(
             "reviewDrive": drive_rec,
         }
         assert auto.verified(entry) and auto.publishable(entry, job)
+
+
+
+def test_v2_renewed_plan_gates_auto_video_until_complete_ten_pack(state, setup):
+    base = setup
+    db = base.db
+    tenant = regular.fixture.TENANT
+    listing = base.a.listing
+    art = base.a.artwork
+
+    # Baseline complete 10-photo pack resolves Tier 1 c1717_pack
+    s0 = auto.resolve_auto_source(db, tenant, listing, art)
+    assert s0 is not None and s0.mode == "c1717_pack"
+
+    # Simulate V2 renewal resetting plan to slot=1, state=available while active images are retired
+    plan_row = db.scalar(auto.picked_fleet.rows(tenant).where(auto.picked_fleet.Job.entity_id == listing))
+    orig_payload = dict(plan_row.payload_json)
+    plan_row.payload_json = {
+        **orig_payload,
+        "state": "available",
+        "slot": 1,
+        "saved": {},
+        "qa": {},
+        "renewal": {"previous": orig_payload["pack"], "priority": -2, "generation": "auto-print-frame-v2-20261229"},
+    }
+    db.commit()
+
+    # Must NOT fall back to Tier 2 partial or Tier 3 etsy_cdn while V2 10-photo pack is incomplete
+    assert auto.resolve_auto_source(db, tenant, listing, art) is None
+
+    # Once V2 10-photo pack reaches state=complete, Tier 1 immediately unlocks
+    plan_row.payload_json = {
+        **orig_payload,
+        "stock_main": {"renderer": "C1717_STOCK_INK_6", "shade": "Pepper"},
+        "renewal": {"previous": "sp-" + "0" * 40, "priority": -2, "generation": "auto-print-frame-v2-20261229"},
+    }
+    db.commit()
+    s1 = auto.resolve_auto_source(db, tenant, listing, art)
+    assert s1 is not None and s1.mode == "c1717_pack" and s1.stock_renderer == "C1717_STOCK_INK_6"

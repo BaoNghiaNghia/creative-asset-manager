@@ -203,10 +203,10 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
         return None
 
     garments = picked_garments(picked)
+    existing_job = db.get(Job, (tenant, listing))
     if garment_code:
         sku = str(garment_code).strip().upper()
     else:
-        existing_job = db.get(Job, (tenant, listing))
         sku = job_active_garment(existing_job, picked) if existing_job is not None else garments[0]
     gkw = {"garment_code": sku} if sku != "C1717" else {}
 
@@ -247,6 +247,15 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
     # Tier 2: Partial C1717 pack when 10-image fleet generation is paused.
     plan_row = _run(picked_fleet.rows(tenant).where(picked_fleet.Job.entity_id == listing)).one_or_none()
     plan_data = plan_row.payload_json if (plan_row and isinstance(plan_row.payload_json, dict)) else None
+    if (
+        (plan_data and isinstance(plan_data.get("renewal"), dict))
+        or (
+            existing_job is not None
+            and isinstance(existing_job.output_receipts, dict)
+            and existing_job.output_receipts.get("requireV2PackForVideo") is True
+        )
+    ):
+        return None
     slot1_candidate = None
     if (plan_data
             and plan_data.get("design") == artwork
