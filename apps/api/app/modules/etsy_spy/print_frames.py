@@ -119,3 +119,28 @@ def choose_print_frame(sku: str, placement: str, ink_w: int, ink_h: int, *, size
         fit_height_mm=(ink_h * scale_01mm)/100.0,
         slender_strip=(2 * ink_w >= 9 * ink_h),
     )
+
+
+from .print_frames_v2 import (  # noqa: E402, F401
+    DEFAULT_COVERAGE,
+    DEFAULT_GARMENT_COVERAGE,
+    FLASHPOD_SPECS,
+    G185_POCKET_BUFFER_MM,
+    GARMENT_BODY_WIDTH_MM,
+    MAX_COVERAGE,
+    MIN_COVERAGE,
+    SMS_MAX_WIDTH_MM,
+    DesignAnalysisV2,
+    SelectedPrintFrameV2,
+    StockCalibrationV2,
+    analyze_design_bounds,
+    analyze_design_rgba,
+    choose_print_frame_v2,
+    classify_design_v2,
+    is_flashpod_print_canvas,
+    resolve_coverage,
+    resolve_frame_engine,
+    smooth_collar_gap_mm,
+    stock_calibration_v2,
+)
+

@@ -298,6 +298,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
     master, drive_id, g_color, src_obj = ext_info
     main_asset_id = f"{master["job"]}:{master["asset"]}:original"
     if slot1_candidate is not None and slot1_candidate.placement == master["placement"]:
+        stock_obj = (plan_data or {}).get("stock_main") if isinstance((plan_data or {}).get("stock_main"), dict) else {}
         return AutoSource(
             mode="c1717_partial",
             pack=slot1_candidate.pack_id,
@@ -309,6 +310,7 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
             source_sha=slot1_candidate.output_sha256,
             source_kind="drive_slot1",
             garment_color=g_color,
+            stock_renderer=str(stock_obj.get("renderer") or ""),
         )
     src_sha = str(master.get("source") or "")
     if (src_obj.get("type") == "etsy_cdn"

@@ -729,7 +729,11 @@ def _clean_color_hint(garment_color: str | None) -> str:
 
 AUTO_FRAME_STOCK_RENDERER = "C1717_STOCK_INK_5"
 GILDAN_STOCK_RENDERER = "GILDAN_STOCK_INK_1"
-AUTO_FRAME_STOCK_RENDERERS = (AUTO_FRAME_STOCK_RENDERER, GILDAN_STOCK_RENDERER)
+AUTO_FRAME_V2_STOCK_RENDERER = "C1717_STOCK_INK_6"
+GILDAN_V2_STOCK_RENDERER = "GILDAN_STOCK_INK_2"
+V2_STOCK_RENDERERS = (AUTO_FRAME_V2_STOCK_RENDERER, GILDAN_V2_STOCK_RENDERER)
+GILDAN_STOCK_RENDERERS = (GILDAN_STOCK_RENDERER, GILDAN_V2_STOCK_RENDERER)
+AUTO_FRAME_STOCK_RENDERERS = (AUTO_FRAME_STOCK_RENDERER, GILDAN_STOCK_RENDERER, *V2_STOCK_RENDERERS)
 TOP_FIT_STOCK_RENDERER = "C1717_STOCK_INK_3"
 COLLAR_CLEAR_STOCK_RENDERER = "C1717_STOCK_INK_4"
 TOP_FIT_STOCK_RENDERERS = (TOP_FIT_STOCK_RENDERER, COLLAR_CLEAR_STOCK_RENDERER)
@@ -746,6 +750,7 @@ def compose_prompts(
 ) -> tuple[str, str]:
     sku = _normalize_garment_sku(garment_code)
     norm = _normalize_placement(placement)
+    is_v2_front = stock_renderer in V2_STOCK_RENDERERS and norm == "front"
     motif = story["design_motif"]
     setting = story["setting"]
     prop = story["prop_detail"]
@@ -771,6 +776,22 @@ def compose_prompts(
             "Smooth handheld follow-camera walking behind at head-to-mid-thigh framing "
             "with real street parallax and locked daylight exposure"
         )
+    elif is_v2_front:
+        pose_opening = (
+            "One clearly adult wearer facing toward the lens in a natural mid-stride street-walk posture wearing casual relaxed "
+            "denim jeans or everyday trousers below the full garment hem with a calm candid closed-lip expression (no stiff catalog stare or posed grin), "
+            f"staged along {setting} with open walkable Z-axis depth, soft background bokeh, and {prop} low at the outer side "
+            "so the entire approved printed design stays 100% flat, true-to-scale, and unobstructed."
+        )
+        pose_video = (
+            "Keep the shirt print flat, legible and locked 1:1 to frame one's exact approved "
+            "print scale, torso width proportion, horizontal center, and neckline-to-ink gap, keeping all "
+            "art, collar and dye. Hands stay low clear of print."
+        )
+        camera_motion = (
+            "Smooth backward-tracking dolly-back phone camera retreating at walking pace "
+            "in head-to-mid-thigh framing with real street parallax and locked daylight"
+        )
     else:
         pose_opening = (
             "One clearly adult wearer facing toward the lens in a natural mid-stride street-walk posture wearing casual relaxed "
@@ -789,13 +810,20 @@ def compose_prompts(
         )
 
     if source_kind == "drive_slot4":
-        if stock_renderer in AUTO_FRAME_STOCK_RENDERERS and norm == "front":
+        if is_v2_front:
+            scale_clause = (
+                "Keep the exact ink pixels, text, graphic details, aspect ratio and full approved V2 print-to-torso scale "
+                "from the supplied photo (never shrink into a compact stamp and never stretch wider). "
+                "Preserve the approved Front or Middle Chest placement, visible neckline-to-first-ink clearance, "
+                "horizontal center and balanced side margins; never resize the print again."
+            )
+        elif stock_renderer in AUTO_FRAME_STOCK_RENDERERS and norm == "front":
             scale_clause = (
                 "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed print size. "
                 "Preserve the approved Front or Middle Chest position from the supplied photo, including "
-                "the visible neckline gap, horizontal center and side margins. Never resize the print again."
+                "the visible neckline gap, horizontal center and side margins; never resize the print again."
             )
-        elif stock_renderer == GILDAN_STOCK_RENDERER and norm in ("left_chest", "right_chest"):
+        elif stock_renderer in GILDAN_STOCK_RENDERERS and norm in ("left_chest", "right_chest"):
             scale_clause = (
                 "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed compact chest-crest print size. "
                 f"Preserve the approved {norm.replace('_', ' ')} upper-chest position and visible neckline clearance from the supplied photo. "
@@ -848,6 +876,13 @@ def compose_prompts(
                 f"footprint (~10-12% of chest torso width between underarms), centered horizontally on the {place_label} "
                 "zone and top-aligned at a uniform upper-chest clearance below the lower ribbed collar edge "
                 "(never oversized; ignore any oversized mockup print scale in the first image)."
+            )
+        elif is_v2_front:
+            direct_scale_clause = (
+                "Match the approved V2 Main mockup print-to-torso scale and placement shown in the first reference photo "
+                "(preserving its exact torso width ratio between the underarms, horizontal centering, and visible neckline-to-first-ink "
+                "clearance — never downsize into a miniature stamp, never stretch wider than the first reference photo, and keep clean "
+                "unprinted fabric margins around and below the print)."
             )
         else:
             direct_scale_clause = (
@@ -902,7 +937,7 @@ def compose_prompts(
                         else (
                             "Keep the exact ink pixels, text, graphic details, aspect ratio and photographed print size. "
                             "Preserve the approved Front or Middle Chest position from the supplied photo, including "
-                            "the visible neckline gap, horizontal center and side margins. Never resize the print again."
+                            "the visible neckline gap, horizontal center and side margins; never resize the print again."
                         )
                     )
                 )
