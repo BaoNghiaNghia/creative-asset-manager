@@ -607,7 +607,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             title="Xem nhanh sản phẩm" onClick={() => { setImagePreview(null); onInspect(item); }}>
             <strong title={item.pageTitle}>{item.pageTitle}</strong>
           </button>
-          <div className="etsy-title-meta">
+          {(isAmazon || !item.picked || externalUrl) && <div className="etsy-title-meta">
             {isAmazon ? <>
               <span className="etsy-amz-meta-line">
                 <span className="etsy-marketplace-tag is-amazon"
@@ -620,10 +620,10 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
               </span>
               {externalUrl && <a className="etsy-view-marketplace-link is-amazon" href={externalUrl} target="_blank" rel="noopener noreferrer">View on Amazon <span aria-hidden="true">↗</span></a>}
             </> : <>
-              <small>#{item.listingKey}</small>
+              {!item.picked && <small>#{item.listingKey}</small>}
               {externalUrl && <a href={externalUrl} target="_blank" rel="noopener noreferrer">View on Etsy <span aria-hidden="true">↗</span></a>}
             </>}
-          </div>
+          </div>}
           {item.picked && ["pending", "backfill_waiting", "retry_wait", "sending",
             "blocked_auth", "needs_review", "failed", "needs_source"].includes(item.smsPush?.status || "") && <span
             className={"etsy-sms-push-status status-" + item.smsPush?.status}

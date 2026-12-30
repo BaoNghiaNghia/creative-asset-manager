@@ -1,3 +1,7 @@
+## 2026-12-30 — Picked Etsy titles
+
+Picked skips the Etsy listing number and the empty metadata container when no link exists. Tests check the Etsy link and retained numbers for Eligible and Later. Keys still identify rows and actions. This frontend-only change needs no migration, credentials, permission changes or new dependencies. Roll back through the previous frontend release.
+
 ## 2026-12-30 — Full Tiktok Spy MCP access for all users
 
 Granted `etsy_spy.read` and `etsy_spy.manage` to default `viewer` and `operator` roles, expanded Tiktok Spy MCP tools (`cam_etsy_spy_query`, `cam_etsy_spy_get_listing`, `cam_etsy_spy_action`, `cam_tiktok_trending_music`, `cam://etsy-spy/*`) across unified Etsy & Amazon ASINs, Multi-Garment Sequential Bundles (`C1717`, `G180`, `G185`, `G500`), and all 39 UI workflow actions, pre-selected full Read & Write scopes on `/settings/mcp`, and added direct MCP navigation in Tiktok Spy and the workspace sidebar. All backend authorization/MCP suites and frontend Vitest/TypeScript checks passed.

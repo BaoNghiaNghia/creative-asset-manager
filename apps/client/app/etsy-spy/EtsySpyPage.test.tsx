@@ -2008,6 +2008,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     const openLink = row.querySelector<HTMLAnchorElement>(".etsy-title-meta a");
     const laterBtn = actions?.querySelector<HTMLButtonElement>(".etsy-later-button");
     expect(openLink).toBeTruthy();
+    expect(row.querySelector(".etsy-title-meta small")?.textContent).toBe("#" + listing.listingKey);
     expect(row.querySelector(".etsy-product-title-trigger.etsy-v2-inspect-trigger")).toBeTruthy();
     expect(actions.querySelector("a, .etsy-v2-inspect-trigger")).toBeNull();
     expect(Array.from(actions.children).map(node => node.textContent?.trim())).toEqual(["Pick", "Later"]);
@@ -2031,6 +2032,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     });
     expect(new URLSearchParams(window.location.search).get("pick_state")).toBe("later");
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(1);
+    expect(container?.querySelector(".etsy-title-meta small")?.textContent).toBe("#" + listing.listingKey);
     expect(container?.querySelector(".etsy-later-match-reason")?.textContent).toContain("Later mẫu");
     expect(container?.querySelector(".etsy-later-button.is-later")).toBeTruthy();
 
@@ -2462,7 +2464,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(review?.getAttribute("title")).toContain("not print-ready");
   });
 
-  it("hides normal SMS badges, retains actionable SMS states, and separates the Etsy link from the listing ID", async () => {
+  it("keeps the Etsy link without the ID in Picked and shows only actionable SMS states", async () => {
     await start();
     pickedKeys.add(listing.listingKey);
     await act(async () => {
@@ -2471,9 +2473,9 @@ describe("Etsy Spy native CAM dashboard", () => {
     });
     expect(container?.querySelector(".etsy-sms-push-status")).toBeNull();
     const meta = container?.querySelector(".etsy-product-copy .etsy-title-meta");
-    expect(meta?.firstElementChild?.textContent).toBe("#" + listing.listingKey);
+    expect(meta?.textContent).not.toContain("#" + listing.listingKey);
     const etsyLink = meta?.querySelector("a");
-    expect(etsyLink?.previousElementSibling).toBe(meta?.firstElementChild);
+    expect(meta?.firstElementChild).toBe(etsyLink);
     expect(etsyLink?.textContent).toContain("View on Etsy");
     expect(etsyLink?.getAttribute("href")).toBe(listing.url);
     smsProjection = { status: "pending" };

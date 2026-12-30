@@ -1,3 +1,7 @@
+## 2026-12-30 — Picked Etsy titles
+
+Remove the Etsy listing number beneath titles in Picked. Keep the link, product actions, Amazon ASINs and the numbers in Eligible and Later.
+
 ## 2026-12-23 — Keep ready Codex workers processing Picked galleries
 
 Preserve ten-image continuity and keep the original Send on hold when its result is unknown. A verified idle owner can accept another eligible gallery after the 30-minute wait without resubmitting the held role. Report the existing 1% reserve to CAM while a recent routing sample confirms it.
