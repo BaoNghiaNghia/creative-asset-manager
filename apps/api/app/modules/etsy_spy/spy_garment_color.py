@@ -1024,12 +1024,13 @@ def prefetch_claim_candidates(
             d = old.payload_json or {}
             if d.get("saved") or d.get("state") in ("started", "complete") or not needs_spy_color_lock(d, sku, master):
                 continue
-        _raw, crop_box, print_box, _cm = _resolve_master_asset_and_boxes(history[k][0], master)
+        src_job = next((j for j in history[k] if j.id == master["job"]), history[k][0])
+        _raw, crop_box, print_box, _cm = _resolve_master_asset_and_boxes(src_job, master)
         cache_key = (str(master["source"]), crop_box, print_box)
         if _cache_get(cache_key) is not None:
             continue
         observe_spy_for_job(
-            history[k][0],
+            src_job,
             master,
             listing_row_loader=lambda k=k: pf.latest_listing(db, tenant_id, k),
             allow_network=True,

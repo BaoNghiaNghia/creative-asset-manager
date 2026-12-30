@@ -127,7 +127,7 @@ def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> d
     if not picked:
         return {}
     from app.modules.muse_bridge.model import CamMuseJob
-    from .garment_bundles import active_bundle_garment, picked_garments
+    from .garment_bundles import active_bundle_garment, bundle_overrides, picked_garments
 
     fast: dict[str, str] = {}
     need_lookup: set[str] = set()
@@ -141,6 +141,7 @@ def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> d
     if not need_lookup:
         return fast
 
+    image_ahead = t == "creative-assets-prod" or os.getenv("CAM_MULTI_GARMENT_IMAGE_AHEAD") == "1"
     muse_by_key = {
         m.listing_key: m
         for m in db.scalars(
@@ -155,6 +156,21 @@ def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> d
         for img in gallery.get(k, ()):
             if isinstance(img.slot, int) and 1 <= img.slot <= 10:
                 slots_by_sku[img.garment_code].add(img.slot)
+        if image_ahead:
+            gs = picked_garments(picked[k])
+            overrides = bundle_overrides(picked[k])
+            next_img_sku = next(
+                (sku for sku in gs if sku not in overrides and len(slots_by_sku[sku] & set(ORDER)) < len(ORDER)),
+                None,
+            )
+            if next_img_sku is None:
+                next_img_sku = next(
+                    (sku for sku in gs if len(slots_by_sku[sku] & set(ORDER)) < len(ORDER)),
+                    None,
+                )
+            if next_img_sku is not None:
+                fast[k] = next_img_sku
+                continue
         exp_art = None
         if extracted is not None:
             master_row, master_why = design(extracted.get(k, ()))
@@ -203,6 +219,11 @@ def prior_children(row):
     """Only a server-side renewal can separate the previous generation's dispatches."""
     d = row.payload_json if row else {}
     prior = list(d["renewal"]["children"]) if d.get("renewal") and d.get("render_policy") == SKILL_ONLY else []
+    if d.get("operator_cleared_empty_children") and d.get("render_policy") == SKILL_ONLY:
+        prior.extend(
+            c for c in d["operator_cleared_empty_children"]
+            if isinstance(c, str) and re.fullmatch(r"sg-[0-9a-f]{40}", c)
+        )
     if row and d.get("neck_revision") and neck.active(row.tenant_id, _plan_identity(row)[0], d):
         prior.append(d["saved"]["1"][2])
         if older := neck.SUPERSEDED.get(d["neck_revision"]):
@@ -338,12 +359,120 @@ def primary_front(masters, source):
     return None
 
 
-def design(history):
+OPERATOR_APPROVAL_KEY = "_cam_operator_design_approval_v1"
+AUTO_APPROVE_RULE_KEY = "_cam_auto_approve_rule_v1"
+_VALID_PLACEMENTS = ("front", "back", "left_chest", "right_chest")
+_RULE_POS_RANK = {"front": 0, "left_chest": 1, "right_chest": 2, "back": 3}
+
+
+def resolve_rule_master_from_job(job, *, require_drive: bool = False) -> dict | None:
+    if job is None or job.status != "completed" or not isinstance(job.payload_json, dict):
+        return None
+    if job.payload_json.get("source_review"):
+        return None
+    src = (job.payload_json.get("result") or {}).get("source_sha256")
+    if not SHA.fullmatch(str(src or "")):
+        return None
+    projected = project_design_assets(job) or []
+    valid = {v["id"] for v in projected if v.get("artwork_kind") == "native_master_v2"}
+    assets = [
+        a for a in (job.payload_json.get("design_assets") or [])
+        if isinstance(a, dict)
+        and a.get("id") in valid
+        and a.get("method") == "imagegen"
+        and a.get("source_sha256") == src
+        and SHA.fullmatch(str(a.get("output_sha256") or ""))
+        and (not require_drive or bool(a.get("drive_file_id")))
+    ]
+    if not assets:
+        return None
+    chosen = None
+    if len(assets) > 1:
+        chosen = primary_front(assets, src)
+        if chosen is None and (review := reviewed_view(job, assets, src)):
+            chosen = next((a for a in assets if a.get("position") == review[0]), None)
+    if chosen is None:
+        ranked = sorted(
+            enumerate(assets),
+            key=lambda pair: (
+                _RULE_POS_RANK.get(str(pair[1].get("position") or ""), 4),
+                not bool(pair[1].get("position_verified")),
+                pair[1].get("variant") if type(pair[1].get("variant")) is int and pair[1]["variant"] >= 1 else 999,
+                pair[0],
+            ),
+        )
+        chosen = ranked[0][1]
+    raw_pos = chosen.get("position")
+    placement = raw_pos if raw_pos in _VALID_PLACEMENTS else "front"
+    return dict(
+        job=job.id,
+        asset=chosen["id"],
+        source=src,
+        design=chosen["output_sha256"],
+        placement=placement,
+    )
+
+
+def _approved_master_from_history(history) -> dict | None:
     if not history:
-        return None, "missing_job"
+        return None
+    head = history[0]
+    head_pay = head.payload_json if isinstance(head.payload_json, dict) else {}
+    head_url_sha = head_pay.get("source_url_sha256") if isinstance(head_pay.get("source_url_sha256"), str) else ""
+    for idx, j in enumerate(history):
+        pay = j.payload_json if isinstance(j.payload_json, dict) else {}
+        if pay.get("source_review"):
+            if idx == 0:
+                return None
+            continue
+        if j.status != "completed":
+            continue
+        if idx > 0:
+            j_url_sha = pay.get("source_url_sha256") if isinstance(pay.get("source_url_sha256"), str) else ""
+            if head_url_sha and j_url_sha and head_url_sha != j_url_sha:
+                continue
+        approval = pay.get(OPERATOR_APPROVAL_KEY)
+        if isinstance(approval, dict) and approval.get("schema") == "cam-operator-design-approval-v1":
+            src = (pay.get("result") or {}).get("source_sha256")
+            placement = approval.get("placement")
+            if (
+                approval.get("job_id") == j.id
+                and SHA.fullmatch(str(src or ""))
+                and approval.get("source_sha256") == src
+                and placement in _VALID_PLACEMENTS
+            ):
+                projected = project_design_assets(j) or []
+                valid = {v["id"] for v in projected if v.get("artwork_kind") == "native_master_v2"}
+                a = next(
+                    (
+                        x for x in (pay.get("design_assets") or [])
+                        if isinstance(x, dict)
+                        and x.get("id") == approval.get("asset_id")
+                        and x.get("id") in valid
+                        and x.get("method") == "imagegen"
+                        and x.get("source_sha256") == src
+                        and x.get("output_sha256") == approval.get("output_sha256")
+                        and SHA.fullmatch(str(x.get("output_sha256") or ""))
+                    ),
+                    None,
+                )
+                if a is not None:
+                    return dict(
+                        job=j.id,
+                        asset=a["id"],
+                        source=src,
+                        design=a["output_sha256"],
+                        placement=placement,
+                    )
+        if pay.get(AUTO_APPROVE_RULE_KEY) is True and (idx == 0 or not project_design_assets(head)):
+            resolved = resolve_rule_master_from_job(j)
+            if resolved is not None:
+                return resolved
+    return None
+
+
+def _strict_design(history):
     job = history[0]
-    if any(j.status in ("processing", "pending", "retry") for j in history):
-        return None, "processing"
     state = projection(job, utcnow()).get("extension_progress", {})
     why = state.get("state") or "verify_original"
     if job.status != "completed" or job.payload_json.get("source_review"):
@@ -383,10 +512,24 @@ def design(history):
     if len(masters) != 1:
         return None, "master_selection"
     a = masters[0]
-    if a.get("position") not in ("front", "back", "left_chest", "right_chest"):
+    if a.get("position") not in _VALID_PLACEMENTS:
         return None, "position_review"
     return dict(job=job.id, asset=a["id"], source=src, design=a["output_sha256"],
                 placement=a["position"]), "ready"
+
+
+def design(history):
+    if not history:
+        return None, "missing_job"
+    if any(j.status in ("processing", "pending", "retry") for j in history):
+        return None, "processing"
+    master, why = _strict_design(history)
+    if master is not None and why == "ready":
+        return master, "ready"
+    approved = _approved_master_from_history(history)
+    if approved is not None:
+        return approved, "ready"
+    return None, why
 
 
 def latest_listing(db, t, k):
@@ -1710,9 +1853,10 @@ def command(db, device, body):
                 data.pop("anchor_shades", None)
                 data.pop("stock_main", None)
                 data.pop("explicit_base", None)
+                src_job = next((j for j in h[k] if j.id == master["job"]), h[k][0])
                 sel = spy_color.select_base_color_for_plan(
                     sku=sku,
-                    job=h[k][0],
+                    job=src_job,
                     master=master,
                     listing_row_loader=lambda k=k: latest_listing(db, t, k),
                     allow_network=True,

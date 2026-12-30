@@ -639,7 +639,7 @@ def project_picked_garment_bundles(
             )
             if done and not is_overridden:
                 b_state = "completed"
-            elif is_overridden:
+            elif is_overridden and (img_count >= 10 or img_count == 0):
                 b_state = "advanced_override"
             elif sku == active_sku:
                 if is_held:
@@ -648,6 +648,12 @@ def project_picked_garment_bundles(
                     b_state = "running_video"
                 else:
                     b_state = "running_images"
+            elif is_held:
+                b_state = "held"
+            elif img_count >= 10:
+                b_state = "running_video"
+            elif img_count > 0:
+                b_state = "running_images"
             else:
                 b_state = "queued"
 

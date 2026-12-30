@@ -357,3 +357,38 @@ def test_pack_scoped_deletion_and_multi_garment_preflight_preservation(scenario,
     assert pf_body["garmentCode"] == "G500"
     assert pf_body["listing_image_count"] == 10
     assert any(p.get("pack_id") == g500_pack for p in (pf_body.get("sms_mockups_v4") or {}).get("packs", []))
+
+
+def test_multi_garment_image_ahead_unblocks_second_sku_while_video_pending(scenario, monkeypatch, tmp_path):
+    monkeypatch.setenv("CAM_MULTI_GARMENT_IMAGE_AHEAD", "1")
+    post, db, _, job = setup(scenario, monkeypatch, tmp_path)
+    client, _, _ = scenario
+    CamMuseCommand.__table__.create(db.get_bind(), checkfirst=True)
+
+    tenant = job.tenant_id
+    listing_key = job.entity_id
+    source_sha = "a" * 64
+    design_sha = "b" * 64
+
+    upd = client.put(
+        f"/api/v1/etsy-spy/listings/{listing_key}/garments",
+        json={"garments": ["G500"], "mode": "append"},
+    )
+    assert upd.status_code == 200
+
+    _seed_ten_verified_slots(
+        db, tenant=tenant, listing_key=listing_key, sku="C1717", source_sha=source_sha, design_sha=design_sha
+    )
+
+    # Video for C1717 is still pending, so activeBundleGarment for Jenca video stays C1717,
+    # while Codex Router image fleet immediately advances to G500 slot 1!
+    c2 = post("claim")["task"]
+    assert c2 is not None
+    assert c2["listing"] == listing_key
+    assert c2["garment_code"] == "G500"
+    assert c2["slot"] == 1
+
+    handoff1 = jenca_auto.reconcile_muse_handoff(db, tenant)
+    assert listing_key in handoff1["handoff_listings"]
+    mjob = db.get(CamMuseJob, (tenant, listing_key))
+    assert mjob is not None and (mjob.output_receipts or {}).get("activeGarment", "C1717") == "C1717"

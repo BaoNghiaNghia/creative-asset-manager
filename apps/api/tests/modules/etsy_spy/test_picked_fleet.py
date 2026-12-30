@@ -775,3 +775,74 @@ def test_strict_admission_and_legacy_gallery_isolation(monkeypatch):
         assert not pf.compatible_photos(dict(data, **extra), main, strict)
     monkeypatch.delenv("CAM_C1717_VISUAL_RELEASE")
     assert pf.render_admission(prod, strict) == "internal_only"
+
+
+def test_operator_rule_approval_and_older_history_resolution(scenario, monkeypatch, tmp_path):
+    from app.modules.etsy_spy.design_artifacts import design_asset_id
+
+    post, db, device, job = setup(scenario, monkeypatch, tmp_path)
+    base_asset = dict(job.payload_json["design_assets"][0], artwork_kind="native_master_v2", position_verified=True)
+    src = job.payload_json["result"]["source_sha256"]
+
+    # 1. Multi-asset master_selection (front + left_sleeve) stays held until approved, then picks front.
+    a_front = dict(base_asset, position="front", variant=1, output_sha256="2" * 64)
+    a_front["id"] = design_asset_id(job.id, "front", 1, a_front["output_sha256"])
+    a_sleeve = dict(base_asset, position="left_sleeve", variant=1, output_sha256="3" * 64)
+    a_sleeve["id"] = design_asset_id(job.id, "left_sleeve", 1, a_sleeve["output_sha256"])
+    job.payload_json = {**job.payload_json, "design_assets": [a_sleeve, a_front]}
+    assert pf.design([job]) == (None, "master_selection")
+    resolved = pf.resolve_rule_master_from_job(job)
+    assert resolved == dict(job=job.id, asset=a_front["id"], source=src, design="2" * 64, placement="front")
+
+    job.payload_json = {
+        **job.payload_json,
+        pf.OPERATOR_APPROVAL_KEY: {
+            "schema": "cam-operator-design-approval-v1",
+            "job_id": job.id,
+            "asset_id": resolved["asset"],
+            "source_sha256": resolved["source"],
+            "output_sha256": resolved["design"],
+            "placement": resolved["placement"],
+            "rule": "fixed_rule_v1",
+        },
+    }
+    assert pf.design([job]) == (resolved, "ready")
+
+    # 2. Unknown / other position maps to front under AUTO_APPROVE_RULE_KEY.
+    a_other = dict(base_asset, position="other", variant=1, output_sha256="4" * 64)
+    a_other["id"] = design_asset_id(job.id, "other", 1, a_other["output_sha256"])
+    job.payload_json = {
+        k: v for k, v in job.payload_json.items() if k != pf.OPERATOR_APPROVAL_KEY
+    }
+    job.payload_json = {**job.payload_json, "design_assets": [a_other]}
+    assert pf.design([job]) == (None, "position_review")
+    job.payload_json = {**job.payload_json, pf.AUTO_APPROVE_RULE_KEY: True}
+    m_other, st_other = pf.design([job])
+    assert st_other == "ready" and m_other["placement"] == "front" and m_other["asset"] == a_other["id"]
+
+    # 3. Empty newer stopped retry falls back to approved older job in history when source URL matches.
+    empty_head = SimpleNamespace(
+        id="newer-empty-job",
+        tenant_id=job.tenant_id,
+        entity_id=job.entity_id,
+        status="completed",
+        cancellation_requested=False,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+        claimed_at=job.claimed_at,
+        completed_at=job.completed_at,
+        payload_json={"result": {"status": "needs_ai", "source_sha256": src}, "design_assets": []},
+    )
+    job.payload_json = {
+        **job.payload_json,
+        pf.OPERATOR_APPROVAL_KEY: {
+            "schema": "cam-operator-design-approval-v1",
+            "job_id": job.id,
+            "asset_id": a_other["id"],
+            "source_sha256": src,
+            "output_sha256": a_other["output_sha256"],
+            "placement": "front",
+        },
+    }
+    m_hist, st_hist = pf.design([empty_head, job])
+    assert st_hist == "ready" and m_hist["job"] == job.id and m_hist["placement"] == "front"
