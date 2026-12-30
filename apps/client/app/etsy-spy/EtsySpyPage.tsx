@@ -15,8 +15,10 @@ import "./EtsySpyHeader.css";
 import { KeywordTreeView } from "./KeywordTreeView";
 import { DesignCell } from "./DesignCell";
 import { ImageProgress } from "./ImageProgress";
-import { ListingImageCell } from "./ListingImageCell";
-import { VideoUGCCell } from "./VideoUGCCell";
+import {
+  PickedGarmentCells, GarmentToolbar, allGarments, pickedPage, garmentSets,
+  type GarmentMode, type PickedSetRow,
+} from "./PickedGarments";
 import { MuseMonitor } from "./MuseMonitor";
 import { ScoutMonitor } from "./ScoutMonitor";
 import { EtsySpyQuickInspect } from "./EtsySpyWorkspaceV2";
@@ -38,7 +40,7 @@ import { ObservedAge, ObservedClock } from "./ObservedAge";
 import "./EtsySpyDesignPlacementCard.css";
 import "./EtsySpyViewportFit.css";
 import { pickedBackoff, pickedPollInterval, reconcilePickedPage } from "./pickedPageReconciliation";
-import { TikTokListingCell, canQueueTikTokDraft } from "./TikTokListingCell";
+import { canQueueTikTokDraft } from "./TikTokListingCell";
 import { SmsListingIdeasStatus } from "./SmsListingIdeasStatus";
 import "./EtsySpyOccasionBadges.css";
 import "./EtsySpyTableLayout.css";
@@ -519,7 +521,9 @@ function ReviewAssessmentBadge({ audit, itemReviews, cartLowerBound, inCarts }: 
 
 const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPick, onLater, selectable, selectDisabled, selected,
   onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign, showTrademark, mediaSort,
-  onAddGarment, onAdvanceBundle, advancingBundle }: {
+  onAddGarment, onAdvanceBundle, advancingBundle, garmentMode, sets, activeGarment, selectGarment }: {
+  garmentMode: GarmentMode; sets?: PickedSetRow["sets"]; activeGarment: GarmentCode;
+  selectGarment: (key: string, code: GarmentCode) => void;
   item: Listing; canPick: boolean; busy: boolean; pending?: "pick" | "later";
   onPick: (item: Listing) => void; onLater: (item: Listing) => void;
   selectable: boolean; selectDisabled: boolean; selected: boolean;
@@ -532,9 +536,11 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
   advancingBundle?: boolean;
 }) {
   const isAmazon = isAmazonListingItem(item);
-  const [manualGarment, setManualGarment] = useState<GarmentCode | null>(null);
-  useEffect(() => { setManualGarment(null); }, [item.listingKey]);
-  const activeGarment = resolveActiveGarment(item, manualGarment);
+  const setManualGarment = (code: GarmentCode) => {
+    // A bulk SEO selection belongs to the garment that was checked.
+    if (selected && code !== activeGarment) onSelect(item.listingKey, false);
+    selectGarment(item.listingKey, code);
+  };
   const externalUrl = resolveProductExternalUrl(item, isAmazon);
   const [imagePreview, setImagePreview] = useState<{
     left: number; bottom: number; width: number; maxHeight: number; imageMaxHeight: number;
@@ -689,13 +695,9 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
     {showDesign && <td className="etsy-redesign-cell" data-etsy-col="redesign">
       <span className="etsy-redesign-placeholder" title="Chưa có dữ liệu Redesign riêng">—</span>
     </td>}
-    {item.picked && <TikTokListingCell item={item} garmentCode={activeGarment} onSelectGarment={setManualGarment}
-      canManage={canPick} optimizerEnabled={optimizerEnabled} onQueued={onListingQueued} />}
-    {item.picked && <ListingImageCell item={item} garmentCode={activeGarment} onSelectGarment={setManualGarment}
-      canDelete={canPick} sourceSort={mediaSort}
-      onImageDeleted={onListingQueued} onPreviewStart={() => setImagePreview(null)} />}
-    {item.picked && <VideoUGCCell item={item} garmentCode={activeGarment} onSelectGarment={setManualGarment}
-      canDelete={canPick} onRegenerated={onListingQueued} />}
+    {item.picked && <PickedGarmentCells item={item} sets={sets ?? garmentSets(item)} mode={garmentMode}
+      active={activeGarment} onSelect={setManualGarment} sourceSort={mediaSort} canManage={canPick}
+      optimizerEnabled={optimizerEnabled} onChanged={onListingQueued} onPreviewStart={() => setImagePreview(null)}/>}
     <td className="etsy-sms-cell" data-etsy-col="keywordSms">
       {smsText ? <div className="etsy-sms-preview"
         title={smsStatus === "title_fallback" ? "Keyword mặc định lấy từ title · " + smsText : smsText}>
@@ -1136,12 +1138,35 @@ export function EtsySpyPage() {
   const selectable = options.tab === "products" &&
     (options.pickState === "eligible" || isPickedSelection) &&
     !options.blacklistView && !options.winKeywordsView;
+  const [garmentMode, setGarmentMode] = useState<GarmentMode>("overview");
+  const [garmentFilter, setGarmentFilter] = useState(allGarments);
+  const [chosen, setChosen] = useState(() => new Map<string, GarmentCode>());
+  const selectGarment = useCallback((key: string, code: GarmentCode) => {
+    setChosen(prev => prev.get(key) === code ? prev : new Map(prev).set(key, code));
+  }, []);
+  const changeGarmentFilter = (next: typeof allGarments) => {
+    setGarmentFilter(next);
+    setSelectedListings(new Set());
+    setInspectedKey(null);
+  };
+  const page = useMemo(() => isPickedSelection && rows
+    ? pickedPage(rows.items as Listing[], garmentFilter) : null, [rows, isPickedSelection, garmentFilter]);
+  const visibleListings = page ? page.rows.map(row => row.item) : (rows?.items ?? []) as Listing[];
+  const visibleSets = new Map(page?.rows.map(({item,sets}) => [item.listingKey, sets] as const));
+  const rowGarment = (item: Listing) => {
+    const sets = visibleSets.get(item.listingKey);
+    const selected = chosen.get(item.listingKey);
+    if (selected && sets?.some(s => s.code === selected)) return selected;
+    const code = resolveActiveGarment(item, selected);
+    return sets?.length && !sets.some(s => s.code === code) ? sets[0].code : code;
+  };
   const activeRowTikTokStatus = (item: Listing) => {
-    const sku = resolveActiveGarment(item);
+    const sku = rowGarment(item);
+    if (!resolveTargetGarments(item).includes(sku)) return "outside_targets";
     return (item.tiktokListingByGarment?.[sku] ?? (sku === "C1717" ? item.tiktokListing : undefined))?.status;
   };
   const pageListingKeys = selectable && rows ? Array.from(new Set(
-    (rows.items as Listing[]).filter(item => !isPickedSelection ||
+    visibleListings.filter(item => !isPickedSelection ||
       (item.picked && canQueueTikTokDraft(activeRowTikTokStatus(item))))
       .map(item => item.listingKey))) : [];
   const selectedOnPage = pageListingKeys.filter(key => selectedListings.has(key));
@@ -1174,6 +1199,8 @@ export function EtsySpyPage() {
     // worker polling while the user chooses exact Picked products.
     setSelectedListings(new Set());
     setInspectedKey(null);
+    setChosen(new Map());
+    setGarmentFilter(allGarments);
   }, [selectionScope]);
   const update = useCallback((changes: Partial<Options>) => {
     setOptions(old => ({ ...old, ...changes, page: changes.page ?? 1 }));
@@ -1707,7 +1734,7 @@ export function EtsySpyPage() {
       for (const [index, item] of candidates.entries()) {
         setTiktokSelectedProgress("Đang tạo job " + (index + 1) + "/" + candidates.length);
         try {
-          const rowSku = resolveActiveGarment(item);
+          const rowSku = rowGarment(item);
           const rowStatus = activeRowTikTokStatus(item);
           await spyFetch("/listings/" + encodeURIComponent(item.listingKey) +
             (rowStatus === "failed"
@@ -1731,8 +1758,8 @@ export function EtsySpyPage() {
   const columns = useMemo(() => {
     if (options.tab === "products") return options.pickState === "picked"
       ? [SORTS.products[0], { id: "trademark", text: "TM" }, { id: "design", text: "Design" },
-         { id: "redesign", text: "Redesign" }, { id: "tiktokListing", text: "TikTok SEO" },
-         { id: "listingImage", text: "Media" },
+         { id: "redesign", text: "Redesign" }, { id: "listingImage", text: "Media" },
+         { id: "tiktokListing", text: "TikTok SEO" },
          { id: "videoUgc", text: "Video UGC" }, ...SORTS.products.slice(1)]
       : options.pickState === "eligible"
         ? [SORTS.products[0], { id: "trademark", text: "Trademark" },
@@ -2284,6 +2311,8 @@ export function EtsySpyPage() {
           </section>
         )}
       <div className="etsy-table-card" id="etsy-product-results">
+      {page && !!rows?.items.length && <GarmentToolbar mode={garmentMode} setMode={setGarmentMode}
+        counts={page.counts} filter={garmentFilter} onFilter={changeGarmentFilter}/>}
       {loading ? (fitProductViewport && (options.pickState === "eligible" || options.pickState === "picked")
         ? <EtsyTableViewport scope={selectionScope} fillViewport={fitProductViewport}>
             <EtsyProductTableSkeleton columns={columns} scope={options.pickState} selectable={selectable} />
@@ -2376,11 +2405,16 @@ export function EtsySpyPage() {
             <p className="etsy-empty-description">Thử điều chỉnh bộ lọc hoặc từ khóa tìm kiếm.</p>
           </>}
         </div>
+        : page && !page.rows.length ? <div className="etsy-empty" role="status">
+            Không có bộ áo phù hợp trên trang này.
+            <button type="button" className="etsy-btn" onClick={() => changeGarmentFilter(allGarments)}>Xóa bộ lọc áo</button>
+          </div>
         : <EtsyTableViewport scope={selectionScope}
             fillViewport={fitProductViewport}>
           <table className={"etsy-data-table is-" + activeTab +
             (selectable ? " is-selectable" : "") +
             (isPickedSelection ? " is-picked-listings" : "")}
+            data-garment-mode={isPickedSelection ? garmentMode : undefined}
             data-etsy-layout={activeTab === "products" ? options.pickState : undefined}>
           {activeTab === "products" && <colgroup>
             {selectable && <col className="etsy-col-select" />}
@@ -2459,8 +2493,9 @@ export function EtsySpyPage() {
             {activeTab === "logs" && <th>Message / Stack</th>}
             {activeTab === "products" && <th className="etsy-action-header" data-etsy-col="action">Action</th>}
           </tr></thead><tbody>
-            {activeTab === "products" ? <ObservedClock>{(rows.items as Listing[]).map(item =>
-              <ProductRow key={item.listingKey} showTrademark={options.pickState !== "later"}
+            {activeTab === "products" ? <ObservedClock>{visibleListings.map(item =>
+              <ProductRow key={item.listingKey} activeGarment={rowGarment(item)} selectGarment={selectGarment}
+                sets={visibleSets.get(item.listingKey)} garmentMode={garmentMode} showTrademark={options.pickState !== "later"}
                 item={item} canPick={canManage && !options.galleryMode} showDesign={options.pickState !== "later"}
                 mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : options.sort === "listingImageRecent" ? "recent" : undefined}
                 pending={pending.get(item.listingKey)}

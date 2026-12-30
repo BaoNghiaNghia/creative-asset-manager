@@ -1277,7 +1277,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(pickedTable?.querySelector("th[data-etsy-col=trademark]")?.textContent).toBe("TM");
     expect(pickedTable?.querySelector("th[data-etsy-col=trademark] button, .etsy-title .etsy-title-tm")).toBeNull();
     const row = pickedTable!.querySelector("tbody tr")!;
-    expect(row.querySelectorAll("td")).toHaveLength(pickedTable!.querySelectorAll("th").length);
+    expect(Array.from(row.querySelectorAll("td")).reduce((sum, cell) => sum + cell.colSpan, 0)).toBe(pickedTable!.querySelectorAll("th").length);
     expect(row.querySelectorAll(".etsy-title-tm")).toHaveLength(1);
     const trigger = row.querySelector<HTMLButtonElement>("td.etsy-title + td[data-etsy-col=trademark] > .etsy-title-tm > button")!;
     await act(async () => trigger.click());
@@ -1285,9 +1285,12 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(detail.textContent).toContain(listing.pageTitle);
     await act(async () => { detail.dispatchEvent(new Event("close")); });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(pickedTable?.querySelector("col.etsy-col-tiktokListing + col.etsy-col-listingImage")).toBeTruthy();
-    expect(pickedTable?.querySelector("th[data-etsy-col=tiktokListing] + th[data-etsy-col=listingImage]")).toBeTruthy();
-    expect(pickedTable?.querySelector("tbody tr:first-child td.etsy-tiktok-listing-cell + td.etsy-listing-image-cell")).toBeTruthy();
+    expect(pickedTable?.querySelector("col.etsy-col-listingImage + col.etsy-col-tiktokListing")).toBeTruthy();
+    expect(pickedTable?.querySelector("th[data-etsy-col=listingImage] + th[data-etsy-col=tiktokListing]")).toBeTruthy();
+    expect(row.querySelector('td.etsy-listing-image-cell[colspan="3"] .picked-strip[data-mode="overview"]')).toBeTruthy();
+    expect(row.querySelectorAll(".picked-pack .picked-signal")).toHaveLength(2);
+    await act(async () => container!.querySelectorAll<HTMLButtonElement>(".picked-modes button")[1].click());
+    expect(row.querySelector("td.etsy-listing-image-cell + td.etsy-tiktok-listing-cell + td.etsy-video-ugc-cell")).toBeTruthy();
     expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ I-1742");
@@ -2227,7 +2230,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
       await new Promise(resolve => setTimeout(resolve, 90));
     });
-    const trigger = container?.querySelector<HTMLButtonElement>(".etsy-tiktok-listing-open");
+    const trigger = container?.querySelector<HTMLButtonElement>('.picked-signal[data-kind="seo"]');
     expect(trigger).not.toBeNull();
     await act(async () => {
       trigger?.click();

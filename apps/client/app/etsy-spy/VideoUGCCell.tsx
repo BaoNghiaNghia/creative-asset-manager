@@ -184,11 +184,12 @@ function versionedMedia(file: VideoUgcItem): VideoUgcItem {
   return {...file, url: version(file.url)!, posterUrl: version(file.posterUrl), thumbnailUrl: version(file.thumbnailUrl)};
 }
 
-export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCode, onSelectGarment }: {
+export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCode, onSelectGarment, onDialogClose }: {
+  onDialogClose?: () => void;
   item: Listing; canDelete?: boolean; onRegenerated?: () => void;
   garmentCode?: GarmentCode; onSelectGarment?: (sku: GarmentCode) => void;
 }) {
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(Boolean(onDialogClose));
   const [localGarment, setLocalGarment] = useState<GarmentCode | null>(null);
   const [deleted, setDeleted] = useState<Record<string, string>>({});
   const [confirmSelection, setConfirmSelection] = useState<VideoUgcItem[] | null>(null);
@@ -239,13 +240,18 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
   const activeTabId = tabGroupId + "-tab-" + (video?.aspectRatio ?? "9:16").replace(":", "-");
 
   useEffect(() => {
-    setShow(false);
+    if (!onDialogClose) setShow(false);
     setPosters({});
     setRetryToken(0);
     setDeleted({});
     setConfirmSelection(null);
     setDeleteError("");
   }, [item.listingKey]);
+  // No playable file on the newly selected garment. Release focus and scroll lock.
+  useEffect(() => {
+    if (show && !video) setShow(false);
+    if (onDialogClose && !show) onDialogClose();
+  }, [show, video, onDialogClose]);
   const mediaIdentity = incoming.map(file => file.aspectRatio + ":" + (file.sha256 || file.url)).join("|");
   useEffect(() => { setPosters({}); }, [mediaIdentity]);
 
@@ -349,7 +355,8 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
     };
   }, [show, deleting, confirming]);
 
-  return <td className="etsy-video-ugc-cell" data-ugc-state={saved ? "saved" : status}>
+  return <>
+    {!onDialogClose && <td className="etsy-video-ugc-cell" data-ugc-state={saved ? "saved" : status}>
     {saved ? <button type="button" className="etsy-video-ugc-badge" ref={openButtonRef}
       onClick={openModal}
       title={label + " đã lưu trên Drive · " +
@@ -375,6 +382,7 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
       </span>
       <span>{label}</span>
     </span>}
+    </td>}
     {show && video && createPortal(
       <div className="etsy-video-ugc-backdrop" role="presentation" onClick={closeModal}>
         <section ref={modalRef} className={"etsy-video-ugc-modal " +
@@ -522,5 +530,5 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
           </div>
         </section>
       </div>, document.body)}
-  </td>;
+  </>;
 }

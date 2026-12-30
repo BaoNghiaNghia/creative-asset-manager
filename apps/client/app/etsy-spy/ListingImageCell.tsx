@@ -10,7 +10,7 @@ import "./ListingImageCell.css";
 
 type MediaSet = ListingImageBadge & { garmentCode: GarmentCode };
 
-function savedMediaSets(item: Listing, targets: GarmentCode[]): MediaSet[] {
+export function savedMediaSets(item: Listing, targets: GarmentCode[]): MediaSet[] {
   // Listing summaries carry all thumbnails. Never fetch a gallery for each row.
   const saved = new Map<GarmentCode, MediaSet>();
   const validCount = (count: number) => Number.isSafeInteger(count) && count > 0 && count <= 1000;
@@ -153,6 +153,8 @@ type Props = {
   onPreviewStart?: () => void;
   canDelete?: boolean;
   onImageDeleted?: () => void;
+  renderSets?: (open: (code: GarmentCode) => void) => React.ReactNode;
+  overview?: boolean;
 };
 
 // A missing WebP conversion must not trigger an original 1254px+ PNG fetch.
@@ -477,7 +479,9 @@ function reviewGarment(label: string): string | null {
   return match ? match[1].toUpperCase() : null;
 }
 
-function MediaCover({ badge, current, pageTitle, onOpen }: {
+export function MediaCover({ badge, current, pageTitle, onOpen, target, selectFirst }: {
+  target?: number;
+  selectFirst?: boolean;
   badge: MediaSet;
   current: boolean;
   pageTitle: string;
@@ -492,8 +496,8 @@ function MediaCover({ badge, current, pageTitle, onOpen }: {
   return <button type="button" data-media-garment={garmentCode}
     className={"etsy-listing-image-badge" + (url ? " etsy-listing-image-main" : "")}
     aria-current={current ? "true" : undefined}
-    aria-label={"Xem " + label + " cho " + pageTitle}
-    title={"Xem " + label + (url ? "" : " · Chưa có preview")}
+    aria-label={(selectFirst ? "Chọn " : "Xem ") + label + " cho " + pageTitle}
+    title={(selectFirst ? "Chọn để xem SEO và video · " : "Xem ") + label + (url ? "" : " · Chưa có preview")}
     onClick={() => onOpen(garmentCode)}>
     <span className="etsy-media-cover">
       {url ? <>
@@ -504,14 +508,15 @@ function MediaCover({ badge, current, pageTitle, onOpen }: {
       </> : <span className="etsy-image-error" aria-hidden="true">—</span>}
       <GarmentTag code={garmentCode} />
     </span>
-    <span className="etsy-listing-image-count">{badge.count} ảnh</span>
+    <span className="etsy-listing-image-count">{target ? badge.count + "/" + target : badge.count + " ảnh"}</span>
   </button>;
 }
 
-export const ListingImageCell = memo(function ListingImageCell({item, garmentCode, onSelectGarment, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
+export const ListingImageCell = memo(function ListingImageCell({item, garmentCode, onSelectGarment, sourceSort, onPreviewStart, canDelete, onImageDeleted, renderSets, overview}: Props) {
   const [open, setOpen] = useState(false);
   const targetGarments = resolveTargetGarments(item);
-  const hasBundleTabs = targetGarments.length > 1 || (targetGarments[0] && targetGarments[0] !== "C1717");
+  const badges = savedMediaSets(item, targetGarments);
+  const hasBundleTabs = Boolean(renderSets) || targetGarments.length > 1 || (targetGarments[0] && targetGarments[0] !== "C1717");
   const [modalGarment, setModalGarment] = useState<GarmentCode>(() => (garmentCode || targetGarments[0] || "C1717") as GarmentCode);
   useEffect(() => {
     if (garmentCode) setModalGarment(garmentCode);
@@ -533,7 +538,6 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
   const [rerunNotice, setRerunNotice] = useState("");
   const rerunLock = useRef(false);
   const galleryCache = useRef<GalleryCache | null>(null);
-  const badges = savedMediaSets(item, targetGarments);
   const isScopedBundleView = Boolean(garmentCode && (targetGarments.length > 1 || garmentCode !== "C1717"));
   const scopedBundle = isScopedBundleView && !badges.length
     ? resolveGarmentBundles(item).find(b => b.garmentCode === garmentCode)
@@ -800,10 +804,10 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     <ReviewViewer rows={picked} listingKey={item.listingKey} watermarkHold={
       item.extraction?.status === "watermark_hold" || item.extraction?.reason === "watermark_protected_source"}>
       {showReview => <button type="button"
-        className={hasCover ? "etsy-listing-image-reviews" : "etsy-listing-image-main is-pending"}
+        className={hasCover || renderSets ? "etsy-listing-image-reviews" : "etsy-listing-image-main is-pending"}
         aria-label={"Xem " + picked.length + " ảnh chờ duyệt cho " + item.pageTitle}
         onClick={() => { onPreviewStart?.(); showReview(0); }}>
-        {hasCover ? picked.length + " chờ duyệt" : <>
+        {hasCover || renderSets ? picked.length + " chờ duyệt" : <>
           <EtsyDeferredImage src={previewUrl(picked[0], "thumbnail")} alt={picked[0].label} />
           <GarmentTag code={reviewGarment(picked[0].label) || reviewSku || "C1717"} />
         </>}
@@ -811,17 +815,17 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     </ReviewViewer>
   );
   return <>
-    <td className="etsy-listing-image-cell" data-etsy-col="listingImage">
-      {badges.length > 0 && <div className="etsy-media-sets">
+    <td className="etsy-listing-image-cell" data-etsy-col="listingImage" colSpan={overview ? 3 : undefined}>
+      {renderSets ? renderSets(openGallery) : badges.length > 0 && <div className="etsy-media-sets">
         {badges.map(badge => <MediaCover key={badge.garmentCode} badge={badge}
           current={badges.length > 1 && badge.garmentCode === garmentCode}
           pageTitle={item.pageTitle} onOpen={openGallery} />)}
       </div>}
       {reviewTrigger && <div className="etsy-media-reviews">
         {reviewTrigger}
-        {!hasCover && <span className="etsy-listing-image-reviews">{picked.length} chờ duyệt</span>}
+        {!hasCover && !renderSets && <span className="etsy-listing-image-reviews">{picked.length} chờ duyệt</span>}
       </div>}
-      {!badges.length && !reviewTrigger && <div className="etsy-listing-image-layout is-empty">
+      {!renderSets && !badges.length && !reviewTrigger && <div className="etsy-listing-image-layout is-empty">
         <span className="etsy-listing-image-pending">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
             strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

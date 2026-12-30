@@ -107,11 +107,12 @@ function CopyField({label, value, count, richDescription = false}: {
   </section>;
 }
 
-export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, garmentCode, onSelectGarment}: {
+export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, garmentCode, onSelectGarment, onDialogClose}: {
+  onDialogClose?: () => void;
   item: Listing; canManage: boolean; optimizerEnabled: boolean; onQueued: () => void;
   garmentCode?: GarmentCode; onSelectGarment?: (sku: GarmentCode) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(onDialogClose));
   const [localGarment, setLocalGarment] = useState<GarmentCode | null>(null);
   const [detail, setDetail] = useState<TikTokListingView | null>(null);
   const [loading, setLoading] = useState(false);
@@ -128,7 +129,9 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
 
   const activeGarment = localGarment ?? garmentCode ?? resolveActiveGarment(item);
   useEffect(() => { setLocalGarment(null); }, [garmentCode, item.listingKey]);
+  const detailRequest = useRef(0);
   const selectBundleGarment = (sku: GarmentCode) => {
+    detailRequest.current++;
     setDetail(null);
     setLocalGarment(sku);
     onSelectGarment?.(sku);
@@ -151,21 +154,27 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
   }));
   const canGenerate = canManage && optimizerEnabled && canQueueTikTokDraft(status);
   const loadDetail = useCallback(async () => {
+    const request = ++detailRequest.current;
     setLoading(true); setError("");
     try {
       const next = await spyFetch<TikTokListingView>(
         "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing" + gQuery);
+      if (request !== detailRequest.current) return null;
+      if (next.garmentCode && next.garmentCode !== activeGarment) throw new Error("Bản nháp không khớp mã áo");
       setDetail(next);
       return next;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không thể tải bản nháp");
+      if (request === detailRequest.current) setError(err instanceof Error ? err.message : "Không thể tải bản nháp");
       return null;
     } finally {
-      setLoading(false);
+      if (request === detailRequest.current) setLoading(false);
     }
-  }, [item.listingKey, gQuery]);
+  }, [item.listingKey, gQuery, activeGarment]);
   const closeDialog = () => {
+    detailRequest.current++;
+    setDetail(null);
     setOpen(false);
+    onDialogClose?.();
     if (queuedInDialog.current) {
       queuedInDialog.current = false;
       onQueued();
@@ -267,14 +276,15 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
   };
   const refreshResearch = async () => {
     if (!canManage || !result || detailStatus !== "needs_fact_check" || researching) return;
+    const request = ++detailRequest.current;
     setResearching(true); setError("");
     try {
       const next = await spyFetch<TikTokListingView>(
         "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/ytrends/refresh" + gQuery,
         {method: "POST"});
-      setDetail(next);
+      if (request === detailRequest.current) setDetail(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "YTrends chưa sẵn sàng");
+      if (request === detailRequest.current) setError(err instanceof Error ? err.message : "YTrends chưa sẵn sàng");
     } finally {
       setResearching(false);
     }
@@ -289,7 +299,8 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
     }
   };
 
-  return <td className="etsy-tiktok-listing-cell">
+  return <>
+    {!onDialogClose && <td className="etsy-tiktok-listing-cell">
     <div className="etsy-tiktok-cell-stack">
       <button type="button" className={"etsy-tiktok-listing-open" +
         (hasDraft || previewRows.length > 0 ? " has-preview" : " is-empty")} ref={triggerRef}
@@ -337,6 +348,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
       </button>}
       {!optimizerEnabled && <span className="etsy-tiktok-offline">Worker đang tắt</span>}
     </div>
+    </td>}
     {open && typeof document !== "undefined" && createPortal(
       <div className="etsy-tiktok-dialog-backdrop" onClick={closeDialog}>
         <section className="etsy-tiktok-dialog" role="dialog" aria-modal="true"
@@ -468,5 +480,5 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
           </div>
         </section>
       </div>, document.body)}
-  </td>;
+  </>;
 }
