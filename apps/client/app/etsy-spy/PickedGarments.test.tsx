@@ -6,7 +6,10 @@ import type {GarmentCode, Listing} from "./api";
 import {allGarments, garmentSets, pickedPage, PickedGarmentCells, type GarmentMode} from "./PickedGarments";
 
 (globalThis as typeof globalThis & {IS_REACT_ACT_ENVIRONMENT: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
-const item = {
+const item: Listing = {
+  sessionId:"fixture", keyword:"cat", sourceKind:"etsy", url:null, badge:null,
+  searchBadge:null, bought24h:null, views24h:null, inCarts:null, demandScore:null, observedAt:null,
+  tm:"", tmStatus:"unknown", tmSource:null, tmCheckedAt:null, tmSourceAsOf:null,
   listingKey: "101", picked: true, pageTitle: "Cat Club",
   targetGarments: ["C1717","G180","G500","G185"],
   listingImages: [
@@ -17,7 +20,7 @@ const item = {
   tiktokListingByGarment: {G180:{status:"completed", draft_only:true, search_terms_preview:["cat crewneck"]}},
   videoUgc: {status:"saved",count:1,videos:[{aspectRatio:"9:16",qaStatus:"pass",url:"/cat-tee.mp4"}]},
   videoUgcByGarment: {G180:{status:"saved",count:1,videos:[]}},
-} as Listing;
+};
 let root:Root|undefined;
 afterEach(() => {
   act(() => root?.unmount());
