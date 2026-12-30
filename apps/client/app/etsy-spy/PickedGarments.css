@@ -105,6 +105,17 @@
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-garment-mode] .etsy-product-row td.etsy-listing-image-cell {
     grid-column:1/-1!important; display:block!important; min-width:0; width:100%!important; max-width:none!important; box-sizing:border-box;
   }
+  /* The shared mobile card hides SEO. In Keywords, pair it with the active video. */
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products[data-garment-mode="keywords"]
+    .etsy-product-row td.etsy-tiktok-listing-cell {
+    display:block!important; grid-column:1 / span 2!important; min-width:0!important; max-width:none;
+    border-top:1px solid #edf1f7!important; padding:8px 0!important;
+  }
+  .etsy-data-table[data-garment-mode="keywords"] .etsy-tiktok-listing-cell::before {
+    content:"TikTok SEO"; display:block; margin-bottom:5px;
+    font-size:10px; line-height:1.25; font-weight:650; color:#65748a;
+  }
+  .etsy-data-table[data-garment-mode="keywords"] .etsy-tiktok-cell-stack {grid-template-columns:minmax(0,1fr);}
   .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-garment-mode="overview"] .etsy-product-row td.etsy-listing-image-cell::before {content:none!important;}
 }
 @media (max-width:380px) {.picked-scopes {grid-template-columns:repeat(2,1fr);}}
