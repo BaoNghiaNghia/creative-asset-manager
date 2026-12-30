@@ -1,6 +1,6 @@
 {
-  "build_commit": "5d1bab93d821e908ee926af6aff6d08f62af57ae",
-  "build_utc_timestamp": "2026-12-30T14:38:33.565Z",
+  "build_commit": "5de30cea34c01f38b0877445065e0529e8d1c513",
+  "build_utc_timestamp": "2026-12-30T23:31:42.185Z",
   "frontend_version": "0.1.0",
   "ui_contract": "cam-color-mix-v5",
   "ui_revision": 5
