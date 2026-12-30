@@ -36,9 +36,19 @@
   white-space: nowrap;
 }
 .etsy-spy-page .etsy-spy-topbar h1 {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cam-space-1);
   font-size: clamp(16px, 1.08cqi, 20px);
   color: var(--etsy-v2-ink);
   line-height: 1.35;
+}
+.etsy-spy-page .etsy-spy-topbar h1::before {
+  content: "";
+  flex: none;
+  width: 1em;
+  height: 1em;
+  background: url("../../assets/logos/tiktok-spy.svg") center / contain no-repeat;
 }
 .etsy-spy-page .etsy-spy-topbar :is(.workspace-page-header-eyebrow, .workspace-page-header-description, .etsy-spy-context),
 .etsy-spy-page .etsy-spy-topbar :is(.etsy-compact-view-field, .etsy-compact-market, .etsy-tools-toggle) {

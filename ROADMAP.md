@@ -49,6 +49,18 @@ Reconcile the approved pilot sets and subsequent native Picked photos with their
 
 # Implementation Roadmap
 
+## 2026-12-30 — Full Tiktok Spy MCP access for all users
+
+Open full Tiktok Spy (unified Etsy & Amazon, Multi-Garment Sequential Bundles, 18 query datasets, 39 workflow actions, and US Commercial Trending Music) to all active workspace users via RBAC role defaults and self-service `/settings/mcp` keys.
+
+## 2026-12-30 — TikTok Spy title
+
+Place the supplied TikTok mark before the title at the current font size. Keep the single-row toolbar and existing compact title visibility.
+
+## 2026-12-28 — Single-row TikTok Spy toolbar
+
+Group the overview, Picked SMS counts, marketplace selection, search and tools on one row.
+
 ## 2026-12-17 — Prioritize new Design extractions
 
 - [x] Drain new work across both scopes before retries, recover proven older timeouts and share two attempts per listing across reviewed and automatic recovery.

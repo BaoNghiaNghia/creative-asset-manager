@@ -1,3 +1,15 @@
+## 2026-12-30 — Full Tiktok Spy MCP access for all users
+
+Granted `etsy_spy.read` and `etsy_spy.manage` to default `viewer` and `operator` roles, expanded Tiktok Spy MCP tools (`cam_etsy_spy_query`, `cam_etsy_spy_get_listing`, `cam_etsy_spy_action`, `cam_tiktok_trending_music`, `cam://etsy-spy/*`) across unified Etsy & Amazon ASINs, Multi-Garment Sequential Bundles (`C1717`, `G180`, `G185`, `G500`), and all 39 UI workflow actions, pre-selected full Read & Write scopes on `/settings/mcp`, and added direct MCP navigation in Tiktok Spy and the workspace sidebar. All backend authorization/MCP suites and frontend Vitest/TypeScript checks passed.
+
+## 2026-12-30 — TikTok Spy title
+
+Scoped the decorative SVG to the TikTok Spy heading. Chrome fixture checks passed at 320, 390, 440, 768, 1024, 1280, 1440, 1600, 1920 and 2160 CSS pixels. The icon follows the 16–20 px title, with no toolbar overflow or new browser errors. Picked still selects and the heading retains its accessible name. Physical devices were not tested. No API, data, dependency or permission changes. Rollback uses the previous frontend release.
+
+## 2026-12-28 — Single-row TikTok Spy toolbar
+
+Chrome and Firefox fixture PASS for desktop, tablet and phone viewports from 320 to 2240 px.
+
 ## 2026-12-23 — Continue Picked dispatch while a result awaits reconciliation
 
 A Codex CLI had a fresh ready signal and 19% weekly capacity, but its previous gallery had an unconfirmed Send without any CAM receipt for more than 18 hours. A normal automatic claim now considers other galleries after the existing 30-minute review delay. Only the matched Codex owner with fresh ready capacity can yield. A current preview, receipt mismatch, revision, quota observation, active lease, manual QA hold, or targeted claim prevents this fallback. The held Send and its ticket remain on the original worker for late delivery. No retry or fabricated approval occurs. The newly reserved gallery still runs to ten. An unresolved gallery can still require operator review.
