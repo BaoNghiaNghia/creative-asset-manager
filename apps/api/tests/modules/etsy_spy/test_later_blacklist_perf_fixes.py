@@ -279,3 +279,32 @@ def test_incremental_add_and_remove_seeds_match_full_refresh_exactly(scenario):
     full_state = snapshot()
     assert incremental_state == full_state
 
+
+def test_extraction_queries_use_pg_array_hash_antijoin_and_scoped_keys():
+    from types import SimpleNamespace
+    from app.modules.etsy_spy.extraction import (
+        extraction_access_condition,
+        missing_eligible_query,
+    )
+
+    pg = postgresql.dialect()
+    missing_sql = str(missing_eligible_query("boostgame", pg_array=True).compile(dialect=pg))
+    assert "array_agg(" in missing_sql
+    assert "LIKE ANY" in missing_sql
+    assert "NOT IN (SELECT processing_jobs.entity_id" in missing_sql
+    assert "replace(etsy_spy_blacklist.phrase" not in missing_sql
+
+    fake_pg_db = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        connection=lambda: None,
+    )
+    scoped_cond = extraction_access_condition(
+        "boostgame", db=fake_pg_db, listing_keys=["1838568396"]
+    )
+    access_sql = str(scoped_cond.compile(dialect=pg))
+    assert "array_agg(" in access_sql
+    assert "LIKE ANY" in access_sql
+    assert "replace(etsy_spy_blacklist.phrase" not in access_sql
+    assert "etsy_spy_listings.listing_key IN (" in access_sql
+
+

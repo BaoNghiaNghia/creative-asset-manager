@@ -116,11 +116,14 @@ def internal_designs(tenant, keys):
 
 
 def _eligibility(db, tenant, keys):
+    key_list = list(keys)
+    if not key_list:
+        return set(), set()
     picked = set(db.scalars(select(EtsySpyPicked.listing_key).where(
-        EtsySpyPicked.tenant_id == tenant, EtsySpyPicked.listing_key.in_(keys))))
-    allowed = set(db.scalars(select(Job.id).where(*scope(tenant), Job.entity_id.in_(keys),
-        Job.entity_id.not_in(internal_designs(tenant, keys)),
-        extraction_access_condition(tenant, db=db), render_allowed(tenant, Job.entity_id))))
+        EtsySpyPicked.tenant_id == tenant, EtsySpyPicked.listing_key.in_(key_list))))
+    allowed = set(db.scalars(select(Job.id).where(*scope(tenant), Job.entity_id.in_(key_list),
+        Job.entity_id.not_in(internal_designs(tenant, key_list)),
+        extraction_access_condition(tenant, db=db, listing_keys=key_list), render_allowed(tenant, Job.entity_id))))
     return picked, allowed
 
 
@@ -274,13 +277,11 @@ def dispatchable(db, tenant, job):
 def busy(db, tenant, now):
     """Check the whole tenant, including delayed, locked and other-device work."""
     data = Job.payload_json
-    # A worker can miss a first pass because of SKIP LOCKED, provider
-    # binding, or next_attempt_at. None of these means the queue drained.
-    pending = and_(
-        Job.status.in_(("pending", "retry")),
-        Job.attempt_count < Job.max_attempts,
-        extraction_access_condition(tenant, db=db),
-        render_allowed(tenant, Job.entity_id),
+    base = (
+        *scope(tenant),
+        Job.provider_key == EXTRACTION_ENGINE,
+        Job.cancellation_requested.is_(False),
+        data["retry"]["kind"].as_string().is_distinct_from(KIND),
     )
     cutoff = now - timedelta(minutes=10)
     state = data[FIELD]["state"].as_string()
@@ -292,11 +293,26 @@ def busy(db, tenant, now):
             and_(state.in_(("queued", "preparing", "waiting_result", "waiting_sync")),
                  data[FIELD]["observed_ms"].as_numeric(16, 0) >= int(cutoff.timestamp() * 1000))),
     )
+    if db.scalar(select(Job.id).where(
+        *base, ((Job.status == "processing") & (Job.lease_expires_at > now)) | waiting,
+    ).limit(1)) is not None:
+        return True
+    # A worker can miss a first pass because of SKIP LOCKED, provider
+    # binding, or next_attempt_at. None of these means the queue drained.
+    pending_base = (
+        *base,
+        Job.status.in_(("pending", "retry")),
+        Job.attempt_count < Job.max_attempts,
+        render_allowed(tenant, Job.entity_id),
+    )
+    cand_ids = list(
+        db.scalars(select(Job.entity_id).where(*pending_base).distinct().limit(500))
+    )
+    if not cand_ids:
+        return False
     return db.scalar(select(Job.id).where(
-        *scope(tenant), Job.provider_key == EXTRACTION_ENGINE,
-        Job.cancellation_requested.is_(False),
-        data["retry"]["kind"].as_string().is_distinct_from(KIND),
-        pending | ((Job.status == "processing") & (Job.lease_expires_at > now)) | waiting,
+        *pending_base,
+        extraction_access_condition(tenant, db=db, listing_keys=cand_ids),
     ).limit(1)) is not None
 
 

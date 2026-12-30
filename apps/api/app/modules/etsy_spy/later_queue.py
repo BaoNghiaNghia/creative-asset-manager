@@ -204,7 +204,19 @@ def refresh_later_matches(
         )
     )
     if not seed_items and keys is not None:
-        return {"matched": 0, "checked": 0}
+        stale = list(
+            db.scalars(
+                select(LaterMatch.listing_key).where(
+                    LaterMatch.tenant_id == tenant,
+                    LaterMatch.listing_key.in_(keys),
+                    LaterMatch.state == "matched",
+                )
+            )
+        )
+        if not stale:
+            return {"matched": 0, "checked": 0}
+        changed = _apply_match_mutations(db, tenant, [], {}, stale)
+        return {"matched": changed, "checked": len(keys)}
 
     title_query = select(Listing.listing_key, Listing.title).where(
         Listing.tenant_id == tenant, Listing.is_current.is_(True),

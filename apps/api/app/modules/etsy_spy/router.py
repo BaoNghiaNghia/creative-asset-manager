@@ -284,19 +284,19 @@ def _source_qualified_condition(source: str, *, pairs: Any = None):
 def _picked_condition(tenant: str):
     # One selection per tenant and Etsy Listing ID, regardless of the
     # number of sessions, keywords or Search/Shop observations.
-    return (select(literal(1)).select_from(Picked)
-            .where(Picked.tenant_id == tenant,
-                   Picked.listing_key == Listing.listing_key)
-            .exists())
+    return Listing.listing_key.in_(
+        select(Picked.listing_key).where(Picked.tenant_id == tenant)
+    )
 
 
 def _later_condition(tenant: str):
     # Matching is materialized once per Etsy Listing ID. Dismissals persist.
-    return (select(literal(1)).select_from(LaterMatch)
-            .where(LaterMatch.tenant_id == tenant,
-                   LaterMatch.listing_key == Listing.listing_key,
-                   LaterMatch.state == "matched")
-            .exists())
+    return Listing.listing_key.in_(
+        select(LaterMatch.listing_key).where(
+            LaterMatch.tenant_id == tenant,
+            LaterMatch.state == "matched",
+        )
+    )
 
 
 def _auto_later_substrings(configured: set[str]) -> tuple[str, ...]:
@@ -702,6 +702,8 @@ def _listing_state_conditions(
         else and_(not_(picked), not_(manual_later), not_(auto_later))
     )
     condition = [Listing.tenant_id == tenant, membership]
+    if listing_keys is not None:
+        condition.append(Listing.listing_key.in_(listing_keys))
     # Picked is a durable, explicit user selection. Blacklist, Scout expiry,
     # source qualification and Custom filters govern DISCOVERY, not access to
     # already selected records and their existing private design PNGs.
@@ -2300,10 +2302,12 @@ async def replace_listing_thumbnail(
         raise HTTPException(422, "Use a direct HTTPS Etsy CDN image URL")
     tenant = principal.active_tenant_id
     lock_extraction_queue(db, tenant)
+    is_pg = _is_postgresql(db)
     listing = None
     for scope in ("picked", "eligible"):
         listing = db.scalar(select(Listing).where(
-            *_listing_state_conditions(tenant, scope), Listing.listing_key == listing_key,
+            *_listing_state_conditions(tenant, scope, pg_array=is_pg, listing_keys=[listing_key]),
+            Listing.listing_key == listing_key,
         ).order_by(desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
         if listing is not None:
             break
@@ -2450,7 +2454,10 @@ def listing_extraction_status(
             return {"listingKey": listing_key, "status": "not_picked", "job_id": None}
         if job is None:
             current = db.scalar(select(Listing.listing_key).where(
-                *_listing_state_conditions(tenant, "eligible"), Listing.listing_key == listing_key).limit(1))
+                *_listing_state_conditions(
+                    tenant, "eligible", pg_array=_is_postgresql(db), listing_keys=[listing_key]
+                ),
+                Listing.listing_key == listing_key).limit(1))
             return {"listingKey": listing_key, "status": ("not_queued" if eligible_extraction_enabled() else "disabled")
                     if current else "not_picked", "job_id": None}
     if job is None:

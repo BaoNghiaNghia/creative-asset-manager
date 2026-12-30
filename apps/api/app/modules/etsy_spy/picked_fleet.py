@@ -1486,8 +1486,19 @@ def command(db, device, body):
         return {"task":None,"reason":"picked_extraction"}
     eligible_turn = preference != "listing" and _orchestrator_scope_order(db,t)[0] == "eligible"
     if eligible_turn:
-        eligible_turn = bool(db.scalar(ready.where(Job.entity_id.not_in(picked), extraction_access_condition(t, db=db)).limit(1))
-                             or enqueue_next_eligible(db,t))
+        ready_unpicked = ready.where(Job.entity_id.not_in(picked))
+        ready_cand_ids = list(
+            db.scalars(ready_unpicked.with_only_columns(Job.entity_id).distinct().limit(200))
+        )
+        has_ready_eligible = bool(
+            ready_cand_ids
+            and db.scalar(
+                ready_unpicked.where(
+                    extraction_access_condition(t, db=db, listing_keys=ready_cand_ids)
+                ).limit(1)
+            )
+        )
+        eligible_turn = bool(has_ready_eligible or enqueue_next_eligible(db,t))
     local,active=legacy_inventory(workers)
     reasons = Counter()
     def reason(k):

@@ -671,24 +671,45 @@ def read_agent_extraction_queue(
         job.payload_json["retry"]["source_job_id"].as_string().is_not(None),
         job.payload_json["thumbnail_override_url"].as_string().is_not(None),
     )
-    rows = db.execute(select(
-        func.count().filter(waiting & eligible & (job.next_attempt_at <= now)),
-        func.count().filter(waiting & eligible & (job.next_attempt_at > now)),
-        func.count().filter(waiting & eligible & manual),
-        func.count().filter(waiting & ~eligible),
-        func.count().filter(job.status == "processing"),
-        func.count().filter((job.status == "processing") & manual),
-        func.count().filter((job.status == "processing") & (job.lease_expires_at <= now)),
-        func.count().filter(waiting & eligible & (job.payload_json["source_scope"].as_string() == "eligible")),
-    ).where(
-        job.tenant_id == agent.tenant_id,
-        job.job_type == EXTRACTION_JOB_TYPE,
-        job.provider_key == EXTRACTION_ENGINE,
-        job.entity_type == "etsy_listing",
-        job.cancellation_requested.is_(False),
-        extraction_access_condition(agent.tenant_id, db=db),
-    )).one()
-    ready, delayed, retries, exhausted, processing, processing_retry, expired, eligible_waiting = map(int, rows)
+    active_statuses = ("pending", "retry", "processing")
+    active_ids = list(
+        db.scalars(
+            select(job.entity_id)
+            .where(
+                job.tenant_id == agent.tenant_id,
+                job.job_type == EXTRACTION_JOB_TYPE,
+                job.provider_key == EXTRACTION_ENGINE,
+                job.entity_type == "etsy_listing",
+                job.cancellation_requested.is_(False),
+                job.status.in_(active_statuses),
+            )
+            .distinct()
+            .limit(1000)
+        )
+    )
+    if not active_ids:
+        ready = delayed = retries = exhausted = processing = processing_retry = expired = eligible_waiting = 0
+    else:
+        scoped_keys = active_ids if len(active_ids) < 1000 else None
+        rows = db.execute(select(
+            func.count().filter(waiting & eligible & (job.next_attempt_at <= now)),
+            func.count().filter(waiting & eligible & (job.next_attempt_at > now)),
+            func.count().filter(waiting & eligible & manual),
+            func.count().filter(waiting & ~eligible),
+            func.count().filter(job.status == "processing"),
+            func.count().filter((job.status == "processing") & manual),
+            func.count().filter((job.status == "processing") & (job.lease_expires_at <= now)),
+            func.count().filter(waiting & eligible & (job.payload_json["source_scope"].as_string() == "eligible")),
+        ).where(
+            job.tenant_id == agent.tenant_id,
+            job.job_type == EXTRACTION_JOB_TYPE,
+            job.provider_key == EXTRACTION_ENGINE,
+            job.entity_type == "etsy_listing",
+            job.cancellation_requested.is_(False),
+            job.status.in_(active_statuses),
+            extraction_access_condition(agent.tenant_id, db=db, listing_keys=scoped_keys),
+        )).one()
+        ready, delayed, retries, exhausted, processing, processing_retry, expired, eligible_waiting = map(int, rows)
     return {"protocol": "cam-extraction-queue-v1", "complete": True,
             "ready": ready, "delayed": delayed, "waiting": ready + delayed,
             "manual_retry": retries, "exhausted": exhausted,
@@ -745,15 +766,15 @@ def claim_image_job(
         return {"task":None,"pause_reason":"preparing_role"}
     # Even an expired processing lease is unresolved until /check-job or a
     # fenced reclaim. Returning another task here strands the first one.
-    owned = list(db.scalars(select(ProcessingJobModel).where(
+    raw_owned = list(db.scalars(select(ProcessingJobModel).where(
         ProcessingJobModel.tenant_id == agent.tenant_id,
         ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
         ProcessingJobModel.claimed_by == worker,
         ProcessingJobModel.status == "processing",
         ProcessingJobModel.cancellation_requested.is_(False),
-        extraction_access_condition(agent.tenant_id, db=db),
     ).order_by(ProcessingJobModel.claimed_at.desc(),
-               ProcessingJobModel.id.desc()).limit(2)))
+               ProcessingJobModel.id.desc()).limit(8)))
+    owned = [j for j in raw_owned if extraction_job_allowed(db, agent.tenant_id, j)][:2]
     if len(owned) > 1:
         return {"task": None, "pause_reason": "conflicting_processing_claims"}
     previous = owned[0] if owned else None
@@ -818,7 +839,9 @@ def claim_image_job(
             ProcessingJobModel.lease_expires_at <= now,
             ProcessingJobModel.cancellation_requested.is_(False),
             ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
-            extraction_access_condition(agent.tenant_id, db=db),
+            extraction_access_condition(
+                agent.tenant_id, db=db, listing_keys=[previous.entity_id]
+            ),
         ).with_for_update(skip_locked=True).limit(1))
         if job is None:
             return {"task": None, "pause_reason": "existing_lease_not_reclaimable"}
@@ -828,10 +851,11 @@ def claim_image_job(
     else:
         # Current Picked membership, not historical source_scope or numeric
         # retry priority, is the authority for extraction scheduling.
-        picked = select(EtsySpyPicked.listing_key).where(
-            EtsySpyPicked.tenant_id == agent.tenant_id,
-            EtsySpyPicked.listing_key == ProcessingJobModel.entity_id,
-        ).correlate(ProcessingJobModel).exists()
+        picked = ProcessingJobModel.entity_id.in_(
+            select(EtsySpyPicked.listing_key).where(
+                EtsySpyPicked.tenant_id == agent.tenant_id,
+            )
+        )
         if requested_orchestrator:
             scopes = _orchestrator_scope_order(db, agent.tenant_id)
         else:
@@ -849,39 +873,39 @@ def claim_image_job(
             ).limit(1)) is not None
             scopes = ("picked",) if picked_backlog else ("picked", "eligible")
 
-        candidates = (
-            select(ProcessingJobModel)
-            .where(
-                render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
-                ProcessingJobModel.tenant_id == agent.tenant_id,
-                ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
-                ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
-                or_(
-                    and_(
-                        ProcessingJobModel.status.in_(("pending", "retry")),
-                        ProcessingJobModel.next_attempt_at <= now,
-                    ),
-                    and_(
-                        ProcessingJobModel.status == "processing",
-                        ProcessingJobModel.lease_expires_at <= now,
-                        not requested_gemini,
-                        # A sent Gemini attempt must not be stolen on timeout.
-                        ProcessingJobModel.payload_json["execution_provider"].as_string()
-                        .is_distinct_from(GEMINI_WEB_PROVIDER),
-                    ),
+        candidate_filters = (
+            render_allowed(agent.tenant_id, ProcessingJobModel.entity_id),
+            ProcessingJobModel.tenant_id == agent.tenant_id,
+            ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
+            ProcessingJobModel.provider_key == EXTRACTION_ENGINE,
+            or_(
+                and_(
+                    ProcessingJobModel.status.in_(("pending", "retry")),
+                    ProcessingJobModel.next_attempt_at <= now,
                 ),
-                ProcessingJobModel.cancellation_requested.is_(False),
-                ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
-                # Reviewed retries never bypass a refusal by switching providers.
-                or_(ProcessingJobModel.payload_json["retry"]["provider"].as_string().is_(None),
-                    ProcessingJobModel.payload_json["retry"]["provider"].as_string()
-                    == ("gemini_web" if requested_gemini else "chatgpt")),
-                # Retrying a Gemini row also requires explicit reconciliation;
-                # never silently reroute an ambiguous provider result.
-                ProcessingJobModel.payload_json["execution_provider"].as_string()
-                .is_distinct_from(GEMINI_WEB_PROVIDER),
-                extraction_access_condition(agent.tenant_id, db=db),
-            )
+                and_(
+                    ProcessingJobModel.status == "processing",
+                    ProcessingJobModel.lease_expires_at <= now,
+                    not requested_gemini,
+                    # A sent Gemini attempt must not be stolen on timeout.
+                    ProcessingJobModel.payload_json["execution_provider"].as_string()
+                    .is_distinct_from(GEMINI_WEB_PROVIDER),
+                ),
+            ),
+            ProcessingJobModel.cancellation_requested.is_(False),
+            ProcessingJobModel.attempt_count < ProcessingJobModel.max_attempts,
+            # Reviewed retries never bypass a refusal by switching providers.
+            or_(ProcessingJobModel.payload_json["retry"]["provider"].as_string().is_(None),
+                ProcessingJobModel.payload_json["retry"]["provider"].as_string()
+                == ("gemini_web" if requested_gemini else "chatgpt")),
+            # Retrying a Gemini row also requires explicit reconciliation;
+            # never silently reroute an ambiguous provider result.
+            ProcessingJobModel.payload_json["execution_provider"].as_string()
+            .is_distinct_from(GEMINI_WEB_PROVIDER),
+        )
+        base_candidates = (
+            select(ProcessingJobModel)
+            .where(*candidate_filters)
             .order_by(desc(ProcessingJobModel.priority), ProcessingJobModel.created_at,
                       ProcessingJobModel.id)
             .with_for_update(skip_locked=True).limit(1)
@@ -889,13 +913,36 @@ def claim_image_job(
         # New design work wins across BOTH queues. Eligible may have listings
         # without any job row yet. Existing queued recoveries must yield too.
         kind = ProcessingJobModel.payload_json["retry"]["kind"].as_string()
-        primary = candidates.where(kind.is_distinct_from(design_retry.KIND))
+        primary_base = base_candidates.where(kind.is_distinct_from(design_retry.KIND))
+        job = None
         for dispatch_scope in scopes:
             if dispatch_scope == "eligible":
                 from .extraction import newest_eligible_job
-                job = newest_eligible_job(db, agent.tenant_id, primary.where(~picked))
+                unpicked_ids = list(
+                    db.scalars(
+                        select(ProcessingJobModel.entity_id)
+                        .where(*candidate_filters, kind.is_distinct_from(design_retry.KIND), ~picked)
+                        .distinct()
+                        .limit(500)
+                    )
+                )
+                if not unpicked_ids:
+                    job = enqueue_next_eligible(db, agent.tenant_id)
+                else:
+                    scoped_keys = unpicked_ids if len(unpicked_ids) < 500 else None
+                    job = newest_eligible_job(
+                        db,
+                        agent.tenant_id,
+                        primary_base.where(
+                            ~picked,
+                            extraction_access_condition(
+                                agent.tenant_id, db=db, listing_keys=scoped_keys
+                            ),
+                        ),
+                        listing_keys=scoped_keys,
+                    )
             else:
-                job = db.scalar(primary.where(picked))
+                job = db.scalar(primary_base.where(picked))
                 if job is None and requested_orchestrator:
                     from .picked_fleet import maybe_yield
                     if maybe_yield(db, agent.tenant_id, agent.id, now):
@@ -907,13 +954,36 @@ def claim_image_job(
         if job is None and requested_orchestrator and not design_retry.busy(db, agent.tenant_id, now):
             # Do not discover more Eligible listings in this pass. Drain queued
             # recoveries before creating another one, under the same tenant lock.
-            recoveries = candidates.where(kind == design_retry.KIND, design_retry.other_account(agent))
-            if requested_gemini:
-                # An expired ChatGPT lease remains in its original provider lane.
-                recoveries = recoveries.where(ProcessingJobModel.attempt_count == 0)
+            rec_filters = (
+                *candidate_filters,
+                kind == design_retry.KIND,
+                design_retry.other_account(agent),
+                *([ProcessingJobModel.attempt_count == 0] if requested_gemini else []),
+            )
             for refill in (False, True):
                 if refill and not design_retry.replenish(db, agent.tenant_id, now):
                     break
+                rec_ids = list(
+                    db.scalars(
+                        select(ProcessingJobModel.entity_id)
+                        .where(*rec_filters)
+                        .distinct()
+                        .limit(500)
+                    )
+                )
+                if not rec_ids:
+                    continue
+                rec_scoped = rec_ids if len(rec_ids) < 500 else None
+                recoveries = base_candidates.where(
+                    kind == design_retry.KIND,
+                    design_retry.other_account(agent),
+                    extraction_access_condition(
+                        agent.tenant_id, db=db, listing_keys=rec_scoped
+                    ),
+                )
+                if requested_gemini:
+                    # An expired ChatGPT lease remains in its original provider lane.
+                    recoveries = recoveries.where(ProcessingJobModel.attempt_count == 0)
                 for dispatch_scope in scopes:
                     job = db.scalar(recoveries.where(picked if dispatch_scope == "picked" else ~picked))
                     if job is not None:
