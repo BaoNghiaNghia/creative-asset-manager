@@ -130,13 +130,9 @@ def test_all_15_section_9_ratios_all_sizes_and_88_pinned_shades(sku: str, covera
             assert f.fit_width_mm <= float(flash["platen_width_mm"]) + 1e-6
             assert f.fit_height_mm <= float(flash["platen_height_mm"]) + 1e-6
 
-    renderer = (
-        picked_stock.AUTO_FRAME_V2_1_VERSION
-        if sku == "C1717"
-        else picked_stock.MULTI_STOCK_V2_1_VERSION
-    )
-    for shade in picked_stock.PINS_BY_GARMENT[sku]:
-        cal = print_frames.stock_calibration_v2(sku, shade, engine_version="v2.1")
+    renderer = picked_stock.active_v2_1_renderer(sku)
+    for shade in picked_stock.pins_for_garment(sku, renderer):
+        cal = print_frames.stock_calibration_v2(sku, shade, engine_version="v2.1", renderer=renderer)
         for ratio in SECTION_9_RATIOS:
             h = 1000
             w = round(ratio * h)
@@ -152,6 +148,8 @@ def test_all_15_section_9_ratios_all_sizes_and_88_pinned_shades(sku: str, covera
 
 
 def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.etsy_spy import picked_neck
+
     arr = np.zeros((1600, 2000, 4), dtype=np.uint8)
     arr[300:1100, 400:1600] = [230, 120, 60, 255]
     master_buf = io.BytesIO()
@@ -162,6 +160,11 @@ def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytes
     cases = (
         ("C1717", "True Navy", picked_stock.AUTO_FRAME_V2_1_VERSION, (2000, 2500), 10000),
         ("C1717", "Ivory", picked_stock.AUTO_FRAME_V2_1_VERSION, (1888, 1843), 10000),
+        ("G180", "Sand", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
+        ("G180", "Ash", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
+        ("G180", "Sport Gray", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
+        ("G180", "Heather Dark Green", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
+        ("G180", "Heather Scarlet Red", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
         ("G180", "Navy", picked_stock.MULTI_STOCK_V2_1_VERSION, (1600, 2000), 10000),
         ("G185", "Royal", picked_stock.MULTI_STOCK_V2_1_VERSION, (1600, 2000), 10000),
         ("G500", "Black", picked_stock.MULTI_STOCK_V2_1_VERSION, (1600, 2000), 10000),
@@ -177,7 +180,7 @@ def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytes
         Image.fromarray(fake_stock_arr, mode="RGBA").save(s_buf, format="PNG")
         stock_bytes = s_buf.getvalue()
         fake_pin = hashlib.sha256(stock_bytes).hexdigest()
-        monkeypatch.setitem(picked_stock.PINS_BY_GARMENT[sku], shade, fake_pin)
+        monkeypatch.setitem(picked_stock.pins_for_garment(sku, renderer), shade, fake_pin)
 
         x, y, W, H = picked_stock.geometry_v2_for_sku(
             sku, arr, shade, "front", coverage_bp=cov_bp, renderer=renderer
@@ -213,6 +216,7 @@ def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytes
         )[:40]
         item = {
             "garment_code": sku,
+            "slot": 1,
             "pack_id": pack_id,
             "placement": "front",
             "source_sha256": src_sha,
@@ -232,6 +236,7 @@ def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytes
         picked_stock.verify(listing, item, payload, out_bytes)
         assert item["neck_review"]["passed"] is True
         assert item["neck_review"]["policy"] == renderer
+        assert picked_neck.verified(listing, item) is True
         if cov_bp is not None:
             assert item["neck_review"]["coverage_bp"] == cov_bp
 
@@ -255,6 +260,7 @@ def test_jenca_9_16_video_synchronizes_both_v2_and_v2_1_renderers() -> None:
     }
     for sku, renderer in (
         ("C1717", "C1717_STOCK_INK_7"),
+        ("G180", "GILDAN_STOCK_INK_4"),
         ("G180", "GILDAN_STOCK_INK_3"),
         ("G185", "GILDAN_STOCK_INK_3"),
         ("G500", "GILDAN_STOCK_INK_3"),
@@ -281,7 +287,7 @@ def test_bit_exact_js_python_parity_across_10032_vectors() -> None:
     all_ratios = (
         0.5, 0.7, 0.8, 1.0, 1.2, 1.4, 1.499, 1.5, 1.501, 1.65, 1.75, 2.0, 2.4, 2.5, 3.0, 3.6, 4.0, 5.0, 8.0,
     )
-    expected_js_sha256 = "99438fedd2c4f725d80187f1ec43bf8b5f09d4efc5812ab4b4bfcd002012fff4"
+    expected_js_sha256 = "a9b95303018e6648e8d0135609d0a473485bc8b5d4bfa3f956352bb6126bb217"
     py_vectors = []
     for sku in GARMENTS:
         shades = list(picked_stock.PINS_BY_GARMENT[sku].keys())
@@ -306,7 +312,7 @@ def test_bit_exact_js_python_parity_across_10032_vectors() -> None:
                         renderer = (
                             (picked_stock.AUTO_FRAME_V2_VERSION if eng == "v2" else picked_stock.AUTO_FRAME_V2_1_VERSION)
                             if sku == "C1717"
-                            else (picked_stock.MULTI_STOCK_V2_VERSION if eng == "v2" else picked_stock.MULTI_STOCK_V2_1_VERSION)
+                            else (picked_stock.MULTI_STOCK_V2_VERSION if eng == "v2" else picked_stock.active_v2_1_renderer(sku))
                         )
                         box = list(
                             picked_stock.geometry_for_sku(

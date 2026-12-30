@@ -69,7 +69,7 @@ def verified(listing, item):
     if "stock_main" in item:
         from . import picked_stock as stock
         s = item["stock_main"]
-        pins = stock.PINS_BY_GARMENT.get(sku, {})
+        pins = stock.pins_for_garment(sku, s.get("renderer")) or {}
         return (isinstance(p, dict) and stock.renderer_allowed(sku, s.get("renderer"), item.get("placement"))
                 and s["stock"] == pins.get(s["shade"])
                 and p.get("passed") is True and p.get("brand") == stock.BRAND_BY_GARMENT.get(sku)

@@ -81,8 +81,8 @@ def test_all_16_ratios_all_sizes_and_all_pinned_shades(sku: str, coverage: float
         if sku == "C1717"
         else picked_stock.MULTI_STOCK_V2_VERSION
     )
-    for shade in picked_stock.PINS_BY_GARMENT[sku]:
-        cal = print_frames.stock_calibration_v2(sku, shade)
+    for shade in picked_stock.pins_for_garment(sku, renderer):
+        cal = print_frames.stock_calibration_v2(sku, shade, engine_version="v2", renderer=renderer)
         for ratio in REQUIRED_RATIOS:
             h = 1000
             w = round(ratio * h)
@@ -140,7 +140,7 @@ def test_special_design_cases_rgba_and_picked_stock_verify_roundtrip(monkeypatch
         Image.fromarray(fake_stock_arr, mode="RGBA").save(s_buf, format="PNG")
         stock_bytes = s_buf.getvalue()
         fake_pin = hashlib.sha256(stock_bytes).hexdigest()
-        monkeypatch.setitem(picked_stock.PINS_BY_GARMENT[sku], shade, fake_pin)
+        monkeypatch.setitem(picked_stock.pins_for_garment(sku, renderer), shade, fake_pin)
 
         x, y, W, H = picked_stock.geometry_v2_for_sku(sku, arr, shade, "front", renderer=renderer)
         cropped = arr[300:1100, 400:1600]

@@ -50,6 +50,8 @@ def test_pinned_shades_match_anchor_choices_and_sms_palette(sku, expected_count)
     choices = anchor.choices_for(sku)
     assert len(pins) == expected_count
     assert tuple(pins.keys()) == choices
+    if sku == "G180":
+        assert tuple(st.G180_LEGACY_PINS.keys()) == choices
     for shade, sha_pin in pins.items():
         assert len(sha_pin) == 64
         resolved = sms_sync.resolve_color(sku, shade)
@@ -93,7 +95,7 @@ def test_gildan_stock_parse_verify_neck_and_tamper_rejection(sku, shade, placeme
     listing = "1234567890"
     pack = "sp-" + "1" * 40
     src_sha = "a" * 64
-    real_pin = st.PINS_BY_GARMENT[sku][shade]
+    real_pin = st.pins_for_garment(sku, st.MULTI_STOCK_VERSION)[shade]
     child = "sg-" + st.fingerprint(
         st.MULTI_STOCK_VERSION, listing, pack, src_sha, st.digest(raw_master),
         placement, shade, real_pin, st.digest(raw_out)

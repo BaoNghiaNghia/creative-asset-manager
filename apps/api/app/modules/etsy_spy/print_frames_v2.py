@@ -32,7 +32,9 @@ DEFAULT_GARMENT_COVERAGE: dict[str, float] = {
 }
 
 V2_LEGACY_RENDERER_IDS = frozenset({"C1717_STOCK_INK_6", "GILDAN_STOCK_INK_2"})
-V2_1_RENDERER_IDS = frozenset({"C1717_STOCK_INK_7", "GILDAN_STOCK_INK_3"})
+V2_1_RENDERER_IDS = frozenset({"C1717_STOCK_INK_7", "GILDAN_STOCK_INK_3", "GILDAN_STOCK_INK_4"})
+G180_LEGACY_GILDAN_RENDERERS = frozenset({"GILDAN_STOCK_INK_1", "GILDAN_STOCK_INK_2", "GILDAN_STOCK_INK_3"})
+G180_PRESERVED_GILDAN_SHADES = frozenset({"Heather Scarlet Red", "Heather Dark Navy"})
 
 FLASHPOD_SPECS: dict[str, dict[str, float | int]] = {
     "C1717": {"platen_width_mm": 381.0, "platen_height_mm": 431.8, "ratio_num": 17, "ratio_den": 15, "canvas_w": 4500, "canvas_h": 5100},
@@ -183,7 +185,13 @@ def resolve_coverage(
     return DEFAULT_GARMENT_COVERAGE.get(sku, DEFAULT_COVERAGE)
 
 
-def stock_calibration_v2(sku: str, shade: str = "", *, engine_version: str = "v2.1") -> StockCalibrationV2:
+def stock_calibration_v2(
+    sku: str,
+    shade: str = "",
+    *,
+    engine_version: str = "v2.1",
+    renderer: str | None = None,
+) -> StockCalibrationV2:
     code = str(sku or "").strip().upper()
     legacy_v2 = engine_version == "v2"
     if code == "C1717":
@@ -238,23 +246,33 @@ def stock_calibration_v2(sku: str, shade: str = "", *, engine_version: str = "v2
             588,
         )
     if code == "G180":
-        high = shade in G180_HIGH_COLLAR
-        return StockCalibrationV2(
-            "G180",
-            shade,
-            902,
-            558.8,
-            1001,
-            445 if high else 495,
-            480,
-            1650,
-            None,
-            None,
-            62.0,
-            88.0 if legacy_v2 else 70.0,
-            (1195, 805),
-            573 if high else 621,
-        )
+        if legacy_v2 or renderer in G180_LEGACY_GILDAN_RENDERERS or shade in G180_PRESERVED_GILDAN_SHADES:
+            high = shade in G180_HIGH_COLLAR
+            return StockCalibrationV2(
+                "G180",
+                shade,
+                902,
+                558.8,
+                1001,
+                445 if high else 495,
+                480,
+                1650,
+                None,
+                None,
+                62.0,
+                88.0 if legacy_v2 else 70.0,
+                (1195, 805),
+                573 if high else 621,
+            )
+        if shade == "Ash":
+            return StockCalibrationV2("G180", shade, 904, 558.8, 1000, 290, 360, 1545, None, None, 62.0, 70.0, (1195, 805), 418)
+        if shade == "Sport Gray":
+            return StockCalibrationV2("G180", shade, 910, 558.8, 995, 330, 390, 1650, None, None, 62.0, 70.0, (1190, 800), 458)
+        if shade == "Dark Heather":
+            return StockCalibrationV2("G180", shade, 880, 558.8, 995, 336, 395, 1625, None, None, 62.0, 70.0, (1190, 800), 464)
+        if shade == "Heather Dark Green":
+            return StockCalibrationV2("G180", shade, 896, 558.8, 996, 372, 430, 1625, None, None, 62.0, 70.0, (1191, 801), 500)
+        return StockCalibrationV2("G180", shade, 908, 558.8, 1000, 316, 380, 1650, None, None, 62.0, 70.0, (1195, 805), 444)
     if code == "G185":
         max_gap = 78.0 if legacy_v2 else 60.0
         if shade in G185_TEMPLATE_A_RIGHT:
@@ -429,6 +447,7 @@ def choose_print_frame_v2(
     coverage: float | None = None,
     coverage_bp: int | None = None,
     engine_version: str = "v2.1",
+    renderer: str | None = None,
     confirmed_placement: str = "",
     spy_torso_ratio: float | None = None,
     approved_print_file: bool = False,
@@ -462,7 +481,7 @@ def choose_print_frame_v2(
     body_w_mm = GARMENT_BODY_WIDTH_MM[code][sz]
     flash = FLASHPOD_SPECS[code]
     platen_w, platen_h = float(flash["platen_width_mm"]), float(flash["platen_height_mm"])
-    cal = stock_calibration_v2(code, shade, engine_version=eng)
+    cal = stock_calibration_v2(code, shade, engine_version=eng, renderer=renderer)
     px_per_mm_m = cal.body_width_px / cal.body_width_mm
     size_ratio_to_m = sms_max_w / SMS_MAX_WIDTH_MM[code]["M"]
 
