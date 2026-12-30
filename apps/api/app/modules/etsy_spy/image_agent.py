@@ -168,13 +168,13 @@ def design_storage_capacity() -> dict:
 
 
 def daily_cap() -> int:
-    """Bound daily outbound claims to the intended 200/day pilot capacity."""
+    """Bound daily outbound claims to the configured daily capacity (up to 5000/day)."""
     raw = os.getenv("CAM_ETSY_EXTRACTION_DAILY_CAP", "200")
     try:
         value = int(raw)
     except ValueError:
         return 200
-    return max(1, min(1000, value))
+    return max(1, min(5000, value))
 
 
 def daily_start_utc() -> datetime:

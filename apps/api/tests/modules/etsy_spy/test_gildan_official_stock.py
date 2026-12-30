@@ -246,3 +246,16 @@ def test_g180_main_revision_drive_guard_and_superseded_approval_keys(monkeypatch
             garment_code="G180", main_revision_number=1, expected_slots=10,
         ))
     assert reached.value.status_code == 503 and reached.value.detail == "reached_provider"
+
+
+def test_daily_cap_honors_5000_fleet_budget(monkeypatch):
+    from app.modules.etsy_spy import image_agent as ia
+
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_DAILY_CAP", "5000")
+    assert ia.daily_cap() == 5000
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_DAILY_CAP", "9999")
+    assert ia.daily_cap() == 5000
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_DAILY_CAP", "0")
+    assert ia.daily_cap() == 1
+    monkeypatch.setenv("CAM_ETSY_EXTRACTION_DAILY_CAP", "invalid")
+    assert ia.daily_cap() == 200
