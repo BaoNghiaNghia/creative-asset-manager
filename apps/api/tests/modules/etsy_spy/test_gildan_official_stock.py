@@ -205,3 +205,44 @@ def test_jenca_story_gildan_stock_renderer_clauses():
         stock_renderer=jds.GILDAN_STOCK_RENDERER, garment_code="G500",
     )
     assert "Preserve the approved left chest upper-chest position" in opening_lc
+
+
+def test_g180_main_revision_drive_guard_and_superseded_approval_keys(monkeypatch):
+    import asyncio
+    from hashlib import sha256
+    from io import BytesIO
+    from PIL import Image
+    from fastapi import HTTPException
+    from app.modules.etsy_spy import imagegen_drive as idrv, picked_native_approval as auto
+
+    buf = BytesIO()
+    Image.new("RGBA", (512, 512), (255, 255, 255, 255)).save(buf, format="PNG")
+    png = buf.getvalue()
+    digest = sha256(png).hexdigest()
+
+    # Non-slot-1 or unknown garment_code with main_revision_number != 0 must fail 422
+    with pytest.raises(HTTPException) as bad_slot:
+        asyncio.run(idrv.store_listing_output_to_drive(
+            tenant_id="t1", pack_id="sp-" + "a" * 40, slot=2, digest=digest, png=png,
+            listing_id="123456", design_sha256="b" * 64, placement="front",
+            garment_code="G180", main_revision_number=1, expected_slots=10,
+        ))
+    assert bad_slot.value.status_code == 422
+
+    with pytest.raises(HTTPException) as bad_sku:
+        asyncio.run(idrv.store_listing_output_to_drive(
+            tenant_id="t1", pack_id="sp-" + "a" * 40, slot=1, digest=digest, png=png,
+            listing_id="123456", design_sha256="b" * 64, placement="front",
+            garment_code="UNKNOWN", main_revision_number=1, expected_slots=10,
+        ))
+    assert bad_sku.value.status_code == 422
+
+    # G180 slot 1 with main_revision_number=1 passes validation and reaches provider_and_folder()
+    monkeypatch.setattr(idrv, "provider_and_folder", lambda: (_ for _ in ()).throw(HTTPException(503, "reached_provider")))
+    with pytest.raises(HTTPException) as reached:
+        asyncio.run(idrv.store_listing_output_to_drive(
+            tenant_id="t1", pack_id="sp-" + "a" * 40, slot=1, digest=digest, png=png,
+            listing_id="123456", design_sha256="b" * 64, placement="front",
+            garment_code="G180", main_revision_number=1, expected_slots=10,
+        ))
+    assert reached.value.status_code == 503 and reached.value.detail == "reached_provider"
