@@ -865,8 +865,9 @@ def _listings_query(
             design_live = select(literal(1)).where(
                 DesignTM.tenant_id == tenant,
                 DesignTM.agent_id == "cam-design-tm-v2",
-                DesignTM.kind == "design_listing",
-                DesignTM.check_id == (literal("lst:") + root.listing_key),
+                DesignTM.check_id.in_(
+                    (literal("lst:") + root.listing_key, literal("mck:") + root.listing_key)
+                ),
                 DesignTM.live_count > 0,
             ).correlate(root).exists()
             if tm == "LIVE":
@@ -1457,12 +1458,14 @@ def listings(
                    desc(ProcessingJobModel.id))).all():
             tiktok_by_key.setdefault(job.entity_id, project_tiktok_skill(job))
     flags = sms_flags(db, tenant, {item.listing_key for item, _ in rows}) if pick_state in {"eligible", "picked"} and rows else {}
-    from .design_tm_screening import batch_design_checks_by_listing, merge_title_and_design_tm
-    design_checks_by_key = (
-        batch_design_checks_by_listing(db, tenant, {item.listing_key for item, _ in rows})
-        if pick_state in {"eligible", "picked"} and rows
-        else {}
+    from .design_tm_screening import (
+        batch_design_checks_by_listing,
+        batch_mockup_checks_by_listing,
+        merge_title_and_design_tm,
     )
+    page_lkeys = {item.listing_key for item, _ in rows} if pick_state in {"eligible", "picked"} and rows else set()
+    design_checks_by_key = batch_design_checks_by_listing(db, tenant, page_lkeys) if page_lkeys else {}
+    mockup_checks_by_key = batch_mockup_checks_by_listing(db, tenant, page_lkeys) if page_lkeys else {}
     forced_group_rank = GROUP_RANKS.get(group_key) if group_key in GROUP_RANKS else None
     serialized_rows = []
     for listing, tmcheck in rows:
@@ -1482,6 +1485,7 @@ def listings(
                 base_item,
                 design_check=design_checks_by_key.get(listing.listing_key),
                 has_extracted_design=bool(designs_by_key.get(listing.listing_key)),
+                mockup_check=mockup_checks_by_key.get(listing.listing_key),
             )
         occ_rank = forced_group_rank if is_amz else occasion_ranks.get(listing.listing_key)
         default_extract_status = (
@@ -2444,11 +2448,24 @@ def _listing_idea_preflight_view(
     from .sms_mockup_incremental import KEY as mockup_progress_key, POLICY as incremental_policy
     from .listing_image_exif_sanitizer import CLEAN_EXPORT_KEY, public_clean_export_summary
     legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key,BUNDLE_OVERRIDES_KEY,CLEAN_EXPORT_KEY)}
-    from .design_tm_screening import batch_design_checks_by_listing
-    design_tm_row = batch_design_checks_by_listing(db, tenant, {key}).get(key)
+    from .design_tm_screening import (
+        batch_design_checks_by_listing,
+        batch_mockup_checks_by_listing,
+        extract_listing_scrub_terms,
+    )
+    from .ip_memory_v3 import get_tenant_ip_rules
+    design_tm_row = (
+        batch_design_checks_by_listing(db, tenant, {key}).get(key)
+        or batch_mockup_checks_by_listing(db, tenant, {key}).get(key)
+    )
+    scrub_terms = extract_listing_scrub_terms(
+        db, tenant, key, source_title=str((source or {}).get("title") or "")
+    )
+    tenant_ip_rules = get_tenant_ip_rules(db, tenant)
     view = compose(listing_key=key, source=source, seo=seo, designs=designs,
                    video_ugc=video, listing_image_count=len(scoped_image_rows), table_links=table_links,
-                   saved=legacy_draft, design_tm=design_tm_row)
+                   saved=legacy_draft, design_tm=design_tm_row,
+                   extra_scrub_terms=scrub_terms, tenant_ip_rules=tenant_ip_rules)
     view["garmentCode"] = sku
     view["media_integrity"] = audit_media(extraction, designs, scoped_muse, image_rows)
     view["sms_sync_v2"] = idea_plan(listing_key=key, source=source, seo=seo,
@@ -3586,7 +3603,7 @@ async def trademark_check_extracted_design(
     principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
-    """On-demand synchronous TM phrase + Visual IP check on a listing's extracted Design PNG."""
+    """On-demand synchronous TM phrase + Visual IP check (Extracted PNG if ready, else Pre-Extraction Mockup + Title)."""
     from app.modules.amazon_spy.redesign_bridge import ASIN_RE, asin_to_redesign_key
 
     clean_key = (listing_key or "").strip()
@@ -3595,19 +3612,80 @@ async def trademark_check_extracted_design(
     elif not re.fullmatch(r"[0-9]{5,24}", clean_key):
         raise HTTPException(422, "Invalid listing key")
     from sqlalchemy.orm import sessionmaker
-    from .design_tm_screening import screen_listing_extracted_designs
+    from .design_tm_screening import screen_listing_best_available
     from .phrase_screening_v2 import ADVISORY_NOTE
 
     bind = db.get_bind()
     db.rollback()
     factory = sessionmaker(bind=bind, expire_on_commit=False)
-    result = await screen_listing_extracted_designs(
+    result = await screen_listing_best_available(
         factory,
         tenant_id=principal.active_tenant_id,
         listing_key=clean_key,
         force_rescan=force,
     )
     return jsonable_encoder({**result, "advisory": ADVISORY_NOTE})
+
+
+@router.get("/trademarks/ip-memory")
+def list_trademark_ip_memory(
+    principal: CurrentPrincipal = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    """List tenant-scoped Closed-Loop IP Memory rules."""
+    from .ip_memory_v3 import list_ip_memory_rules
+
+    items = list_ip_memory_rules(db, principal.active_tenant_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/trademarks/ip-memory")
+async def add_trademark_ip_memory(
+    request: Request,
+    principal: CurrentPrincipal = Depends(MANAGE),
+    db: Session = Depends(get_db),
+):
+    """1-click operator Closed-Loop IP Memory addition (blocks phrase across Layer 0 in 0ms)."""
+    from .ip_memory_v3 import upsert_ip_memory_rule
+
+    try:
+        data = await request.json()
+    except ValueError:
+        raise HTTPException(422, "JSON object required") from None
+    if not isinstance(data, dict):
+        raise HTTPException(422, "JSON object required")
+    phrase = str(data.get("phrase") or "").strip()
+    owner = str(data.get("owner") or "").strip()
+    reason = str(data.get("reason") or "").strip()
+    listing_key = str(data.get("listingKey") or data.get("listing_key") or "").strip()
+    try:
+        rule = upsert_ip_memory_rule(
+            db,
+            principal.active_tenant_id,
+            phrase=phrase,
+            owner=owner,
+            reason=reason,
+            origin="manual_operator",
+            listing_key=listing_key,
+            actor_id=principal.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    db.commit()
+    return {"status": "saved", "rule": rule}
+
+
+@router.delete("/trademarks/ip-memory")
+def remove_trademark_ip_memory(
+    phrase: str = Query(..., min_length=2, max_length=140),
+    principal: CurrentPrincipal = Depends(MANAGE),
+    db: Session = Depends(get_db),
+):
+    from .ip_memory_v3 import delete_ip_memory_rule
+
+    deleted = delete_ip_memory_rule(db, principal.active_tenant_id, phrase=phrase)
+    db.commit()
+    return {"status": "deleted" if deleted else "not_found", "phrase": phrase}
 
 
 def _log_query(

@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { checkExtractedDesignTrademark, type Listing } from "./api";
+import {
+  addTrademarkIpMemory,
+  checkExtractedDesignTrademark,
+  type Listing,
+} from "./api";
 import "./TrademarkSignal.css";
 
 const labels: Record<string, string> = {
@@ -22,7 +26,7 @@ const designTrackLabels: Record<string, string> = {
   review: "Cần xem thủ công",
   no_match: "Sạch chữ & hình IP",
   pending_scan: "Đã tách PNG · Chờ soi",
-  awaiting_design: "Chờ tách PNG Design",
+  awaiting_design: "Chờ soi Mockup / PNG",
 };
 
 function date(value?: string | null) {
@@ -46,6 +50,8 @@ export function TrademarkSignal({
   const [open, setOpen] = useState(false);
   const [scanBusy, setScanBusy] = useState(false);
   const [scanMessage, setScanMessage] = useState("");
+  const [rememberBusyPhrase, setRememberBusyPhrase] = useState<string | null>(null);
+  const [rememberedPhrases, setRememberedPhrases] = useState<Record<string, boolean>>({});
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -53,6 +59,10 @@ export function TrademarkSignal({
   const common = key === "LIVE" && item.tmCommonWord === true;
   const running = item.tmStatus === "running";
   const baseLabel = running ? "Đang kiểm tra" : common ? "LIVE · Từ phổ biến" : labels[key];
+  const scrubTerms = Array.isArray(item.tmScrubTerms)
+    ? item.tmScrubTerms.filter(t => typeof t === "string" && t.trim())
+    : [];
+  const isScrubDecision = item.tmDecision === "safe_scrub_seo" || (key === "no_match" && scrubTerms.length > 0);
 
   let compact = !running && common ? "LIVE · Phổ biến" : baseLabel;
   if (!running && !common) {
@@ -63,10 +73,16 @@ export function TrademarkSignal({
           ? "Design"
           : "Title";
       compact = `${prefix}: ${truncatePhrase(item.tmPrimaryConflict)}`;
-    } else if (key === "no_match" && item.tmDesign) {
-      if (item.tmDesign === "no_match") compact = "Sạch TM & Design";
-      else if (item.tmDesign === "pending_scan") compact = "Title sạch · Chờ soi";
-      else if (item.tmDesign === "awaiting_design") compact = "Title sạch · Chờ PNG";
+    } else if (key === "no_match") {
+      if (isScrubDecision) {
+        compact = item.tmDesign === "no_match"
+          ? "Sạch Design · Tự lọc SEO"
+          : "Lọc SEO · Chờ soi hình";
+      } else if (item.tmDesign) {
+        if (item.tmDesign === "no_match") compact = "Sạch TM & Design";
+        else if (item.tmDesign === "pending_scan") compact = "Title sạch · Chờ soi";
+        else if (item.tmDesign === "awaiting_design") compact = "Title sạch · Chờ soi hình";
+      }
     } else if (key === "review" && item.tmPrimaryConflict) {
       compact = `Cần xem: ${truncatePhrase(item.tmPrimaryConflict, 18)}`;
     }
@@ -84,12 +100,16 @@ export function TrademarkSignal({
     open && !running && Array.isArray(item.tmMatches)
       ? item.tmMatches
           .filter(m => m && typeof m.markText === "string" && m.markText)
-          .slice(0, 12)
+          .slice(0, 14)
       : [];
 
-  const canScanDesign =
-    Boolean(item.tmDesign && item.tmDesign !== "awaiting_design") ||
+  const hasExtractedDesign =
+    item.tmVisualStage === "extracted_design" ||
+    item.tmDesign === "pending_scan" ||
     Boolean(Array.isArray(item.designs) && item.designs.length > 0);
+  const hasVisualCompleted =
+    item.tmDesign === "no_match" || item.tmDesign === "LIVE" || item.tmDesign === "review";
+  const canScanDesign = Boolean(item.listingKey);
 
   useEffect(() => {
     if (open) {
@@ -105,12 +125,16 @@ export function TrademarkSignal({
     try {
       const res = await checkExtractedDesignTrademark(item.listingKey, force);
       if (res.status === "complete") {
-        setScanMessage("Đã cập nhật kết quả soi PNG Design.");
+        setScanMessage(
+          (res.stage || res.visual_stage) === "mockup_triage"
+            ? "Đã cập nhật kết quả soi Mockup & chữ in trên áo."
+            : "Đã cập nhật kết quả soi PNG Design.",
+        );
         onChanged?.();
       } else if (res.status === "awaiting_design") {
-        setScanMessage("Chưa có file PNG Design đã tách cho sản phẩm này.");
+        setScanMessage("Chưa có ảnh Mockup hoặc PNG Design để soi cho sản phẩm này.");
       } else {
-        setScanMessage("Tạm thời chưa đọc được PNG Design, thử lại sau.");
+        setScanMessage("Tạm thời chưa đọc được hình sản phẩm, thử lại sau.");
       }
     } catch (err) {
       setScanMessage(err instanceof Error ? err.message : "Không thể soi Design lúc này.");
@@ -119,10 +143,33 @@ export function TrademarkSignal({
     }
   };
 
+  const rememberIpPhrase = async (phrase: string, owner?: string, reason?: string) => {
+    const clean = phrase.trim();
+    if (!clean || rememberBusyPhrase) return;
+    setRememberBusyPhrase(clean);
+    setScanMessage("");
+    try {
+      await addTrademarkIpMemory({
+        phrase: clean,
+        owner: owner || "",
+        reason: reason || "Operator chặn IP từ bảng Trademark V3",
+        listingKey: item.listingKey,
+      });
+      setRememberedPhrases(prev => ({ ...prev, [clean.toLowerCase()]: true }));
+      setScanMessage(`Đã ghi nhớ chặn IP "${clean}" cho toàn bộ lần quét sau.`);
+      onChanged?.();
+    } catch (err) {
+      setScanMessage(err instanceof Error ? err.message : "Không thể lưu bộ nhớ IP.");
+    } finally {
+      setRememberBusyPhrase(null);
+    }
+  };
+
   return (
     <div
       className="etsy-title-tm"
       data-state={running ? "pending" : common ? "common_word" : key}
+      data-decision={item.tmDecision || undefined}
     >
       <button
         type="button"
@@ -170,7 +217,7 @@ export function TrademarkSignal({
         >
           <div className="etsy-tm-detail">
             <div className="etsy-tm-heading">
-              <strong id={titleId}>Trademark & Design IP · {displayId}</strong>
+              <strong id={titleId}>Trademark &amp; Design IP V3 · {displayId}</strong>
               <button
                 type="button"
                 aria-label="Đóng chi tiết Trademark"
@@ -193,14 +240,20 @@ export function TrademarkSignal({
             <div className="etsy-tm-product">{item.pageTitle}</div>
             <div className="etsy-tm-tracks">
               <div className="etsy-tm-track">
-                <span>1. Cụm từ Title:</span>
+                <span>1. Cụm từ Title (V3):</span>
                 <strong data-track-state={item.tmTitle || key}>
-                  {labels[item.tmTitle || key] || baseLabel}
+                  {isScrubDecision && (item.tmTitle || key) === "no_match"
+                    ? "Sạch IP · Tự lọc SEO"
+                    : labels[item.tmTitle || key] || baseLabel}
                 </strong>
               </div>
               {item.tmDesign && (
                 <div className="etsy-tm-track">
-                  <span>2. PNG Design đã tách:</span>
+                  <span>
+                    {item.tmVisualStage === "mockup_triage"
+                      ? "2. Hình in & Mockup AI:"
+                      : "2. PNG Design đã tách:"}
+                  </span>
                   <strong data-track-state={item.tmDesign}>
                     {designTrackLabels[item.tmDesign] || item.tmDesign}
                   </strong>
@@ -209,8 +262,18 @@ export function TrademarkSignal({
             </div>
             {item.tmDesignPhrases && (
               <div className="etsy-tm-ocr-box">
-                <small>Chữ đọc trên PNG Design:</small>
+                <small>
+                  {item.tmVisualStage === "mockup_triage"
+                    ? "Chữ in đọc trên Mockup áo:"
+                    : "Chữ đọc trên PNG Design:"}
+                </small>
                 <div>{item.tmDesignPhrases}</div>
+              </div>
+            )}
+            {scrubTerms.length > 0 && (
+              <div className="etsy-tm-scrub-box">
+                <small>Từ TM ở Title đối thủ (tự động lọc khỏi TikTok Shop SEO):</small>
+                <div>{scrubTerms.join(", ")}</div>
               </div>
             )}
             {canScanDesign && (
@@ -219,13 +282,17 @@ export function TrademarkSignal({
                   type="button"
                   className="etsy-tm-scan-btn"
                   disabled={scanBusy}
-                  onClick={() => void triggerDesignScan(item.tmDesign === "no_match" || item.tmDesign === "LIVE" || item.tmDesign === "review")}
+                  onClick={() => void triggerDesignScan(hasVisualCompleted)}
                 >
                   {scanBusy
-                    ? "Đang soi PNG Design…"
-                    : item.tmDesign === "pending_scan"
-                      ? "Soi PNG Design ngay"
-                      : "Quét lại PNG Design"}
+                    ? "Đang soi AI…"
+                    : hasExtractedDesign
+                      ? item.tmVisualStage === "extracted_design"
+                        ? "Quét lại PNG Design"
+                        : "Soi PNG Design ngay"
+                      : item.tmVisualStage === "mockup_triage"
+                        ? "Quét lại Mockup & Hình in"
+                        : "Soi Mockup & Hình in ngay"}
                 </button>
                 {scanMessage && <small role="status">{scanMessage}</small>}
               </div>
@@ -250,9 +317,11 @@ export function TrademarkSignal({
             {!running && key === "pending" && <div>Chưa có kết quả cho tiêu đề này.</div>}
             {!running && key === "no_match" && (
               <div>
-                {item.tmDesign === "no_match"
-                  ? "Đã kiểm tra sạch cả cụm từ Title và PNG Design sau khi tách."
-                  : "Chưa thấy nhãn hiệu trùng với cụm từ tiêu đề trong dữ liệu đã kiểm tra."}
+                {isScrubDecision
+                  ? "Hình in trên áo sạch bản quyền. Cụm nhãn hiệu phụ ở SEO đối thủ sẽ tự động bị loại bỏ khi viết tiêu đề & mô tả TikTok Shop."
+                  : item.tmDesign === "no_match"
+                    ? "Đã kiểm tra sạch cả cụm từ Title và chữ/hình in trên sản phẩm."
+                    : "Chưa thấy nhãn hiệu trùng với cụm từ tiêu đề trong dữ liệu đã kiểm tra."}
               </div>
             )}
             {running && <div>Kết quả sẽ có sau khi kiểm tra xong.</div>}
@@ -260,44 +329,74 @@ export function TrademarkSignal({
               <div className="etsy-tm-source">
                 {item.tmSource && <div>Nguồn: {item.tmSource}</div>}
                 {checked && <div>Quét Title: {checked}</div>}
-                {designChecked && <div>Quét PNG Design: {designChecked}</div>}
+                {designChecked && (
+                  <div>
+                    {item.tmVisualStage === "mockup_triage" ? "Soi Mockup AI: " : "Quét PNG Design: "}
+                    {designChecked}
+                  </div>
+                )}
                 {asOf && <div>Dữ liệu USPTO đến ngày {asOf}</div>}
               </div>
             )}
-            {marks.map((mark, i) => (
-              <div className="etsy-tm-match" key={i}>
-                {mark.surface && surfaceLabels[mark.surface] && (
-                  <span className={"etsy-tm-surface is-" + mark.surface}>
-                    {surfaceLabels[mark.surface]}
+            {marks.map((mark, i) => {
+              const phraseKey = mark.markText.trim().toLowerCase();
+              const isScrub = mark.liveStatus === "SCRUB_SEO" || mark.severity === "scrub_seo";
+              const canRemember =
+                !isScrub &&
+                mark.liveStatus !== "DEAD" &&
+                mark.category !== "ip_memory" &&
+                mark.category !== "tenant_ip_memory" &&
+                phraseKey.length >= 3;
+              const isRemembered = Boolean(rememberedPhrases[phraseKey]);
+              return (
+                <div className="etsy-tm-match" key={i}>
+                  {mark.surface && surfaceLabels[mark.surface] && (
+                    <span className={"etsy-tm-surface is-" + mark.surface}>
+                      {surfaceLabels[mark.surface]}
+                    </span>
+                  )}
+                  <b>{mark.markText}</b>
+                  <span className={isScrub ? "etsy-tm-status-scrub" : undefined}>
+                    {isScrub
+                      ? "Tự lọc SEO"
+                      : ["LIVE", "DEAD"].includes(mark.liveStatus)
+                        ? mark.liveStatus
+                        : mark.liveStatus === "PENDING"
+                          ? "Đơn chờ duyệt"
+                          : "Cần xem"}
                   </span>
-                )}
-                <b>{mark.markText}</b>
-                <span>
-                  {["LIVE", "DEAD"].includes(mark.liveStatus)
-                    ? mark.liveStatus
-                    : mark.liveStatus === "PENDING"
-                      ? "Đơn chờ duyệt"
-                      : "Cần xem"}
-                </span>
-                {mark.owner && <small className="etsy-tm-owner">({mark.owner})</small>}
-                {/^\d{8}$/.test(mark.serialNumber || "") && (
-                  <a
-                    href={
-                      "https://tsdr.uspto.gov/#caseNumber=" +
-                      mark.serialNumber +
-                      "&caseSearchType=US_APPLICATION&caseType=DEFAULT&searchType=statusSearch"
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    USPTO #{mark.serialNumber}
-                  </a>
-                )}
-              </div>
-            ))}
+                  {mark.classes && <small className="etsy-tm-owner">[IC {mark.classes}]</small>}
+                  {mark.owner && <small className="etsy-tm-owner">({mark.owner})</small>}
+                  {canRemember && (
+                    <button
+                      type="button"
+                      className="etsy-tm-remember-btn"
+                      disabled={isRemembered || rememberBusyPhrase === mark.markText.trim()}
+                      onClick={() => void rememberIpPhrase(mark.markText, mark.owner, mark.reason)}
+                    >
+                      {isRemembered ? "Đã chặn IP" : "Chặn IP"}
+                    </button>
+                  )}
+                  {/^\d{8}$/.test(mark.serialNumber || "") && (
+                    <a
+                      href={
+                        "https://tsdr.uspto.gov/#caseNumber=" +
+                        mark.serialNumber +
+                        "&caseSearchType=US_APPLICATION&caseType=DEFAULT&searchType=statusSearch"
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      USPTO #{mark.serialNumber}
+                    </a>
+                  )}
+                </div>
+              );
+            })}
             <div className="etsy-tm-note">
-              Sàng lọc cụm từ Title (USPTO Class 025 Wordmark + Product TM) &amp; PNG Design sau khi
-              tách. Kết quả tự động không thay thế tư vấn pháp lý chính thức.
+              Sàng lọc đa lớp TM V3: USPTO Multi-Class (025 + Giải trí/IP 009·016·028·041), tách chữ
+              in trên áo vs SEO đối thủ, soi Mockup trước tách &amp; PNG Design sau tách. Kết quả tự
+              động không thay thế tư vấn pháp lý chính thức.
             </div>
           </div>
         </dialog>

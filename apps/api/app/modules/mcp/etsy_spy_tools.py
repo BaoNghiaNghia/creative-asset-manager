@@ -100,6 +100,7 @@ ETSY_SPY_DATASETS = (
     "later_seeds",
     "sessions",
     "trademarks",
+    "ip_memory",
     "sms_ideas",
     "media_audit",
     "garment_options",
@@ -1141,6 +1142,32 @@ def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipa
                 )
                 return bounded(sanitize_mcp_payload({"dataset": "trademarks", "marketplace": marketplace, **res}))
 
+            if dataset == "ip_memory":
+                mem = etsy_router.list_trademark_ip_memory(principal=principal, db=session)
+                items = list(mem.get("items") or [])
+                if query:
+                    needle = query.casefold()
+                    items = [
+                        it
+                        for it in items
+                        if needle in str(it.get("phrase") or "").casefold()
+                        or needle in str(it.get("owner") or "").casefold()
+                        or needle in str(it.get("reason") or "").casefold()
+                    ]
+                total = len(items)
+                start = (page - 1) * page_size
+                return bounded(
+                    sanitize_mcp_payload(
+                        {
+                            "dataset": "ip_memory",
+                            "total": total,
+                            "page": page,
+                            "page_size": page_size,
+                            "items": items[start : start + page_size],
+                        }
+                    )
+                )
+
             if dataset == "sms_ideas":
                 snapshot = etsy_router.sms_listing_idea_links(
                     response=Response(), principal=principal, db=session
@@ -1677,6 +1704,24 @@ async def execute_etsy_spy_get_listing(arguments: dict[str, Any], principal: Cur
                 if ext_job is not None and not ext_job.cancellation_requested
                 else []
             )
+            if observations:
+                from app.modules.etsy_spy.design_tm_screening import (
+                    batch_design_checks_by_listing,
+                    batch_mockup_checks_by_listing,
+                    merge_title_and_design_tm,
+                )
+
+                d_chk = batch_design_checks_by_listing(session, tenant, {effective_key}).get(effective_key)
+                m_chk = batch_mockup_checks_by_listing(session, tenant, {effective_key}).get(effective_key)
+                observations = [
+                    merge_title_and_design_tm(
+                        obs,
+                        design_check=d_chk,
+                        has_extracted_design=bool(designs),
+                        mockup_check=m_chk,
+                    )
+                    for obs in observations
+                ]
             internal_reviews = [
                 {
                     **rev,

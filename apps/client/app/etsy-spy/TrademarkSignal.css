@@ -103,6 +103,45 @@ dialog.etsy-title-tm-info {
   font-size: var(--cam-font-sm);
 }
 .etsy-tm-ocr-box small { display: block; color: #526179; margin-bottom: 2px; }
+.etsy-tm-scrub-box {
+  padding: var(--cam-space-2);
+  border: 1px solid #a7dfc8;
+  border-radius: var(--cam-radius-xs);
+  background: #edf9f3;
+  color: #155947;
+  font-size: var(--cam-font-sm);
+}
+.etsy-tm-scrub-box small { display: block; color: #1d6b56; font-weight: 600; margin-bottom: 2px; }
+.etsy-title-tm[data-decision="safe_scrub_seo"][data-state="no_match"] .etsy-tm-result {
+  box-shadow: inset 0 0 0 1px rgba(23, 97, 78, 0.28);
+}
+.etsy-tm-status-scrub {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #e4f5ee;
+  color: #17614e;
+}
+.etsy-tm-remember-btn {
+  padding: 2px 7px;
+  border: 1px solid var(--cam-color-border);
+  border-radius: 4px;
+  background: var(--cam-color-surface);
+  color: #7c2d12;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.etsy-tm-remember-btn:hover:not(:disabled) {
+  background: #fff1e6;
+  border-color: #d97706;
+}
+.etsy-tm-remember-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
 .etsy-tm-actions { display: flex; align-items: center; gap: var(--cam-space-2); flex-wrap: wrap; }
 .etsy-tm-scan-btn {
   padding: 5px 10px;

@@ -321,12 +321,21 @@ def sweep(factory, cfg) -> int:
             if not tenant:
                 LOG.warning("etsy_tm paused inactive pairing")
                 return 0
+            from .ip_memory_v3 import get_tenant_ip_rules, sync_sms_dropped_to_ip_memory
+
+            try:
+                learned = sync_sms_dropped_to_ip_memory(db, tenant, cfg.get("dropped") if isinstance(cfg, dict) else None)
+                if learned:
+                    db.commit()
+            except Exception:
+                db.rollback()
+            tenant_ip_rules = get_tenant_ip_rules(db, tenant)
             jobs = candidates(db, tenant, stamp, asof)
             amz_jobs = amazon_candidates(db, tenant, stamp)
 
         updates: list[dict[str, Any]] = []
         for (agent, key), (title, keyword) in jobs.items():
-            verdict = screen_text(title, index=index, surface="title")
+            verdict = screen_text(title, index=index, surface="title", tenant_ip_rules=tenant_ip_rules)
             updates.append(
                 dict(
                     tenant_id=tenant,
@@ -350,7 +359,7 @@ def sweep(factory, cfg) -> int:
         amz_tm_dedup: dict[tuple[str, str], dict[str, Any]] = {}
         amz_listing_updates: list[dict[str, Any]] = []
         for job in amz_jobs:
-            verdict = screen_text(job["title"], index=index, surface="title")
+            verdict = screen_text(job["title"], index=index, surface="title", tenant_ip_rules=tenant_ip_rules)
             amz_tm_dedup[(job["agent_id"], job["tm_key"])] = dict(
                 tenant_id=tenant,
                 agent_id=job["agent_id"],

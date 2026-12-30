@@ -157,7 +157,7 @@ def sms_tiktok_target_video_plan(table_links):
             "fields_alone_satisfy_target": False}
 
 
-def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count, saved, table_links=None, design_tm=None):
+def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count, saved, table_links=None, design_tm=None, extra_scrub_terms=(), tenant_ip_rules=None):
     """Join existing read projections. Operator attestations never become live SMS receipts."""
     saved = saved if isinstance(saved, dict) else {}
     source = source or {}
@@ -196,6 +196,8 @@ def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count
             search_terms=result.get("search_terms") if isinstance(result.get("search_terms"), list) else [],
             description=str(result.get("description") or ""),
             target_garment=saved.get("garment_code"),
+            extra_scrub_terms=tuple(extra_scrub_terms or ()),
+            tenant_ip_rules=tenant_ip_rules,
         )
         if result.get("title")
         else None
@@ -280,6 +282,7 @@ def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count
             "design_risk": design_risk or "not_checked",
             "design_conflicts": [m.get("markText") for m in design_matches if isinstance(m, dict) and m.get("severity") == "conflict"],
             "design_phrases": design_phrases,
+            "scrub_terms": list(extra_scrub_terms or ()),
         },
         "blockers": blocks, "warnings": warnings,
         "ready_for_sms_payload_review": not blocks, "ready_for_sms_submit": False,

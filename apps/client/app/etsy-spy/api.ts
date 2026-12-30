@@ -141,6 +141,7 @@ export type Mark = {
   markText: string; serialNumber: string; liveStatus: string;
   matchedText?: string; category?: string; surface?: string; severity?: string;
   owner?: string; reason?: string; position?: string;
+  isHardIp?: boolean; classes?: string; suppReg?: boolean; incontestable?: boolean;
   type?: string; filedOn?: string; registeredOn?: string; source?: string;
 };
 export type DesignAsset = {
@@ -358,6 +359,9 @@ export type Listing = {
   tmTitle?: string; tmDesign?: string; tmDesignPhrases?: string | null;
   tmDesignCheckedAt?: string | null; tmTriggerSurface?: string | null;
   tmPrimaryConflict?: string | null;
+  tmDecision?: "block_ip" | "safe_scrub_seo" | "review_ornamental" | "clean";
+  tmScrubTerms?: string[];
+  tmVisualStage?: "extracted_design" | "mockup_triage" | null;
 };
 export type Keyword = {
   sessionId: string; id: string; parentId: string | null; keyword: string;
@@ -483,6 +487,8 @@ export async function checkExtractedDesignTrademark(
 ) {
   return spyFetch<{
     status: string;
+    stage?: "extracted_design" | "mockup_triage" | null;
+    visual_stage?: "extracted_design" | "mockup_triage" | null;
     listing_key: string;
     risk?: string;
     live_count?: number;
@@ -496,6 +502,26 @@ export async function checkExtractedDesignTrademark(
       (force ? "?force=true" : ""),
     { method: "POST" },
   );
+}
+export async function addTrademarkIpMemory(payload: {
+  phrase: string;
+  owner?: string;
+  reason?: string;
+  listingKey?: string;
+}) {
+  return spyFetch<{
+    status: string;
+    rule: {
+      phrase: string;
+      owner: string;
+      reason: string;
+      origin: string;
+      listingKey?: string | null;
+    };
+  }>("/trademarks/ip-memory", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 export function readableTime(value?: string | null): string {
   if (!value) return "—";

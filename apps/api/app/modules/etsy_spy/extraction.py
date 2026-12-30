@@ -179,7 +179,45 @@ def extraction_job_allowed(db: Session, tenant: str, job: ProcessingJobModel) ->
     )) is not None
 
 
+def _v3_visual_block_exists(tenant: str, listing_key_expr):
+    from .model import EtsySpyTrademark
+
+    return (
+        select(literal(1))
+        .where(
+            EtsySpyTrademark.tenant_id == tenant,
+            EtsySpyTrademark.agent_id == "cam-design-tm-v2",
+            EtsySpyTrademark.check_id.in_(
+                (literal("lst:") + listing_key_expr, literal("mck:") + listing_key_expr)
+            ),
+            EtsySpyTrademark.live_count > 0,
+        )
+        .exists()
+    )
+
+
+def _v3_visual_clean_override_exists(tenant: str, listing_key_expr):
+    from .model import EtsySpyTrademark
+
+    return (
+        select(literal(1))
+        .where(
+            EtsySpyTrademark.tenant_id == tenant,
+            EtsySpyTrademark.agent_id == "cam-design-tm-v2",
+            EtsySpyTrademark.check_id.in_(
+                (literal("lst:") + listing_key_expr, literal("mck:") + listing_key_expr)
+            ),
+            EtsySpyTrademark.status == "complete",
+            EtsySpyTrademark.live_count == 0,
+            EtsySpyTrademark.risk == "no_match",
+        )
+        .exists()
+    )
+
+
 def missing_eligible_query(tenant: str):
+    from .model import EtsySpyTrademark
+
     existing = select(ProcessingJobModel.id).where(
         ProcessingJobModel.tenant_id == tenant,
         ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
@@ -187,9 +225,31 @@ def missing_eligible_query(tenant: str):
         ProcessingJobModel.entity_id == EtsySpyListing.listing_key,
         ProcessingJobModel.cancellation_requested.is_(False),
     ).correlate(EtsySpyListing).exists()
+    v3_title_block = (
+        select(literal(1))
+        .where(
+            EtsySpyTrademark.tenant_id == EtsySpyListing.tenant_id,
+            EtsySpyTrademark.agent_id == EtsySpyListing.agent_id,
+            EtsySpyTrademark.check_id == EtsySpyListing.tm_key,
+            EtsySpyTrademark.kind == "product",
+            EtsySpyTrademark.source.in_(
+                ("USPTO · Class 025 Phrase V2", "USPTO · Multi-Class IP V3")
+            ),
+            EtsySpyTrademark.live_count > 0,
+        )
+        .correlate(EtsySpyListing)
+        .exists()
+    )
+    visual_block = _v3_visual_block_exists(tenant, EtsySpyListing.listing_key).correlate(EtsySpyListing)
+    visual_clean = _v3_visual_clean_override_exists(tenant, EtsySpyListing.listing_key).correlate(EtsySpyListing)
     from .sms_listing_idea_lifecycle import render_allowed
-    return select(EtsySpyListing).where(*eligible_listing_conditions(tenant), ~existing,
-        render_allowed(tenant, EtsySpyListing.listing_key))
+    return select(EtsySpyListing).where(
+        *eligible_listing_conditions(tenant),
+        ~existing,
+        ~visual_block,
+        or_(~v3_title_block, visual_clean),
+        render_allowed(tenant, EtsySpyListing.listing_key),
+    )
 
 
 def missing_amazon_eligible_query(tenant: str):
@@ -215,7 +275,7 @@ def verified_amazon_candidates(db: Session, tenant: str, query):
         return
     from app.modules.amazon_spy.eligibility import is_amazon_row_eligible
     from app.modules.amazon_spy.redesign_bridge import asin_to_redesign_key, virtual_listing_for_amazon
-    from .model import EtsySpyListingIdeaLifecycle
+    from .model import EtsySpyListingIdeaLifecycle, EtsySpyTrademark
     from .sms_listing_idea_lifecycle import EVIDENCE
 
     existing_rkeys = set(
@@ -229,6 +289,21 @@ def verified_amazon_candidates(db: Session, tenant: str, query):
             )
         ).all()
     )
+    blocked_visual_rkeys = set()
+    clean_visual_rkeys = set()
+    for cid, lcnt, rsk in db.execute(
+        select(EtsySpyTrademark.check_id, EtsySpyTrademark.live_count, EtsySpyTrademark.risk).where(
+            EtsySpyTrademark.tenant_id == tenant,
+            EtsySpyTrademark.agent_id == "cam-design-tm-v2",
+            or_(EtsySpyTrademark.check_id.like("lst:98%"), EtsySpyTrademark.check_id.like("mck:98%")),
+            EtsySpyTrademark.status == "complete",
+        )
+    ).all():
+        rk = str(cid).split(":", 1)[1]
+        if int(lcnt or 0) > 0:
+            blocked_visual_rkeys.add(rk)
+        elif rsk == "no_match":
+            clean_visual_rkeys.add(rk)
     discarded_rkeys = set(
         db.scalars(
             select(EtsySpyListingIdeaLifecycle.listing_key).where(
@@ -246,7 +321,9 @@ def verified_amazon_candidates(db: Session, tenant: str, query):
                 rkey = asin_to_redesign_key(row.listing_key)
             except ValueError:
                 continue
-            if rkey in existing_rkeys or rkey in discarded_rkeys:
+            if rkey in existing_rkeys or rkey in discarded_rkeys or rkey in blocked_visual_rkeys:
+                continue
+            if row.tm_risk == "potential_conflict" and (row.tm_key or "").startswith("amz-title-v2:") and rkey not in clean_visual_rkeys:
                 continue
             if not is_amazon_row_eligible(row):
                 continue

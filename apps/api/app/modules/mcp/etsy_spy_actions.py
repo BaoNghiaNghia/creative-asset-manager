@@ -68,6 +68,8 @@ ETSY_SPY_ACTIONS = (
     "backfill_tiktok_listings",
     "lookup_trademark",
     "check_design_trademark",
+    "add_ip_memory",
+    "remove_ip_memory",
     "set_listing_image_color",
     "delete_listing_image_slot",
     "rerun_listing_image_slot",
@@ -239,8 +241,18 @@ def etsy_spy_action_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "reason": {
                         "type": "string",
-                        "maxLength": 120,
-                        "description": "Optional reason note for advance_garment_bundle.",
+                        "maxLength": 240,
+                        "description": "Optional reason note for advance_garment_bundle or add_ip_memory.",
+                    },
+                    "owner": {
+                        "type": "string",
+                        "maxLength": 140,
+                        "description": "Optional IP owner / rights holder for add_ip_memory.",
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Force fresh visual AI rescan for check_design_trademark.",
                     },
                     "later": {
                         "type": "boolean",
@@ -1259,6 +1271,34 @@ async def _run_etsy_spy_action(
             db=session,
         )
         return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **res}))
+
+    if action == "add_ip_memory":
+        phrase = str(arguments.get("phrase") or "").strip()
+        if not phrase:
+            raise McpToolExecutionError("invalid_arguments", "'phrase' is required for add_ip_memory.")
+        body = {
+            "phrase": phrase,
+            "owner": str(arguments.get("owner") or "").strip(),
+            "reason": str(arguments.get("reason") or "").strip(),
+            "listingKey": str(arguments.get("listing_key") or "").strip(),
+        }
+        raw = await etsy_router.add_trademark_ip_memory(
+            request=_JsonBodyRequest(body),  # type: ignore[arg-type]
+            principal=principal,
+            db=session,
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
+
+    if action == "remove_ip_memory":
+        phrase = str(arguments.get("phrase") or "").strip()
+        if not phrase:
+            raise McpToolExecutionError("invalid_arguments", "'phrase' is required for remove_ip_memory.")
+        raw = etsy_router.remove_trademark_ip_memory(
+            phrase=phrase,
+            principal=principal,
+            db=session,
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **raw}))
 
     # lookup_trademark
     queries = list(arguments.get("queries") or [])

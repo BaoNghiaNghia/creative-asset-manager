@@ -22,18 +22,19 @@ import sqlite3
 from typing import Any
 import unicodedata
 
-SCREENING_VERSION = "v2"
-SOURCE_V2 = "USPTO · Class 025 Phrase V2"
+SCREENING_VERSION = "v3"
+SOURCE_V2 = "USPTO · Multi-Class IP V3"
+SOURCE_V3 = SOURCE_V2
 ADVISORY_NOTE = (
-    "Automated phrase and visual IP screening is a risk-reduction aid, "
+    "Automated multi-class phrase and multimodal IP screening is a risk-reduction aid, "
     "not formal legal clearance. Verify active rights with USPTO TSDR."
 )
 
 RELEASE_ROOT = Path(__file__).resolve().parents[5]
 OPS_ROOT = RELEASE_ROOT.parent.parent.joinpath("ops")
+DEFAULT_INDEX_V3 = OPS_ROOT.joinpath("etsy-tm-data", "marks_v3.sqlite")
 DEFAULT_INDEX_V2 = OPS_ROOT.joinpath("etsy-tm-data", "marks_v2.sqlite")
 FALLBACK_INDEX_V1 = OPS_ROOT.joinpath("etsy-tm-data", "marks.sqlite")
-HOST_OPS_INDEX_V2 = Path("/opt/creative-asset-manager/ops/etsy-tm-data/marks_v2.sqlite")
 
 CLAUSE_SPLIT_RE = re.compile(r"[,|/;:\(\)\[\]\{\}\u2013\u2014!?\"\u201c\u201d]+|\s+[-~•·]+\s+")
 APOS_RE = re.compile(r"(?<=[a-z0-9])['\u2019`´](?=[a-z0-9])")
@@ -158,7 +159,20 @@ CURATED_IP_ENTITIES: dict[str, str] = {
     "deadpool": "Marvel",
     "wolverine": "Marvel",
     "x men": "Marvel",
+    "xavier institute": "Marvel (X-Men)",
     "loki laufeyson": "Marvel",
+    "silent hill": "Konami (Silent Hill)",
+    "pyramid head": "Konami (Silent Hill)",
+    "raccoon city": "Capcom (Resident Evil)",
+    "dungeon crawler carl": "Matt Dinniman / LitRPG",
+    "finnick odair": "Lionsgate / The Hunger Games",
+    "fiona the hippo": "Cincinnati Zoo (Fiona®)",
+    "university of american samoa": "Sony Pictures (Better Call Saul)",
+    "noah kahan": "Noah Kahan",
+    "kanye west": "Ye / Kanye West",
+    "kan west": "Ye / Kanye West (evasion)",
+    "yeezy": "Ye / Yeezy",
+    "you look like you love me": "Ella Langley & Riley Green",
     "star wars": "Lucasfilm",
     "lucasfilm": "Lucasfilm",
     "darth vader": "Lucasfilm",
@@ -661,6 +675,12 @@ ORDINARY_DESCRIPTIVE_PHRASES = frozenset({
     "life is full of important choices",
     "shirts that go hard",
     "literacy and justice for all",
+    "the brown",
+    "the black",
+    "the white",
+    "the green",
+    "the blue",
+    "the red",
 })
 
 BOOTLEG_RE = re.compile(r"\bbootleg\b", re.IGNORECASE)
@@ -677,12 +697,19 @@ class ScreeningVerdict:
     unknown_count: int
     primary_conflict: str | None = None
     source: str = SOURCE_V2
+    decision: str = "clean"
+    scrub_terms: tuple[str, ...] = ()
 
 
 def resolve_index_path() -> Path:
-    override = os.getenv("CAM_ETSY_TM_INDEX_V2_PATH", "").strip()
+    override = (
+        os.getenv("CAM_ETSY_TM_INDEX_V3_PATH", "").strip()
+        or os.getenv("CAM_ETSY_TM_INDEX_V2_PATH", "").strip()
+    )
     if override:
         return Path(override)
+    if DEFAULT_INDEX_V3.is_file():
+        return DEFAULT_INDEX_V3
     if DEFAULT_INDEX_V2.is_file():
         return DEFAULT_INDEX_V2
     return FALLBACK_INDEX_V1
@@ -753,8 +780,10 @@ def _detect_curated_and_fuzzy(
     raw_text: str,
     surface: str,
     allow_product_terms: bool = True,
+    tenant_ip_rules: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     hits: dict[str, dict[str, Any]] = {}
+    memory_rules = tenant_ip_rules or {}
 
     # Check compact D&D / AC/DC style markers in raw text before punctuation stripping
     if re.search(r"(?<![a-z0-9])d\s*&\s*d(?![a-z0-9])", raw_text, re.IGNORECASE):
@@ -797,6 +826,29 @@ def _detect_curated_and_fuzzy(
                             "owner": PRODUCT_TM_TERMS[phrase],
                             "surface": surface,
                             "severity": "conflict",
+                            "isHardIp": False,
+                        },
+                    )
+                    continue
+                if phrase in memory_rules:
+                    rule = memory_rules[phrase]
+                    hits.setdefault(
+                        f"mem:{phrase}",
+                        {
+                            "markText": phrase,
+                            "matchedText": phrase,
+                            "serialNumber": "IP-MEMORY",
+                            "liveStatus": "LIVE",
+                            "source": "CAM Closed-Loop IP Memory V3",
+                            "statusCode": "IP_MEMORY",
+                            "class": "IP/Memory",
+                            "registered": True,
+                            "stdChar": True,
+                            "category": "ip_memory",
+                            "owner": str(rule.get("owner") or "Closed-Loop IP Memory"),
+                            "surface": surface,
+                            "severity": "conflict",
+                            "isHardIp": True,
                         },
                     )
                     continue
@@ -823,6 +875,7 @@ def _detect_curated_and_fuzzy(
                             "owner": CURATED_IP_ENTITIES[phrase],
                             "surface": surface,
                             "severity": "conflict",
+                            "isHardIp": True,
                         },
                     )
 
@@ -923,14 +976,32 @@ def _detect_curated_and_fuzzy(
     return list(hits.values())
 
 
-@lru_cache(maxsize=8)
-def _index_has_std_char_cached(db_identity: str) -> bool:
-    return True
+def _index_columns(index: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in index.execute("PRAGMA table_info(marks)").fetchall()}
 
 
 def _index_has_std_char(index: sqlite3.Connection) -> bool:
-    cols = {row[1] for row in index.execute("PRAGMA table_info(marks)").fetchall()}
-    return "std_char" in cols
+    return "std_char" in _index_columns(index)
+
+
+def _index_has_v3(index: sqlite3.Connection) -> bool:
+    cols = _index_columns(index)
+    return {"supp_reg", "incontestable", "in_025", "ent_mask"}.issubset(cols)
+
+
+def _format_class_badge(has_025: int, c009: int, c016: int, c028: int, c041: int) -> str:
+    classes: list[str] = []
+    if c009:
+        classes.append("009")
+    if c016:
+        classes.append("016")
+    if has_025:
+        classes.append("025")
+    if c028:
+        classes.append("028")
+    if c041:
+        classes.append("041")
+    return ",".join(classes) if classes else "025"
 
 
 def _enrich_curated_serials(
@@ -972,8 +1043,8 @@ def _query_uspto_phrases(
     surface: str,
     already_matched_phrases: set[str],
 ) -> list[dict[str, Any]]:
-    candidate_phrases: dict[str, None] = {}
-    for tokens in clauses:
+    candidate_phrases: dict[str, int] = {}
+    for clause_idx, tokens in enumerate(clauses):
         n = len(tokens)
         for size in range(min(n, 7), 1, -1):
             for start in range(n - size + 1):
@@ -983,7 +1054,8 @@ def _query_uspto_phrases(
                     continue
                 if not _is_meaningful_uspto_phrase(span, phrase):
                     continue
-                candidate_phrases[phrase] = None
+                if phrase not in candidate_phrases or clause_idx < candidate_phrases[phrase]:
+                    candidate_phrases[phrase] = clause_idx
                 if len(candidate_phrases) >= 160:
                     break
             if len(candidate_phrases) >= 160:
@@ -992,6 +1064,178 @@ def _query_uspto_phrases(
     phrases = list(candidate_phrases)
     if not phrases:
         return []
+
+    if _index_has_v3(index):
+        placeholders = ",".join("?" for _ in phrases)
+        sql_v3 = (
+            "SELECT "
+            "  phrase, "
+            "  MAX(CASE WHEN state='LIVE' THEN 2 WHEN state='UNKNOWN' THEN 1 ELSE 0 END) AS state_rank, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND std_char=1 THEN serial END) AS prin_std_serial, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND std_char=1 THEN serial END) AS reg_std_serial, "
+            "  MAX(CASE WHEN state='LIVE' THEN serial END) AS live_serial, "
+            "  MAX(serial) AS any_serial, "
+            "  MAX(CASE WHEN state='LIVE' THEN code END) AS live_code, "
+            "  MAX(code) AS any_code, "
+            "  MAX(CASE WHEN state='LIVE' THEN registered ELSE 0 END) AS live_reg, "
+            "  MAX(CASE WHEN state='LIVE' THEN std_char ELSE 0 END) AS live_std, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 THEN 1 ELSE 0 END) AS has_prin_reg, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=1 THEN 1 ELSE 0 END) AS has_supp_reg, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND incontestable=1 THEN 1 ELSE 0 END) AS has_incontest, "
+            "  MAX(CASE WHEN state='LIVE' AND in_025=1 THEN 1 ELSE 0 END) AS has_live_025, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND in_025=1 THEN 1 ELSE 0 END) AS has_prin_025, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND (ent_mask & 1) != 0 THEN 1 ELSE 0 END) AS c009, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND (ent_mask & 2) != 0 THEN 1 ELSE 0 END) AS c016, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND (ent_mask & 4) != 0 THEN 1 ELSE 0 END) AS c028, "
+            "  MAX(CASE WHEN state='LIVE' AND registered=1 AND supp_reg=0 AND (ent_mask & 8) != 0 THEN 1 ELSE 0 END) AS c041, "
+            "  MAX(CASE WHEN in_025=1 THEN 1 ELSE 0 END) AS any_025 "
+            f"FROM marks WHERE phrase IN ({placeholders}) GROUP BY phrase"
+        )
+        v3_rows = index.execute(sql_v3, phrases).fetchall()
+        v3_parsed: dict[str, tuple[Any, ...]] = {}
+        live_phrases_v3: list[str] = []
+        for row in v3_rows:
+            phrase = str(row[0])
+            state_rank = int(row[1] or 0)
+            has_live_025 = int(row[13] or 0)
+            has_prin_025 = int(row[14] or 0)
+            c009, c016, c028, c041 = int(row[15] or 0), int(row[16] or 0), int(row[17] or 0), int(row[18] or 0)
+            prin_class_count = has_prin_025 + c009 + c016 + c028 + c041
+            has_incontest = int(row[12] or 0)
+            any_025 = int(row[19] or 0)
+
+            if state_rank == 2 and not has_live_025:
+                if prin_class_count < 2 and not (has_incontest and (c016 or c028 or c041)):
+                    continue
+            elif state_rank < 2 and not any_025:
+                continue
+
+            v3_parsed[phrase] = row
+            if state_rank == 2:
+                live_phrases_v3.append(phrase)
+
+        matches_v3: list[dict[str, Any]] = []
+        for phrase, row in v3_parsed.items():
+            if any(lp != phrase and f" {phrase} " in f" {lp} " for lp in live_phrases_v3):
+                continue
+            (
+                _p,
+                state_rank,
+                prin_std_serial,
+                reg_std_serial,
+                live_serial,
+                any_serial,
+                live_code,
+                any_code,
+                live_reg,
+                live_std,
+                has_prin_reg,
+                has_supp_reg,
+                has_incontest,
+                has_live_025,
+                has_prin_025,
+                c009,
+                c016,
+                c028,
+                c041,
+                _any_025,
+            ) = row
+            serial = str(prin_std_serial or reg_std_serial or live_serial or any_serial or "")
+            if not re.fullmatch(r"[0-9]{8}", serial):
+                continue
+            code = str(live_code or any_code or "")
+            prin_class_count = int(has_prin_025 or 0) + int(c009 or 0) + int(c016 or 0) + int(c028 or 0) + int(c041 or 0)
+            class_badge = _format_class_badge(int(has_live_025 or 0), int(c009 or 0), int(c016 or 0), int(c028 or 0), int(c041 or 0))
+            clause_idx = candidate_phrases.get(phrase, 0)
+            is_hard_ip = False
+
+            if state_rank == 2:
+                if prin_std_serial and prin_class_count >= 2:
+                    severity = "conflict"
+                    live_status = "LIVE"
+                    category = "uspto_multiclass_ip"
+                    is_hard_ip = True
+                elif not has_live_025:
+                    severity = "review"
+                    live_status = "REVIEW"
+                    category = "uspto_entertainment_mark"
+                elif not has_prin_reg and has_supp_reg:
+                    if surface == "outbound_copy":
+                        severity = "conflict"
+                        live_status = "LIVE"
+                    elif surface == "title":
+                        severity = "scrub_seo"
+                        live_status = "SCRUB_SEO"
+                    else:
+                        severity = "review"
+                        live_status = "REVIEW"
+                    category = "uspto_supplemental_025"
+                elif prin_std_serial:
+                    if surface in ("outbound_copy", "lookup"):
+                        severity = "conflict"
+                        live_status = "LIVE"
+                        category = "uspto_wordmark"
+                    elif surface == "design_slogan":
+                        if has_incontest:
+                            severity = "conflict"
+                            live_status = "LIVE"
+                            category = "uspto_incontestable_025"
+                        else:
+                            severity = "review"
+                            live_status = "REVIEW"
+                            category = "uspto_ornamental_025"
+                    else:
+                        if has_incontest:
+                            severity = "conflict"
+                            live_status = "LIVE"
+                            category = "uspto_incontestable_025"
+                        elif clause_idx >= 1:
+                            severity = "scrub_seo"
+                            live_status = "SCRUB_SEO"
+                            category = "uspto_seo_filler_025"
+                        else:
+                            severity = "review"
+                            live_status = "REVIEW"
+                            category = "uspto_ornamental_025"
+                elif live_std and not live_reg:
+                    severity = "review"
+                    live_status = "PENDING"
+                    category = "uspto_pending"
+                else:
+                    severity = "review"
+                    live_status = "REVIEW"
+                    category = "uspto_stylized"
+            elif state_rank == 1:
+                severity = "review"
+                live_status = "REVIEW"
+                category = "uspto_unknown"
+            else:
+                severity = "dead"
+                live_status = "DEAD"
+                category = "uspto_dead"
+
+            matches_v3.append(
+                {
+                    "markText": phrase,
+                    "matchedText": phrase,
+                    "serialNumber": serial,
+                    "liveStatus": live_status,
+                    "source": SOURCE_V2,
+                    "statusCode": code,
+                    "class": class_badge,
+                    "classes": class_badge,
+                    "registered": bool(live_reg if state_rank == 2 else True),
+                    "stdChar": bool(live_std if state_rank == 2 else True),
+                    "supplemental": bool(has_supp_reg and not has_prin_reg),
+                    "incontestable": bool(has_incontest),
+                    "multiClass": prin_class_count >= 2,
+                    "isHardIp": is_hard_ip,
+                    "category": category,
+                    "surface": surface,
+                    "severity": severity,
+                }
+            )
+        return matches_v3
 
     has_std = _index_has_std_char(index)
     if has_std:
@@ -1021,7 +1265,6 @@ def _query_uspto_phrases(
         )
         rows = index.execute(sql, phrases).fetchall()
 
-    # Group best state per phrase so a LIVE match supersedes a DEAD historical row on the same phrase
     by_phrase: dict[str, list[tuple[str, str, str, int, int]]] = {}
     for phrase, serial, state, code, registered, std_char in rows:
         if not re.fullmatch(r"[0-9]{8}", str(serial or "")):
@@ -1030,7 +1273,6 @@ def _query_uspto_phrases(
             (str(serial), str(state), str(code or ""), int(bool(registered)), int(bool(std_char)))
         )
 
-    # Filter out sub-phrases when a longerLIVE phrase containing them matched (e.g. "world series" inside "world series champions")
     live_phrases = [
         p for p, entries in by_phrase.items() if any(e[1] == "LIVE" for e in entries)
     ]
@@ -1039,7 +1281,6 @@ def _query_uspto_phrases(
     for phrase, entries in by_phrase.items():
         if any(lp != phrase and f" {phrase} " in f" {lp} " for lp in live_phrases):
             continue
-        # Pick primary representative entry for this phrase
         entries.sort(
             key=lambda e: (
                 e[1] != "LIVE",
@@ -1059,8 +1300,6 @@ def _query_uspto_phrases(
                 live_status = "PENDING"
                 category = "uspto_pending"
             else:
-                # Stylized / Design+Words mark (`std_char == 0`): protects specific logo/stylization,
-                # so flag for human visual review rather than hard blocking text alone.
                 severity = "review"
                 live_status = "REVIEW"
                 category = "uspto_stylized"
@@ -1093,32 +1332,49 @@ def _query_uspto_phrases(
 
 
 def _finalize_verdict(all_matches: list[dict[str, Any]]) -> ScreeningVerdict:
-    severity_rank = {"conflict": 0, "review": 1, "dead": 2}
+    severity_rank = {"conflict": 0, "review": 1, "scrub_seo": 2, "dead": 3}
     all_matches.sort(
         key=lambda m: (
-            severity_rank.get(m.get("severity", "dead"), 3),
-            0 if m.get("category") in ("product_term", "ip_entity", "fuzzy_evasion") else 1,
+            severity_rank.get(m.get("severity", "dead"), 4),
+            0 if m.get("category") in ("ip_memory", "product_term", "ip_entity", "fuzzy_evasion", "uspto_multiclass_ip") else 1,
             -len(str(m.get("markText") or "")),
         )
     )
     live_conflicts = [m for m in all_matches if m.get("severity") == "conflict"]
     reviews = [m for m in all_matches if m.get("severity") == "review"]
+    scrubs = [m for m in all_matches if m.get("severity") == "scrub_seo"]
     deads = [m for m in all_matches if m.get("severity") == "dead"]
+
+    scrub_terms = tuple(
+        dict.fromkeys(
+            str(m.get("markText") or "").strip()
+            for m in scrubs
+            if str(m.get("markText") or "").strip()
+        )
+    )
 
     if live_conflicts:
         risk = "potential_conflict"
         primary = str(live_conflicts[0].get("markText") or "")
+        decision = "block_ip"
     elif reviews:
         risk = "warning"
         primary = str(reviews[0].get("markText") or "")
+        decision = "review_ornamental"
+    elif scrubs:
+        risk = "no_match"
+        primary = None
+        decision = "safe_scrub_seo"
     elif deads:
         risk = "dead_only"
         primary = None
+        decision = "clean"
     else:
         risk = "no_match"
         primary = None
+        decision = "clean"
 
-    capped = (live_conflicts + reviews + deads)[:12]
+    capped = (live_conflicts + reviews + scrubs + deads)[:12]
     return ScreeningVerdict(
         status="complete",
         risk=risk,
@@ -1128,6 +1384,8 @@ def _finalize_verdict(all_matches: list[dict[str, Any]]) -> ScreeningVerdict:
         unknown_count=len(reviews),
         primary_conflict=primary,
         source=SOURCE_V2,
+        decision=decision,
+        scrub_terms=scrub_terms,
     )
 
 
@@ -1138,6 +1396,7 @@ def screen_text(
     surface: str = "title",
     strip_blanks: bool = True,
     allow_product_terms: bool = True,
+    tenant_ip_rules: dict[str, dict[str, Any]] | None = None,
 ) -> ScreeningVerdict:
     if not text or not text.strip():
         return ScreeningVerdict(
@@ -1168,6 +1427,7 @@ def screen_text(
         raw_text=text,
         surface=surface,
         allow_product_terms=allow_product_terms,
+        tenant_ip_rules=tenant_ip_rules,
     )
     _enrich_curated_serials(index, curated_hits)
     already = {m["markText"] for m in curated_hits}
@@ -1183,6 +1443,7 @@ def screen_design_phrases(
     phrases: list[str],
     *,
     index: sqlite3.Connection | None = None,
+    tenant_ip_rules: dict[str, dict[str, Any]] | None = None,
 ) -> ScreeningVerdict:
     clean_phrases = [
         p.strip()
@@ -1200,8 +1461,6 @@ def screen_design_phrases(
             primary_conflict=None,
             source=SOURCE_V2,
         )
-    # Join distinct design lines/slogans with clause delimiter "|" so words across
-    # separate graphic blocks are never glued into fake n-grams.
     joined = " | ".join(clean_phrases)
     return screen_text(
         joined,
@@ -1209,6 +1468,7 @@ def screen_design_phrases(
         surface="design_slogan",
         strip_blanks=False,
         allow_product_terms=True,
+        tenant_ip_rules=tenant_ip_rules,
     )
 
 
@@ -1220,20 +1480,15 @@ def screen_outbound_copy(
     description: str = "",
     target_garment: str | None = None,
     index: sqlite3.Connection | None = None,
+    extra_scrub_terms: list[str] | tuple[str, ...] = (),
+    tenant_ip_rules: dict[str, dict[str, Any]] | None = None,
 ) -> ScreeningVerdict:
-    """Screen AI-generated TikTok Shop outbound copy before saving or SMS handoff.
-
-    Checks title, search_terms, and highlights for:
-    1. Protected product/material TM terms (`Onesie`, `Velcro`, `Dri-Fit`...).
-    2. Competitor / mismatched blank garment brands (`Comfort Colors`, `Bella Canvas`, `Gildan`...).
-    3. Curated IP / Brand / Celebrity entities & USPTO Class 025 Registered Standard Wordmarks.
-    """
+    """Screen AI-generated TikTok Shop outbound copy before saving or SMS handoff."""
     segments = [title, *(highlights or []), *(search_terms or [])]
     if description:
         segments.append(description)
     combined_raw = " | ".join(s.strip() for s in segments if isinstance(s, str) and s.strip())
 
-    # Detect blank garment brand leaks in outbound copy
     allowed_blanks = SKU_ALLOWED_BLANK_CODES.get((target_garment or "").upper(), frozenset())
     blank_leaks: list[dict[str, Any]] = []
     lowered_fold = APOS_RE.sub("", fold_ascii(combined_raw).casefold())
@@ -1258,9 +1513,27 @@ def screen_outbound_copy(
                 }
             )
 
-    # Screen title + search_terms against full USPTO + Curated + Product-TM;
-    # screen highlights + description against Product-TM + Curated IP so natural
-    # buyer prose sentences in description don't hit random 2-word apparel brand labels.
+    norm_combined = f" {normalize_clause_text(combined_raw, strip_blanks=False)} "
+    for raw_scrub in extra_scrub_terms or ():
+        norm_scrub = normalize_clause_text(str(raw_scrub or ""), strip_blanks=False)
+        if norm_scrub and len(norm_scrub) >= 3 and f" {norm_scrub} " in norm_combined:
+            blank_leaks.append(
+                {
+                    "markText": norm_scrub,
+                    "matchedText": norm_scrub,
+                    "serialNumber": "SEO-SCRUB",
+                    "liveStatus": "LIVE",
+                    "source": "Inbound SEO Scrub Gate V3",
+                    "statusCode": "SEO_SCRUB_LEAK",
+                    "class": "025/Scrub",
+                    "registered": True,
+                    "stdChar": True,
+                    "category": "seo_scrub_leak",
+                    "surface": "outbound_copy",
+                    "severity": "conflict",
+                }
+            )
+
     primary_seo = " | ".join(
         s.strip() for s in [title, *(search_terms or [])] if isinstance(s, str) and s.strip()
     )
@@ -1280,13 +1553,15 @@ def screen_outbound_copy(
             surface="outbound_copy",
             strip_blanks=True,
             allow_product_terms=True,
+            tenant_ip_rules=tenant_ip_rules,
         )
         v_prose = screen_text(
             prose_seo,
-            index=None,  # Curated IP + Product TM + Fuzzy Evasion only on long prose
+            index=None,
             surface="outbound_copy",
             strip_blanks=True,
             allow_product_terms=True,
+            tenant_ip_rules=tenant_ip_rules,
         )
     finally:
         if own_conn and conn is not None:

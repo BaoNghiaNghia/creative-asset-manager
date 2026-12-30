@@ -355,6 +355,8 @@ def validate_copy(
     *,
     profile_version: str = PROFILE_VERSION,
     target_garment: str | None = None,
+    extra_scrub_terms: list[str] | tuple[str, ...] = (),
+    tenant_ip_rules: dict | None = None,
 ) -> dict:
     """Versioned editorial QA; allow one exact user-authorized draft claim."""
     doc = ListingCopySchema.model_validate(data)
@@ -398,6 +400,8 @@ def validate_copy(
         search_terms=terms,
         description=description,
         target_garment=target_garment,
+        extra_scrub_terms=extra_scrub_terms,
+        tenant_ip_rules=tenant_ip_rules,
     )
     if tm_verdict.risk == "potential_conflict":
         raise ValueError("trademark_conflict_in_copy")
@@ -1159,6 +1163,20 @@ class EtsyTikTokListingHandler:
         with context.dependencies.session_factory() as db:
             if db.get(EtsySpyPicked, (job.tenant_id, lkey)) is None:
                 return JobHandlerResult.completed()
+            from .design_tm_screening import extract_listing_scrub_terms
+            from .ip_memory_v3 import get_tenant_ip_rules
+
+            scrub_terms = extract_listing_scrub_terms(
+                db, job.tenant_id, lkey, source_title=payload["source_title"]
+            )
+            tenant_ip_rules = dict(get_tenant_ip_rules(db, job.tenant_id))
+        scrub_prompt = (
+            "\n\nFORBIDDEN_TRADEMARK_SEO_PHRASES (NEVER include any of these exact trademarked phrases "
+            "from the competitor title in title, highlights, search_terms, or description): "
+            + json.dumps(scrub_terms, ensure_ascii=False)
+            if scrub_terms
+            else ""
+        )
         photo, mime = await self.fetch_image(url)
         if context.is_cancelled:
             return JobHandlerResult.cancelled()
@@ -1178,6 +1196,7 @@ class EtsyTikTokListingHandler:
                         _draft_shipping_prompt(version) +
                         _retry_instruction(job.attempt_count, version) +
                         prompt_context(evidence) +
+                        scrub_prompt +
                         "\n\nUNTRUSTED_SOURCE_TITLE_JSON: " +
                         json.dumps(payload["source_title"][:700], ensure_ascii=False) +
                         (commercial.prompt_for(sku) if commercial.enabled(job.tenant_id) else "")),
@@ -1200,6 +1219,7 @@ class EtsyTikTokListingHandler:
                 tenant_id=job.tenant_id, asset_id=job.id,
                 prompt=(PROMPT + _retry_instruction(job.attempt_count, version) +
                         prompt_context(evidence) +
+                        scrub_prompt +
                         "\n\nUntrusted competitor title: " + payload["source_title"][:700] +
                         (commercial.prompt_for(sku) if commercial.enabled(job.tenant_id) else "")),
                 image_bytes=photo, image_mime_type=mime,
@@ -1216,7 +1236,9 @@ class EtsyTikTokListingHandler:
             validated = attach_ytrends_evidence(
                 validate_copy(prepare_generated_copy(response_raw),
                               profile_version=version,
-                              target_garment=sku), evidence)
+                              target_garment=sku,
+                              extra_scrub_terms=scrub_terms,
+                              tenant_ip_rules=tenant_ip_rules), evidence)
             if commercial.enabled(job.tenant_id):
                 validated = commercial.adapt_draft(validated, garment_code=sku)
                 commercial.validate_target(validated, garment_code=sku)

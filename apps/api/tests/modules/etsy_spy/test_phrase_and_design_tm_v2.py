@@ -25,6 +25,7 @@ from app.modules.etsy_spy.model import (
     EtsySpyKeyword,
     EtsySpyLaterMatch,
     EtsySpyListing,
+    EtsySpyListingIdeaLifecycle,
     EtsySpyPicked,
     EtsySpyTrademark,
 )
@@ -384,3 +385,311 @@ def test_outbound_tiktok_seo_and_preflight_block_trademark_leaks():
     assert "design_tm_ip_conflict_detected" in view["blockers"]
     assert view["trademark_preflight"]["seo_conflicts"] == ["onesie"]
     assert view["trademark_preflight"]["design_conflicts"] == ["just do it"]
+
+
+def _build_mock_v3_index(path) -> None:
+    with sqlite3.connect(path) as sql:
+        sql.executescript(
+            """
+            CREATE TABLE marks(
+                phrase TEXT NOT NULL,
+                serial TEXT NOT NULL,
+                state TEXT NOT NULL,
+                code TEXT,
+                registered INTEGER NOT NULL,
+                std_char INTEGER NOT NULL,
+                draw_cd TEXT,
+                in_025 INTEGER NOT NULL DEFAULT 1,
+                ent_mask INTEGER NOT NULL DEFAULT 0,
+                supp_reg INTEGER NOT NULL DEFAULT 0,
+                incontestable INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE meta(asof TEXT, total INTEGER, version TEXT, schema_version TEXT);
+            """
+        )
+        sql.execute(
+            "INSERT INTO meta VALUES (?,?,?,?)",
+            (datetime.now(timezone.utc).date().isoformat(), 1387639, "rev-v3", "v3"),
+        )
+        sql.executemany(
+            "INSERT INTO marks VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                # Multi-class Entertainment IP outside Class 025 (009|028|041 -> ent_mask = 1|4|8 = 13)
+                ("elderbrook spire", "88592135", "LIVE", "700", 1, 1, "4", 0, 13, 0, 1),
+                # Multi-class Book/Audio IP outside Class 025 (009|016 -> ent_mask = 1|2 = 3)
+                ("starlight chronicle", "99211327", "LIVE", "700", 1, 1, "4", 0, 3, 0, 0),
+                # Supplemental Register Class 025 weak mark ("cool aunt")
+                ("cool aunt", "88847057", "LIVE", "700", 1, 1, "4", 1, 0, 1, 0),
+                # Single-class 025 clothing brand used as competitor SEO filler ("animal lover")
+                ("animal lover", "87654321", "LIVE", "700", 1, 1, "4", 1, 0, 0, 0),
+            ],
+        )
+
+
+def test_tm_v3_multiclass_ip_supplemental_scrub_mockup_gate_and_ip_memory(tmp_path, monkeypatch):
+    from app.modules.etsy_spy import extraction
+    from app.modules.etsy_spy.ip_memory_v3 import (
+        get_tenant_ip_rules,
+        sync_sms_dropped_to_ip_memory,
+        upsert_ip_memory_rule,
+    )
+
+    v3_path = tmp_path / "marks_v3.sqlite"
+    _build_mock_v3_index(v3_path)
+    monkeypatch.setenv("CAM_ETSY_TM_INDEX_V3_PATH", str(v3_path))
+
+    with sqlite3.connect(v3_path) as idx:
+        # 1. Multi-class franchise IP outside Class 025 (pure USPTO V3 SQL lookup) -> hard LIVE conflict
+        sh = screen_text("Retro Foggy Town Elderbrook Spire Restless Dreams Tee", index=idx)
+        assert sh.risk == "potential_conflict"
+        assert sh.live_count >= 1
+        assert sh.primary_conflict == "elderbrook spire"
+        assert sh.matches[0]["category"] == "uspto_multiclass_ip"
+        assert sh.matches[0]["classes"] == "009,028,041"
+
+        dcc = screen_text("Princess Donut Starlight Chronicle Bookish Shirt", index=idx)
+        assert dcc.risk == "potential_conflict"
+        assert dcc.primary_conflict == "starlight chronicle"
+        assert dcc.matches[0]["classes"] == "009,016"
+
+        # 2. Supplemental Register ("cool aunt") & secondary SEO filler ("animal lover") -> scrub_seo (NOT Red LIVE!)
+        aunt = screen_text(
+            "Off To Commit Aunt Foolery Sweatshirt, Cool Aunt Gift, Funny Animal Lover Tee",
+            index=idx,
+        )
+        assert aunt.risk == "no_match"
+        assert aunt.live_count == 0
+        assert "cool aunt" in aunt.scrub_terms
+        assert "animal lover" in aunt.scrub_terms
+
+        # Outbound TikTok SEO copy MUST still block scrub_terms if accidentally emitted
+        leaked = screen_outbound_copy(
+            title="Off To Commit Aunt Foolery Cool Aunt Comfort Colors Tee",
+            highlights=["Soft ring-spun cotton graphic tee for family gatherings"],
+            search_terms=["aunt humor shirt", "family gift"],
+            target_garment="C1717",
+            extra_scrub_terms=aunt.scrub_terms,
+        )
+        assert leaked.risk == "potential_conflict"
+
+        clean_seo = screen_outbound_copy(
+            title="Off To Commit Aunt Foolery Graphic Tee, Funny Auntie Humor Shirt",
+            highlights=["Soft garment-dyed cotton tee with playful auntie humor print"],
+            search_terms=["funny auntie shirt", "aunt humor gift"],
+            target_garment="C1717",
+            extra_scrub_terms=aunt.scrub_terms,
+        )
+        assert clean_seo.risk == "no_match"
+
+    # 3. Pre-Extraction Mockup Triage + Print-vs-SEO Separation + Auto-Extraction IP Gate + Closed-Loop IP Memory
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            EtsySpyBlacklist.__table__,
+            EtsySpyKeyword.__table__,
+            EtsySpyLaterMatch.__table__,
+            EtsySpyListing.__table__,
+            EtsySpyListingIdeaLifecycle.__table__,
+            EtsySpyPicked.__table__,
+            EtsySpyTrademark.__table__,
+            ProcessingJobModel.__table__,
+        ],
+    )
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    tenant = "tenant-v3"
+    agent_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    with factory() as db:
+        # Clean concept listing whose competitor title starts with a single-class 025 phrase ("Animal Lover")
+        db.add(
+            EtsySpyListing(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                source_session_id="s-v3",
+                keyword="possum shirt",
+                source_kind="search",
+                has_search=True,
+                search_badge="popular now",
+                views24h=200,
+                in_carts=25,
+                listing_key="770011",
+                title="Animal Lover Possum Trash Club Tee",
+                metadata_json={"thumbnailUrl": "https://i.etsystatic.com/11111/r/il/abcdef/1111111111/il_794xN.1111111111_abcd.jpg"},
+                tm_key="1" * 64,
+                is_current=True,
+            )
+        )
+        db.add(
+            EtsySpyTrademark(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                check_id="1" * 64,
+                kind="product",
+                title="Animal Lover Possum Trash Club Tee",
+                status="complete",
+                risk="potential_conflict",
+                live_count=1,
+                dead_count=0,
+                unknown_count=0,
+                matched_json=[{"markText": "animal lover", "severity": "conflict"}],
+                source="USPTO · Multi-Class IP V3",
+            )
+        )
+        # Stealth visual bootleg listing with innocent generic title ("Dark Fantasy Sword Ring Tee")
+        db.add(
+            EtsySpyListing(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                source_session_id="s-v3",
+                keyword="fantasy shirt",
+                source_kind="search",
+                has_search=True,
+                search_badge="popular now",
+                views24h=200,
+                in_carts=25,
+                listing_key="770022",
+                title="Dark Fantasy Sword Ring Tee",
+                metadata_json={"thumbnailUrl": "https://i.etsystatic.com/22222/r/il/abcdef/2222222222/il_794xN.2222222222_efgh.jpg"},
+                tm_key="2" * 64,
+                is_current=True,
+            )
+        )
+        db.add(
+            EtsySpyTrademark(
+                tenant_id=tenant,
+                agent_id=agent_id,
+                check_id="2" * 64,
+                kind="product",
+                title="Dark Fantasy Sword Ring Tee",
+                status="complete",
+                risk="no_match",
+                live_count=0,
+                dead_count=0,
+                unknown_count=0,
+                matched_json=[],
+                source="USPTO · Multi-Class IP V3",
+            )
+        )
+        # Closed-Loop IP Memory rule (manual operator addition)
+        upsert_ip_memory_rule(
+            db,
+            tenant,
+            phrase="Zephyrion Blade",
+            owner="Studio Novel IP",
+            reason="Custom banned franchise character",
+            origin="manual_operator",
+            listing_key="4596517551",
+        )
+        db.commit()
+
+        rules = get_tenant_ip_rules(db, tenant)
+        assert "zephyrion blade" in rules
+        mem_verdict = screen_text("Retro Zephyrion Blade Trident Comfort Tee", tenant_ip_rules=rules)
+        assert mem_verdict.risk == "potential_conflict"
+        assert mem_verdict.primary_conflict == "zephyrion blade"
+        assert mem_verdict.matches[0]["category"] == "ip_memory"
+
+    # Simulate Mockup Triage outcomes:
+    # - 770011: clean printed text "POSSUM TRASH CLUB" -> rescues "animal lover" in title to SAFE_CONCEPT_SCRUB_SEO!
+    # - 770022: stealth visual IP "The Lord of the Rings" -> blocks 770022 from wasting auto-extraction slots!
+    sample_img = Image.new("RGB", (240, 240), (240, 240, 240))
+    buf = BytesIO()
+    sample_img.save(buf, format="JPEG")
+    raw_jpg = buf.getvalue()
+
+    async def fake_fetch_thumb(url: str):
+        return raw_jpg
+
+    async def fake_mockup_vision(_factory, *, tenant_id, image_bytes, image_mime, prompt=None, allow_codex_fallback=True):
+        if "Sword Ring" in str(prompt or ""):
+            return (
+                {
+                    "extracted_phrases": ["ONE RING TO RULE THEM ALL"],
+                    "visual_ip": {
+                        "has_violation": True,
+                        "risk": "conflict",
+                        "category": "movie_tv",
+                        "entity_name": "The Lord of the Rings",
+                        "owner": "Middle-earth Enterprises",
+                        "confidence": 0.97,
+                        "reason": "Tolkien One Ring inscription and Narsil hilt",
+                    },
+                },
+                "gemini_1:gemini-2.5-flash",
+            )
+        return (
+            {
+                "extracted_phrases": ["POSSUM TRASH CLUB"],
+                "visual_ip": {
+                    "has_violation": False,
+                    "risk": "clean",
+                    "category": "none",
+                    "entity_name": "",
+                    "owner": "",
+                    "confidence": 0.98,
+                    "reason": "",
+                },
+            },
+            "gemini_2:gemini-2.5-flash",
+        )
+
+    monkeypatch.setattr(design_tm_screening, "download_verified_mockup_image", fake_fetch_thumb)
+    monkeypatch.setattr(design_tm_screening, "analyze_design_with_vision", fake_mockup_vision)
+
+    import asyncio
+
+    m1 = asyncio.run(
+        design_tm_screening.screen_listing_mockup_triage(
+            factory, tenant_id=tenant, listing_key="770011"
+        )
+    )
+    m2 = asyncio.run(
+        design_tm_screening.screen_listing_mockup_triage(
+            factory, tenant_id=tenant, listing_key="770022"
+        )
+    )
+    assert m1["status"] == "complete" and m1["risk"] == "no_match"
+    assert m2["status"] == "complete" and m2["risk"] == "potential_conflict"
+
+    with factory() as db:
+        m_map = design_tm_screening.batch_mockup_checks_by_listing(db, tenant, {"770011", "770022"})
+        # 770011: Title had single-class 025 "animal lover", but shirt only prints "POSSUM TRASH CLUB"
+        merged_clean = design_tm_screening.merge_title_and_design_tm(
+            {
+                "tm": "LIVE",
+                "tmMatches": [
+                    {
+                        "markText": "animal lover",
+                        "serialNumber": "87654321",
+                        "liveStatus": "LIVE",
+                        "severity": "conflict",
+                        "category": "uspto_wordmark",
+                        "isHardIp": False,
+                    }
+                ],
+            },
+            design_check=None,
+            has_extracted_design=False,
+            mockup_check=m_map["770011"],
+        )
+        assert merged_clean["tm"] == "no_match"
+        assert merged_clean["tmDecision"] == "safe_scrub_seo"
+        assert merged_clean["tmScrubTerms"] == ["animal lover"]
+        assert merged_clean["tmVisualStage"] == "mockup_triage"
+
+        # 770022: Title was no_match, Mockup Triage caught LOTR -> excluded from missing_eligible_query!
+        # 770011: Title had single-class 025 "animal lover", Mockup Triage cleared as no_match -> rescued into missing_eligible_query!
+        eligible_candidates = [
+            r.listing_key for r in db.scalars(extraction.missing_eligible_query(tenant)).all()
+        ]
+        assert "770011" in eligible_candidates
+        assert "770022" not in eligible_candidates
+
+        # And SMS rejection on 770022 auto-learns "the lord of the rings" into Closed-Loop IP Memory!
+        learned = sync_sms_dropped_to_ip_memory(db, tenant, {"770022": "R-638"})
+        db.commit()
+        assert learned >= 1
+        assert "the lord of the rings" in get_tenant_ip_rules(db, tenant)
