@@ -213,20 +213,39 @@ describe("Picked multi-garment bundle bar & synchronized 3-cell views", () => {
 
     act(() => renderRow());
 
-    // Initially viewing G500 (activeBundleGarment): 4 ảnh G500, Đang tạo nội dung SEO, Chờ 10 ảnh G500
+    // Media keeps the same order while the active bundle controls SEO and Video.
     expect(container.querySelector('[data-bundle-pill="G500"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".etsy-listing-image-count")?.textContent).toBe("4 ảnh");
-    expect(container.querySelector(".etsy-listing-image-garment")?.textContent).toBe("G500");
+    expect(Array.from(container.querySelectorAll("[data-media-garment]"), el=>el.getAttribute("data-media-garment"))).toEqual(["C1717","G500"]);
+    expect(container.querySelector('[data-media-garment="G500"][aria-current="true"] .etsy-listing-image-count')?.textContent).toBe("4 ảnh");
     expect(container.querySelector(".etsy-video-ugc-placeholder")?.textContent).toContain("Chờ 10 ảnh G500");
     expect(container.querySelector(".etsy-tiktok-listing-cell")?.textContent).toContain("Đang tạo nội dung SEO");
 
-    // Click C1717 pill -> switches all 3 cells to C1717 (10 ảnh C1717, verified 1/1 video 9:16, C1717 SEO terms)
+    // Click C1717 without hiding or rearranging the G500 preview.
     act(() => container.querySelector<HTMLButtonElement>('[data-bundle-pill="C1717"]')!.click());
     expect(container.querySelector('[data-bundle-pill="C1717"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector(".etsy-listing-image-count")?.textContent).toBe("10 ảnh");
-    expect(container.querySelector(".etsy-listing-image-garment")?.textContent).toBe("C1717");
+    expect(Array.from(container.querySelectorAll("[data-media-garment]"), el=>el.getAttribute("data-media-garment"))).toEqual(["C1717","G500"]);
+    expect(container.querySelector('[data-media-garment="C1717"][aria-current="true"] .etsy-listing-image-count')?.textContent).toBe("10 ảnh");
     expect(container.querySelector(".etsy-video-ugc-badge")?.getAttribute("title")).toContain("1/1 video · 9:16");
     expect(container.querySelector(".etsy-tiktok-listing-cell")?.textContent).toContain("comfort colors cat tee");
+  });
+
+  it("uses the matching bundle preview when the listing summary is partial", () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const partial = {
+      ...multiListing,
+      listingImages: [multiListing.listingImages![0]],
+      garmentBundles: multiListing.garmentBundles!.map(b=>({
+        ...b, previewThumbnailUrl: "/" + b.garmentCode + "-preview.webp",
+      })),
+    };
+    act(()=>root.render(<table><tbody><tr>
+      <ListingImageCell item={partial} garmentCode="G500" />
+    </tr></tbody></table>));
+    const covers = container.querySelectorAll("[data-media-garment] img");
+    expect(Array.from(covers, image=>image.getAttribute("src"))).toEqual(["/c1717-main.webp","/G500-preview.webp"]);
+    expect(container.querySelector('[data-media-garment="G500"]')?.textContent).toContain("4 ảnh");
   });
 
   it("renders GarmentModalTabs header for single non-C1717 bundle (G500) while omitting it for single default C1717", () => {

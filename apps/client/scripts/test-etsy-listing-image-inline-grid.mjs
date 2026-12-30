@@ -1,85 +1,122 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
-import {chromium} from "playwright";
+import { readFile, readdir, mkdir } from "node:fs/promises";
+import { build } from "esbuild";
+import { firefox } from "playwright";
 
-// Browser geometry QA: the Main and garment badges must share a single row.
-const css=(await Promise.all(["EtsySpyPage.css","EtsySpyEvo.css","ListingImageCell.css"]
-  .map(name=>readFile(new URL("../app/etsy-spy/"+name,import.meta.url),"utf8")))).join("\n");
-const widths=[320,375,480,680,768,1024,1360,1920];
-const scenarios=[
-  {name:"two badges",codes:["C1717","G180"],image:true,limit:104},
-  {name:"four badges",codes:["C1717","G180","G185","G500"],image:true,limit:114},
-  {name:"pending",codes:["C1717","G180"],image:false,limit:104},
-  {name:"empty",codes:[],image:false,limit:104},
-];
-function markup(scenario){
-  const main=scenario.image
-    ? '<button class="etsy-listing-image-main"><img alt="Main" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="/></button>'
-    : '<span class="etsy-listing-image-pending">Chưa có ảnh</span>';
-  const badges=scenario.codes.length
-    ? '<div class="etsy-listing-image-badges">'+scenario.codes.map(code=>
-      '<button class="etsy-listing-image-badge"><span>10</span> '+code+'</button>').join("")+'</div>' : "";
-  const td='<td class="etsy-listing-image-cell"><div class="etsy-listing-image-layout">'+
-    '<div class="etsy-listing-image-primary">'+main+'</div>'+badges+'</div></td>';
-  return '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'+
-    '<style>'+css+'</style></head><body><main class="etsy-spy-page">'+
-    '<div class="etsy-table-card"><div class="etsy-table-wrap">'+
-    '<table class="etsy-data-table is-products"><thead><tr>'+('<th>header</th>'.repeat(12))+
-    '</tr></thead><tbody><tr class="etsy-product-row">'+
-    '<td>✓</td><td>Product</td><td>Design</td><td>SEO</td>'+td+
-    '<td>Keyword</td><td>TM</td><td>Orders</td><td>Views</td><td>Carts</td><td>Observed</td><td>Actions</td>'+
-    '</tr></tbody></table></div></div></main></body></html>';
-}
-const browser=await chromium.launch({channel:"chrome",headless:true});
-try{
-  for(const width of widths){
-    const page=await browser.newPage({viewport:{width,height:850}});
-    try{
-      for(const s of scenarios){
-        await page.setContent(markup(s));
-        const result=await page.evaluate(()=>{
-          const get=selector=>document.querySelector(selector);
-          const rect=e=>e?e.getBoundingClientRect().toJSON():null;
-          const layout=get(".etsy-listing-image-layout");
-          const main=get(".etsy-listing-image-primary");
-          const badges=get(".etsy-listing-image-badges");
-          const buttons=[...document.querySelectorAll(".etsy-listing-image-badge")];
-          const mainButton=get(".etsy-listing-image-main");
-          const mainStyle=mainButton?getComputedStyle(mainButton):null;
-          const ugc=get(".etsy-listing-media-ugc");
-          return {layout:rect(layout),main:rect(main),badges:rect(badges),
-            mainHasOnlyImage:Boolean(mainButton && mainButton.children.length===1 &&
-              mainButton.children[0].tagName==="IMG" && mainButton.textContent.trim()===""),
-            mainBorder:mainStyle?.borderTopWidth??null,
-            mainPadding:mainStyle?.paddingTop??null,
-            cell:rect(get(".etsy-listing-image-cell")),
-            fits:buttons.every(b=>b.scrollWidth<=b.clientWidth+1),
-            ugcRemoved:ugc===null,
-            label:getComputedStyle(get(".etsy-listing-image-cell"),"::before").content,
-            gridStart:getComputedStyle(get(".etsy-listing-image-cell")).gridColumnStart};
-        });
-        assert.ok(result.layout.height<=s.limit,
-          width+"px "+s.name+" grid too tall: "+JSON.stringify(result));
-        assert.ok(result.layout.right<=result.cell.right+2,width+"px grid overflows cell");
-        assert.ok(result.ugcRemoved,width+"px empty UGC placeholder still exists: "+JSON.stringify(result));
-        if(s.image){
-          assert.ok(result.mainHasOnlyImage,width+"px Main includes extra text");
-          assert.equal(result.mainBorder,"0px",width+"px Main still has outer card");
-          assert.equal(result.mainPadding,"0px",width+"px Main still has padded frame");
-        }
-        if(result.badges){
-          assert.ok(result.badges.left>=result.main.right+6,width+"px badges not right");
-          assert.ok(result.badges.top<result.main.bottom && result.badges.bottom>result.main.top,
-            width+"px badges below Main");
-          assert.ok(result.badges.right<=result.layout.right+1,width+"px badges overflow right");
-          assert.ok(result.fits,width+"px clipped badges");
-        }
-        if(width<=680){
-          assert.equal(result.label,'"Media · Ảnh"');
-          assert.equal(result.gridStart,"1");
-        }
-        console.log("PASS "+width+"px "+s.name+" - "+Math.round(result.layout.height)+"px");
+// Run from apps/client. Mount the actual Media cell with the Picked column
+// budget and intercept every request, including the on-demand gallery.
+const bundle = await build({
+  stdin: { contents: `
+    import { createRoot } from "react-dom/client";
+    import { ListingImageCell } from "./app/etsy-spy/ListingImageCell";
+    const codes = ["C1717", "G180", "G185", "G500"];
+    const cols = ["select","pageTitle","trademark","design","redesign","tiktokListing","listingImage",
+      "videoUgc","keywordSms","occasion","badge","metrics","observedAt","listingIdeas","action"];
+    function listing(n) {
+      const targetGarments = codes.slice(0,n);
+      return { listingKey:"10000"+n, picked:true, pageTitle:"Sample", targetGarments,
+        listingImages:targetGarments.map((garmentCode,i)=>({
+          garmentCode, count:10-i, mainGenerationSource:"extension",
+          [i===1 ? "previewThumbnailUrl" : "mainThumbnailUrl"]:"/images/"+garmentCode+"/thumbnail",
+          mainColorDisplay:{name:"Sand",hex:"#e3d5b4",status:"planned",suggestions:[]}
+        }))};
+    }
+    createRoot(document.getElementById("table")).render(
+      <table className="etsy-data-table is-products is-picked-listings is-selectable" data-etsy-layout="picked">
+        <colgroup>{cols.map(c=><col key={c} className={"etsy-col-"+c}/>)}</colgroup>
+        <tbody>{[2,1,3,4,0].map(n=><tr key={n} className="etsy-product-row" data-sets={n}>
+          {cols.map(c=>c==="listingImage"
+            ? <ListingImageCell key={c} item={listing(n)} garmentCode="C1717" sourceSort="recent"/>
+            : <td key={c} data-etsy-col={c} className={c==="pageTitle"?"etsy-title":c==="videoUgc"?"etsy-video-ugc-cell":""}/>)}
+        </tr>)}</tbody>
+      </table>);
+  `, resolveDir:process.cwd(), loader:"tsx" },
+  jsx:"automatic", bundle:true, write:false, outdir:"out", format:"iife",
+});
+const script = bundle.outputFiles.find(f=>f.path.endsWith(".js")).text;
+const assets = await readdir("dist/assets");
+const sheets = ["index-", "EtsySpyPage-"].map(prefix=>assets.find(n=>n.startsWith(prefix)&&n.endsWith(".css")));
+const css = (await Promise.all(sheets.map(n=>readFile("dist/assets/"+n,"utf8")))).join("\n");
+await mkdir(".ui-qa/media", {recursive:true});
+const browser = await firefox.launch();
+try {
+  for (const [width,height,dpr] of [[320,700,2],[390,844,3],[440,956,3],[768,1024,2],[1024,768,2],[1440,900,1]]) {
+    const touch = width<=1024;
+    const page = await browser.newPage({viewport:{width,height},deviceScaleFactor:dpr,hasTouch:touch});
+    page.setDefaultTimeout(6000);
+    const failures = [];
+    page.on("pageerror", e=>failures.push(e.message));
+    page.on("console", m=>{if(m.type()==="error") failures.push(m.text())});
+    page.on("response", r=>{if(r.status()>=400) failures.push(r.url())});
+    page.on("requestfailed", r=>failures.push(r.url()));
+    let reads = 0;
+    await page.route("**/*",async route=>{
+      const req=route.request(), {pathname,origin}=new URL(req.url());
+      if (origin!=="https://fixture.invalid" || req.method()!=="GET") return route.abort();
+      if (pathname==="/") return route.fulfill({contentType:"text/html",body:
+        '<!doctype html><meta name="viewport" content="width=device-width"><main class="etsy-spy-page etsy-product-viewport">'+
+        '<section class="etsy-stage-canvas"><div class="etsy-v2-results-layout"><div class="etsy-table-card" id="etsy-product-results">'+
+        '<div class="etsy-table-wrap is-viewport-fit" id="table"></div></div></div></section></main>'});
+      if (pathname.endsWith("/100002/listing-images")) {
+        reads++;
+        return route.fulfill({json:{listingKey:"100002",total:2,groups:["C1717","G180"].map(code=>({
+          garmentCode:code,count:1,images:[{slot:1,packId:code,sha256:code,thumbnailUrl:"/images/"+code+"/thumbnail",
+            previewUrl:"/images/"+code+"/preview",originalUrl:"/images/"+code+"/original"}]
+        }))}});
       }
-    }finally{await page.close();}
+      const match = pathname.match(/^\/images\/(C1717|G180|G185|G500)\/(thumbnail|preview)$/);
+      if (match) return route.fulfill({path:"public/garments/"+match[1].toLowerCase()+".webp"});
+      if (/^\/assets\/[\w.-]+\.woff2?$/.test(pathname)) return route.fulfill({path:"dist"+pathname});
+      return route.abort();
+    });
+    await page.goto("https://fixture.invalid/");
+    await page.addStyleTag({content:css});
+    await page.addScriptTag({content:script});
+    const cell=n=>page.locator('[data-sets="'+n+'"] .etsy-listing-image-cell');
+    const pair=cell(2);
+    await pair.evaluate(el=>el.scrollIntoView({block:"center",inline:"center"}));
+    await pair.locator('img[data-image-state="ready"]').nth(1).waitFor();
+    await page.evaluate(()=>document.fonts.ready);
+    for (const n of [1,2,3,4,0]) {
+      const metrics=await cell(n).evaluate(el=>{
+        const rect=node=>node.getBoundingClientRect(),td=rect(el);
+        return Array.from(el.querySelectorAll("[data-media-garment]"),button=>{
+          const r=rect(button),tag=button.querySelector(".etsy-listing-image-garment"),t=rect(tag);
+          return {code:tag.textContent,top:r.y,width:r.width,height:r.height,font:parseFloat(getComputedStyle(tag).fontSize),
+            inside:r.x>=td.x-1 && r.right<=td.right+1 && t.left>=r.left && t.right<=r.right+1 && r.bottom<=td.bottom+1 &&
+              button.scrollHeight<=button.clientHeight+1 && button.scrollWidth<=button.clientWidth+1};
+        });
+      });
+      assert.deepEqual(metrics.map(m=>m.code),["C1717","G180","G185","G500"].slice(0,n));
+      assert.ok(metrics.every(m=>m.inside&&m.width>=43.9&&m.height>=44&&m.font<=10),width+" "+JSON.stringify(metrics));
+      if (n>=2) assert.equal(metrics[0].top,metrics[1].top,JSON.stringify(metrics));
+    }
+    assert.equal(await pair.locator(".etsy-listing-image-source").count(),0);
+    assert.equal(reads,0);
+    await pair.screenshot({path:".ui-qa/media/pair-"+width+".png"});
+    await cell(4).evaluate(el=>el.scrollIntoView({block:"center",inline:"center"}));
+    await cell(4).locator('img[data-image-state="ready"]').nth(3).waitFor();
+    await cell(4).screenshot({path:".ui-qa/media/four-"+width+".png"});
+    await pair.evaluate(el=>el.scrollIntoView({block:"center",inline:"center"}));
+    for (const code of ["G180","C1717"]) {
+      const button=pair.locator('[data-media-garment="'+code+'"]');
+      if (touch) await button.tap();
+      else { await button.hover(); await button.focus(); await page.keyboard.press("Enter"); }
+      const dialog=page.getByRole("dialog");
+      await dialog.locator('.etsy-listing-image-review-frame img[src="/images/'+code+'/preview"]').waitFor();
+      assert.equal(await dialog.locator(".etsy-listing-image-tile").count(),1);
+      assert.equal(await dialog.locator(".etsy-listing-image-review-frame .etsy-listing-image-garment").textContent(),code);
+      assert.equal(await dialog.locator(".etsy-listing-image-tile .etsy-listing-image-garment").textContent(),code);
+      const box=await dialog.boundingBox();
+      assert.ok(box.x>=-1&&box.y>=-1&&box.width<=width+1&&box.height<=height+1,JSON.stringify(box));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"hidden"});
+    }
+    assert.equal(reads,1);
+    assert.deepEqual(failures,[]);
+    console.log("PASS",width,height,"DPR",dpr,touch?"touch":"keyboard");
+    await page.close();
   }
-}finally{await browser.close();}
+} finally {
+  await browser.close();
+}

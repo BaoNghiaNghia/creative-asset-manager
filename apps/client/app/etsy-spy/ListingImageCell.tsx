@@ -1,35 +1,50 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { garmentQuerySuffix, spyFetch, type GarmentCode, type Listing, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
+import { garmentQuerySuffix, spyFetch, type GarmentCode, type Listing, type ListingImageBadge, type ListingImageGallery, type ListingImageOutput, type ListingImageRerun, type ListingImageGenerationSource, type GarmentColorObservation, type GarmentColorDisplay, type SmsColorChoice, type TikTokListingView } from "./api";
 import { formatTikTokDraft } from "./TikTokListingCell";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
 import { previewUrl, ReviewViewer } from "./ImageProgress";
-import { GarmentModalTabs, resolveGarmentBundles, resolveTargetGarments } from "./GarmentBundleBar";
+import { GarmentModalTabs, isGarmentCode, resolveGarmentBundles, resolveTargetGarments } from "./GarmentBundleBar";
 import "./ListingImageCell.css";
 
-const MODEL = /^(C1717|G500|G180|G185)$/;
-const safeBadge = (code: string, count: number) =>
-  MODEL.test(code) && Number.isSafeInteger(count) && count > 0 && count <= 1000;
+type MediaSet = ListingImageBadge & { garmentCode: GarmentCode };
+
+function savedMediaSets(item: Listing, targets: GarmentCode[]): MediaSet[] {
+  // Listing summaries carry all thumbnails. Never fetch a gallery for each row.
+  const saved = new Map<GarmentCode, MediaSet>();
+  const validCount = (count: number) => Number.isSafeInteger(count) && count > 0 && count <= 1000;
+  for (const badge of item.listingImages ?? []) {
+    const code = badge.garmentCode;
+    if (isGarmentCode(code) && validCount(badge.count)) {
+      const existing = saved.get(code);
+      if (!existing || (!existing.mainThumbnailUrl && (badge.mainThumbnailUrl ||
+          (!existing.previewThumbnailUrl && badge.previewThumbnailUrl)))) {
+        saved.set(code, { ...badge, garmentCode: code });
+      }
+    }
+  }
+  for (const bundle of item.garmentBundles ?? []) {
+    const { garmentCode, imageCount, previewThumbnailUrl } = bundle;
+    if (!isGarmentCode(garmentCode) || !validCount(imageCount)) continue;
+    const badge = saved.get(garmentCode);
+    if (!badge?.mainThumbnailUrl && !badge?.previewThumbnailUrl) {
+      saved.set(garmentCode, { garmentCode, count: imageCount, ...badge, previewThumbnailUrl });
+    }
+  }
+  // Match the bundle bar and keep legacy saved sets without a target entry.
+  const order = new Set([...targets, ...saved.keys()]);
+  return Array.from(order).flatMap(code => saved.get(code) ?? []);
+}
+
 const imageSelectionKey = (image: ListingImageOutput) =>
   image.packId + ":" + image.slot + ":" + image.sha256;
 
-const generationSourceInfo = (source?: ListingImageGenerationSource) => {
-  if (source === "extension") return { key: "extension", short: "EXT", label: "Extension" };
-  if (source === "muse") return { key: "muse", short: "MUSE", label: "Muse" };
-  return { key: "unknown", short: "?", label: "Chưa rõ nguồn" };
-};
+const sourceLabel = (source?: ListingImageGenerationSource) =>
+  source === "extension" ? "Extension" : source === "muse" ? "Muse" : "Chưa rõ nguồn";
 
-function ImageSourceBadge({ source, full = false }: {
-  source?: ListingImageGenerationSource; full?: boolean;
-}) {
-  const info = generationSourceInfo(source);
-  return <span className={"etsy-listing-image-source is-" + info.key + (full ? " is-full" : "")}
-    data-generation-source={info.key}
-    title={"Nguồn tạo ảnh: " + info.label}
-    aria-label={"Nguồn tạo ảnh: " + info.label}>
-    {full ? info.label : info.short}
-  </span>;
+function GarmentTag({ code }: { code: string }) {
+  return <span className="etsy-listing-image-garment" aria-hidden="true">{code}</span>;
 }
 
 function GarmentColorBadge({ observation, metadata, display, full = false }: {
@@ -262,7 +277,7 @@ function ListingZoomPreview({ image, garmentCode }: {
       (zoom.scale > 1 ? " is-zoomed" : "") + (dragging ? " is-dragging" : "")}
       href={image.originalUrl}
       target="_blank" rel="noopener noreferrer" title="Mở PNG gốc"
-      aria-label={"Mở PNG gốc " + garmentCode + " ảnh " + image.slot + " · " + generationSourceInfo(image.generationSource).label}
+      aria-label={"Mở PNG gốc " + garmentCode + " ảnh " + image.slot + " · " + sourceLabel(image.generationSource)}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       onMouseDown={event => { if (event.button === 1) { event.preventDefault(); resetZoom(); } }}
@@ -277,7 +292,7 @@ function ListingZoomPreview({ image, garmentCode }: {
       <ListingReviewPreview image={image}
         transform={`translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`} />
       <span className="etsy-listing-image-open-icon" aria-hidden="true">↗</span>
-      <ImageSourceBadge source={image.generationSource} full />
+      {garmentCode && <GarmentTag code={garmentCode} />}
     </a>
     <GarmentColorBadge observation={image.colorObservation} metadata={image.colorMetadata} display={image.colorDisplay} full />
   </div>;
@@ -462,6 +477,37 @@ function reviewGarment(label: string): string | null {
   return match ? match[1].toUpperCase() : null;
 }
 
+function MediaCover({ badge, current, pageTitle, onOpen }: {
+  badge: MediaSet;
+  current: boolean;
+  pageTitle: string;
+  onOpen: (sku: GarmentCode) => void;
+}) {
+  const { garmentCode, mainThumbnailUrl, previewThumbnailUrl } = badge;
+  const [failedMain, setFailedMain] = useState<string>();
+  const fallback = previewThumbnailUrl && previewThumbnailUrl !== mainThumbnailUrl;
+  const main = Boolean(mainThumbnailUrl && (!fallback || failedMain !== mainThumbnailUrl));
+  const url = main ? mainThumbnailUrl : previewThumbnailUrl;
+  const label = (main ? "ảnh Main " : "bộ ảnh ") + garmentCode + " · " + badge.count + " ảnh";
+  return <button type="button" data-media-garment={garmentCode}
+    className={"etsy-listing-image-badge" + (url ? " etsy-listing-image-main" : "")}
+    aria-current={current ? "true" : undefined}
+    aria-label={"Xem " + label + " cho " + pageTitle}
+    title={"Xem " + label + (url ? "" : " · Chưa có preview")}
+    onClick={() => onOpen(garmentCode)}>
+    <span className="etsy-media-cover">
+      {url ? <>
+        <EtsyDeferredImage src={url} alt={(main ? "Ảnh Main " : "Ảnh xem trước ") + garmentCode}
+          onFailure={main && fallback ? () => setFailedMain(url) : undefined} />
+        <GarmentColorBadge observation={main ? badge.mainColorObservation : badge.previewColorObservation}
+          display={main ? badge.mainColorDisplay : badge.previewColorDisplay} />
+      </> : <span className="etsy-image-error" aria-hidden="true">—</span>}
+      <GarmentTag code={garmentCode} />
+    </span>
+    <span className="etsy-listing-image-count">{badge.count} ảnh</span>
+  </button>;
+}
+
 export const ListingImageCell = memo(function ListingImageCell({item, garmentCode, onSelectGarment, sourceSort, onPreviewStart, canDelete, onImageDeleted}: Props) {
   const [open, setOpen] = useState(false);
   const targetGarments = resolveTargetGarments(item);
@@ -487,36 +533,11 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
   const [rerunNotice, setRerunNotice] = useState("");
   const rerunLock = useRef(false);
   const galleryCache = useRef<GalleryCache | null>(null);
-  const badges = (item.listingImages || [])
-    .filter(b => safeBadge(b.garmentCode, b.count))
-    .sort((a,b) => Number(b.garmentCode === "C1717") -
-                    Number(a.garmentCode === "C1717") ||
-                    a.garmentCode.localeCompare(b.garmentCode));
-  const isScopedBundleView = Boolean(
-    garmentCode && (resolveTargetGarments(item).length > 1 || garmentCode !== "C1717")
-  );
-  const scopedBundle = isScopedBundleView
+  const badges = savedMediaSets(item, targetGarments);
+  const isScopedBundleView = Boolean(garmentCode && (targetGarments.length > 1 || garmentCode !== "C1717"));
+  const scopedBundle = isScopedBundleView && !badges.length
     ? resolveGarmentBundles(item).find(b => b.garmentCode === garmentCode)
     : undefined;
-  // Prefer the active/selected bundle's garment when viewing a multi-garment row;
-  // otherwise keep historical C1717 Main -> fallback saved badge behavior.
-  const primaryBadge = isScopedBundleView
-    ? badges.find(b => b.garmentCode === garmentCode && (b.mainThumbnailUrl || b.previewThumbnailUrl))
-    : (badges.find(b => b.garmentCode === "C1717" &&
-        (b.mainThumbnailUrl || b.previewThumbnailUrl)) ||
-       badges.find(b => b.mainThumbnailUrl || b.previewThumbnailUrl));
-  const primaryUrl = primaryBadge?.mainThumbnailUrl || primaryBadge?.previewThumbnailUrl;
-  const isMain = Boolean(primaryBadge?.mainThumbnailUrl);
-  const primarySource = isMain ? primaryBadge?.mainGenerationSource : primaryBadge?.previewGenerationSource;
-  const primaryColor = isMain ? primaryBadge?.mainColorObservation : primaryBadge?.previewColorObservation;
-  const primaryColorDisplay = isMain ? primaryBadge?.mainColorDisplay : primaryBadge?.previewColorDisplay;
-  const leadingBadge = isScopedBundleView
-    ? (primaryBadge || badges.find(b => b.garmentCode === garmentCode))
-    : (primaryBadge || badges[0]);
-  const otherGarmentCount = isScopedBundleView
-    ? 0
-    : Math.max(0, badges.length - (leadingBadge ? 1 : 0));
-  const allGarmentsTooltip = badges.map(b => b.count + " ảnh " + b.garmentCode).join(" · ");
   const galleryIdentity = item.listingKey + "|" + (sourceSort || "") + "|" + badges.map(b =>
     b.garmentCode + ":" + (b.mainPackId || "") + ":" + (b.previewPackId || "") +
     ":" + b.count + ":" + (b.reviewCount || 0) +
@@ -531,8 +552,10 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     return !rSku || rSku === garmentCode;
   });
   const used = new Set<number>();
-  const primarySlot = isMain ? 1 : primaryBadge?.previewSlot;
-  if (primaryBadge?.garmentCode === (isScopedBundleView ? garmentCode : "C1717") && primarySlot) used.add(primarySlot);
+  const reviewSku = isScopedBundleView ? garmentCode : "C1717";
+  const reviewBadge = badges.find(b => b.garmentCode === reviewSku);
+  const savedSlot = reviewBadge?.mainThumbnailUrl ? 1 : reviewBadge?.previewSlot;
+  if (savedSlot) used.add(savedSlot);
   const picked = reviews.filter(review => {
     const slot = reviewSlot(review.label);
     if (slot === null) return true;
@@ -544,7 +567,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     image.packId === selected?.packId && image.sha256 === selected?.sha256))?.garmentCode;
   const activeModalGarment: GarmentCode = hasBundleTabs
     ? modalGarment
-    : ((selectedGarment as GarmentCode | undefined) || garmentCode || "C1717");
+    : (isGarmentCode(selectedGarment) ? selectedGarment : modalGarment);
   const visibleGroups = gallery
     ? (hasBundleTabs
         ? gallery.groups.filter(group => group.garmentCode === activeModalGarment)
@@ -765,79 +788,54 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
     return () => window.removeEventListener("keydown", onEscape);
   }, [open, confirmDelete, deleteMode, deleting]);
 
-  const openGallery = () => {
+  const openGallery = (sku: GarmentCode) => {
     onPreviewStart?.();
-    const initialSku = (garmentCode || primaryBadge?.garmentCode || targetGarments[0] || "C1717") as GarmentCode;
-    setModalGarment(initialSku);
+    setModalGarment(sku);
+    if (sku !== garmentCode && targetGarments.includes(sku)) onSelectGarment?.(sku);
     setSelected(null);
     setOpen(true);
   };
+  const hasCover = badges.some(b => b.mainThumbnailUrl || b.previewThumbnailUrl);
   const reviewTrigger = picked.length > 0 && (
     <ReviewViewer rows={picked} listingKey={item.listingKey} watermarkHold={
       item.extraction?.status === "watermark_hold" || item.extraction?.reason === "watermark_protected_source"}>
       {showReview => <button type="button"
-        className={primaryUrl ? "etsy-listing-image-reviews" : "etsy-listing-image-main is-pending"}
+        className={hasCover ? "etsy-listing-image-reviews" : "etsy-listing-image-main is-pending"}
         aria-label={"Xem " + picked.length + " ảnh chờ duyệt cho " + item.pageTitle}
         onClick={() => { onPreviewStart?.(); showReview(0); }}>
-        {primaryUrl ? picked.length + " chờ duyệt" :
-          <EtsyDeferredImage src={previewUrl(picked[0], "thumbnail")} alt={picked[0].label} />}
+        {hasCover ? picked.length + " chờ duyệt" : <>
+          <EtsyDeferredImage src={previewUrl(picked[0], "thumbnail")} alt={picked[0].label} />
+          <GarmentTag code={reviewGarment(picked[0].label) || reviewSku || "C1717"} />
+        </>}
       </button>}
     </ReviewViewer>
   );
   return <>
     <td className="etsy-listing-image-cell" data-etsy-col="listingImage">
-      <div className={"etsy-listing-image-layout" + (!leadingBadge && !reviewTrigger ? " is-empty" : "")}>
-        <div className="etsy-listing-image-primary">
-          {primaryUrl ? <button type="button"
-            className="etsy-listing-image-main"
-            onClick={openGallery}
-            aria-label={"Xem " + (isMain ? "ảnh Main " : "ảnh ImageGen đã lưu ") +
-              primaryBadge?.garmentCode + " cho " + item.pageTitle + " · " + generationSourceInfo(primarySource).label}
-            title={primaryBadge?.garmentCode + (isMain
-              ? " · Ảnh Main đã lưu vào CAM" : " · Ảnh đã đồng bộ vào CAM") + " · " + generationSourceInfo(primarySource).label}>
-            <EtsyDeferredImage src={primaryUrl}
-              alt={isMain ? "Ảnh Main " + primaryBadge?.garmentCode
-                : "Ảnh ImageGen " + primaryBadge?.garmentCode} />
-            {primarySource === "extension" && <ImageSourceBadge source={primarySource} />}
-            <GarmentColorBadge observation={primaryColor} display={primaryColorDisplay} />
-          </button> : reviewTrigger || <span className="etsy-listing-image-pending"
-            title={badges.length
-              ? "Đã có ảnh được lưu nhưng chưa có thumbnail để xem trong bảng. " + allGarmentsTooltip
-              : "Chưa nhận được ảnh đã lưu từ ImageGen Extension"}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
-              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <circle cx="8.5" cy="9" r="1.5" />
-              <path d="m5 18 5.5-5.5 3.5 3 2.5-2.5 2.5 3" />
-            </svg>
-            <span className="etsy-listing-image-pending-label">
-              {isScopedBundleView && !leadingBadge
-                ? (scopedBundle?.state === "queued" ? `Chờ bộ trước (${garmentCode})` : `Chưa có ảnh ${garmentCode}`)
-                : badges.length ? "Chưa có preview" : "Chưa có ảnh"}
-            </span>
-          </span>}
-        </div>
-        {(leadingBadge || reviewTrigger) && <div className="etsy-listing-image-badges">
-          {leadingBadge && <>
-            <button type="button" className="etsy-listing-image-badge"
-              title={allGarmentsTooltip + " · Mở thư viện ảnh"}
-              aria-label={"Xem " + leadingBadge.count + " ảnh Listing Image mẫu " +
-                leadingBadge.garmentCode + (otherGarmentCount
-                  ? ", và " + otherGarmentCount + " mẫu áo khác" : "")}
-              onClick={openGallery}>
-              <span className="etsy-listing-image-count">{leadingBadge.count} ảnh</span>
-              <span className="etsy-listing-image-garment">{leadingBadge.garmentCode}</span>
-            </button>
-            {otherGarmentCount > 0 && <button type="button"
-              className="etsy-listing-image-more"
-              title={allGarmentsTooltip}
-              aria-label={"Xem " + otherGarmentCount + " mẫu áo khác. " + allGarmentsTooltip}
-              onClick={openGallery}>+{otherGarmentCount} mẫu</button>}
-          </>}
-          {primaryUrl ? reviewTrigger : reviewTrigger &&
-            <span className="etsy-listing-image-reviews">{picked.length} chờ duyệt</span>}
-        </div>}
-      </div>
+      {badges.length > 0 && <div className="etsy-media-sets">
+        {badges.map(badge => <MediaCover key={badge.garmentCode} badge={badge}
+          current={badges.length > 1 && badge.garmentCode === garmentCode}
+          pageTitle={item.pageTitle} onOpen={openGallery} />)}
+      </div>}
+      {reviewTrigger && <div className="etsy-media-reviews">
+        {reviewTrigger}
+        {!hasCover && <span className="etsy-listing-image-reviews">{picked.length} chờ duyệt</span>}
+      </div>}
+      {!badges.length && !reviewTrigger && <div className="etsy-listing-image-layout is-empty">
+        <span className="etsy-listing-image-pending">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <circle cx="8.5" cy="9" r="1.5" />
+            <path d="m5 18 5.5-5.5 3.5 3 2.5-2.5 2.5 3" />
+          </svg>
+          <span className="etsy-listing-image-pending-label">
+            {isScopedBundleView
+              ? (scopedBundle?.state === "queued" ? "Chờ bộ trước (" + garmentCode + ")" : "Chưa có ảnh " + garmentCode)
+              : "Chưa có ảnh"}
+          </span>
+        </span>
+      </div>}
     </td>
     {open && createPortal(
       <div className="etsy-listing-image-overlay"
@@ -1009,11 +1007,11 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                             (deleteMode && markedSet.has(imageSelectionKey(image)) ? " is-marked" : "")}
                           key={image.packId + "-" + image.slot}
                           disabled={deleting}
-                          title={group.garmentCode + " · Ảnh " + String(image.slot).padStart(2, "0") + " · " + generationSourceInfo(image.generationSource).label}
+                          title={group.garmentCode + " · Ảnh " + String(image.slot).padStart(2, "0") + " · " + sourceLabel(image.generationSource)}
                           aria-label={(deleteMode
                             ? (markedSet.has(imageSelectionKey(image)) ? "Bỏ chọn ảnh " : "Chọn ảnh ") +
                               image.slot + " / " + group.garmentCode + " để xóa"
-                            : "Xem ảnh " + image.slot + " / " + group.garmentCode) + " · " + generationSourceInfo(image.generationSource).label}
+                            : "Xem ảnh " + image.slot + " / " + group.garmentCode) + " · " + sourceLabel(image.generationSource)}
                           aria-pressed={deleteMode
                             ? markedSet.has(imageSelectionKey(image))
                             : selected?.packId === image.packId && selected?.sha256 === image.sha256}
@@ -1035,7 +1033,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                           <span className="etsy-listing-image-slot" aria-hidden="true">
                             {String(image.slot).padStart(2, "0")}
                           </span>
-                          <ImageSourceBadge source={image.generationSource} />
+                          <GarmentTag code={group.garmentCode} />
                           <GarmentColorBadge observation={image.colorObservation} metadata={image.colorMetadata} display={image.colorDisplay} /></span>
                         </button>)}
                       </div>
