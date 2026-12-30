@@ -1,8 +1,10 @@
-"""Comprehensive automated test suite for Gildan 18000 (G180) 16-color calibration (GILDAN_STOCK_INK_5).
+"""Comprehensive automated test suite for Gildan 18000 (G180) 16-color calibration & 15x14 placement (GILDAN_STOCK_INK_5 & GILDAN_STOCK_INK_6).
 
 Covers:
 1. Exact 16-color calibration table & derived metrics matching 01-G18000-grid.csv (64/64 values).
-2. All 9 benchmark & regression cases from 02-G18000-test-cases.csv (including Sand 5 meo #4606540358).
+2. All 9 benchmark & regression cases across GILDAN_STOCK_INK_4, GILDAN_STOCK_INK_5 (backward-compat),
+   and GILDAN_STOCK_INK_6 (15 x 14 in zone, 3.25 in min top clearance, 5.25 in chest center target),
+   including #1628513246 ("in my author era." White) and #4606540358 ("5 chu meo" Sand).
 3. All design classes (portrait, square, landscape, middle_chest, wide_typography, ultra_wide_typography,
    small_logo), transparent padding invariance, FlashPOD approved print-file margins, low-res anti-upscaling,
    left_chest/right_chest preservation, Ash keep, and 2 legacy Gildan shade exclusions.
@@ -13,18 +15,15 @@ Covers:
 """
 from __future__ import annotations
 
-import base64
 import hashlib
-import io
 import math
 from typing import Any
 
 from fastapi import HTTPException
 import numpy as np
-from PIL import Image
 import pytest
 
-from app.modules.etsy_spy import picked_main_anchor, picked_neck, picked_stock, print_frames
+from app.modules.etsy_spy import picked_stock, print_frames
 from app.operations import jenca_design_story
 
 GRID_16_CSV_EXPECTED: tuple[tuple[str, str, int, int, int, int, int, int, int], ...] = (
@@ -46,21 +45,24 @@ GRID_16_CSV_EXPECTED: tuple[tuple[str, str, int, int, int, int, int, int, int], 
     ("Ash", "7683cecbbc01020f9d965525e774425c5ae76ef6a508d5cc78cce8660688d4e9", 1000, 290, 904, 390, 403, 493, 575),
 )
 
-BENCHMARK_9_CASES: tuple[tuple[str, str, str, int, int, str, tuple[int, int, int, int], tuple[int, int, int, int], int], ...] = (
-    ("4606540358", "Sand", "front", 1026, 1013, "full_front_square", (766, 417, 468, 462), (741, 441, 486, 480), 0),
-    ("4571172167", "Sand", "front", 1443, 616, "middle_chest", (753, 423, 495, 211), (727, 447, 514, 219), 0),
-    ("4647400428", "Sand", "front", 1030, 1056, "full_front_square", (775, 417, 451, 462), (750, 441, 468, 480), 0),
-    ("1504294255", "White", "front", 1456, 395, "ultra_wide_typography", (753, 430, 495, 135), (728, 456, 513, 140), 1),
-    ("1628513246", "White", "front", 1482, 158, "ultra_wide_typography", (753, 430, 495, 53), (728, 456, 513, 55), 0),
-    ("4302549060", "White", "front", 1468, 433, "wide_typography", (753, 429, 495, 146), (728, 455, 513, 151), 1),
-    ("4436732107", "Black", "front", 1435, 534, "wide_typography", (753, 426, 495, 184), (729, 452, 513, 191), 0),
-    ("4649058254", "Ash", "front", 986, 1038, "full_front_square", (782, 390, 437, 460), (782, 390, 437, 460), 0),
-    ("1692338879", "Military Green", "left_chest", 1258, 487, "left_chest", (1113, 444, 165, 64), (1113, 444, 165, 64), 0),
+BENCHMARK_9_CASES: tuple[
+    tuple[str, str, str, int, int, str, tuple[int, int, int, int], tuple[int, int, int, int], tuple[int, int, int, int], int],
+    ...,
+] = (
+    ("4606540358", "Sand", "front", 1026, 1013, "full_front_square", (766, 417, 468, 462), (741, 441, 486, 480), (681, 475, 607, 599), 0),
+    ("4571172167", "Sand", "front", 1443, 616, "middle_chest", (753, 423, 495, 211), (727, 447, 514, 219), (663, 475, 642, 274), 0),
+    ("4647400428", "Sand", "front", 1030, 1056, "full_front_square", (775, 417, 451, 462), (750, 441, 468, 480), (692, 475, 585, 599), 0),
+    ("1504294255", "White", "front", 1456, 395, "ultra_wide_typography", (753, 430, 495, 135), (728, 456, 513, 140), (663, 477, 642, 174), 1),
+    ("1628513246", "White", "front", 1482, 158, "ultra_wide_typography", (753, 430, 495, 53), (728, 456, 513, 55), (663, 528, 642, 68), 0),
+    ("4302549060", "White", "front", 1468, 433, "wide_typography", (753, 429, 495, 146), (728, 455, 513, 151), (663, 477, 642, 189), 1),
+    ("4436732107", "Black", "front", 1435, 534, "wide_typography", (753, 426, 495, 184), (729, 452, 513, 191), (664, 477, 642, 239), 0),
+    ("4649058254", "Ash", "front", 986, 1038, "full_front_square", (782, 390, 437, 460), (782, 390, 437, 460), (727, 424, 546, 575), 0),
+    ("1692338879", "Military Green", "left_chest", 1258, 487, "left_chest", (1113, 444, 165, 64), (1113, 444, 165, 64), (1113, 444, 165, 64), 0),
 )
 
 
 def classify_g180_rerun_candidate(rec: dict[str, Any]) -> tuple[str, str]:
-    """Pure deterministic Section 5 eligibility classifier for G18000 V5 rerun."""
+    """Pure deterministic Section 5 eligibility classifier for G18000 rerun."""
     if rec.get("sku") != "G180":
         return "Out of Scope", "non_g180_garment"
     if rec.get("sms_check_error") or rec.get("sms_ambiguous"):
@@ -86,45 +88,70 @@ def classify_g180_rerun_candidate(rec: dict[str, Any]) -> tuple[str, str]:
     old_box = tuple(rec.get("current_box") or ())
     new_box = tuple(rec.get("target_box") or ())
     if old_box == new_box and not rec.get("dependent_slots_stale"):
-        return "Already Correct", "frame_already_matches_v5"
+        return "Already Correct", "frame_already_matches_target"
     if rec.get("bundle_advanced_override") and int(rec.get("slot", 1)) != 1:
         return "Held / Locked", "bundle_advanced_override_secondary_slot"
-    return "Eligible Rerun", "unsynced_g180_v5_frame_update"
+    return "Eligible Rerun", "unsynced_g180_frame_update"
 
 
 def test_16_color_calibration_table_pins_and_derived_metrics() -> None:
     assert len(picked_stock.G180_V5_PINS) == 16
+    assert picked_stock.G180_V6_PINS == picked_stock.G180_V5_PINS
     assert len(print_frames.G180_V5_CALIBRATION) == 16
+    assert print_frames.G180_V6_TOP_MIN_MM == 82.55
+    assert print_frames.G180_V6_CENTER_TARGET_MM == 133.35
+    assert print_frames.G180_V6_MAX_WIDTH_MM["M"] == 381.0
     assert "Heather Scarlet Red" not in picked_stock.G180_V5_PINS
     assert "Heather Dark Navy" not in picked_stock.G180_V5_PINS
 
     for shade, exp_sha, cx, cy, bw, exp_y62, exp_y70, exp_max_w, exp_max_h in GRID_16_CSV_EXPECTED:
         assert picked_stock.G180_V5_PINS[shade] == exp_sha
-        cal = print_frames.stock_calibration_v2("G180", shade, engine_version="v2.1", renderer="GILDAN_STOCK_INK_5")
-        assert (cal.center_x, cal.collar_bottom_y, cal.body_width_px) == (cx, cy, bw)
+        cal5 = print_frames.stock_calibration_v2("G180", shade, engine_version="v2.1", renderer="GILDAN_STOCK_INK_5")
+        cal6 = print_frames.stock_calibration_v2("G180", shade, engine_version="v2.1", renderer="GILDAN_STOCK_INK_6")
+        assert (cal5.center_x, cal5.collar_bottom_y, cal5.body_width_px) == (cx, cy, bw)
+        assert (cal6.center_x, cal6.collar_bottom_y, cal6.body_width_px) == (cx, cy, bw)
+        assert (cal5.min_collar_gap_mm, cal5.max_collar_gap_mm) == (62.0, 70.0)
+        assert (cal6.min_collar_gap_mm, cal6.max_collar_gap_mm) == (82.55, 133.35)
         px_per_mm = bw / 558.8
         y62 = cy + math.floor(62.0 * px_per_mm + 0.5)
         y70 = cy + math.floor(70.0 * px_per_mm + 0.5)
         max_w = math.floor(304.8 * px_per_mm + 0.5)
         max_h = math.floor(355.6 * px_per_mm + 0.5)
         assert (y62, y70, max_w, max_h) == (exp_y62, exp_y70, exp_max_w, exp_max_h)
-        assert cal.neck_rows <= y62
+        assert cal6.neck_rows <= y62
 
 
-def test_all_9_benchmark_and_regression_cases() -> None:
-    for lid, shade, placement, ink_w, ink_h, exp_cls, exp_old, exp_new, tol in BENCHMARK_9_CASES:
-        old_box = picked_stock.geometry_for_sku(
+def test_all_9_benchmark_and_regression_cases_across_ink4_ink5_and_ink6() -> None:
+    # Verify user diagram benchmark #1628513246 ("in my author era." White, 1482x158):
+    # 15.0 in width (381.0 mm) and vertical center at ~5.25 in (5-5.5 in) below collar seam (y=338).
+    author_frame = print_frames.choose_print_frame_v2("G180", "front", 1482, 158, shade="White")
+    assert author_frame is not None
+    assert author_frame.mockup_box_m == (663, 528, 642, 68)
+    assert abs(author_frame.fit_width_mm - 381.0) < 1e-6
+    px_per_in_white = (941 / 558.8) * 25.4
+    center_in = ((528 + 68 / 2.0) - 338) / px_per_in_white
+    assert 5.20 <= center_in <= 5.30
+
+    for lid, shade, placement, ink_w, ink_h, exp_cls, exp_ink4, exp_ink5, exp_ink6, tol in BENCHMARK_9_CASES:
+        box4 = picked_stock.geometry_for_sku(
             "G180", ink_w, ink_h, shade, placement, renderer=picked_stock.MULTI_STOCK_V2_2_VERSION, coverage_bp=10000
         )
-        for a, b in zip(old_box, exp_old):
-            assert abs(a - b) <= 1, f"{lid} INK_4 box {old_box} != {exp_old}"
+        for a, b in zip(box4, exp_ink4):
+            assert abs(a - b) <= 1, f"{lid} INK_4 box {box4} != {exp_ink4}"
+
+        if placement == "front":
+            box5 = picked_stock.geometry_for_sku(
+                "G180", ink_w, ink_h, shade, placement, renderer=picked_stock.MULTI_STOCK_V2_3_VERSION, coverage_bp=10000
+            )
+            for a, b in zip(box5, exp_ink5):
+                assert abs(a - b) <= tol, f"{lid} INK_5 box {box5} != {exp_ink5}"
 
         target_renderer = picked_stock.active_v2_1_renderer("G180", shade=shade, placement=placement)
-        new_box = picked_stock.geometry_for_sku(
+        box6 = picked_stock.geometry_for_sku(
             "G180", ink_w, ink_h, shade, placement, renderer=target_renderer, coverage_bp=10000
         )
-        for a, b in zip(new_box, exp_new):
-            assert abs(a - b) <= tol, f"{lid} INK_5 box {new_box} != {exp_new} (tol={tol})"
+        for a, b in zip(box6, exp_ink6):
+            assert abs(a - b) <= tol, f"{lid} INK_6 box {box6} != {exp_ink6} (tol={tol})"
 
         if placement == "front":
             frame = print_frames.choose_print_frame_v2(
@@ -132,7 +159,7 @@ def test_all_9_benchmark_and_regression_cases() -> None:
             )
             assert frame is not None
             assert frame.design_class == exp_cls
-            assert frame.mockup_box_m == new_box
+            assert frame.mockup_box_m == box6
 
 
 def test_design_classes_padding_invariance_small_logo_margins_and_low_res() -> None:
@@ -141,11 +168,15 @@ def test_design_classes_padding_invariance_small_logo_margins_and_low_res() -> N
     tight[12:1025, 10:1036] = [210, 150, 95, 255]
     padded = np.zeros((2200, 2400, 4), dtype=np.uint8)
     padded[600:1613, 700:1726] = [210, 150, 95, 255]
-    f_tight = print_frames.choose_print_frame_v2("G180", "front", tight, shade="Sand", renderer="GILDAN_STOCK_INK_5")
-    f_padded = print_frames.choose_print_frame_v2("G180", "front", padded, shade="Sand", renderer="GILDAN_STOCK_INK_5")
-    assert f_tight is not None and f_padded is not None
-    assert f_tight.mockup_box_m == (741, 441, 486, 480)
-    assert f_padded.mockup_box_m == (741, 441, 486, 480)
+    f_tight_v6 = print_frames.choose_print_frame_v2("G180", "front", tight, shade="Sand", renderer="GILDAN_STOCK_INK_6")
+    f_padded_v6 = print_frames.choose_print_frame_v2("G180", "front", padded, shade="Sand", renderer="GILDAN_STOCK_INK_6")
+    assert f_tight_v6 is not None and f_padded_v6 is not None
+    assert f_tight_v6.mockup_box_m == (681, 475, 607, 599)
+    assert f_padded_v6.mockup_box_m == (681, 475, 607, 599)
+
+    # Backward-compat V5 check
+    f_tight_v5 = print_frames.choose_print_frame_v2("G180", "front", tight, shade="Sand", renderer="GILDAN_STOCK_INK_5")
+    assert f_tight_v5 is not None and f_tight_v5.mockup_box_m == (741, 441, 486, 480)
 
     # 2. All 6 full/middle chest aspect classes + small_logo
     ratio_expectations = (
@@ -158,32 +189,32 @@ def test_design_classes_padding_invariance_small_logo_margins_and_low_res() -> N
     )
     for (w, h), expected_cls in ratio_expectations:
         f = print_frames.choose_print_frame_v2(
-            "G180", "front", w, h, shade="Navy", renderer="GILDAN_STOCK_INK_5", enforce_source_resolution=False
+            "G180", "front", w, h, shade="Navy", renderer="GILDAN_STOCK_INK_6", enforce_source_resolution=False
         )
         assert f is not None
         assert f.design_class == expected_cls
 
-    # 3. Small logo preservation (never auto-enlarged to full front)
+    # 3. Small logo preservation (never auto-enlarged to 15 in full front)
     f_small = print_frames.choose_print_frame_v2(
-        "G180", "front", 500, 450, shade="Black", renderer="GILDAN_STOCK_INK_5", spy_torso_ratio=0.18
+        "G180", "front", 500, 450, shade="Black", renderer="GILDAN_STOCK_INK_6", spy_torso_ratio=0.18
     )
     assert f_small is not None
     assert f_small.design_class == "small_logo"
     assert f_small.limit_reason == "small_logo_intent"
     assert f_small.fit_width_mm <= 120.0
 
-    # 4. Approved FlashPOD print-file margin preservation (4500x4200 G180 platen with 65% width)
+    # 4. Approved FlashPOD print-file margin preservation (4500x4200 G180 15x14 platen with 65% width)
     flash_analysis = print_frames.analyze_design_bounds((787, 500, 2925, 1950), canvas_width=4500, canvas_height=4200)
-    f_approved = print_frames.choose_print_frame_v2(
-        "G180", "front", flash_analysis, shade="Sand", renderer="GILDAN_STOCK_INK_5", enforce_source_resolution=False
+    f_approved_v6 = print_frames.choose_print_frame_v2(
+        "G180", "front", flash_analysis, shade="Sand", renderer="GILDAN_STOCK_INK_6", enforce_source_resolution=False
     )
-    assert f_approved is not None
-    assert f_approved.limit_reason == "approved_file_margin"
-    assert abs(f_approved.fit_width_mm - (304.8 * (2925 / 4500))) < 0.05
+    assert f_approved_v6 is not None
+    assert f_approved_v6.limit_reason == "approved_file_margin"
+    assert abs(f_approved_v6.fit_width_mm - (381.0 * (2925 / 4500))) < 0.05
 
     # 5. Low-res anti-upscaling guard
     f_low = print_frames.choose_print_frame_v2(
-        "G180", "front", 280, 200, shade="Sand", renderer="GILDAN_STOCK_INK_5", enforce_source_resolution=True
+        "G180", "front", 280, 200, shade="Sand", renderer="GILDAN_STOCK_INK_6", enforce_source_resolution=True
     )
     assert f_low is not None
     assert f_low.limit_reason == "source_resolution"
@@ -192,29 +223,28 @@ def test_design_classes_padding_invariance_small_logo_margins_and_low_res() -> N
 
 
 def test_fail_closed_on_unknown_shade_wrong_stock_hash_and_invalid_routing() -> None:
-    # Unknown shade never falls back to Sand!
     for bad_shade in ("Purple", "Charcoal", "Carolina Blue", "Unknown"):
         with pytest.raises(ValueError, match="unverified_g180_shade"):
             print_frames.stock_calibration_v2("G180", bad_shade)
         with pytest.raises(ValueError, match="unverified_g180_shade"):
             print_frames.choose_print_frame_v2("G180", "front", 1026, 1013, shade=bad_shade)
 
-    # Excluded legacy Gildan shades rejected on GILDAN_STOCK_INK_5, preserved on GILDAN_STOCK_INK_4
     for legacy_shade in ("Heather Scarlet Red", "Heather Dark Navy"):
         assert picked_stock.active_v2_1_renderer("G180", shade=legacy_shade, placement="front") == "GILDAN_STOCK_INK_4"
         with pytest.raises(ValueError, match="unverified_g180_shade"):
+            print_frames.stock_calibration_v2("G180", legacy_shade, renderer="GILDAN_STOCK_INK_6")
+        with pytest.raises(ValueError, match="unverified_g180_shade"):
             print_frames.stock_calibration_v2("G180", legacy_shade, renderer="GILDAN_STOCK_INK_5")
 
-    # GILDAN_STOCK_INK_5 disallowed on left_chest / right_chest / back / other SKUs
-    assert picked_stock.renderer_allowed("G180", "GILDAN_STOCK_INK_5", "front") is True
-    assert picked_stock.renderer_allowed("G180", "GILDAN_STOCK_INK_5", "left_chest") is False
-    assert picked_stock.renderer_allowed("G180", "GILDAN_STOCK_INK_5", "right_chest") is False
-    assert picked_stock.renderer_allowed("G180", "GILDAN_STOCK_INK_5", "back") is False
-    assert picked_stock.renderer_allowed("G500", "GILDAN_STOCK_INK_5", "front") is False
-    assert picked_stock.renderer_allowed("G185", "GILDAN_STOCK_INK_5", "front") is False
-    assert picked_stock.renderer_allowed("C1717", "GILDAN_STOCK_INK_5", "front") is False
+    for ren in ("GILDAN_STOCK_INK_6", "GILDAN_STOCK_INK_5"):
+        assert picked_stock.renderer_allowed("G180", ren, "front") is True
+        assert picked_stock.renderer_allowed("G180", ren, "left_chest") is False
+        assert picked_stock.renderer_allowed("G180", ren, "right_chest") is False
+        assert picked_stock.renderer_allowed("G180", ren, "back") is False
+        assert picked_stock.renderer_allowed("G500", ren, "front") is False
+        assert picked_stock.renderer_allowed("G185", ren, "front") is False
+        assert picked_stock.renderer_allowed("C1717", ren, "front") is False
 
-    # Wrong stock SHA-256 rejected by picked_stock.parse / verify
     item = {
         "garment_code": "G180",
         "slot": 1,
@@ -227,9 +257,9 @@ def test_fail_closed_on_unknown_shade_wrong_stock_hash_and_invalid_routing() -> 
     }
     bad_payload = {
         "stock_main": {
-            "renderer": "GILDAN_STOCK_INK_5",
+            "renderer": "GILDAN_STOCK_INK_6",
             "shade": "Sand",
-            "stock": "f" * 64,  # Tampered stock hash!
+            "stock": "f" * 64,
             "dispatch": "sg-" + "5" * 40,
             "coverage_bp": 10000,
         }
@@ -240,7 +270,6 @@ def test_fail_closed_on_unknown_shade_wrong_stock_hash_and_invalid_routing() -> 
 
 
 def test_jenca_video_prompt_and_other_garments_untouched() -> None:
-    # C1717, G500, G185 calibrations untouched
     assert print_frames.stock_calibration_v2("C1717", "True Navy").body_width_px == 1024
     assert print_frames.stock_calibration_v2("C1717", "Ivory").body_width_px == 1082
     assert print_frames.stock_calibration_v2("G500", "Navy").body_width_px == 926
@@ -257,51 +286,45 @@ def test_jenca_video_prompt_and_other_garments_untouched() -> None:
         "reaction": "a quiet natural half-smile",
         "ambient_audio": "light sneaker steps on paved walkway and outdoor breeze",
     }
-    opening, prompt = jenca_design_story.compose_prompts(
-        story, placement="front", source_kind="drive_slot4", stock_renderer="GILDAN_STOCK_INK_5", garment_code="G180"
-    )
-    assert "full approved V2 print-to-torso scale" in opening
-    assert "locked 1:1 to frame one's exact approved print scale" in prompt
+    for ren in ("GILDAN_STOCK_INK_6", "GILDAN_STOCK_INK_5"):
+        opening, prompt = jenca_design_story.compose_prompts(
+            story, placement="front", source_kind="drive_slot4", stock_renderer=ren, garment_code="G180"
+        )
+        assert "full approved V2 print-to-torso scale" in opening
+        assert "locked 1:1 to frame one's exact approved print scale" in prompt
 
 
 def test_rerun_eligibility_sms_protection_midflight_abort_and_idempotency() -> None:
-    # 1. Synced to SMS -> skipped
     assert classify_g180_rerun_candidate({
         "sku": "G180", "shade": "Sand", "placement": "front",
-        "sms_lifecycle_blocked": True, "current_box": [766, 417, 468, 462], "target_box": [741, 441, 486, 480],
+        "sms_lifecycle_blocked": True, "current_box": [741, 441, 486, 480], "target_box": [681, 475, 607, 599],
     })[0] == "Already on SMS"
 
-    # 2. Partial draft on SMS -> skipped
     assert classify_g180_rerun_candidate({
         "sku": "G180", "shade": "White", "placement": "front",
-        "sms_draft_synced": True, "current_box": [753, 430, 495, 53], "target_box": [728, 456, 513, 55],
+        "sms_draft_synced": True, "current_box": [728, 456, 513, 55], "target_box": [663, 528, 642, 68],
     })[0] == "Already on SMS"
 
-    # 3. Ambiguous / error reading SMS -> skipped safely
     assert classify_g180_rerun_candidate({
         "sku": "G180", "shade": "Black", "placement": "front",
-        "sms_check_error": True, "current_box": [753, 426, 495, 184], "target_box": [729, 452, 513, 191],
+        "sms_check_error": True, "current_box": [729, 452, 513, 191], "target_box": [664, 477, 642, 239],
     })[0] == "Undetermined / Ambiguous"
 
-    # 4. Unsynced affected front G180 -> selected
     assert classify_g180_rerun_candidate({
         "sku": "G180", "shade": "Sand", "placement": "front",
-        "current_box": [766, 417, 468, 462], "target_box": [741, 441, 486, 480],
+        "current_box": [741, 441, 486, 480], "target_box": [681, 475, 607, 599],
     })[0] == "Eligible Rerun"
 
-    # 5. Ash already matching V5 -> no duplicate revision (idempotent)
     assert classify_g180_rerun_candidate({
         "sku": "G180", "shade": "Ash", "placement": "front",
         "current_box": [782, 390, 437, 460], "target_box": [782, 390, 437, 460], "dependent_slots_stale": False,
     })[0] == "Already Correct"
 
-    # 6. Excluded legacy Gildan blank -> Out of Scope
     assert classify_g180_rerun_candidate({
         "sku": "G180", "shade": "Heather Scarlet Red", "placement": "front",
         "current_box": [755, 608, 492, 53], "target_box": [755, 608, 492, 53],
     })[0] == "Out of Scope"
 
-    # 7. Mid-flight SMS sync guard & second-run idempotency simulation
     applied_packs: set[str] = set()
     sms_synced_live: set[str] = set()
 
@@ -311,7 +334,6 @@ def test_rerun_eligibility_sms_protection_midflight_abort_and_idempotency() -> N
             return verdict
         if pack_id in applied_packs:
             return "Duplicate Ignored"
-        # Re-check right before commit: if synced mid-flight, abort without writing!
         if pack_id in sms_synced_live:
             return "Aborted Mid-Flight SMS Sync"
         applied_packs.add(pack_id)
@@ -321,7 +343,7 @@ def test_rerun_eligibility_sms_protection_midflight_abort_and_idempotency() -> N
 
     midflight_rec = {
         "sku": "G180", "shade": "White", "placement": "front",
-        "current_box": [753, 430, 495, 53], "target_box": [728, 456, 513, 55],
+        "current_box": [728, 456, 513, 55], "target_box": [663, 528, 642, 68],
     }
     sms_synced_live.add("sp-midflight")
     assert execute_guarded_apply("sp-midflight", midflight_rec) == "Aborted Mid-Flight SMS Sync"
@@ -329,8 +351,7 @@ def test_rerun_eligibility_sms_protection_midflight_abort_and_idempotency() -> N
 
     sand_rec = {
         "sku": "G180", "shade": "Sand", "placement": "front",
-        "current_box": [766, 417, 468, 462], "target_box": [741, 441, 486, 480],
+        "current_box": [741, 441, 486, 480], "target_box": [681, 475, 607, 599],
     }
     assert execute_guarded_apply("sp-sand-5meo", sand_rec) == "Applied"
-    # Second run immediately classifies as Already Correct -> 0 mutations!
     assert execute_guarded_apply("sp-sand-5meo", sand_rec) == "Already Correct"

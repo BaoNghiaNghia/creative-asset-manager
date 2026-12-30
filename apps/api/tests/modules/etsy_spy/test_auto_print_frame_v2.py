@@ -51,7 +51,7 @@ def test_section_5d_benchmarks_at_3_to_2_size_m_95pct() -> None:
         "G500": (26.54, 17.70),
     }
     for sku, (exp_w_cm, exp_h_cm) in benchmarks.items():
-        f = print_frames.choose_print_frame_v2(sku, "front", 1500, 1000, size="M", coverage=0.95)
+        f = print_frames.choose_print_frame_v2(sku, "front", 1500, 1000, size="M", coverage=0.95, engine_version="v2")
         assert f is not None
         assert round(f.fit_width_mm / 10.0, 2) == exp_w_cm
         assert round(f.fit_height_mm / 10.0, 2) == exp_h_cm
@@ -68,7 +68,7 @@ def test_all_16_ratios_all_sizes_and_all_pinned_shades(sku: str, coverage: float
             h = 1000
             w = round(ratio * h)
             f = print_frames.choose_print_frame_v2(
-                sku, "front", w, h, size=sz, coverage=coverage, enforce_source_resolution=False
+                sku, "front", w, h, size=sz, coverage=coverage, engine_version="v2", enforce_source_resolution=False
             )
             assert f is not None
             assert abs((f.fit_width_mm / f.fit_height_mm) - (w / h)) < 1e-9

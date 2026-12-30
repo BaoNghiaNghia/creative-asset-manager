@@ -32,9 +32,29 @@ DEFAULT_GARMENT_COVERAGE: dict[str, float] = {
 }
 
 V2_LEGACY_RENDERER_IDS = frozenset({"C1717_STOCK_INK_6", "GILDAN_STOCK_INK_2"})
-V2_1_RENDERER_IDS = frozenset({"C1717_STOCK_INK_7", "GILDAN_STOCK_INK_3", "GILDAN_STOCK_INK_4", "GILDAN_STOCK_INK_5"})
+V2_1_RENDERER_IDS = frozenset({
+    "C1717_STOCK_INK_7",
+    "GILDAN_STOCK_INK_3",
+    "GILDAN_STOCK_INK_4",
+    "GILDAN_STOCK_INK_5",
+    "GILDAN_STOCK_INK_6",
+})
 G180_LEGACY_GILDAN_RENDERERS = frozenset({"GILDAN_STOCK_INK_1", "GILDAN_STOCK_INK_2", "GILDAN_STOCK_INK_3"})
 G180_PRESERVED_GILDAN_SHADES = frozenset({"Heather Scarlet Red", "Heather Dark Navy"})
+
+G180_V6_TOP_MIN_MM: float = 82.55
+G180_V6_CENTER_TARGET_MM: float = 133.35
+G180_V6_MAX_WIDTH_MM: dict[str, float] = {
+    "XS": 311.7,
+    "S": 346.4,
+    "M": 381.0,
+    "L": 381.0,
+    "XL": 381.0,
+    "2XL": 381.0,
+    "3XL": 381.0,
+    "4XL": 381.0,
+    "5XL": 381.0,
+}
 
 G180_V5_CALIBRATION: dict[str, tuple[int, int, int, int, int]] = {
     "Sand": (984, 336, 942, 395, 1650),
@@ -204,6 +224,23 @@ def resolve_coverage(
     return DEFAULT_GARMENT_COVERAGE.get(sku, DEFAULT_COVERAGE)
 
 
+def is_g180_v6_mode(
+    sku: str,
+    shade: str = "",
+    *,
+    engine_version: str = "v2.1",
+    renderer: str | None = None,
+) -> bool:
+    return (
+        str(sku or "").strip().upper() == "G180"
+        and engine_version != "v2"
+        and (
+            renderer == "GILDAN_STOCK_INK_6"
+            or (not renderer and shade not in G180_PRESERVED_GILDAN_SHADES)
+        )
+    )
+
+
 def stock_calibration_v2(
     sku: str,
     shade: str = "",
@@ -265,6 +302,27 @@ def stock_calibration_v2(
             588,
         )
     if code == "G180":
+        if renderer == "GILDAN_STOCK_INK_6":
+            if legacy_v2 or shade not in G180_V5_CALIBRATION:
+                raise ValueError("unverified_g180_shade")
+            cx, cy, bw, neck_rows, max_bottom = G180_V5_CALIBRATION[shade]
+            dx = cx - 1000
+            return StockCalibrationV2(
+                "G180",
+                shade,
+                bw,
+                558.8,
+                cx,
+                cy,
+                neck_rows,
+                max_bottom,
+                None,
+                None,
+                G180_V6_TOP_MIN_MM,
+                G180_V6_CENTER_TARGET_MM,
+                (1195 + dx, 805 + dx),
+                cy + 128,
+            )
         if renderer == "GILDAN_STOCK_INK_5":
             if legacy_v2 or shade not in G180_V5_CALIBRATION:
                 raise ValueError("unverified_g180_shade")
@@ -334,8 +392,8 @@ def stock_calibration_v2(
             max_bottom,
             None,
             None,
-            62.0,
-            70.0,
+            G180_V6_TOP_MIN_MM,
+            G180_V6_CENTER_TARGET_MM,
             (1195 + dx, 805 + dx),
             cy + 128,
         )
@@ -542,26 +600,32 @@ def choose_print_frame_v2(
     else:
         analysis = analyze_design_rgba(design)
 
+    g180_v6 = is_g180_v6_mode(code, shade, engine_version=eng, renderer=renderer)
+    max_width_map = G180_V6_MAX_WIDTH_MM if g180_v6 else SMS_MAX_WIDTH_MM[code]
     cov = resolve_coverage(code, coverage=coverage, coverage_bp=coverage_bp, engine_version=eng)
-    sms_max_w = SMS_MAX_WIDTH_MM[code][sz]
+    sms_max_w = max_width_map[sz]
     body_w_mm = GARMENT_BODY_WIDTH_MM[code][sz]
     flash = FLASHPOD_SPECS[code]
     platen_w, platen_h = float(flash["platen_width_mm"]), float(flash["platen_height_mm"])
     cal = stock_calibration_v2(code, shade, engine_version=eng, renderer=renderer)
     px_per_mm_m = cal.body_width_px / cal.body_width_mm
-    size_ratio_to_m = sms_max_w / SMS_MAX_WIDTH_MM[code]["M"]
+    size_ratio_to_m = sms_max_w / max_width_map["M"]
 
     design_class = classify_design_v2(
         analysis, confirmed_placement=confirmed_placement, spy_torso_ratio=spy_torso_ratio,
         approved_print_file=approved_print_file, preserve_approved_margins=preserve_approved_margins,
     )
-    collar_gap_mm_m = smooth_collar_gap_mm(
-        cal, analysis, design_class, approved_print_file=approved_print_file, preserve_approved_margins=preserve_approved_margins,
-    )
-    collar_gap_mm = collar_gap_mm_m * (body_w_mm / cal.body_width_mm)
-
-    y0_m = max(cal.neck_rows, cal.collar_bottom_y + math.floor(collar_gap_mm_m * px_per_mm_m + 0.5))
-    cloth_safe_mm = ((cal.max_safe_bottom_y - y0_m) / px_per_mm_m) * size_ratio_to_m
+    if g180_v6:
+        zone_top_y_m = max(cal.neck_rows, cal.collar_bottom_y + math.floor(G180_V6_TOP_MIN_MM * px_per_mm_m + 0.5))
+        cloth_safe_mm = ((cal.max_safe_bottom_y - zone_top_y_m) / px_per_mm_m) * size_ratio_to_m
+        collar_gap_mm_m = G180_V6_TOP_MIN_MM
+        y0_m = zone_top_y_m
+    else:
+        collar_gap_mm_m = smooth_collar_gap_mm(
+            cal, analysis, design_class, approved_print_file=approved_print_file, preserve_approved_margins=preserve_approved_margins,
+        )
+        y0_m = max(cal.neck_rows, cal.collar_bottom_y + math.floor(collar_gap_mm_m * px_per_mm_m + 0.5))
+        cloth_safe_mm = ((cal.max_safe_bottom_y - y0_m) / px_per_mm_m) * size_ratio_to_m
     w_px, h_px = analysis.ink_width, analysis.ink_height
 
     target_w_mm = min(sms_max_w * cov, platen_w)
@@ -603,6 +667,27 @@ def choose_print_frame_v2(
         eff_w_mm = ((w_px * pixel_scale_m) / px_per_mm_m) * size_ratio_to_m
         eff_h_mm = ((h_px * pixel_scale_m) / px_per_mm_m) * size_ratio_to_m
         limit_reason, quality_warning = "source_resolution", "low_source_resolution"
+
+    if g180_v6:
+        preserve_app_gap = (
+            (approved_print_file or (analysis.is_flashpod_canvas and preserve_approved_margins))
+            and not analysis.flash_offset_chest_box
+        )
+        if design_class == "small_logo" and preserve_app_gap and analysis.canvas_height > analysis.ink_height:
+            collar_gap_mm_m = G180_V6_TOP_MIN_MM + min(48.0, max(0.0, (analysis.rect[1] / analysis.canvas_height) * 110.0))
+        elif (
+            design_class != "small_logo"
+            and preserve_app_gap
+            and analysis.canvas_height > analysis.ink_height
+            and 0.04 <= (analysis.rect[1] / analysis.canvas_height) <= 0.35
+        ):
+            top_share = analysis.rect[1] / analysis.canvas_height
+            collar_gap_mm_m = G180_V6_TOP_MIN_MM + min(60.0, top_share * flash_ref_h_mm * 0.45)
+        else:
+            eff_h_mm_m = eff_h_mm / size_ratio_to_m
+            collar_gap_mm_m = max(G180_V6_TOP_MIN_MM, G180_V6_CENTER_TARGET_MM - eff_h_mm_m / 2.0)
+        y0_m = max(cal.neck_rows, cal.collar_bottom_y + math.floor(collar_gap_mm_m * px_per_mm_m + 0.5))
+    collar_gap_mm = collar_gap_mm_m * (body_w_mm / cal.body_width_mm)
 
     W, H = math.floor(w_px * pixel_scale_m + 0.5), math.floor(h_px * pixel_scale_m + 0.5)
     y0 = max(cal.neck_rows, cal.max_safe_bottom_y - H) if y0_m + H > cal.max_safe_bottom_y else y0_m
