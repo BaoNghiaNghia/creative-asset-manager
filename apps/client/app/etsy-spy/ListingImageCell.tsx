@@ -29,7 +29,7 @@ function savedMediaSets(item: Listing, targets: GarmentCode[]): MediaSet[] {
     if (!isGarmentCode(garmentCode) || !validCount(imageCount)) continue;
     const badge = saved.get(garmentCode);
     if (!badge?.mainThumbnailUrl && !badge?.previewThumbnailUrl) {
-      saved.set(garmentCode, { garmentCode, count: imageCount, ...badge, previewThumbnailUrl });
+      saved.set(garmentCode, { garmentCode, count: imageCount, ...badge, previewThumbnailUrl: previewThumbnailUrl || undefined });
     }
   }
   // Match the bundle bar and keep legacy saved sets without a target entry.
