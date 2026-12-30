@@ -1,7 +1,10 @@
-"""Auto Print Frame V2 continuous Front / Middle Chest print sizing & placement engine.
+"""Auto Print Frame V2.1 continuous Front / Middle Chest print sizing & placement engine.
 
-Implements bit-identical geometry and design classification to auto-print-frame-v2.mjs across
-C1717, G180, G185, and G500 for all configured SMS garment sizes.
+Implements bit-identical geometry and design classification to auto-print-frame-v2_1.mjs across
+C1717, G180, G185, and G500 for all configured SMS garment sizes (100% default coverage,
+verified shadow-free physical fabric calibration, and smooth ~10 mm Middle Chest placement lift),
+while retaining 100% bit-exact backward compatibility for legacy V2 renderers
+(C1717_STOCK_INK_6, GILDAN_STOCK_INK_2) when engine_version == "v2".
 """
 from __future__ import annotations
 
@@ -15,17 +18,21 @@ from PIL import Image
 
 from app.common.utils.ink_bounds import visible_ink_bounds
 
-DEFAULT_COVERAGE: float = 0.95
+DEFAULT_COVERAGE: float = 1.00
+LEGACY_V2_DEFAULT_COVERAGE: float = 0.95
 MIN_COVERAGE: float = 0.70
 MAX_COVERAGE: float = 1.00
 G185_POCKET_BUFFER_MM: float = 15.0
 
 DEFAULT_GARMENT_COVERAGE: dict[str, float] = {
-    "C1717": 0.95,
-    "G180": 0.95,
-    "G185": 0.95,
-    "G500": 0.95,
+    "C1717": 1.00,
+    "G180": 1.00,
+    "G185": 1.00,
+    "G500": 1.00,
 }
+
+V2_LEGACY_RENDERER_IDS = frozenset({"C1717_STOCK_INK_6", "GILDAN_STOCK_INK_2"})
+V2_1_RENDERER_IDS = frozenset({"C1717_STOCK_INK_7", "GILDAN_STOCK_INK_3"})
 
 FLASHPOD_SPECS: dict[str, dict[str, float | int]] = {
     "C1717": {"platen_width_mm": 381.0, "platen_height_mm": 431.8, "ratio_num": 17, "ratio_den": 15, "canvas_w": 4500, "canvas_h": 5100},
@@ -124,12 +131,28 @@ class SelectedPrintFrameV2:
     flash_offset_chest_box: bool
     mockup_box_m: tuple[int, int, int, int]
     analysis: DesignAnalysisV2
+    engine_version: str = "v2.1"
+    effective_coverage: float = 1.0
+    effective_coverage_bp: int = 10000
+    body_width_px_m: int = 1024
 
 
 def resolve_frame_engine(env: Mapping[str, str] | None = None) -> str:
     source = os.environ if env is None else env
-    raw = str(source.get("CAM_PRINT_FRAME_ENGINE", "v2") or "v2").strip().lower()
-    return "v1" if raw == "v1" else "v2"
+    raw = str(source.get("CAM_PRINT_FRAME_ENGINE", "v2.1") or "v2.1").strip().lower()
+    if raw == "v1":
+        return "v1"
+    if raw in ("v2", "v2.0"):
+        return "v2"
+    return "v2.1"
+
+
+def engine_version_for_renderer(renderer: str | None, fallback: str = "v2.1") -> str:
+    if renderer in V2_LEGACY_RENDERER_IDS:
+        return "v2"
+    if renderer in V2_1_RENDERER_IDS:
+        return "v2.1"
+    return "v2" if fallback == "v2" else "v2.1"
 
 
 def resolve_coverage(
@@ -137,6 +160,7 @@ def resolve_coverage(
     *,
     coverage: float | None = None,
     coverage_bp: int | None = None,
+    engine_version: str = "v2.1",
     env: Mapping[str, str] | None = None,
 ) -> float:
     if coverage is not None and math.isfinite(coverage):
@@ -154,28 +178,92 @@ def resolve_coverage(
                     return max(MIN_COVERAGE, min(MAX_COVERAGE, norm))
             except ValueError:
                 pass
+    if engine_version == "v2":
+        return LEGACY_V2_DEFAULT_COVERAGE
     return DEFAULT_GARMENT_COVERAGE.get(sku, DEFAULT_COVERAGE)
 
 
-def stock_calibration_v2(sku: str, shade: str = "") -> StockCalibrationV2:
+def stock_calibration_v2(sku: str, shade: str = "", *, engine_version: str = "v2.1") -> StockCalibrationV2:
     code = str(sku or "").strip().upper()
+    legacy_v2 = engine_version == "v2"
     if code == "C1717":
         if shade == "Ivory":
-            return StockCalibrationV2("C1717", shade, 1091, 514.35, 999, 379, 400, 1650, None, None, 62.0, 88.0, (1260, 740), 573)
-        return StockCalibrationV2("C1717", shade, 1057, 514.35, 1000, 360, 400, 1650, None, None, 62.0, 88.0, (1260, 740), 554)
+            return StockCalibrationV2(
+                "C1717",
+                shade,
+                1091 if legacy_v2 else 1082,
+                514.35,
+                999 if legacy_v2 else 998,
+                379,
+                400,
+                1650,
+                None,
+                None,
+                62.0 if legacy_v2 else 63.8,
+                88.0 if legacy_v2 else 72.0,
+                (1260, 740),
+                573,
+            )
+        return StockCalibrationV2(
+            "C1717",
+            shade,
+            1057 if legacy_v2 else 1024,
+            514.35,
+            1000 if legacy_v2 else 1002,
+            360,
+            400,
+            1650,
+            None,
+            None,
+            62.0 if legacy_v2 else 63.8,
+            88.0 if legacy_v2 else 72.0,
+            (1260, 740),
+            554,
+        )
     if code == "G500":
-        return StockCalibrationV2("G500", shade, 926, 508.0, 1000, 448, 470, 1650, None, None, 60.0, 86.0, (1200, 800), 588)
+        return StockCalibrationV2(
+            "G500",
+            shade,
+            926,
+            508.0,
+            1000,
+            448,
+            470,
+            1650,
+            None,
+            None,
+            60.0,
+            86.0 if legacy_v2 else 68.0,
+            (1200, 800),
+            588,
+        )
     if code == "G180":
         high = shade in G180_HIGH_COLLAR
-        return StockCalibrationV2("G180", shade, 902, 558.8, 1001, 445 if high else 495, 480, 1650, None, None, 62.0, 88.0, (1195, 805), 573 if high else 621)
+        return StockCalibrationV2(
+            "G180",
+            shade,
+            902,
+            558.8,
+            1001,
+            445 if high else 495,
+            480,
+            1650,
+            None,
+            None,
+            62.0,
+            88.0 if legacy_v2 else 70.0,
+            (1195, 805),
+            573 if high else 621,
+        )
     if code == "G185":
+        max_gap = 78.0 if legacy_v2 else 60.0
         if shade in G185_TEMPLATE_A_RIGHT:
-            return StockCalibrationV2("G185", shade, 900, 558.8, 1018, 716, 730, 1393, 1418, 1005, 52.0, 78.0, (1213, 823), 838)
+            return StockCalibrationV2("G185", shade, 900, 558.8, 1018, 716, 730, 1393, 1418, 1005, 52.0, max_gap, (1213, 823), 838)
         if shade == "White":
-            return StockCalibrationV2("G185", shade, 900, 558.8, 1006, 716, 730, 1389, 1414, 1005, 52.0, 78.0, (1201, 811), 838)
+            return StockCalibrationV2("G185", shade, 900, 558.8, 1006, 716, 730, 1389, 1414, 1005, 52.0, max_gap, (1201, 811), 838)
         cx = 1003 if shade == "Black" else (1000 if shade == "Cardinal Red" else 986)
         dx = cx - 1000
-        return StockCalibrationV2("G185", shade, 885, 558.8, cx, 762, 730, 1382, 1408, 1050, 52.0, 78.0, (1195 + dx, 805 + dx), 852)
+        return StockCalibrationV2("G185", shade, 885, 558.8, cx, 762, 730, 1382, 1408, 1050, 52.0, max_gap, (1195 + dx, 805 + dx), 852)
     raise ValueError("unknown_frame_sku")
 
 
@@ -340,6 +428,7 @@ def choose_print_frame_v2(
     shade: str = "",
     coverage: float | None = None,
     coverage_bp: int | None = None,
+    engine_version: str = "v2.1",
     confirmed_placement: str = "",
     spy_torso_ratio: float | None = None,
     approved_print_file: bool = False,
@@ -355,6 +444,7 @@ def choose_print_frame_v2(
     sz = str(size or "M").strip().upper()
     if sz not in SMS_MAX_WIDTH_MM[code]:
         raise ValueError("unsupported_garment_size")
+    eng = "v2" if engine_version == "v2" else "v2.1"
 
     if isinstance(design, DesignAnalysisV2):
         analysis = design
@@ -367,12 +457,12 @@ def choose_print_frame_v2(
     else:
         analysis = analyze_design_rgba(design)
 
-    cov = resolve_coverage(code, coverage=coverage, coverage_bp=coverage_bp)
+    cov = resolve_coverage(code, coverage=coverage, coverage_bp=coverage_bp, engine_version=eng)
     sms_max_w = SMS_MAX_WIDTH_MM[code][sz]
     body_w_mm = GARMENT_BODY_WIDTH_MM[code][sz]
     flash = FLASHPOD_SPECS[code]
     platen_w, platen_h = float(flash["platen_width_mm"]), float(flash["platen_height_mm"])
-    cal = stock_calibration_v2(code, shade)
+    cal = stock_calibration_v2(code, shade, engine_version=eng)
     px_per_mm_m = cal.body_width_px / cal.body_width_mm
     size_ratio_to_m = sms_max_w / SMS_MAX_WIDTH_MM[code]["M"]
 
@@ -391,7 +481,7 @@ def choose_print_frame_v2(
 
     target_w_mm = min(sms_max_w * cov, platen_w)
     flash_ref_h_mm = min(platen_h, (sms_max_w * int(flash["ratio_num"])) / int(flash["ratio_den"]))
-    flash_cap_h_mm = flash_ref_h_mm * cov
+    flash_cap_h_mm = (flash_ref_h_mm * cov) if eng == "v2" else flash_ref_h_mm
     avail_h_mm = min(cloth_safe_mm, flash_cap_h_mm)
 
     if design_class == "small_logo":
@@ -433,12 +523,14 @@ def choose_print_frame_v2(
     y0 = max(cal.neck_rows, cal.max_safe_bottom_y - H) if y0_m + H > cal.max_safe_bottom_y else y0_m
     x0 = math.floor(cal.center_x - W / 2.0 + 0.5)
     pocket_gap_mm = ((cal.pocket_seam_y - (y0 + H)) / px_per_mm_m) if cal.pocket_seam_y is not None else None
+    eff_cov = eff_w_mm / sms_max_w
     zone_kind = "middle_chest" if design_class in ("middle_chest", "wide_typography", "ultra_wide_typography") else "front"
 
     return SelectedPrintFrameV2(
-        2, code, sz, shade, zone_kind, design_class, cov, round(cov * 10000), w_px, h_px, analysis.rect,
+        2, code, sz, shade, zone_kind, design_class, cov, math.floor(cov * 10000 + 0.5), w_px, h_px, analysis.rect,
         analysis.aspect_ratio, body_w_mm, sms_max_w, platen_w, platen_h, flash_ref_h_mm, avail_h_mm,
-        round(target_w_mm * 100), round(avail_h_mm * 100), round(collar_gap_mm * 100), collar_gap_mm, pocket_gap_mm,
+        math.floor(target_w_mm * 100 + 0.5), math.floor(avail_h_mm * 100 + 0.5), math.floor(collar_gap_mm * 100 + 0.5), collar_gap_mm, pocket_gap_mm,
         eff_w_mm, eff_h_mm, eff_w_mm / body_w_mm, limit_reason, quality_warning,
         design_class == "ultra_wide_typography", analysis.flash_offset_chest_box, (x0, y0, W, H), analysis,
+        eng, eff_cov, math.floor(eff_cov * 10000 + 0.5), cal.body_width_px,
     )

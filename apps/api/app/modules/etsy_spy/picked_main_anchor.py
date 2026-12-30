@@ -84,6 +84,9 @@ def grant(d):
     result = dict(choices=choices, shades=names, stock=stock.get("shade"))
     if stock.get("renderer") in FITTED_RENDERERS:
         result["stock_renderer"] = stock["renderer"]
+    cov_bp = stock.get("coverage_bp")
+    if type(cov_bp) is int and 7000 <= cov_bp <= 10000:
+        result["stock_coverage_bp"] = cov_bp
     return result
 
 

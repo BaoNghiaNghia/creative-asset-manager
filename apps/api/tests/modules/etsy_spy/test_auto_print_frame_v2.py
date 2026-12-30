@@ -142,7 +142,7 @@ def test_special_design_cases_rgba_and_picked_stock_verify_roundtrip(monkeypatch
         fake_pin = hashlib.sha256(stock_bytes).hexdigest()
         monkeypatch.setitem(picked_stock.PINS_BY_GARMENT[sku], shade, fake_pin)
 
-        x, y, W, H = picked_stock.geometry_v2_for_sku(sku, arr, shade, "front")
+        x, y, W, H = picked_stock.geometry_v2_for_sku(sku, arr, shade, "front", renderer=renderer)
         cropped = arr[300:1100, 400:1600]
         h_ink, w_ink = cropped.shape[:2]
         weight = picked_stock.areas(cropped[:, :, 3], W, H)

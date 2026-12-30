@@ -16,17 +16,27 @@ TOP_FIT_VERSION = "C1717_STOCK_INK_3"
 COLLAR_CLEAR_VERSION = "C1717_STOCK_INK_4"
 AUTO_FRAME_VERSION = "C1717_STOCK_INK_5"
 AUTO_FRAME_V2_VERSION = "C1717_STOCK_INK_6"
+AUTO_FRAME_V2_1_VERSION = "C1717_STOCK_INK_7"
 MULTI_STOCK_VERSION = "GILDAN_STOCK_INK_1"
 MULTI_STOCK_V2_VERSION = "GILDAN_STOCK_INK_2"
-V2_STOCK_RENDERERS = (AUTO_FRAME_V2_VERSION, MULTI_STOCK_V2_VERSION)
+MULTI_STOCK_V2_1_VERSION = "GILDAN_STOCK_INK_3"
+V2_LEGACY_STOCK_RENDERERS = (AUTO_FRAME_V2_VERSION, MULTI_STOCK_V2_VERSION)
+V2_1_STOCK_RENDERERS = (AUTO_FRAME_V2_1_VERSION, MULTI_STOCK_V2_1_VERSION)
+V2_STOCK_RENDERERS = (*V2_LEGACY_STOCK_RENDERERS, *V2_1_STOCK_RENDERERS)
 C1717_FITTED_RENDERERS = (
     FIT_VERSION,
     TOP_FIT_VERSION,
     COLLAR_CLEAR_VERSION,
     AUTO_FRAME_VERSION,
     AUTO_FRAME_V2_VERSION,
+    AUTO_FRAME_V2_1_VERSION,
 )
-FITTED_RENDERERS = (*C1717_FITTED_RENDERERS, MULTI_STOCK_VERSION, MULTI_STOCK_V2_VERSION)
+FITTED_RENDERERS = (
+    *C1717_FITTED_RENDERERS,
+    MULTI_STOCK_VERSION,
+    MULTI_STOCK_V2_VERSION,
+    MULTI_STOCK_V2_1_VERSION,
+)
 C1717_RENDERERS = (VERSION, *C1717_FITTED_RENDERERS)
 RENDERERS = (VERSION, *FITTED_RENDERERS)
 REQUIRED = "creative-assets-prod"
@@ -189,10 +199,11 @@ def renderer_allowed(sku, renderer, placement):
         return False
     if sku == "C1717":
         return renderer in C1717_RENDERERS and (
-            renderer not in (AUTO_FRAME_VERSION, AUTO_FRAME_V2_VERSION) or placement == "front"
+            renderer not in (AUTO_FRAME_VERSION, AUTO_FRAME_V2_VERSION, AUTO_FRAME_V2_1_VERSION)
+            or placement == "front"
         )
     if sku in ("G500", "G180", "G185"):
-        return renderer in (MULTI_STOCK_VERSION, MULTI_STOCK_V2_VERSION)
+        return renderer in (MULTI_STOCK_VERSION, MULTI_STOCK_V2_VERSION, MULTI_STOCK_V2_1_VERSION)
     return False
 
 
@@ -251,17 +262,19 @@ def verify_input(encoded, limit, expected):
     return raw
 
 
-def geometry_v2_for_sku(sku, design_input, shade, placement, *, coverage_bp=None):
+def geometry_v2_for_sku(sku, design_input, shade, placement, *, coverage_bp=None, renderer=None):
     from .print_frames import (
         DesignAnalysisV2,
         analyze_design_bounds,
         analyze_design_rgba,
         choose_print_frame_v2,
+        engine_version_for_renderer,
         stock_calibration_v2,
     )
     if sku not in ("C1717", "G500", "G180", "G185") or placement not in ("front", "left_chest", "right_chest"):
         raise ValueError
-    cal = stock_calibration_v2(sku, shade)
+    eng = engine_version_for_renderer(renderer, fallback="v2.1")
+    cal = stock_calibration_v2(sku, shade, engine_version=eng)
     if isinstance(design_input, DesignAnalysisV2):
         analysis = design_input
     elif isinstance(design_input, tuple) and len(design_input) == 4:
@@ -273,7 +286,13 @@ def geometry_v2_for_sku(sku, design_input, shade, placement, *, coverage_bp=None
 
     if placement == "front":
         selected = choose_print_frame_v2(
-            sku, "front", analysis, size="M", shade=shade, coverage_bp=coverage_bp
+            sku,
+            "front",
+            analysis,
+            size="M",
+            shade=shade,
+            coverage_bp=coverage_bp,
+            engine_version=eng,
         )
         if selected is None:
             raise ValueError
@@ -295,8 +314,15 @@ def geometry_v2_for_sku(sku, design_input, shade, placement, *, coverage_bp=None
 
 
 def geometry(w, h, ivory, placement, *, renderer=FIT_VERSION, coverage_bp=None):
-    if renderer == AUTO_FRAME_V2_VERSION:
-        return geometry_v2_for_sku("C1717", (int(w), int(h)), "Ivory" if ivory else "Pepper", placement, coverage_bp=coverage_bp)
+    if renderer in (AUTO_FRAME_V2_VERSION, AUTO_FRAME_V2_1_VERSION):
+        return geometry_v2_for_sku(
+            "C1717",
+            (int(w), int(h)),
+            "Ivory" if ivory else "Pepper",
+            placement,
+            coverage_bp=coverage_bp,
+            renderer=renderer,
+        )
     full = placement == "front"
     center = 1000 if full else (1260 if placement == "left_chest" else 740)
     if renderer == AUTO_FRAME_VERSION:
@@ -333,11 +359,13 @@ def geometry(w, h, ivory, placement, *, renderer=FIT_VERSION, coverage_bp=None):
 
 def geometry_for_sku(sku, w, h, shade, placement, *, renderer=MULTI_STOCK_VERSION, coverage_bp=None):
     if renderer in V2_STOCK_RENDERERS:
-        if (sku == "C1717" and renderer != AUTO_FRAME_V2_VERSION) or (
-            sku in ("G500", "G180", "G185") and renderer != MULTI_STOCK_V2_VERSION
+        if (sku == "C1717" and renderer not in (AUTO_FRAME_V2_VERSION, AUTO_FRAME_V2_1_VERSION)) or (
+            sku in ("G500", "G180", "G185") and renderer not in (MULTI_STOCK_V2_VERSION, MULTI_STOCK_V2_1_VERSION)
         ):
             raise ValueError
-        return geometry_v2_for_sku(sku, (int(w), int(h)), shade, placement, coverage_bp=coverage_bp)
+        return geometry_v2_for_sku(
+            sku, (int(w), int(h)), shade, placement, coverage_bp=coverage_bp, renderer=renderer
+        )
     if sku == "C1717":
         return geometry(w, h, shade == "Ivory", placement, renderer=renderer)
     if (sku not in ("G500", "G180", "G185") or renderer != MULTI_STOCK_VERSION
@@ -431,7 +459,14 @@ def verify(listing, item, data, png):
             analysis = analyze_design_rgba(full_ink)
             left, top, w, h = analysis.rect
             ink = full_ink[top:top+h, left:left+w]
-            x, y, W, H = geometry_v2_for_sku(sku, analysis, p["shade"], item["placement"], coverage_bp=p.get("coverage_bp"))
+            x, y, W, H = geometry_v2_for_sku(
+                sku,
+                analysis,
+                p["shade"],
+                item["placement"],
+                coverage_bp=p.get("coverage_bp"),
+                renderer=renderer,
+            )
         elif renderer in FITTED_RENDERERS:
             from app.common.utils.ink_bounds import visible_ink_bounds
             bounds = visible_ink_bounds(Image.fromarray(alpha))
@@ -475,9 +510,24 @@ def verify(listing, item, data, png):
         if changed < 250:
             raise ValueError
         neck_rows = NECK_ROWS_BY_GARMENT[sku]
-        item["neck_review"] = dict(policy=p["renderer"], id=item["source_job_id"], listing=listing,
-            pack=item["pack_id"], slot=1, placement=item["placement"], design=item["design_sha256"],
-            output=item["output_sha256"], stock=p["stock"], neck=digest(out[:neck_rows].tobytes()),
-            box=[x, y, W, H], differences=0, brand=BRAND_BY_GARMENT[sku], passed=True)
+        neck_rev = dict(
+            policy=p["renderer"],
+            id=item["source_job_id"],
+            listing=listing,
+            pack=item["pack_id"],
+            slot=1,
+            placement=item["placement"],
+            design=item["design_sha256"],
+            output=item["output_sha256"],
+            stock=p["stock"],
+            neck=digest(out[:neck_rows].tobytes()),
+            box=[x, y, W, H],
+            differences=0,
+            brand=BRAND_BY_GARMENT[sku],
+            passed=True,
+        )
+        if "coverage_bp" in p:
+            neck_rev["coverage_bp"] = p["coverage_bp"]
+        item["neck_review"] = neck_rev
     except (TypeError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
         raise HTTPException(422, "Stock or design mismatch") from None
