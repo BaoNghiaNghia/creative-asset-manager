@@ -18,7 +18,7 @@ const rest = [
 ];
 const eligible = [common[0], { id: "trademark", text: "Trademark" }, ...common.slice(1), ...rest];
 const picked = [
-  ...common,
+  common[0], { id: "trademark", text: "TM" }, ...common.slice(1),
   { id: "tiktokListing", text: "TikTok SEO" },
   { id: "listingImage", text: "Media" },
   { id: "videoUgc", text: "Video UGC" },
@@ -47,7 +47,7 @@ describe("Etsy product table loading skeleton", () => {
         expect(row.querySelectorAll("td")).toHaveLength(columns.length + 2);
         expect(row.querySelectorAll("[data-etsy-col=occasion] .is-pill").length).toBeLessThanOrEqual(4);
       }
-      expect(table.querySelectorAll('td[data-etsy-col="trademark"] .is-pill')).toHaveLength(scope === "eligible" ? 12 : 0);
+      expect(table.querySelectorAll('td[data-etsy-col="trademark"] .is-pill')).toHaveLength(12);
       expect(table.querySelector("button, input, a, img, select")).toBeNull();
       expect(Boolean(table.querySelector("[data-etsy-col=listingImage]"))).toBe(scope === "picked");
     });

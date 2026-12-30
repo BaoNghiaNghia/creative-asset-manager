@@ -12,7 +12,7 @@ const css = (await Promise.all(cssNames.map(n => readFile(resolve(assets,n),"utf
 const base = ["keywordSms","occasion","badge","metrics","observedAt","listingIdeas","action"];
 const scopeColumns = {
   eligible:["pageTitle","trademark","design","redesign",...base],
-  picked:["pageTitle","design","redesign","tiktokListing","listingImage","videoUgc",...base],
+  picked:["pageTitle","trademark","design","redesign","tiktokListing","listingImage","videoUgc",...base],
   later:["pageTitle",...base],
 };
 const labels = {pageTitle:"Product / Etsy",trademark:"Trademark",design:"Design",redesign:"Redesign",tiktokListing:"TikTok SEO",listingImage:"Media",videoUgc:"Video UGC",keywordSms:"Keyword SMS",occasion:"Occasion",badge:"Etsy Badge",metrics:"Demand",observedAt:"Observed",listingIdeas:"Listing Ideas",action:"Action"};
@@ -73,7 +73,7 @@ try {
     assert(m.wrap<=width+2&&m.document<=width+2,label+" page overflow "+JSON.stringify(m));
     assert(m.grid==="flex"&&m.tags.length===4&&Math.abs(m.tags[0].y-m.tags[1].y)<1&&Math.abs(m.tags[2].y-m.tags[0].y-28)<1&&Math.abs(m.tags[2].y-m.tags[3].y)<1&&Math.abs(m.tags[1].x-m.tags[0].right-6)<1&&Math.abs(m.tags[3].x-m.tags[2].right-6)<1&&Math.abs(m.tags[0].x-m.tags[2].x)<1,label+" compact badge rows "+JSON.stringify(m.tags));
     assert(m.singleFits,label+" single occasion text clipped");
-    assert(scope==="eligible" ? m.trademarkWidth>=124 && m.trademarkWidth<=128 : !m.trademarkWidth,label+" trademark width "+m.trademarkWidth);
+    assert(scope==="later" ? !m.trademarkWidth : m.trademarkWidth>=108 && m.trademarkWidth<=112,label+" trademark width "+m.trademarkWidth);
     if(scope==="eligible") {
       const g=m.titleGeometry;
       assert(m.title<=482&&m.titleTrailingSpace<=14,label+" product column has excess space "+JSON.stringify({title:m.title,gap:m.titleTrailingSpace}));

@@ -420,7 +420,7 @@ async def store_listing_output_to_drive(
     if (not isinstance(main_revision_number, int) or
         isinstance(main_revision_number, bool) or
         main_revision_number < 0 or main_revision_number > 10000 or
-        (main_revision_number != 0 and (slot != 1 or garment_code != "C1717"))):
+        (main_revision_number != 0 and (slot != 1 or garment_code not in ("C1717", "G180", "G185", "G500")))):
         raise HTTPException(422, "Invalid saved Main revision identity")
     thumbnail, dimensions = await asyncio.to_thread(_listing_output_thumbnail, png)
     thumb_sha = hashlib.sha256(thumbnail).hexdigest()

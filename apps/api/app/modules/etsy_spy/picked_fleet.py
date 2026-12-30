@@ -1306,18 +1306,28 @@ def command(db, device, body):
     finish_ten = t == backfill.TENANT and strict_render(body)
     assigned = assigned_gallery(worker, plans) if finish_ten and worker else None
 
+    def is_background_renewal(plan_row) -> bool:
+        d = (plan_row.payload_json or {}) if plan_row is not None else {}
+        return int((d.get("renewal") or {}).get("priority") or 2) > 2
+
     def prefer_gallery(picked_map, deleted_set, active_pks, sku_galleries):
         if not finish_ten:
             return False
         if assigned:
             alkey = parse_plan_entity_id(assigned)[0]
-            if alkey in picked_map and alkey not in deleted_set and active_pks.get(alkey) == assigned:
+            if (
+                alkey in picked_map
+                and alkey not in deleted_set
+                and active_pks.get(alkey) == assigned
+                and not is_background_renewal(plans.get(assigned))
+            ):
                 return True
         active_pk_to_lkey = {pk: lk for lk, pk in active_pks.items()}
         return any(
             pk in active_pk_to_lkey
             and active_pk_to_lkey[pk] not in deleted_set
             and r.payload_json.get("state") == "available"
+            and not is_background_renewal(r)
             and (backfill.priority(r) or 0 < len(sku_galleries[active_pk_to_lkey[pk]]) < len(ORDER))
             for pk, r in plans.items()
         )
@@ -1452,6 +1462,8 @@ def command(db, device, body):
     if not can_store:
         return {"task":None,"reason":"storage"}
     if claimed_today(db, t) >= daily_cap():
+        if worker is not None and worker.payload_json.get("listing_until"):
+            worker.payload_json = {**worker.payload_json, "listing_until": 0}
         return {"task":None,"reason":"daily_cap"}
     # Don't race an existing extraction lease, a runnable Picked retry or
     # an Eligible turn. An absent queue gives the other all usable capacity.

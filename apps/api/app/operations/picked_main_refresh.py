@@ -133,6 +133,7 @@ def inspect(db, tenant, scope, primary=False, *, detail=None, expedite=False):
             continue
         if any(pack==d["pack"] and (n,sha) not in {(i.slot,i.output_sha256) for i in images}
                and not (n==1 and d.get("neck_previous",{}).get("output_sha256")==sha)
+               and not (n==1 and any(isinstance(p,dict) and p.get("output_sha256")==sha for p in d.get("main_revisions_previous",())))
                for pack,n,sha in previews[key]):
             holds[key]="late_preview"
             continue
@@ -148,6 +149,9 @@ def inspect(db, tenant, scope, primary=False, *, detail=None, expedite=False):
             older=neck.SUPERSEDED.get(d["neck_previous"].get("scope"))
             if older:
                 old.add(older)
+        for prev in d.get("main_revisions_previous", ()):
+            if isinstance(prev, dict) and prev.get("source_job_id"):
+                old.add(prev["source_job_id"])
         # Some slots were retried after a closed, verified empty response.
         # A strictly earlier Send may be archived only under the same plan
         # and a newer actual stored receipt for that exact slot.

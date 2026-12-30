@@ -51,6 +51,9 @@ def approved_keys(db, tenant, keys):
         prior = d.get("neck_previous", {})
         if prior.get("scope") in neck.TARGETS and prior.get("output_sha256"):
             result.add((listing, d["pack"], 1, prior["output_sha256"]))
+        for prev in d.get("main_revisions_previous", ()):
+            if isinstance(prev, dict) and prev.get("output_sha256"):
+                result.add((listing, d["pack"], 1, prev["output_sha256"]))
         for n, evidence in d.get("gallery_approvals", {}).items():
             digest = evidence.get("sha")
             if (evidence.get("policy") == POLICY and digest and n in d.get("saved", {})
