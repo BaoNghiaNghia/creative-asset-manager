@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+## 2026-12-30 — TikTok Spy title
+
+Place the supplied TikTok mark before the title at the current font size. Keep the single-row toolbar and existing compact title visibility.
+
 ## 2026-12-28 — Single-row TikTok Spy toolbar
 
 Group the overview, Picked SMS counts, marketplace selection, search and tools on one row. Use the available workspace width to switch to compact selectors and a search panel. Preserve the existing query, permission checks and product filters.

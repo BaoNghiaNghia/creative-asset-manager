@@ -1,3 +1,7 @@
+## 2026-12-30 — TikTok Spy title
+
+Scoped the decorative SVG to the TikTok Spy heading. Chrome fixture checks passed at 320, 390, 440, 768, 1024, 1280, 1440, 1600, 1920 and 2160 CSS pixels. The icon follows the 16–20 px title, with no toolbar overflow or new browser errors. Picked still selects and the heading retains its accessible name. Physical devices were not tested. No API, data, dependency or permission changes. Rollback uses the previous frontend release.
+
 ## 2026-12-28 — Single-row TikTok Spy toolbar
 
 Chrome and Firefox fixture PASS for desktop, tablet and phone viewports from 320 to 2240 px. The toolbar measured 49 px at desktop and tablet sizes and 53 px on phones. Checked six-digit counts, marketplace selection, list switches, keyboard dismissal, focus return, draft retention and read-only fields. Physical iOS, iPadOS and Android devices NOT_RUN. No API, storage, worker or authorization changes.
