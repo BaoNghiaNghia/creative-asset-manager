@@ -32,9 +32,28 @@ DEFAULT_GARMENT_COVERAGE: dict[str, float] = {
 }
 
 V2_LEGACY_RENDERER_IDS = frozenset({"C1717_STOCK_INK_6", "GILDAN_STOCK_INK_2"})
-V2_1_RENDERER_IDS = frozenset({"C1717_STOCK_INK_7", "GILDAN_STOCK_INK_3", "GILDAN_STOCK_INK_4"})
+V2_1_RENDERER_IDS = frozenset({"C1717_STOCK_INK_7", "GILDAN_STOCK_INK_3", "GILDAN_STOCK_INK_4", "GILDAN_STOCK_INK_5"})
 G180_LEGACY_GILDAN_RENDERERS = frozenset({"GILDAN_STOCK_INK_1", "GILDAN_STOCK_INK_2", "GILDAN_STOCK_INK_3"})
 G180_PRESERVED_GILDAN_SHADES = frozenset({"Heather Scarlet Red", "Heather Dark Navy"})
+
+G180_V5_CALIBRATION: dict[str, tuple[int, int, int, int, int]] = {
+    "Sand": (984, 336, 942, 395, 1650),
+    "White": (984, 338, 941, 395, 1650),
+    "Navy": (984, 338, 941, 395, 1650),
+    "Light Pink": (984, 338, 941, 395, 1650),
+    "Light Blue": (984, 338, 941, 395, 1650),
+    "Maroon": (984, 338, 941, 395, 1650),
+    "Royal": (984, 338, 941, 395, 1650),
+    "Red": (984, 338, 941, 395, 1650),
+    "Black": (985, 338, 941, 395, 1650),
+    "Forest Green": (985, 338, 941, 395, 1650),
+    "Dark Chocolate": (985, 338, 941, 395, 1650),
+    "Military Green": (984, 337, 940, 395, 1650),
+    "Sport Gray": (996, 320, 901, 380, 1650),
+    "Dark Heather": (995, 333, 845, 390, 1625),
+    "Heather Dark Green": (995, 355, 885, 415, 1625),
+    "Ash": (1000, 290, 904, 360, 1545),
+}
 
 FLASHPOD_SPECS: dict[str, dict[str, float | int]] = {
     "C1717": {"platen_width_mm": 381.0, "platen_height_mm": 431.8, "ratio_num": 17, "ratio_den": 15, "canvas_w": 4500, "canvas_h": 5100},
@@ -246,6 +265,27 @@ def stock_calibration_v2(
             588,
         )
     if code == "G180":
+        if renderer == "GILDAN_STOCK_INK_5":
+            if legacy_v2 or shade not in G180_V5_CALIBRATION:
+                raise ValueError("unverified_g180_shade")
+            cx, cy, bw, neck_rows, max_bottom = G180_V5_CALIBRATION[shade]
+            dx = cx - 1000
+            return StockCalibrationV2(
+                "G180",
+                shade,
+                bw,
+                558.8,
+                cx,
+                cy,
+                neck_rows,
+                max_bottom,
+                None,
+                None,
+                62.0,
+                70.0,
+                (1195 + dx, 805 + dx),
+                cy + 128,
+            )
         if legacy_v2 or renderer in G180_LEGACY_GILDAN_RENDERERS or shade in G180_PRESERVED_GILDAN_SHADES:
             high = shade in G180_HIGH_COLLAR
             return StockCalibrationV2(
@@ -264,15 +304,41 @@ def stock_calibration_v2(
                 (1195, 805),
                 573 if high else 621,
             )
-        if shade == "Ash":
-            return StockCalibrationV2("G180", shade, 904, 558.8, 1000, 290, 360, 1545, None, None, 62.0, 70.0, (1195, 805), 418)
-        if shade == "Sport Gray":
-            return StockCalibrationV2("G180", shade, 910, 558.8, 995, 330, 390, 1650, None, None, 62.0, 70.0, (1190, 800), 458)
-        if shade == "Dark Heather":
-            return StockCalibrationV2("G180", shade, 880, 558.8, 995, 336, 395, 1625, None, None, 62.0, 70.0, (1190, 800), 464)
-        if shade == "Heather Dark Green":
-            return StockCalibrationV2("G180", shade, 896, 558.8, 996, 372, 430, 1625, None, None, 62.0, 70.0, (1191, 801), 500)
-        return StockCalibrationV2("G180", shade, 908, 558.8, 1000, 316, 380, 1650, None, None, 62.0, 70.0, (1195, 805), 444)
+        if renderer == "GILDAN_STOCK_INK_4":
+            if shade == "Ash":
+                return StockCalibrationV2("G180", shade, 904, 558.8, 1000, 290, 360, 1545, None, None, 62.0, 70.0, (1195, 805), 418)
+            if shade == "Sport Gray":
+                return StockCalibrationV2("G180", shade, 910, 558.8, 995, 330, 390, 1650, None, None, 62.0, 70.0, (1190, 800), 458)
+            if shade == "Dark Heather":
+                return StockCalibrationV2("G180", shade, 880, 558.8, 995, 336, 395, 1625, None, None, 62.0, 70.0, (1190, 800), 464)
+            if shade == "Heather Dark Green":
+                return StockCalibrationV2("G180", shade, 896, 558.8, 996, 372, 430, 1625, None, None, 62.0, 70.0, (1191, 801), 500)
+            if shade != "" and shade not in G180_V5_CALIBRATION:
+                raise ValueError("unverified_g180_shade")
+            return StockCalibrationV2("G180", shade, 908, 558.8, 1000, 316, 380, 1650, None, None, 62.0, 70.0, (1195, 805), 444)
+        if shade == "":
+            cx, cy, bw, neck_rows, max_bottom = G180_V5_CALIBRATION["White"]
+        elif shade in G180_V5_CALIBRATION:
+            cx, cy, bw, neck_rows, max_bottom = G180_V5_CALIBRATION[shade]
+        else:
+            raise ValueError("unverified_g180_shade")
+        dx = cx - 1000
+        return StockCalibrationV2(
+            "G180",
+            shade,
+            bw,
+            558.8,
+            cx,
+            cy,
+            neck_rows,
+            max_bottom,
+            None,
+            None,
+            62.0,
+            70.0,
+            (1195 + dx, 805 + dx),
+            cy + 128,
+        )
     if code == "G185":
         max_gap = 78.0 if legacy_v2 else 60.0
         if shade in G185_TEMPLATE_A_RIGHT:

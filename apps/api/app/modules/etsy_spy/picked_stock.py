@@ -21,8 +21,14 @@ MULTI_STOCK_VERSION = "GILDAN_STOCK_INK_1"
 MULTI_STOCK_V2_VERSION = "GILDAN_STOCK_INK_2"
 MULTI_STOCK_V2_1_VERSION = "GILDAN_STOCK_INK_3"
 MULTI_STOCK_V2_2_VERSION = "GILDAN_STOCK_INK_4"
+MULTI_STOCK_V2_3_VERSION = "GILDAN_STOCK_INK_5"
 V2_LEGACY_STOCK_RENDERERS = (AUTO_FRAME_V2_VERSION, MULTI_STOCK_V2_VERSION)
-V2_1_STOCK_RENDERERS = (AUTO_FRAME_V2_1_VERSION, MULTI_STOCK_V2_1_VERSION, MULTI_STOCK_V2_2_VERSION)
+V2_1_STOCK_RENDERERS = (
+    AUTO_FRAME_V2_1_VERSION,
+    MULTI_STOCK_V2_1_VERSION,
+    MULTI_STOCK_V2_2_VERSION,
+    MULTI_STOCK_V2_3_VERSION,
+)
 V2_STOCK_RENDERERS = (*V2_LEGACY_STOCK_RENDERERS, *V2_1_STOCK_RENDERERS)
 C1717_FITTED_RENDERERS = (
     FIT_VERSION,
@@ -38,6 +44,7 @@ FITTED_RENDERERS = (
     MULTI_STOCK_V2_VERSION,
     MULTI_STOCK_V2_1_VERSION,
     MULTI_STOCK_V2_2_VERSION,
+    MULTI_STOCK_V2_3_VERSION,
 )
 C1717_RENDERERS = (VERSION, *C1717_FITTED_RENDERERS)
 RENDERERS = (VERSION, *FITTED_RENDERERS)
@@ -120,6 +127,25 @@ G180_LEGACY_PINS = {
     "Military Green": "63a12cc5e71d0ce21dbf9238879174bd8a55fc6665a2c4340be6fcd1dfecf36c",
     "Red": "50fde89ee30b38e4f0515fdf7749d41b9e01991f65539a582f83ba47a98469c0",
     "Heather Dark Navy": "d75cc87cb93edb4d5c0f452d4f430e8d21054462d88db40389466b415ecbbc38",
+}
+G180_PRESERVED_GILDAN_SHADES = frozenset({"Heather Scarlet Red", "Heather Dark Navy"})
+G180_V5_PINS = {
+    "Black": "275ace73e44067b1e3514e64bc37f69f60336c677ed32a4875c8e59f70e0a063",
+    "White": "adf4c4fd56def2bdbd1e7abb12e8d98e1685ef55fd863b4be2e6def23f45038f",
+    "Navy": "6e7801fb7b2277ac01e7ad3e967d9bd06fe2aa686ff4fdc6300e6cdf0a290a03",
+    "Sport Gray": "e3014ad40584fd9f32ff3fb9a9888e29cca676da91568b92feef7b93d35e0b47",
+    "Dark Heather": "1cf70c4948d977b1d1f491d83709ef1c2d512e418ffe3a529b4e099784f61073",
+    "Sand": "6763cc759726474bfd7515ee7291a8683ce77959cfb4f00129fd872fb70e6df4",
+    "Light Pink": "c2ceacf8fa953079d14e678630a6e6de909db969d9bc2a547cd0d1b71ea20b14",
+    "Ash": "7683cecbbc01020f9d965525e774425c5ae76ef6a508d5cc78cce8660688d4e9",
+    "Forest Green": "052420574eebfc903a9be7200f85fd7974d49a132351bc7e65e29705d22d4715",
+    "Maroon": "35993c73d757fb957bc9659565a597a364b0704d67730eed7701852a9091d714",
+    "Royal": "2f72fe1f8136fd6ddbd398eecb905652931291d5bf94e2baee05b48b11ab7080",
+    "Light Blue": "ed1fda4701de247540fdced6c3e55563c0d1b11b6e77abd7b6a9d5199421b7b1",
+    "Heather Dark Green": "2865772f3f59c0a1e0cb6dfcc8867957fabb767d8b1daea5ba2d82672f1086e4",
+    "Dark Chocolate": "480f95a1757e6f761ff91ae21f257ec08606726ae45419e3b54650260be6bda5",
+    "Military Green": "2a368164e5b4c6b2de4b149f035c8615957bdf23c951377751796d9c82cd13d9",
+    "Red": "44e84256f118c3cf700ebba83c006c00cef885d98cfaed9420b820fcc1eeacd5",
 }
 G180_PINS = {
     "Black": "275ace73e44067b1e3514e64bc37f69f60336c677ed32a4875c8e59f70e0a063",
@@ -216,23 +242,28 @@ def fingerprint(*values):
     return digest("|".join(values).encode())
 
 
-def active_v2_1_renderer(sku):
+def active_v2_1_renderer(sku, shade=None, placement="front"):
     code = str(sku or "C1717").strip().upper()
     if code == "C1717":
         return AUTO_FRAME_V2_1_VERSION
     if code == "G180":
-        return MULTI_STOCK_V2_2_VERSION
+        if placement != "front" or (shade and shade in G180_PRESERVED_GILDAN_SHADES):
+            return MULTI_STOCK_V2_2_VERSION
+        return MULTI_STOCK_V2_3_VERSION
     return MULTI_STOCK_V2_1_VERSION
 
 
 def pins_for_garment(sku, renderer=None):
-    if sku == "G180" and renderer in (MULTI_STOCK_VERSION, MULTI_STOCK_V2_VERSION, MULTI_STOCK_V2_1_VERSION):
-        return G180_LEGACY_PINS
+    if sku == "G180":
+        if renderer in (MULTI_STOCK_VERSION, MULTI_STOCK_V2_VERSION, MULTI_STOCK_V2_1_VERSION):
+            return G180_LEGACY_PINS
+        if renderer == MULTI_STOCK_V2_3_VERSION:
+            return G180_V5_PINS
     return PINS_BY_GARMENT.get(sku)
 
 
 def neck_rows_for_garment(sku, shade="", renderer=None):
-    if sku == "G180" and renderer == MULTI_STOCK_V2_2_VERSION:
+    if sku == "G180" and renderer in (MULTI_STOCK_V2_2_VERSION, MULTI_STOCK_V2_3_VERSION):
         from .print_frames import stock_calibration_v2
         return stock_calibration_v2("G180", shade, engine_version="v2.1", renderer=renderer).neck_rows
     return NECK_ROWS_BY_GARMENT[sku]
@@ -247,6 +278,8 @@ def renderer_allowed(sku, renderer, placement):
             or placement == "front"
         )
     if sku == "G180":
+        if renderer == MULTI_STOCK_V2_3_VERSION:
+            return placement == "front"
         return renderer in (
             MULTI_STOCK_VERSION,
             MULTI_STOCK_V2_VERSION,
@@ -325,8 +358,13 @@ def geometry_v2_for_sku(sku, design_input, shade, placement, *, coverage_bp=None
     )
     if sku not in ("C1717", "G500", "G180", "G185") or placement not in ("front", "left_chest", "right_chest"):
         raise ValueError
+    if renderer is not None and not renderer_allowed(sku, renderer, placement):
+        raise ValueError
     eng = engine_version_for_renderer(renderer, fallback="v2.1")
-    cal = stock_calibration_v2(sku, shade, engine_version=eng, renderer=renderer)
+    eff_renderer = renderer
+    if eff_renderer is None and sku == "G180" and eng == "v2.1" and placement != "front":
+        eff_renderer = MULTI_STOCK_V2_2_VERSION
+    cal = stock_calibration_v2(sku, shade, engine_version=eng, renderer=eff_renderer)
     if isinstance(design_input, DesignAnalysisV2):
         analysis = design_input
     elif isinstance(design_input, tuple) and len(design_input) == 4:
@@ -345,7 +383,7 @@ def geometry_v2_for_sku(sku, design_input, shade, placement, *, coverage_bp=None
             shade=shade,
             coverage_bp=coverage_bp,
             engine_version=eng,
-            renderer=renderer,
+            renderer=eff_renderer,
         )
         if selected is None:
             raise ValueError

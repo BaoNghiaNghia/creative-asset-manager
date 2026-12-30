@@ -160,10 +160,14 @@ def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytes
     cases = (
         ("C1717", "True Navy", picked_stock.AUTO_FRAME_V2_1_VERSION, (2000, 2500), 10000),
         ("C1717", "Ivory", picked_stock.AUTO_FRAME_V2_1_VERSION, (1888, 1843), 10000),
+        ("G180", "Sand", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
+        ("G180", "White", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
+        ("G180", "Black", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
+        ("G180", "Ash", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
+        ("G180", "Sport Gray", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
+        ("G180", "Dark Heather", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
+        ("G180", "Heather Dark Green", picked_stock.MULTI_STOCK_V2_3_VERSION, (1600, 2000), 10000),
         ("G180", "Sand", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
-        ("G180", "Ash", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
-        ("G180", "Sport Gray", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
-        ("G180", "Heather Dark Green", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
         ("G180", "Heather Scarlet Red", picked_stock.MULTI_STOCK_V2_2_VERSION, (1600, 2000), 10000),
         ("G180", "Navy", picked_stock.MULTI_STOCK_V2_1_VERSION, (1600, 2000), 10000),
         ("G185", "Royal", picked_stock.MULTI_STOCK_V2_1_VERSION, (1600, 2000), 10000),
@@ -260,6 +264,7 @@ def test_jenca_9_16_video_synchronizes_both_v2_and_v2_1_renderers() -> None:
     }
     for sku, renderer in (
         ("C1717", "C1717_STOCK_INK_7"),
+        ("G180", "GILDAN_STOCK_INK_5"),
         ("G180", "GILDAN_STOCK_INK_4"),
         ("G180", "GILDAN_STOCK_INK_3"),
         ("G185", "GILDAN_STOCK_INK_3"),
@@ -287,12 +292,21 @@ def test_bit_exact_js_python_parity_across_10032_vectors() -> None:
     all_ratios = (
         0.5, 0.7, 0.8, 1.0, 1.2, 1.4, 1.499, 1.5, 1.501, 1.65, 1.75, 2.0, 2.4, 2.5, 3.0, 3.6, 4.0, 5.0, 8.0,
     )
-    expected_js_sha256 = "a9b95303018e6648e8d0135609d0a473485bc8b5d4bfa3f956352bb6126bb217"
+    expected_js_sha256 = "310fab9543efd27c81530d4abdaff93fdfcdba6414645ca64d49ef25fe9523cd"
     py_vectors = []
     for sku in GARMENTS:
         shades = list(picked_stock.PINS_BY_GARMENT[sku].keys())
         for eng in ("v2.1", "v2"):
             for shade in shades:
+                renderer = (
+                    (picked_stock.AUTO_FRAME_V2_VERSION if eng == "v2" else picked_stock.AUTO_FRAME_V2_1_VERSION)
+                    if sku == "C1717"
+                    else (
+                        picked_stock.MULTI_STOCK_V2_VERSION
+                        if eng == "v2"
+                        else picked_stock.active_v2_1_renderer(sku, shade=shade, placement="front")
+                    )
+                )
                 for cov_bp in (9000, 9500, 10000):
                     for r in all_ratios:
                         h = 1000
@@ -306,14 +320,10 @@ def test_bit_exact_js_python_parity_across_10032_vectors() -> None:
                             shade=shade,
                             coverage_bp=cov_bp,
                             engine_version=eng,
+                            renderer=renderer,
                             enforce_source_resolution=True,
                         )
                         assert f is not None
-                        renderer = (
-                            (picked_stock.AUTO_FRAME_V2_VERSION if eng == "v2" else picked_stock.AUTO_FRAME_V2_1_VERSION)
-                            if sku == "C1717"
-                            else (picked_stock.MULTI_STOCK_V2_VERSION if eng == "v2" else picked_stock.active_v2_1_renderer(sku))
-                        )
                         box = list(
                             picked_stock.geometry_for_sku(
                                 sku, w, h, shade, "front", renderer=renderer, coverage_bp=cov_bp
