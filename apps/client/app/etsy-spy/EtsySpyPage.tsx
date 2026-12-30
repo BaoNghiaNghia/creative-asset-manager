@@ -1433,6 +1433,11 @@ export function EtsySpyPage() {
       }
     };
   }, [requestKey, selectionScope, options, pickedPollDelay, facetPollReady, rows]);
+  const refreshProductsOnly = useCallback(() => {
+    const nextVersion = ++decisionVersion.current;
+    setSavedVersion(nextVersion);
+    setDecisionRefresh(nextVersion);
+  }, []);
   const addBlacklist = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canManage || blacklistBusy) return;
@@ -1445,7 +1450,7 @@ export function EtsySpyPage() {
       });
       setBlacklist(result.phrases); setBlacklistInput("");
       selectTab("products", { blacklistView: true });
-      setRefresh(n => n + 1);
+      refreshProductsOnly();
     } catch(e) {
       setBlacklistError(e instanceof Error ? e.message : "Cannot save blacklist");
       selectTab("products", { blacklistView: true });
@@ -1457,7 +1462,7 @@ export function EtsySpyPage() {
     try {
       const result = await spyFetch<{ phrases: string[] }>(
         "/blacklist/" + encodeURIComponent(phrase), { method: "DELETE" });
-      setBlacklist(result.phrases); update({ page: 1 }); setRefresh(n => n + 1);
+      setBlacklist(result.phrases); update({ page: 1 }); refreshProductsOnly();
     } catch(e) {
       setBlacklistError(e instanceof Error ? e.message : "Cannot remove phrase");
     } finally {setBlacklistBusy(false);}
@@ -1615,9 +1620,31 @@ export function EtsySpyPage() {
       const label = action === "pick"
         ? ("Picked" + (garments?.length ? ` (${garments.join(" → ")})` : ""))
         : "Later";
+      let skipDetail = "";
+      if (result.skippedCount > 0) {
+        const counts = new Map<string, number>();
+        for (const entry of result.skipped || []) {
+          counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + 1);
+        }
+        const reasonLabels: Record<string, string> = {
+          later_limit_reached: "đạt giới hạn Later mẫu",
+          already_later: "đã ở Later",
+          already_picked: "đã Picked",
+          must_unpick_first: "cần bỏ Pick trước",
+          automatic_later: "tự động Later theo mùa",
+          not_eligible: "không đủ điều kiện",
+        };
+        const breakdown = Array.from(counts.entries())
+          .map(([code, cnt]) => `${cnt} ${reasonLabels[code] || code}`)
+          .join(", ");
+        skipDetail = breakdown
+          ? ` · Bỏ qua ${result.skippedCount} (${breakdown}).`
+          : ` · Bỏ qua ${result.skippedCount} không đủ điều kiện.`;
+      } else {
+        skipDetail = ".";
+      }
       setBulkMessage("Đã chuyển " + result.applied + "/" + result.requested +
-        " sản phẩm sang " + label + (result.skippedCount
-          ? " · Bỏ qua " + result.skippedCount + " không đủ điều kiện." : "."));
+        " sản phẩm sang " + label + skipDetail);
       setSelectedListings(new Set());
       confirmDecision(result.appliedListingKeys);
     } catch (error) {

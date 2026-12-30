@@ -5,16 +5,50 @@ Conservative matching: apparel/brand/SEO words never create relationships.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from functools import lru_cache
 import html
 import re
 import unicodedata
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
 
 # Future Occasion visibility: automatic theme similarity may not hide the
 # active priority campaign. Explicit Later seeds are handled by later_queue.
 # Super Bowl dates must be verified; do not extrapolate subsequent years.
 _VERIFIED_SUPER_BOWL_DATES = (date(2027, 2, 14),)
+
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_ROMANCE_RE = re.compile(
+    r"\b(?:galentines?|valentines?|cupids?|conversation hearts?|candy hearts?|"
+    r"xoxo|xo xo|be mine|single awareness day|(?:february|feb) 14(?:th)?|"
+    r"14(?:th)? (?:february|feb)|v day|love bugs?|i love you|love you more|"
+    r"love is in the air|kiss me|heart breaker|heartbreaker|love letters?|"
+    r"sweethearts?)\b"
+)
+_HEARTS_RE = re.compile(r"\bhearts?\b")
+_ROMANCE_DETAIL_RE = re.compile(r"\b(?:bow|bows|coquette|lace|pink|red|candy|love|kisses)\b")
+_NON_FOOTBALL_SPORTS_RE = re.compile(
+    r"\b(?:basketball|baseball|soccer|hockey|volleyball|softball)\b"
+)
+_FOOTBALL_RE = re.compile(r"\b(?:super\s*bowl|big game|football|touchdowns?|tailgat(?:e|ing))\b")
+_GAMEDAY_RE = re.compile(r"\b(?:game day|gameday|watch party)\b")
+_GAMEDAY_DETAIL_RE = re.compile(
+    r"\b(?:snacks?|party|sunday|weekend|fan|bow|valentines?|hearts?)\b"
+)
+
+
+@lru_cache(maxsize=32768)
+def _priority_occasion_flags(title: str) -> tuple[bool, bool]:
+    value = " ".join(_words(title))
+    romance = bool(_ROMANCE_RE.search(value)) or (
+        bool(_HEARTS_RE.search(value)) and bool(_ROMANCE_DETAIL_RE.search(value))
+    )
+    football = not _NON_FOOTBALL_SPORTS_RE.search(value) and (
+        bool(_FOOTBALL_RE.search(value))
+        or (bool(_GAMEDAY_RE.search(value)) and bool(_GAMEDAY_DETAIL_RE.search(value)))
+    )
+    return romance, football
+
 
 def priority_occasion_title(title: str, *, at: datetime | None = None) -> bool:
     day = (at or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
@@ -23,10 +57,12 @@ def priority_occasion_title(title: str, *, at: datetime | None = None) -> bool:
         valentine = date(day.year + 1, 2, 14)
     active_valentine = 0 <= (valentine - day).days <= 89
     active_football = any(0 <= (event - day).days <= 89 for event in _VERIFIED_SUPER_BOWL_DATES)
-    value = ' '.join(_words(title))
-    romance = bool(re.search(r'\b(?:galentines?|valentines?|cupids?|conversation hearts?|candy hearts?|xoxo|xo xo|be mine|single awareness day|(?:february|feb) 14(?:th)?|14(?:th)? (?:february|feb)|v day|love bugs?|i love you|love you more|love is in the air|kiss me|heart breaker|heartbreaker|love letters?|sweethearts?)\b', value)) or (bool(re.search(r'\bhearts?\b', value)) and bool(re.search(r'\b(?:bow|bows|coquette|lace|pink|red|candy|love|kisses)\b', value)))
-    football = not re.search(r'\b(?:basketball|baseball|soccer|hockey|volleyball|softball)\b', value) and (bool(re.search(r'\b(?:super\s*bowl|big game|football|touchdowns?|tailgat(?:e|ing))\b', value)) or (bool(re.search(r'\b(?:game day|gameday|watch party)\b', value)) and bool(re.search(r'\b(?:snacks?|party|sunday|weekend|fan|bow|valentines?|hearts?)\b', value))))
+    if not (active_valentine or active_football):
+        return False
+    key = title if isinstance(title, str) else str(title or "")
+    romance, football = _priority_occasion_flags(key)
     return bool((active_valentine and romance) or (active_football and football))
+
 
 from .auto_later_keywords import title_occasion_scope
 
@@ -102,12 +138,13 @@ SINGLE_THEME_ALLOWED = frozenset({
     "raccoon", "reindeer", "hockey", "reading", "coffee", "pickleball",
     "camping", "fishing", "witch", "ghost", "boop", "overthinking",
 })
+HIGH_SIGNAL_THEMES = SINGLE_THEME_ALLOWED - BROAD_THEMES_REQUIRING_DETAIL
 
 
 def _words(text: str) -> tuple[str, ...]:
     clean = unicodedata.normalize("NFKD", html.unescape(text or ""))
     clean = "".join(char for char in clean if not unicodedata.combining(char))
-    return tuple(re.findall(r"[a-z0-9]+", clean.lower()[:1800]))
+    return tuple(_WORD_RE.findall(clean.lower()[:1800]))
 
 
 @dataclass(frozen=True)
@@ -116,7 +153,7 @@ class Topic:
     themes: frozenset[str]
 
 
-def analyze_title(title: str) -> Topic:
+def _compute_topic(title: str) -> Topic:
     words = _words(title)
     themes = {ALIASES[word] for word in words if word in ALIASES}
     # Intent-oriented phrase equivalence for the design, not product/brand type.
@@ -126,6 +163,10 @@ def analyze_title(title: str) -> Topic:
              if word not in STOPWORDS and len(word) >= 3 and
              not (word.isdigit() and len(word) > 4)}
     return Topic(frozenset(terms), frozenset(themes))
+
+
+def analyze_title(title: str) -> Topic:
+    return prepare_title(title).topic
 
 
 @dataclass(frozen=True)
@@ -140,8 +181,14 @@ class PreparedTitle:
     topic: Topic
 
 
+@lru_cache(maxsize=32768)
+def _prepare_title_cached(title: str) -> PreparedTitle:
+    return PreparedTitle(title_occasion_scope(title), _compute_topic(title))
+
+
 def prepare_title(title: str) -> PreparedTitle:
-    return PreparedTitle(title_occasion_scope(title), analyze_title(title))
+    key = title if isinstance(title, str) else str(title or "")
+    return _prepare_title_cached(key)
 
 
 def match_title(seed_title: str, candidate_title: str) -> Match | None:

@@ -106,9 +106,14 @@ def _scope_pairs(k):
     ).cte()
 
 
-def future_occasion_condition(listing, keyword_table, *, source=None):
+def future_occasion_pairs(keyword_table):
+    return _scope_pairs(keyword_table)
+
+
+def future_occasion_condition(listing, keyword_table, *, source=None, pairs=None):
     l = listing
-    pairs = _scope_pairs(keyword_table)
+    if pairs is None:
+        pairs = _scope_pairs(keyword_table)
     identity = tuple_(l.tenant_id, l.agent_id, l.source_session_id, l.keyword)
 
     def in_cohort(cohort):

@@ -80,19 +80,19 @@ def _blacklist_phrases(db: Session, tenant_id: str) -> list[str]:
 
 
 def _blacklist_exclusion_condition(phrases: list[str]):
-    clauses = []
-    for phrase in phrases:
-        token = phrase.strip()
-        if not token:
-            continue
-        pattern = f"%{token}%"
-        clauses.append(AmazonSpyListing.title.ilike(pattern))
-        clauses.append(AmazonSpyListing.design_phrase.ilike(pattern))
-        clauses.append(AmazonSpyListing.brand_name.ilike(pattern))
-        clauses.append(AmazonSpyListing.keyword.ilike(pattern))
-    if not clauses:
+    tokens = [phrase.strip().lower() for phrase in phrases if phrase and phrase.strip()]
+    if not tokens:
         return None
-    return not_(or_(*clauses))
+    haystack = func.lower(
+        func.coalesce(AmazonSpyListing.title, "")
+        + "\n"
+        + func.coalesce(AmazonSpyListing.design_phrase, "")
+        + "\n"
+        + func.coalesce(AmazonSpyListing.brand_name, "")
+        + "\n"
+        + func.coalesce(AmazonSpyListing.keyword, "")
+    )
+    return not_(or_(*(haystack.like(f"%{token}%") for token in tokens)))
 
 
 def _state_predicates(tenant_id: str, state: str, phrases: list[str]) -> list[Any]:
@@ -622,19 +622,9 @@ async def bulk_set_amazon_listing_pick(
     )
 
 
-@router.put("/listings/{listing_key}/later")
-async def set_amazon_listing_later(
-    listing_key: str,
-    request: Request,
-    principal: CurrentPrincipal = Depends(MANAGE),
-    db: Session = Depends(get_db),
-):
-    asin = clean_asin(listing_key, required=True)
-    assert asin is not None
-    payload = await _bounded_json(request, 2048)
-    if not isinstance(payload.get("later"), bool):
-        raise HTTPException(422, "later must be true or false")
-    tenant = principal.active_tenant_id
+def _apply_later_decision(
+    db: Session, tenant: str, asin: str, payload: dict[str, Any],
+) -> dict[str, Any]:
     if payload["later"]:
         if db.get(AmazonSpyPicked, (tenant, asin)) is not None:
             raise HTTPException(409, "Unpick the listing before moving it to Later")
@@ -666,24 +656,76 @@ async def set_amazon_listing_later(
     return {"listingKey": asin, "later": payload["later"]}
 
 
+@router.put("/listings/{listing_key}/later")
+async def set_amazon_listing_later(
+    listing_key: str,
+    request: Request,
+    principal: CurrentPrincipal = Depends(MANAGE),
+    db: Session = Depends(get_db),
+):
+    asin = clean_asin(listing_key, required=True)
+    assert asin is not None
+    payload = await _bounded_json(request, 2048)
+    if not isinstance(payload.get("later"), bool):
+        raise HTTPException(422, "later must be true or false")
+    return await run_in_threadpool(
+        _apply_later_decision, db, principal.active_tenant_id, asin, payload,
+    )
+
+
+def _blacklist_snapshot(db: Session, tenant_id: str) -> dict[str, Any]:
+    rows = list(
+        db.scalars(
+            select(AmazonSpyBlacklist)
+            .where(AmazonSpyBlacklist.tenant_id == tenant_id)
+            .order_by(desc(AmazonSpyBlacklist.created_at), AmazonSpyBlacklist.phrase.asc())
+        )
+    )
+    return {
+        "items": [{"phrase": r.phrase, "createdAt": r.created_at} for r in rows],
+        "phrases": [r.phrase for r in rows],
+    }
+
+
 @router.get("/blacklist")
 def list_blacklist(
     principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
-    rows = list(
-        db.scalars(
-            select(AmazonSpyBlacklist)
-            .where(AmazonSpyBlacklist.tenant_id == principal.active_tenant_id)
-            .order_by(desc(AmazonSpyBlacklist.created_at), AmazonSpyBlacklist.phrase.asc())
+    return jsonable_encoder(_blacklist_snapshot(db, principal.active_tenant_id))
+
+
+def _apply_add_blacklist(
+    db: Session, tenant: str, phrases: list[str],
+) -> dict[str, Any]:
+    existing_map = {
+        row.phrase: row
+        for row in db.scalars(
+            select(AmazonSpyBlacklist).where(AmazonSpyBlacklist.tenant_id == tenant)
         )
-    )
-    return jsonable_encoder(
-        {
-            "items": [{"phrase": r.phrase, "createdAt": r.created_at} for r in rows],
-            "phrases": [r.phrase for r in rows],
-        }
-    )
+    }
+    now = utcnow()
+    first_row: AmazonSpyBlacklist | None = None
+    added = False
+    for phrase in phrases:
+        row = existing_map.get(phrase)
+        if row is None:
+            row = AmazonSpyBlacklist(tenant_id=tenant, phrase=phrase, created_at=now)
+            db.add(row)
+            existing_map[phrase] = row
+            added = True
+        if first_row is None:
+            first_row = row
+    if added:
+        db.commit()
+    assert first_row is not None
+    snapshot = _blacklist_snapshot(db, tenant)
+    return jsonable_encoder({
+        "ok": True,
+        "phrase": first_row.phrase,
+        "createdAt": first_row.created_at,
+        **snapshot,
+    })
 
 
 @router.post("/blacklist", status_code=201)
@@ -692,19 +734,30 @@ async def add_blacklist_phrase(
     principal: CurrentPrincipal = Depends(MANAGE),
     db: Session = Depends(get_db),
 ):
-    body = await _bounded_json(request, 2048)
-    raw = clean_text(body.get("phrase"), 120, required=True)
-    assert raw is not None
-    phrase = " ".join(raw.split()).lower()
-    if len(phrase) < 2:
-        raise HTTPException(422, "Blacklist phrase must be at least 2 characters")
-    tenant = principal.active_tenant_id
-    existing = db.get(AmazonSpyBlacklist, (tenant, phrase))
-    if existing is None:
-        existing = AmazonSpyBlacklist(tenant_id=tenant, phrase=phrase, created_at=utcnow())
-        db.add(existing)
-        db.commit()
-    return jsonable_encoder({"ok": True, "phrase": existing.phrase, "createdAt": existing.created_at})
+    body = await _bounded_json(request, 8192)
+    raw_list = body.get("phrases")
+    phrases: list[str] = []
+    if isinstance(raw_list, list):
+        if not 1 <= len(raw_list) <= 40:
+            raise HTTPException(422, "Provide 1 to 40 blacklist phrases")
+        for item in raw_list:
+            cleaned = clean_text(item, 120, required=True)
+            assert cleaned is not None
+            norm = " ".join(cleaned.split()).lower()
+            if len(norm) < 2:
+                raise HTTPException(422, "Blacklist phrase must be at least 2 characters")
+            if norm not in phrases:
+                phrases.append(norm)
+    else:
+        raw = clean_text(body.get("phrase"), 120, required=True)
+        assert raw is not None
+        phrase = " ".join(raw.split()).lower()
+        if len(phrase) < 2:
+            raise HTTPException(422, "Blacklist phrase must be at least 2 characters")
+        phrases.append(phrase)
+    return await run_in_threadpool(
+        _apply_add_blacklist, db, principal.active_tenant_id, phrases,
+    )
 
 
 @router.delete("/blacklist")
@@ -718,7 +771,8 @@ def remove_blacklist_phrase(
     if existing is not None:
         db.delete(existing)
         db.commit()
-    return {"ok": True, "phrase": normalized}
+    snapshot = _blacklist_snapshot(db, principal.active_tenant_id)
+    return jsonable_encoder({"ok": True, "phrase": normalized, **snapshot})
 
 
 @router.get("/keywords")

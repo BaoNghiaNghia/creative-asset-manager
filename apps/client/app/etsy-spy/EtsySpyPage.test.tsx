@@ -2677,4 +2677,29 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
     expect(window.location.pathname).toBe("/etsy-spy");
   });
+
+  it("updates blacklist without refetching unrelated agent or overview endpoints", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start();
+    const agentsBefore = observed.filter(u => u.endsWith("/agents") || u.includes("/image-agents")).length;
+    const winBefore = observed.filter(u => u.includes("/win-keywords")).length;
+
+    const input = container?.querySelector<HTMLInputElement>('input[aria-label="Add blacklist phrases"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, "marvel, disney");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container?.querySelector<HTMLFormElement>(".etsy-blacklist-form")
+        ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    expect(blockedTerms).toEqual(["marvel", "disney"]);
+    expect(observed.filter(u => u.endsWith("/agents") || u.includes("/image-agents")).length).toBe(agentsBefore);
+    expect(observed.filter(u => u.includes("/win-keywords")).length).toBe(winBefore);
+  });
 });

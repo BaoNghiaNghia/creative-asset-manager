@@ -362,13 +362,23 @@ export function AmazonSpyPage() {
   };
 
   const handleAddBlacklist = async () => {
-    if (!canManage || !newPhrase.trim() || busyKey) return;
+    const phrases = newPhrase
+      .split(/[;,\n]+/)
+      .map(value => value.trim())
+      .filter(Boolean);
+    if (!canManage || !phrases.length || busyKey) return;
     setBusyKey("add-bl");
     setError("");
     try {
-      await addAmazonBlacklistPhrase(newPhrase.trim());
+      const res = await addAmazonBlacklistPhrase(phrases.length === 1 ? phrases[0] : phrases);
       setNewPhrase("");
-      setRefreshTick(v => v + 1);
+      if (Array.isArray(res.items)) {
+        setBlacklist(res.items);
+        setSummary(prev => (prev ? { ...prev, blacklist: res.items!.length } : prev));
+        void loadSummary();
+      } else {
+        setRefreshTick(v => v + 1);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to add blacklist phrase");
     } finally {
@@ -379,9 +389,16 @@ export function AmazonSpyPage() {
   const handleRemoveBlacklist = async (phrase: string) => {
     if (!canManage || busyKey) return;
     setBusyKey(`rm-bl-${phrase}`);
+    setError("");
     try {
-      await removeAmazonBlacklistPhrase(phrase);
-      setRefreshTick(v => v + 1);
+      const res = await removeAmazonBlacklistPhrase(phrase);
+      if (Array.isArray(res.items)) {
+        setBlacklist(res.items);
+        setSummary(prev => (prev ? { ...prev, blacklist: res.items!.length } : prev));
+        void loadSummary();
+      } else {
+        setRefreshTick(v => v + 1);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to remove blacklist phrase");
     } finally {

@@ -269,14 +269,21 @@ export function fetchAmazonBlacklist(
   return requestJson("/blacklist", { signal });
 }
 
-export function addAmazonBlacklistPhrase(phrase: string): Promise<{ ok: boolean; phrase: string }> {
+export function addAmazonBlacklistPhrase(
+  phraseOrPhrases: string | string[],
+): Promise<{ ok: boolean; phrase: string; items?: AmazonBlacklistItem[]; phrases?: string[] }> {
+  const payload = Array.isArray(phraseOrPhrases)
+    ? { phrases: phraseOrPhrases }
+    : { phrase: phraseOrPhrases };
   return requestJson("/blacklist", {
     method: "POST",
-    body: JSON.stringify({ phrase }),
+    body: JSON.stringify(payload),
   });
 }
 
-export function removeAmazonBlacklistPhrase(phrase: string): Promise<{ ok: boolean; phrase: string }> {
+export function removeAmazonBlacklistPhrase(
+  phrase: string,
+): Promise<{ ok: boolean; phrase: string; items?: AmazonBlacklistItem[]; phrases?: string[] }> {
   return requestJson(`/blacklist?phrase=${encodeURIComponent(phrase)}`, {
     method: "DELETE",
   });

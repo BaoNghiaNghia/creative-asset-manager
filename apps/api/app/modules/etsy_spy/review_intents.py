@@ -21,7 +21,9 @@ from .model import (
     EtsySpyWinKeyword as WinKeyword, EtsySpyReviewReceipt as Receipt,
     utcnow,
 )
-from .later_queue import refresh_later_matches, release_seed_for_pick, seed_analysis
+from .later_queue import (
+    LATER_SEED_LIMIT, refresh_later_matches, release_seed_for_pick, seed_analysis,
+)
 from .extraction import create_extraction_on_pick
 from .tiktok_skill import queue_on_pick as queue_tiktok_skill_on_pick
 
@@ -75,7 +77,7 @@ def get_review_receipt(db: Session, agent: Agent, request_id: str) -> dict:
 
 def apply_review_intent(
     db: Session, agent: Agent, payload: Any, *,
-    qualified, blacklisted, auto_later, later_seed_limit: int = 500,
+    qualified, blacklisted, auto_later, later_seed_limit: int = LATER_SEED_LIMIT,
     win_keyword_limit: int = 1000,
 ) -> dict:
     data = _payload(payload)
@@ -146,7 +148,7 @@ def apply_review_intent(
                 analysis_json=seed_analysis(source.title), created_at=utcnow(),
             ))
             db.flush()
-            refresh_later_matches(db, tenant)
+            refresh_later_matches(db, tenant, added_seed_keys=[listing_id])
     else:
         key = keyword.casefold()
         present = db.get(WinKeyword, (tenant, key))

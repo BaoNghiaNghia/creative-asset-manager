@@ -165,8 +165,20 @@ export function EtsySpyQuickInspect({
           aria-label="Sao chép tiêu đề listing">{copied ? "Đã copy ✓" : "Copy title"}</button>
         <button type="button" disabled={!canManage || busy} onClick={() => onPicked(listing)}>
           {listing.picked ? "Bỏ Pick" : "Pick sản phẩm"}</button>
-        <button type="button" disabled={!canManage || busy || listing.picked}
-          onClick={() => onLater(listing)}>{listing.later ? "Bỏ Later" : "Later"}</button>
+        <button
+          type="button"
+          disabled={!canManage || busy || listing.picked || Boolean(listing.laterAutoKeyword)}
+          title={
+            listing.picked
+              ? "Bỏ Pick trước khi dùng Later"
+              : listing.laterAutoKeyword
+                ? "Tự động Later theo mùa (" + listing.laterAutoKeyword + ") · không thể ẩn hoặc bỏ"
+                : undefined
+          }
+          onClick={() => onLater(listing)}
+        >
+          {listing.laterAutoKeyword ? "Theo mùa" : listing.later ? "Bỏ Later" : "Later"}
+        </button>
       </div>
     </footer>
   </aside>;

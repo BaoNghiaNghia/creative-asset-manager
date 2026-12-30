@@ -105,21 +105,19 @@ def combined_blacklist_phrases(db: Session, tenant_id: str) -> list[str]:
 
 
 def _amazon_blacklist_exclusion(phrases: list[str]):
-    clauses = []
-    for phrase in phrases:
-        token = phrase.strip()
-        if not token:
-            continue
-        pat = f"%{token}%"
-        clauses.extend(
-            (
-                AmazonSpyListing.title.ilike(pat),
-                AmazonSpyListing.design_phrase.ilike(pat),
-                AmazonSpyListing.brand_name.ilike(pat),
-                AmazonSpyListing.keyword.ilike(pat),
-            )
-        )
-    return not_(or_(*clauses)) if clauses else None
+    tokens = [phrase.strip().lower() for phrase in phrases if phrase and phrase.strip()]
+    if not tokens:
+        return None
+    haystack = func.lower(
+        func.coalesce(AmazonSpyListing.title, "")
+        + literal("\n")
+        + func.coalesce(AmazonSpyListing.design_phrase, "")
+        + literal("\n")
+        + func.coalesce(AmazonSpyListing.brand_name, "")
+        + literal("\n")
+        + func.coalesce(AmazonSpyListing.keyword, "")
+    )
+    return not_(or_(*(haystack.like(f"%{token}%") for token in tokens)))
 
 
 def amazon_day_condition(

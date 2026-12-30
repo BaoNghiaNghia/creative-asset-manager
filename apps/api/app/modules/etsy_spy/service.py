@@ -619,6 +619,7 @@ def reconcile_listing_inventory(
     if missing:
         raise HTTPException(409, f"Listing inventory has {len(missing)} unsynchronized rows")
     retired = updated = 0
+    changed_listing_ids: set[str] = set()
     for row in stored:
         identity = (row.source_session_id, row.keyword, row.source_kind, row.listing_key)
         current = identity in active
@@ -626,6 +627,7 @@ def reconcile_listing_inventory(
             row.is_current = current
             retired += int(not current)
             updated += 1
+            changed_listing_ids.add(row.listing_key)
         if current:
             metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
             raw_kinds = metadata.get("sourceKinds")
@@ -639,6 +641,9 @@ def reconcile_listing_inventory(
                 row.has_search = want_search
                 row.has_shop = want_shop
                 updated += 1
+    if changed_listing_ids:
+        db.flush()
+        refresh_later_matches(db, agent.tenant_id, changed_listing_ids)
     locked.last_inventory_count = len(active)
     locked.last_inventory_at = snapshot_at
     locked.last_seen_at = utcnow()

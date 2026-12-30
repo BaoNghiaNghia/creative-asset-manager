@@ -43,11 +43,15 @@ from .model import (
     EtsySpyTrademark as Trademark, EtsySpyLog as Log,
     utcnow,
 )
-from .later_queue import (refresh_later_matches, release_seed_for_pick,
-                          seed_analysis, suppress_removed_seed)
-from .future_occasion import future_occasion_condition
-from .auto_later_keywords import (keywords_for_tenant, batch_auto_later_labels,
-                                  title_occasion_sql, other_occasion_sql)
+from .later_queue import (
+    LATER_SEED_LIMIT, refresh_later_matches, release_seed_for_pick,
+    remove_later_seeds, seed_analysis, suppress_removed_seed,
+)
+from .future_occasion import future_occasion_condition, future_occasion_pairs
+from .auto_later_keywords import (
+    EXPLICIT_OCCASIONS, keywords_for_tenant, batch_auto_later_labels,
+    title_occasion_sql, other_occasion_sql,
+)
 from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY,
                      category_rank_expression, listing_occasion_badges)
 from .extension_observations import processing_monitors, projection as extension_progress
@@ -174,27 +178,47 @@ def _normalized_phrase(value: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))[:120]
 
 
+BLACKLIST_PHRASE_LIMIT = 2_000
+
+
+def _is_postgresql(db: Session) -> bool:
+    return db.get_bind().dialect.name == "postgresql"
+
+
 def _blacklist_condition(tenant: str, *, pg_array: bool = False):
     # Portable SQL for PostgreSQL and SQLite test fixtures. Preserve phrase
     # boundaries: 'cat' must not match 'caterpillar'. The source row is never
     # deleted; removing a phrase restores its visibility.
-    title = func.lower(Listing.title)
-    for char in ('-', '_', '.', '/', '&', ','):
-        title = func.replace(title, char, " ")
-    for _ in range(2):
-        title = func.replace(title, "  ", " ")
-    padded = literal(" ") + func.trim(title) + literal(" ")
     if pg_array:
-        # Aggregate once per tenant/request. LIKE ANY preserves the existing
-        # pattern semantics without normalizing the same title for each phrase.
-        # The cast selects PostgreSQL's array ANY form, not the subquery form.
+        # Aggregate once per tenant/request and normalize all non-alphanumeric
+        # punctuation identically to _normalized_phrase().
+        normalized_title = func.trim(
+            func.regexp_replace(
+                func.lower(func.coalesce(Listing.title, "")),
+                r"[^a-z0-9]+",
+                " ",
+                "g",
+            )
+        )
+        padded = literal(" ") + normalized_title + literal(" ")
         patterns = select(func.array_agg(literal("% ") + Blacklist.phrase + literal(" %"))).where(
             Blacklist.tenant_id == tenant).scalar_subquery()
         return not_(func.coalesce(padded.like(any_(cast(patterns, ARRAY(Text)))), False))
-    forbidden = (select(literal(1)).select_from(Blacklist)
-        .where(Blacklist.tenant_id == tenant,
-               padded.like(literal("% ") + Blacklist.phrase + literal(" %")))
-        .exists())
+    # Flat AST depth for SQLite's 100-frame Lemon parser stack while matching
+    # all ASCII punctuation identically to _normalized_phrase(). Blacklist.phrase
+    # contains only [a-z0-9 ] tokens, so it has no regex metacharacters.
+    title = func.lower(func.coalesce(Listing.title, ""))
+    pattern = (
+        literal(r"(^|[^a-z0-9])")
+        + func.replace(Blacklist.phrase, " ", r"[^a-z0-9]+")
+        + literal(r"([^a-z0-9]|$)")
+    )
+    forbidden = (
+        select(literal(1))
+        .select_from(Blacklist)
+        .where(Blacklist.tenant_id == tenant, title.regexp_match(pattern))
+        .exists()
+    )
     return not_(forbidden)
 
 
@@ -215,8 +239,8 @@ def _valid_source_badge(source: str):
                 func.lower(func.trim(func.coalesce(Listing.badge, ""))).in_(allowed))
 
 
-def _seasonal_listing_condition(source: str | None = None):
-    return future_occasion_condition(Listing, Keyword.__table__, source=source)
+def _seasonal_listing_condition(source: str | None = None, *, pairs: Any = None):
+    return future_occasion_condition(Listing, Keyword.__table__, source=source, pairs=pairs)
 
 
 def _shop_reviews_condition():
@@ -238,23 +262,23 @@ def _shop_reviews_condition():
     )
 
 
-def _qualified_listing_condition():
+def _qualified_listing_condition(*, pairs: Any = None):
     """Own-source badge+demand, verified Shop carts/reviews, or Future Occasion."""
     badge_demand = and_(
         or_(Listing.views24h > 5, Listing.in_carts >= 20),
         or_(_valid_source_badge("search"), _valid_source_badge("shop")),
     )
-    return or_(badge_demand, _shop_reviews_condition(), _seasonal_listing_condition())
+    return or_(badge_demand, _shop_reviews_condition(), _seasonal_listing_condition(pairs=pairs))
 
 
-def _source_qualified_condition(source: str):
+def _source_qualified_condition(source: str, *, pairs: Any = None):
     # The source facet/count must include the same source-owned Shop review
     # fallback as Eligible. Do not borrow badge or review evidence across sources.
     badge_demand = and_(_valid_source_badge(source),
                         or_(Listing.views24h > 5, Listing.in_carts >= 20))
     if source == "shop":
-        return or_(badge_demand, _shop_reviews_condition(), _seasonal_listing_condition(source))
-    return or_(badge_demand, _seasonal_listing_condition(source))
+        return or_(badge_demand, _shop_reviews_condition(), _seasonal_listing_condition(source, pairs=pairs))
+    return or_(badge_demand, _seasonal_listing_condition(source, pairs=pairs))
 
 
 def _picked_condition(tenant: str):
@@ -275,7 +299,17 @@ def _later_condition(tenant: str):
             .exists())
 
 
-def _auto_later_ids(tenant: str, listing_keys: list[str] | None = None):
+def _auto_later_substrings(configured: set[str]) -> tuple[str, ...]:
+    tokens: set[str] = set()
+    for code in configured:
+        for phrase in EXPLICIT_OCCASIONS.get(code, ()):
+            words = re.findall(r"[a-z0-9]+", phrase.lower())
+            if words:
+                tokens.add(max(words, key=len))
+    return tuple(sorted(tokens))
+
+
+def _auto_later_ids(tenant: str, listing_keys: list[str] | set[str] | None = None):
     """IDs with a single, unambiguous title-owned target occasion.
 
     A source keyword does not identify the artwork's occasion. Across
@@ -300,6 +334,20 @@ def _auto_later_ids(tenant: str, listing_keys: list[str] | None = None):
         # Restrict BEFORE aggregating title evidence. All current aliases
         # for each requested ID still vote, including conflicting occasions.
         query = query.where(source.listing_key.in_(listing_keys))
+    else:
+        # Cheap substring prefilter by listing_key: skips running 3 regexes
+        # on ~98% of non-seasonal titles while still letting ALL current
+        # aliases of every candidate listing_key vote on conflicting occasions.
+        substrings = _auto_later_substrings(configured)
+        if substrings:
+            candidate = aliased(Listing)
+            lowered = func.lower(func.coalesce(candidate.title, ""))
+            candidate_keys = select(candidate.listing_key).where(
+                candidate.tenant_id == tenant,
+                candidate.is_current.is_(True),
+                or_(*(lowered.like(f"%{token}%") for token in substrings)),
+            )
+            query = query.where(source.listing_key.in_(candidate_keys))
     return query.group_by(source.listing_key).having(
         or_(*(flags[code] == 1 for code in configured)),
         other == 0,
@@ -307,20 +355,27 @@ def _auto_later_ids(tenant: str, listing_keys: list[str] | None = None):
     )
 
 
-def _auto_later_condition(tenant: str):
+def _auto_later_condition(
+    tenant: str, *, listing_keys: list[str] | set[str] | None = None,
+):
     if not keywords_for_tenant(tenant):
         return literal(False)
-    return Listing.listing_key.in_(_auto_later_ids(tenant))
+    if listing_keys is not None:
+        return Listing.listing_key.in_(_auto_later_ids(tenant, listing_keys))
+    auto_cte = _auto_later_ids(tenant).cte()
+    return Listing.listing_key.in_(select(auto_cte.c.listing_key))
 
 
-def _effective_picked_condition(tenant: str):
+def _effective_picked_condition(tenant: str, *, auto_later: Any = None):
     # Explicit season routing takes visible precedence without destroying
     # previously Picked records or pending extraction provenance.
-    return and_(_picked_condition(tenant), not_(_auto_later_condition(tenant)))
+    auto = _auto_later_condition(tenant) if auto_later is None else auto_later
+    return and_(_picked_condition(tenant), not_(auto))
 
 
-def _effective_later_condition(tenant: str):
-    return or_(_later_condition(tenant), _auto_later_condition(tenant))
+def _effective_later_condition(tenant: str, *, auto_later: Any = None):
+    auto = _auto_later_condition(tenant) if auto_later is None else auto_later
+    return or_(_later_condition(tenant), auto)
 
 
 def _auto_later_labels_for_ids(
@@ -339,9 +394,10 @@ def _auto_later_labels_for_ids(
 
 
 def _blacklist_visible_count(db: Session, tenant: str):
+    is_pg = _is_postgresql(db)
     return int(db.scalar(select(func.count(func.distinct(Listing.listing_key))).where(
         Listing.tenant_id == tenant, Listing.is_current.is_(True),
-        ~Listing.title.ilike("%custom%"), _blacklist_condition(tenant),
+        ~Listing.title.ilike("%custom%"), _blacklist_condition(tenant, pg_array=is_pg),
         _qualified_listing_condition(), not_(_picked_condition(tenant)))) or 0)
 
 
@@ -349,6 +405,21 @@ def _blacklist_visible_count(db: Session, tenant: str):
 def list_blacklist(principal: CurrentPrincipal = Depends(READ),
                    db: Session = Depends(get_db)):
     return _blacklist_view(db, principal.active_tenant_id)
+
+
+def _write_add_blacklist(db: Session, tenant: str, values: list[str]) -> dict:
+    current = set(db.scalars(select(Blacklist.phrase).where(
+        Blacklist.tenant_id == tenant)).all())
+    if len(current | set(values)) > BLACKLIST_PHRASE_LIMIT:
+        raise HTTPException(422, f"Blacklist limited to {BLACKLIST_PHRASE_LIMIT} phrases")
+    new_phrases = set(values) - current
+    if new_phrases:
+        now = utcnow()
+        for phrase in new_phrases:
+            db.add(Blacklist(tenant_id=tenant, phrase=phrase, created_at=now))
+        db.commit()
+    return {**_blacklist_view(db, tenant),
+            "visible_products": _blacklist_visible_count(db, tenant)}
 
 
 @router.post("/blacklist")
@@ -366,16 +437,7 @@ async def add_blacklist(request: Request, principal: CurrentPrincipal = Depends(
         if len(phrase) < 2:
             raise HTTPException(422, "Blacklist phrase must contain at least 2 characters")
         values.append(phrase)
-    tenant = principal.active_tenant_id
-    current = set(db.scalars(select(Blacklist.phrase).where(
-        Blacklist.tenant_id == tenant)).all())
-    if len(current | set(values)) > 500:
-        raise HTTPException(422, "Blacklist limited to 500 phrases")
-    for phrase in set(values) - current:
-        db.add(Blacklist(tenant_id=tenant, phrase=phrase, created_at=utcnow()))
-    db.commit()
-    return {**_blacklist_view(db, tenant),
-            "visible_products": _blacklist_visible_count(db, tenant)}
+    return await run_in_threadpool(_write_add_blacklist, db, principal.active_tenant_id, values)
 
 
 @router.delete("/blacklist/{phrase}")
@@ -416,6 +478,23 @@ def list_win_keywords(
     return _win_keyword_view(db, principal.active_tenant_id)
 
 
+def _write_add_win_keywords(db: Session, tenant: str, keywords: dict[str, str]) -> dict:
+    current = set(db.scalars(select(WinKeyword.keyword_key)
+                             .where(WinKeyword.tenant_id == tenant)).all())
+    if len(current | set(keywords)) > 1000:
+        raise HTTPException(422, "Win Keyword list is limited to 1000 entries")
+    added = False
+    now = utcnow()
+    for key, keyword in keywords.items():
+        if key not in current:
+            db.add(WinKeyword(tenant_id=tenant, keyword_key=key,
+                              keyword=keyword, created_at=now))
+            added = True
+    if added:
+        db.commit()
+    return _win_keyword_view(db, tenant)
+
+
 @router.post("/win-keywords")
 async def add_win_keywords(
     request: Request, principal: CurrentPrincipal = Depends(MANAGE),
@@ -425,20 +504,18 @@ async def add_win_keywords(
     raw = payload.get("keywords") if isinstance(payload, dict) else None
     if not isinstance(raw, list) or not 1 <= len(raw) <= 40:
         raise HTTPException(422, "Provide 1-40 Win Keywords")
-    keywords = {}
+    keywords: dict[str, str] = {}
     for item in raw:
         keyword = _win_keyword_value(item)
         keywords.setdefault(keyword.casefold(), keyword)
-    tenant = principal.active_tenant_id
-    current = set(db.scalars(select(WinKeyword.keyword_key)
-                             .where(WinKeyword.tenant_id == tenant)).all())
-    if len(current | set(keywords)) > 1000:
-        raise HTTPException(422, "Win Keyword list is limited to 1000 entries")
-    for key, keyword in keywords.items():
-        if key not in current:
-            db.add(WinKeyword(tenant_id=tenant, keyword_key=key,
-                              keyword=keyword, created_at=utcnow()))
-    db.commit()
+    return await run_in_threadpool(_write_add_win_keywords, db, principal.active_tenant_id, keywords)
+
+
+def _write_remove_win_keyword(db: Session, tenant: str, keyword: str) -> dict:
+    item = db.get(WinKeyword, (tenant, keyword.casefold()))
+    if item is not None:
+        db.delete(item)
+        db.commit()
     return _win_keyword_view(db, tenant)
 
 
@@ -449,11 +526,7 @@ async def remove_win_keyword(
 ):
     payload = await request.json()
     keyword = _win_keyword_value(payload.get("keyword") if isinstance(payload, dict) else None)
-    item = db.get(WinKeyword, (principal.active_tenant_id, keyword.casefold()))
-    if item is not None:
-        db.delete(item)
-        db.commit()
-    return _win_keyword_view(db, principal.active_tenant_id)
+    return await run_in_threadpool(_write_remove_win_keyword, db, principal.active_tenant_id, keyword)
 
 
 def _parent_keyword_name(raw: Any) -> str:
@@ -568,7 +641,10 @@ def _observed_day_bounds(day: date) -> tuple[datetime, datetime]:
     return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
 
 
-def _state_day_condition(tenant: str, pick_state: str, since: datetime, before: datetime):
+def _state_day_condition(
+    tenant: str, pick_state: str, since: datetime, before: datetime, *,
+    auto_later: Any = None,
+):
     """The date belongs to the selected parent: observed, Picked, or Later action."""
     if pick_state == "picked":
         return (select(literal(1)).select_from(Picked).where(
@@ -597,7 +673,7 @@ def _state_day_condition(tenant: str, pick_state: str, since: datetime, before: 
             active.listing_key == Listing.listing_key,
             active.is_current.is_(True),
         ).scalar_subquery()
-        auto = _auto_later_condition(tenant)
+        auto = _auto_later_condition(tenant) if auto_later is None else auto_later
         return or_(
             manual_day,
             and_(not_(manual_exists), auto,
@@ -610,6 +686,8 @@ def _state_day_condition(tenant: str, pick_state: str, since: datetime, before: 
 def _listing_state_conditions(
     tenant: str, pick_state: str = "eligible", observed_day: date | None = None,
     *, pg_array: bool = False,
+    listing_keys: list[str] | set[str] | None = None,
+    occasion_pairs: Any = None,
 ) -> list[Any]:
     """One source of truth for the table, daily counts and topic groups."""
     if pick_state not in {"eligible", "picked", "later"}:
@@ -617,7 +695,7 @@ def _listing_state_conditions(
     # Equivalent disjoint state predicates; evaluate seasonal routing only once.
     picked = _picked_condition(tenant)
     manual_later = _later_condition(tenant)
-    auto_later = _auto_later_condition(tenant)
+    auto_later = _auto_later_condition(tenant, listing_keys=listing_keys)
     membership = (
         and_(picked, not_(auto_later)) if pick_state == "picked"
         else or_(auto_later, and_(not_(picked), manual_later)) if pick_state == "later"
@@ -633,11 +711,13 @@ def _listing_state_conditions(
             Listing.is_current.is_(True),
             ~Listing.title.ilike("%custom%"),
             _blacklist_condition(tenant, pg_array=pg_array),
-            _qualified_listing_condition(),
+            _qualified_listing_condition(pairs=occasion_pairs),
         ))
     if observed_day is not None:
         since, before = _observed_day_bounds(observed_day)
-        condition.append(_state_day_condition(tenant, pick_state, since, before))
+        condition.append(_state_day_condition(
+            tenant, pick_state, since, before, auto_later=auto_later,
+        ))
     return condition
 
 
@@ -649,6 +729,11 @@ def _listings_query(
     group_key: str = "", image_gallery: bool = False,
     listing_ideas: str = "", persisted_rank: bool = False,
 ) -> tuple[Any, Any]:
+    shared_pairs = (
+        future_occasion_pairs(Keyword.__table__)
+        if not image_gallery and pick_state != "picked" and source in {"search", "shop"}
+        else None
+    )
     if image_gallery:
         # Keep the existing Picked ACL while bypassing discovery-only seasonal routing.
         if pick_state != "picked" or observed_day is not None or group_key:
@@ -659,8 +744,10 @@ def _listings_query(
                 ListingImage.listing_key == Listing.listing_key,
             ).exists()]
     else:
-        condition = _listing_state_conditions(tenant, pick_state, observed_day,
-                                              pg_array=persisted_rank)
+        condition = _listing_state_conditions(
+            tenant, pick_state, observed_day,
+            pg_array=persisted_rank, occasion_pairs=shared_pairs,
+        )
     group_keys = None
     if group_key:
         if group_key not in GROUP_LABELS:
@@ -691,7 +778,7 @@ def _listings_query(
     if session_id and session_id != "all":
         condition.append(Listing.source_session_id == session_id[:150])
     if source in {"search", "shop"}:
-        condition.append(_source_qualified_condition(source))
+        condition.append(_source_qualified_condition(source, pairs=shared_pairs))
     if badge and badge != "all":
         # Match the source's respective badge, not a badge from another view.
         if source == "search":
@@ -1004,17 +1091,18 @@ def summary(
 ):
     mkt = normalize_marketplace(marketplace)
     tenant = principal.active_tenant_id
+    is_pg = _is_postgresql(db)
     fresh = freshness(db, tenant)
+    shared_pairs = future_occasion_pairs(Keyword.__table__)
+    auto_cond = _auto_later_condition(tenant)
     active = [Listing.tenant_id == tenant, Listing.is_current.is_(True),
-              ~Listing.title.ilike("%custom%"), _blacklist_condition(tenant),
-              _qualified_listing_condition()]
+              ~Listing.title.ilike("%custom%"), _blacklist_condition(tenant, pg_array=is_pg),
+              _qualified_listing_condition(pairs=shared_pairs)]
     # Same denominator as the Windows Diagnostics: unique Etsy Listing IDs.
     # A listing may be discovered in *both* Search and Shop.
     unique = func.count(func.distinct(Listing.listing_key))
-    picked_filter = _effective_picked_condition(tenant)
-    later_filter = _effective_later_condition(tenant)
-    eligible = [*active, not_(picked_filter), not_(later_filter)]
-    later = [*active, not_(picked_filter), later_filter]
+    picked_filter = _effective_picked_condition(tenant, auto_later=auto_cond)
+    later_filter = _effective_later_condition(tenant, auto_later=auto_cond)
     selected = [Listing.tenant_id == tenant, picked_filter]
     # Count the same distinct durable Picked listings, with the exact same
     # lifecycle classification as the Listing Ideas table filter. A product
@@ -1049,25 +1137,39 @@ def summary(
     complete_count = sum(picked_sources.values())
     picked_images = {"checked": len(picked_sources), "complete": complete_count,
                      "missing": len(picked_sources) - complete_count}
-    later_count = int(db.scalar(select(unique).where(*later)) or 0)
     tm_join = and_(
         Trademark.tenant_id == Listing.tenant_id,
         Trademark.agent_id == Listing.agent_id,
         Trademark.check_id == Listing.tm_key,
         Trademark.kind == "product",
     )
-    # All five counts have the same eligibility gate. The outer join cannot
-    # inflate any of them because each counts distinct listing keys.
-    listings_count, search_count, shop_count, pending, checked = db.execute(
+    # Single pass over active non-Picked listings for Later + Eligible counts,
+    # sharing one Future Occasion recursive CTE, one auto-Later CTE, and PG array blacklist.
+    eligible_gate = not_(later_filter)
+    (
+        raw_later_count,
+        listings_count,
+        search_count,
+        shop_count,
+        pending,
+        checked,
+    ) = db.execute(
         select(
-            unique,
-            unique.filter(_source_qualified_condition("search")),
-            unique.filter(_source_qualified_condition("shop")),
-            unique.filter(or_(Trademark.check_id.is_(None),
-                              Trademark.status.in_(["pending", "running"]))),
-            unique.filter(Trademark.status.in_(["complete", "cached", "checked"])),
-        ).select_from(Listing).outerjoin(Trademark, tm_join).where(*eligible)
+            unique.filter(later_filter),
+            unique.filter(eligible_gate),
+            unique.filter(eligible_gate, _source_qualified_condition("search", pairs=shared_pairs)),
+            unique.filter(eligible_gate, _source_qualified_condition("shop", pairs=shared_pairs)),
+            unique.filter(
+                eligible_gate,
+                or_(Trademark.check_id.is_(None), Trademark.status.in_(["pending", "running"])),
+            ),
+            unique.filter(
+                eligible_gate,
+                Trademark.status.in_(["complete", "cached", "checked"]),
+            ),
+        ).select_from(Listing).outerjoin(Trademark, tm_join).where(*active, not_(picked_filter))
     ).one()
+    later_count = int(raw_later_count or 0)
     errors = count(db, Log, tenant, [Log.level == "error", Log.event_at >= system_log_cutoff()])
     warnings = count(db, Log, tenant, [Log.level.in_(["warn", "warning"]), Log.event_at >= system_log_cutoff()])
     inventories = db.scalars(select(Agent).where(
@@ -1125,18 +1227,101 @@ def listing_observed_days(
     Eligible retains the independent Picked activity metric for its overview.
     """
     tenant = principal.active_tenant_id
+    is_pg = _is_postgresql(db)
     today = scout_day(datetime.now(VIETNAM_TZ))
     days = [today - timedelta(days=index) for index in range(day_count)]
     windows = [_observed_day_bounds(day) for day in days]
-    expressions = [
-        func.count(func.distinct(Listing.listing_key)).filter(
-            _state_day_condition(tenant, pick_state, since, before))
-        for since, before in windows
-    ]
-    counts = db.execute(select(*expressions).select_from(Listing).where(
-        *_listing_state_conditions(tenant, pick_state,
-                                   pg_array=db.get_bind().dialect.name == "postgresql")
-    )).one()
+    if pick_state == "later":
+        later_keys = (
+            select(Listing.listing_key.label("listing_key"))
+            .where(*_listing_state_conditions(tenant, "later", pg_array=is_pg))
+            .distinct()
+            .subquery("etsy_later_day_keys")
+        )
+        if keywords_for_tenant(tenant):
+            active = aliased(Listing)
+            newest_obs = (
+                select(func.max(active.observed_at))
+                .where(
+                    active.tenant_id == tenant,
+                    active.listing_key == later_keys.c.listing_key,
+                    active.is_current.is_(True),
+                )
+                .correlate(later_keys)
+                .scalar_subquery()
+            )
+            effective_at = func.coalesce(LaterMatch.updated_at, newest_obs).label("effective_at")
+            dated = (
+                select(later_keys.c.listing_key, effective_at)
+                .select_from(later_keys)
+                .outerjoin(
+                    LaterMatch,
+                    and_(
+                        LaterMatch.tenant_id == tenant,
+                        LaterMatch.listing_key == later_keys.c.listing_key,
+                        LaterMatch.state == "matched",
+                    ),
+                )
+                .subquery("etsy_later_effective_days")
+            )
+        else:
+            dated = (
+                select(
+                    later_keys.c.listing_key,
+                    LaterMatch.updated_at.label("effective_at"),
+                )
+                .select_from(later_keys)
+                .join(
+                    LaterMatch,
+                    and_(
+                        LaterMatch.tenant_id == tenant,
+                        LaterMatch.listing_key == later_keys.c.listing_key,
+                        LaterMatch.state == "matched",
+                    ),
+                )
+                .subquery("etsy_later_effective_days")
+            )
+        expressions = [
+            func.count().filter(dated.c.effective_at >= since, dated.c.effective_at < before)
+            for since, before in windows
+        ]
+        counts = db.execute(select(*expressions).select_from(dated)).one()
+    elif pick_state == "picked":
+        picked_keys = (
+            select(Listing.listing_key.label("listing_key"))
+            .where(*_listing_state_conditions(tenant, "picked", pg_array=is_pg))
+            .distinct()
+            .subquery("etsy_picked_day_keys")
+        )
+        dated = (
+            select(
+                picked_keys.c.listing_key,
+                Picked.picked_at.label("effective_at"),
+            )
+            .select_from(picked_keys)
+            .join(
+                Picked,
+                and_(
+                    Picked.tenant_id == tenant,
+                    Picked.listing_key == picked_keys.c.listing_key,
+                ),
+            )
+            .subquery("etsy_picked_effective_days")
+        )
+        expressions = [
+            func.count().filter(dated.c.effective_at >= since, dated.c.effective_at < before)
+            for since, before in windows
+        ]
+        counts = db.execute(select(*expressions).select_from(dated)).one()
+    else:
+        expressions = [
+            func.count(func.distinct(Listing.listing_key)).filter(
+                _state_day_condition(tenant, pick_state, since, before))
+            for since, before in windows
+        ]
+        counts = db.execute(select(*expressions).select_from(Listing).where(
+            *_listing_state_conditions(tenant, pick_state, pg_array=is_pg)
+        )).one()
 
     picked_counts = [0] * len(days)
     if pick_state == "eligible":
@@ -1330,14 +1515,29 @@ def listings(
         if group_key:
             occasion_ranks = dict.fromkeys(etsy_page_keys, GROUP_RANKS.get(group_key, len(CATEGORY_GROUPS)))
         else:
-            persisted = db.get_bind().dialect.name == "postgresql"
+            persisted = _is_postgresql(db)
             rank = Listing.occasion_rank_v4 if persisted else category_rank_expression(Listing)
-            scope = ([Listing.tenant_id == tenant, _picked_condition(tenant)] if image_gallery else
-                     _listing_state_conditions(tenant, pick_state, observed_day, pg_array=persisted))
-            occasion_ranks = {key: int(value) for key, value in db.execute(
-                select(Listing.listing_key, func.min(rank)).where(
-                    *scope, Listing.listing_key.in_(etsy_page_keys)
-                ).group_by(Listing.listing_key)).all()}
+            ambiguous_keys: list[str] = []
+            for key, min_rank, max_rank in db.execute(
+                select(Listing.listing_key, func.min(rank), func.max(rank)).where(
+                    Listing.tenant_id == tenant,
+                    Listing.listing_key.in_(etsy_page_keys),
+                ).group_by(Listing.listing_key)
+            ).all():
+                if min_rank == max_rank:
+                    occasion_ranks[key] = int(min_rank)
+                else:
+                    ambiguous_keys.append(key)
+            if ambiguous_keys:
+                scope = ([Listing.tenant_id == tenant, _picked_condition(tenant)] if image_gallery else
+                         _listing_state_conditions(tenant, pick_state, observed_day,
+                                                   pg_array=persisted, listing_keys=ambiguous_keys))
+                for key, value in db.execute(
+                    select(Listing.listing_key, func.min(rank)).where(
+                        *scope, Listing.listing_key.in_(ambiguous_keys)
+                    ).group_by(Listing.listing_key)
+                ).all():
+                    occasion_ranks[key] = int(value)
     later_by_key: dict[str, LaterMatch] = {}
     auto_by_key: dict[str, str] = {}
     seed_ids: set[str] = set()
@@ -1730,7 +1930,7 @@ def _write_pick(db: Session, tenant: str, listing_key: str, payload: dict):
             Listing.listing_key == listing_key,
             Listing.is_current.is_(True),
             ~Listing.title.ilike("%custom%"),
-            _blacklist_condition(tenant),
+            _blacklist_condition(tenant, pg_array=_is_postgresql(db)),
             _qualified_listing_condition(),
         ).order_by(desc(Listing.observed_at), desc(Listing.updated_at)).limit(1))
         if eligible is None:
@@ -1993,7 +2193,7 @@ def _enqueue_missing_picked(db: Session, tenant: str, max_jobs: int, preview: bo
                             Listing.listing_key == Picked.listing_key))
         .where(Picked.tenant_id == tenant, Listing.is_current.is_(True),
                ~Listing.title.ilike("%custom%"),
-               _blacklist_condition(tenant), _qualified_listing_condition(),
+               _blacklist_condition(tenant, pg_array=_is_postgresql(db)), _qualified_listing_condition(),
                ~existing)
         .order_by(Picked.picked_at.asc(), Picked.listing_key.asc(),
                   desc(Listing.observed_at), desc(Listing.updated_at))
@@ -3223,7 +3423,7 @@ async def backfill_picked_tiktok_skill(
                       Listing.listing_key == Picked.listing_key)).where(
         Picked.tenant_id == tenant, Listing.is_current.is_(True),
         ~Listing.title.ilike("%custom%"),
-        _blacklist_condition(tenant), _qualified_listing_condition(),
+        _blacklist_condition(tenant, pg_array=_is_postgresql(db)), _qualified_listing_condition(),
         ~select(ProcessingJobModel.id).where(
             ProcessingJobModel.tenant_id == tenant,
             ProcessingJobModel.job_type == TIKTOK_LISTING_JOB_TYPE,
@@ -3294,6 +3494,7 @@ def _write_later(db: Session, tenant: str, listing_key: str, payload: dict):
             db, tenant, listing_key, amz_id[0], amz_id[1], later=payload["later"]
         )
     _lock_later_edits(db, tenant)
+    is_pg = _is_postgresql(db)
     identity = (tenant, listing_key)
     seed = db.get(LaterSeed, identity)
     match = db.get(LaterMatch, identity)
@@ -3310,28 +3511,39 @@ def _write_later(db: Session, tenant: str, listing_key: str, payload: dict):
             Listing.listing_key == listing_key,
             Listing.is_current.is_(True),
             ~Listing.title.ilike("%custom%"),
-            _blacklist_condition(tenant),
+            _blacklist_condition(tenant, pg_array=is_pg),
             _qualified_listing_condition(),
         ).order_by(desc(Listing.observed_at)).limit(1))
         if source is None:
             raise HTTPException(404, "Eligible listing not found")
+        seed_inserted = False
+        seed_title_changed = False
         if seed is None:
-            if count(db, LaterSeed, tenant) >= 500:
-                raise HTTPException(422, "Later has reached the 500 seed limit")
+            if count(db, LaterSeed, tenant) >= LATER_SEED_LIMIT:
+                raise HTTPException(422, f"Later has reached the {LATER_SEED_LIMIT} seed limit")
             db.add(LaterSeed(
                 tenant_id=tenant, listing_key=listing_key,
                 title=source.title, analysis_json=seed_analysis(source.title),
                 created_at=utcnow(),
             ))
+            seed_inserted = True
         elif seed.title != source.title:
             seed.title = source.title
             seed.analysis_json = seed_analysis(source.title)
-        db.flush()
-        refresh_later_matches(db, tenant)
+            seed_title_changed = True
+        if seed_title_changed:
+            db.flush()
+            refresh_later_matches(db, tenant)
+        elif (
+            seed_inserted
+            or match is None
+            or match.state != "matched"
+            or match.seed_listing_key != listing_key
+        ):
+            db.flush()
+            refresh_later_matches(db, tenant, added_seed_keys=[listing_key])
     elif seed is not None:
-        db.delete(seed)
-        db.flush()
-        refresh_later_matches(db, tenant)
+        remove_later_seeds(db, tenant, [listing_key])
         # Explicit removal must take the listing out of Later even when it
         # still resembles another seed; a new manual Later can re-seed it.
         suppress_removed_seed(db, tenant, listing_key)
@@ -3391,6 +3603,7 @@ def _write_bulk(
         _lock_later_edits(db, tenant)
     else:
         lock_extraction_queue(db, tenant)
+    is_pg = _is_postgresql(db)
     amz_pairs: list[tuple[str, str, str]] = []
     etsy_ids: list[str] = []
     for item in ids:
@@ -3417,7 +3630,7 @@ def _write_bulk(
     qualified = db.scalars(select(Listing).where(
         Listing.tenant_id == tenant, Listing.listing_key.in_(ids),
         Listing.is_current.is_(True), ~Listing.title.ilike("%custom%"),
-        _blacklist_condition(tenant), _qualified_listing_condition(),
+        _blacklist_condition(tenant, pg_array=is_pg), _qualified_listing_condition(),
     ).order_by(desc(Listing.observed_at), desc(Listing.updated_at))).all()
     sources = {}
     for source in qualified:
@@ -3427,7 +3640,7 @@ def _write_bulk(
         Picked.tenant_id == tenant, Picked.listing_key.in_(ids))).all()}
     seeds = set(db.scalars(select(LaterSeed.listing_key).where(
         LaterSeed.tenant_id == tenant, LaterSeed.listing_key.in_(ids))).all())
-    remaining_seeds = max(0, 500 - count(db, LaterSeed, tenant)) if action == "later" else 0
+    remaining_seeds = max(0, LATER_SEED_LIMIT - count(db, LaterSeed, tenant)) if action == "later" else 0
     applied, skipped = [], []
     for listing_id in ids:
         source = sources.get(listing_id)
@@ -3469,7 +3682,7 @@ def _write_bulk(
         applied.append(listing_id)
     if action == "later" and applied:
         db.flush()
-        refresh_later_matches(db, tenant)
+        refresh_later_matches(db, tenant, added_seed_keys=applied)
     elif action == "pick" and seeds.intersection(applied):
         _lock_later_edits(db, tenant)
         db.flush()
@@ -4093,9 +4306,15 @@ async def agent_submit_review_intent(
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(422, "Invalid JSON request") from None
     response.headers["Cache-Control"] = "no-store"
-    return apply_review_intent(
-        db, agent, data, qualified=_qualified_listing_condition,
-        blacklisted=_blacklist_condition, auto_later=_auto_later_condition,
+    is_pg = _is_postgresql(db)
+    return await run_in_threadpool(
+        apply_review_intent,
+        db,
+        agent,
+        data,
+        qualified=_qualified_listing_condition,
+        blacklisted=lambda t: _blacklist_condition(t, pg_array=is_pg),
+        auto_later=_auto_later_condition,
     )
 
 
