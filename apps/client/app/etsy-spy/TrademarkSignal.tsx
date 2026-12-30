@@ -18,11 +18,11 @@ const surfaceLabels: Record<string, string> = {
 };
 
 const designTrackLabels: Record<string, string> = {
-  LIVE: "Phát hiện TM / Bản quyền",
+  LIVE: "Phát hiện TM / bản quyền",
   review: "Cần xem thủ công",
-  no_match: "Sạch chữ & hình IP",
-  pending_scan: "Đã tách PNG · Chờ soi",
-  awaiting_design: "Chờ tách PNG Design",
+  no_match: "Chưa thấy trùng chữ hoặc hình",
+  pending_scan: "Chờ quét PNG",
+  awaiting_design: "Chờ tách PNG",
 };
 
 function date(value?: string | null) {
@@ -31,9 +31,26 @@ function date(value?: string | null) {
     : "";
 }
 
-function truncatePhrase(value: string, maxLen = 22): string {
-  const clean = value.trim();
-  return clean.length <= maxLen ? clean : clean.slice(0, maxLen - 1).trimEnd() + "…";
+const compactLabels: Record<string, string> = {
+  LIVE: "LIVE",
+  DEAD: "Chỉ có DEAD",
+  review: "Cần xem",
+  no_match: "Chưa trùng",
+  pending: "Chờ kiểm tra",
+  unverified: "Cần xác minh",
+  running: "Đang quét",
+  common_word: "Từ phổ biến",
+  pending_scan: "Chờ soi PNG",
+  awaiting_design: "Chờ tách PNG",
+};
+
+function signalState(item: Listing, key: string) {
+  if (item.tmStatus === "running") return "running";
+  if (key === "LIVE" && item.tmCommonWord) return "common_word";
+  if (key === "no_match" && (item.tmDesign === "pending_scan" || item.tmDesign === "awaiting_design")) {
+    return item.tmDesign;
+  }
+  return key;
 }
 
 export function TrademarkSignal({
@@ -50,27 +67,20 @@ export function TrademarkSignal({
   const titleId = useId();
 
   const key = Object.prototype.hasOwnProperty.call(labels, item.tm) ? item.tm : "unverified";
-  const common = key === "LIVE" && item.tmCommonWord === true;
-  const running = item.tmStatus === "running";
-  const baseLabel = running ? "Đang kiểm tra" : common ? "LIVE · Từ phổ biến" : labels[key];
-
-  let compact = !running && common ? "LIVE · Phổ biến" : baseLabel;
-  if (!running && !common) {
-    if (key === "LIVE" && item.tmPrimaryConflict) {
-      const prefix = item.tmTriggerSurface === "both"
-        ? "Title+Design"
-        : item.tmTriggerSurface?.startsWith("design")
-          ? "Design"
-          : "Title";
-      compact = `${prefix}: ${truncatePhrase(item.tmPrimaryConflict)}`;
-    } else if (key === "no_match" && item.tmDesign) {
-      if (item.tmDesign === "no_match") compact = "Sạch TM & Design";
-      else if (item.tmDesign === "pending_scan") compact = "Title sạch · Chờ soi";
-      else if (item.tmDesign === "awaiting_design") compact = "Title sạch · Chờ PNG";
-    } else if (key === "review" && item.tmPrimaryConflict) {
-      compact = `Cần xem: ${truncatePhrase(item.tmPrimaryConflict, 18)}`;
-    }
-  }
+  const state = signalState(item, key);
+  const running = state === "running";
+  const common = state === "common_word";
+  const conflict = (state === "LIVE" || state === "review") && item.tmPrimaryConflict?.trim();
+  const surface = item.tmTriggerSurface === "both" ? "Title + Design"
+    : item.tmTriggerSurface?.startsWith("design") ? "Design"
+    : item.tmTriggerSurface === "title" ? "Title" : "";
+  const compact = state === "LIVE" && surface ? surface : compactLabels[state];
+  const summary = [
+    running ? "Đang kiểm tra" : common ? "LIVE · Từ phổ biến" : labels[key],
+    !running && item.tmDesign && (designTrackLabels[item.tmDesign] || item.tmDesign),
+    conflict && [surface, conflict].filter(Boolean).join(" · "),
+    item.tmSms && "SMS đã loại",
+  ].filter(Boolean).join(" · ");
 
   const checked = open && date(item.tmCheckedAt);
   const designChecked = open && date(item.tmDesignCheckedAt);
@@ -122,30 +132,25 @@ export function TrademarkSignal({
   return (
     <div
       className="etsy-title-tm"
-      data-state={running ? "pending" : common ? "common_word" : key}
+      data-state={state}
     >
       <button
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={
-          "Trademark " +
-          (item.amazonAsin || item.listingKey) +
-          " · " +
-          baseLabel +
-          (sms ? " · SMS đã loại" : "")
-        }
+        aria-label={["Trademark", item.amazonAsin || item.listingKey, compact, summary].join(" · ")}
+        title={summary}
         onClick={event => {
           event.currentTarget.focus({ preventScroll: true });
           setOpen(true);
         }}
       >
         <span className="etsy-tm-result">
-          {compact}
+          <span className="etsy-tm-label">{compact}</span>
           <svg
             aria-hidden="true"
-            width="12"
-            height="12"
+            width="10"
+            height="10"
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
@@ -156,6 +161,7 @@ export function TrademarkSignal({
             <path d="m6 4 4 4-4 4"></path>
           </svg>
         </span>
+        {conflict && <span className="etsy-tm-phrase">{conflict}</span>}
         {sms && <span className="etsy-title-sms-risk">SMS đã loại</span>}
       </button>
       {open && (
@@ -170,7 +176,7 @@ export function TrademarkSignal({
         >
           <div className="etsy-tm-detail">
             <div className="etsy-tm-heading">
-              <strong id={titleId}>Trademark & Design IP · {displayId}</strong>
+              <strong id={titleId}>Trademark <span>{displayId}</span></strong>
               <button
                 type="button"
                 aria-label="Đóng chi tiết Trademark"
@@ -191,16 +197,20 @@ export function TrademarkSignal({
               </button>
             </div>
             <div className="etsy-tm-product">{item.pageTitle}</div>
+            {conflict && <div className="etsy-tm-conflict">
+              <span>{surface || "Cụm từ"} · {state === "LIVE" ? "LIVE" : "Cần xem"}</span>
+              <b>{conflict}</b>
+            </div>}
             <div className="etsy-tm-tracks">
               <div className="etsy-tm-track">
-                <span>1. Cụm từ Title:</span>
-                <strong data-track-state={item.tmTitle || key}>
-                  {labels[item.tmTitle || key] || baseLabel}
+                <span>Tiêu đề</span>
+                <strong data-track-state={running ? "pending" : item.tmTitle || key}>
+                  {running ? "Đang kiểm tra" : labels[item.tmTitle || key] || labels.unverified}
                 </strong>
               </div>
               {item.tmDesign && (
                 <div className="etsy-tm-track">
-                  <span>2. PNG Design đã tách:</span>
+                  <span>Design PNG</span>
                   <strong data-track-state={item.tmDesign}>
                     {designTrackLabels[item.tmDesign] || item.tmDesign}
                   </strong>
@@ -209,7 +219,7 @@ export function TrademarkSignal({
             </div>
             {item.tmDesignPhrases && (
               <div className="etsy-tm-ocr-box">
-                <small>Chữ đọc trên PNG Design:</small>
+                <small>Chữ trên ảnh</small>
                 <div>{item.tmDesignPhrases}</div>
               </div>
             )}
@@ -222,10 +232,10 @@ export function TrademarkSignal({
                   onClick={() => void triggerDesignScan(item.tmDesign === "no_match" || item.tmDesign === "LIVE" || item.tmDesign === "review")}
                 >
                   {scanBusy
-                    ? "Đang soi PNG Design…"
+                    ? "Đang quét…"
                     : item.tmDesign === "pending_scan"
-                      ? "Soi PNG Design ngay"
-                      : "Quét lại PNG Design"}
+                      ? "Quét PNG"
+                      : "Quét lại PNG"}
                 </button>
                 {scanMessage && <small role="status">{scanMessage}</small>}
               </div>
@@ -248,22 +258,7 @@ export function TrademarkSignal({
               <div>Thiếu dữ liệu hoặc nguồn chưa phản hồi đầy đủ.</div>
             )}
             {!running && key === "pending" && <div>Chưa có kết quả cho tiêu đề này.</div>}
-            {!running && key === "no_match" && (
-              <div>
-                {item.tmDesign === "no_match"
-                  ? "Đã kiểm tra sạch cả cụm từ Title và PNG Design sau khi tách."
-                  : "Chưa thấy nhãn hiệu trùng với cụm từ tiêu đề trong dữ liệu đã kiểm tra."}
-              </div>
-            )}
             {running && <div>Kết quả sẽ có sau khi kiểm tra xong.</div>}
-            {(item.tmSource || checked || designChecked || asOf) && (
-              <div className="etsy-tm-source">
-                {item.tmSource && <div>Nguồn: {item.tmSource}</div>}
-                {checked && <div>Quét Title: {checked}</div>}
-                {designChecked && <div>Quét PNG Design: {designChecked}</div>}
-                {asOf && <div>Dữ liệu USPTO đến ngày {asOf}</div>}
-              </div>
-            )}
             {marks.map((mark, i) => (
               <div className="etsy-tm-match" key={i}>
                 {mark.surface && surfaceLabels[mark.surface] && (
@@ -272,7 +267,7 @@ export function TrademarkSignal({
                   </span>
                 )}
                 <b>{mark.markText}</b>
-                <span>
+                <span className="etsy-tm-mark-status" data-track-state={mark.liveStatus}>
                   {["LIVE", "DEAD"].includes(mark.liveStatus)
                     ? mark.liveStatus
                     : mark.liveStatus === "PENDING"
@@ -295,9 +290,17 @@ export function TrademarkSignal({
                 )}
               </div>
             ))}
+            {(item.tmSource || checked || designChecked || asOf) && (
+              <div className="etsy-tm-source">
+                {item.tmSource && <span>Nguồn {item.tmSource}</span>}
+                {checked && <span>Tiêu đề {checked}</span>}
+                {designChecked && <span>PNG {designChecked}</span>}
+                {asOf && <span>USPTO đến {asOf}</span>}
+              </div>
+            )}
             <div className="etsy-tm-note">
-              Sàng lọc cụm từ Title (USPTO Class 025 Wordmark + Product TM) &amp; PNG Design sau khi
-              tách. Kết quả tự động không thay thế tư vấn pháp lý chính thức.
+              Sàng lọc tự động theo USPTO Class 025, Product TM và hình in.
+              Kết quả không thay thế tư vấn pháp lý.
             </div>
           </div>
         </dialog>

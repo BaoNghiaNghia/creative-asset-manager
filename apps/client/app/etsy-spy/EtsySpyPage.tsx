@@ -669,7 +669,6 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             title={item.laterReason || "Grouped by Later keyword theme"}>
             {item.laterManual ? "Later mẫu" : item.laterAutoKeyword ? "Theo mùa" : "Tự gom"} · {item.laterReason || "Chủ đề thiết kế liên quan"}
           </small>}
-          {item.picked && !showTrademark && <TrademarkSignal item={item} onChanged={onListingQueued} />}
           {item.picked && <GarmentBundleBar
             item={item}
             activeGarment={activeGarment}
@@ -1704,7 +1703,7 @@ export function EtsySpyPage() {
   };
   const columns = useMemo(() => {
     if (options.tab === "products") return options.pickState === "picked"
-      ? [SORTS.products[0], { id: "design", text: "Design" },
+      ? [SORTS.products[0], { id: "trademark", text: "TM" }, { id: "design", text: "Design" },
          { id: "redesign", text: "Redesign" }, { id: "tiktokListing", text: "TikTok SEO" },
          { id: "listingImage", text: "Media" },
          { id: "videoUgc", text: "Video UGC" }, ...SORTS.products.slice(1)]
@@ -2434,7 +2433,7 @@ export function EtsySpyPage() {
             {activeTab === "products" && <th className="etsy-action-header" data-etsy-col="action">Action</th>}
           </tr></thead><tbody>
             {activeTab === "products" ? <ObservedClock>{(rows.items as Listing[]).map(item =>
-              <ProductRow key={item.listingKey} showTrademark={options.pickState === "eligible"}
+              <ProductRow key={item.listingKey} showTrademark={options.pickState !== "later"}
                 item={item} canPick={canManage && !options.galleryMode} showDesign={options.pickState !== "later"}
                 mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : options.sort === "listingImageRecent" ? "recent" : undefined}
                 pending={pending.get(item.listingKey)}

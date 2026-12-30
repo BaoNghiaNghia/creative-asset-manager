@@ -1,75 +1,102 @@
-.etsy-title-tm button:focus-visible {
+.etsy-title-tm {
+  --tm-bg: #eef2f7;
+  --tm-ink: #42546e;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+}
+.etsy-title-tm[data-state="no_match"] { --tm-ink: #14634b; --tm-bg: #e3f6ed; }
+.etsy-title-tm[data-state="LIVE"] { --tm-ink: #a2282a; --tm-bg: #ffebea; }
+.etsy-title-tm:is([data-state="review"], [data-state="unverified"], [data-state="common_word"]) {
+  --tm-ink: #844208;
+  --tm-bg: #fff2d9;
+}
+.etsy-title-tm:is([data-state="running"], [data-state="pending"], [data-state="pending_scan"], [data-state="awaiting_design"]) {
+  --tm-ink: #27539a;
+  --tm-bg: #ebf2ff;
+}
+.etsy-title-tm :is(button,a):focus-visible {
   outline: 2px solid var(--cam-color-focus);
   outline-offset: 1px;
 }
-
-.etsy-title-tm { text-align: left; white-space: normal; }
 .etsy-title-tm > button, .etsy-tm-heading button {
   display: flex;
   align-items: center;
-  gap: var(--cam-space-1);
-  flex-wrap: wrap;
+  justify-content: center;
   max-width: 100%;
   min-height: var(--cam-control-sm);
   padding: 0;
-  background: none;
+  background: transparent;
   border: none;
   border-radius: var(--cam-radius-xs);
-  text-align: left;
   font: inherit;
+  color: inherit;
   cursor: pointer;
 }
-.etsy-tm-result, .etsy-title-sms-risk {
-  display: inline-flex;
-  align-items: center;
+.etsy-title-tm > button {
+  flex-direction: column;
   gap: 2px;
-  padding: var(--cam-space-1);
-  border-radius: var(--cam-radius-xs);
-  font-size: var(--cam-font-sm);
-  font-weight: 600;
-  line-height: 1.35;
-  color: #44556b;
-  background: #eef2f8;
+  width: 100%;
+  align-items: stretch;
+  text-align: left;
 }
-.etsy-tm-result svg { flex-shrink: 0; }
-.etsy-title-tm > button:hover .etsy-tm-result { box-shadow: inset 0 0 0 1px currentColor; }
-.etsy-title-tm[data-state="no_match"] .etsy-tm-result { color: #17614e; background: #e4f5ee; }
-.etsy-title-tm[data-state="LIVE"] .etsy-tm-result { color: #9e2923; background: #ffebe9; }
-.etsy-title-tm:is([data-state="review"], [data-state="unverified"]) .etsy-tm-result,
-.etsy-title-sms-risk { color: #854505; background: #fff1d5; }
+.etsy-tm-result, .etsy-tm-phrase, .etsy-title-sms-risk {
+  min-width: 0;
+  white-space: nowrap;
+  font-size: var(--cam-font-2xs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.etsy-tm-result {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 5px 3px 6px;
+  border-radius: var(--cam-radius-xs);
+  color: var(--tm-ink);
+  background: var(--tm-bg);
+}
+.etsy-tm-result svg { flex: none; }
+.etsy-tm-label, .etsy-tm-phrase { overflow: hidden; text-overflow: ellipsis; }
+.etsy-tm-phrase { color: var(--tm-ink); padding-inline: var(--cam-space-1); }
+.etsy-title-sms-risk { color: #854505; padding-inline: var(--cam-space-1); }
+.etsy-title-tm > button:is(:hover,:active) .etsy-tm-result { box-shadow: inset 0 0 0 1px currentColor; }
 
 body:has(.etsy-title-tm-info[open]) { overflow: hidden; }
 dialog.etsy-title-tm-info {
   box-sizing: border-box;
-  width: min(420px, 100% - 2 * var(--cam-space-4));
-  max-height: 80vh;
-  overflow: auto;
-  max-height: 80dvh;
+  width: min(380px, 100% - 2 * var(--cam-space-3));
+  max-height: 82vh;
+  max-height: min(82dvh, 580px);
   margin: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-top: 52px;
   border: 0;
   padding: 0;
   border-radius: var(--cam-radius-lg);
   background: var(--cam-color-surface);
+  box-shadow: var(--cam-shadow-modal);
   color: var(--cam-color-text);
-  font-size: var(--cam-font-md);
+  font-size: var(--cam-font-sm);
   font-weight: 400;
-  line-height: 1.55;
+  line-height: 1.4;
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
-  overscroll-behavior: contain;
-  box-shadow: var(--cam-shadow-modal);
 }
-.etsy-title-tm-info::backdrop { background: rgba(15, 23, 42, .35); }
-.etsy-tm-detail { display: grid; gap: var(--cam-space-2); padding: 0 var(--cam-space-4) var(--cam-space-4); }
-.etsy-tm-product { font-weight: 600; }
-.etsy-tm-source, .etsy-tm-note { color: #526179; font-size: var(--cam-font-sm); }
-.etsy-tm-warning { padding: var(--cam-space-2); background: #fff6e6; color: #804705; border-radius: var(--cam-radius-xs); }
-.etsy-tm-heading, .etsy-tm-match {
+.etsy-title-tm-info::backdrop { background: rgb(15 23 42 / 36%); }
+.etsy-tm-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cam-space-2);
+  padding: 0 var(--cam-space-3) var(--cam-space-3);
+}
+.etsy-tm-heading, .etsy-tm-track, .etsy-tm-match, .etsy-tm-actions, .etsy-tm-source {
   display: flex;
   align-items: center;
-  gap: var(--cam-space-2);
-  border-bottom: 1px solid var(--cam-color-border);
+  gap: var(--cam-space-1) var(--cam-space-2);
 }
 .etsy-tm-heading {
   position: sticky;
@@ -77,57 +104,68 @@ dialog.etsy-title-tm-info {
   z-index: 1;
   justify-content: space-between;
   background: var(--cam-color-surface);
-  font-size: var(--cam-font-lg);
+  border-bottom: 1px solid var(--cam-color-border);
+  font-size: var(--cam-font-md);
   padding-block: var(--cam-space-1);
 }
-.etsy-tm-heading button { justify-content: center; width: var(--cam-control-touch); min-height: var(--cam-control-touch); color: inherit; }
+.etsy-tm-heading strong span, .etsy-tm-owner, .etsy-tm-ocr-box small, .etsy-tm-note, .etsy-tm-source {
+  color: #526179;
+  font-size: var(--cam-font-xs);
+  font-weight: 400;
+}
+.etsy-tm-heading strong span { margin-left: var(--cam-space-1); }
+.etsy-tm-heading button { flex: 0 0 var(--cam-control-sm); }
 .etsy-tm-heading button:hover { background: var(--cam-color-surface-subtle); }
-.etsy-tm-match { flex-wrap: wrap; padding-block: var(--cam-space-1); }
-.etsy-tm-match a { margin-left: auto; color: #145ba3; text-decoration: underline; }
+.etsy-tm-product { font-weight: 600; }
+.etsy-tm-conflict, .etsy-tm-warning, .etsy-tm-tracks, .etsy-tm-ocr-box {
+  border-radius: var(--cam-radius-sm);
+  padding: 6px var(--cam-space-2);
+}
+.etsy-tm-conflict { color: var(--tm-ink); background: var(--tm-bg); }
+.etsy-tm-conflict span { margin-right: var(--cam-space-2); font-size: var(--cam-font-xs); }
+.etsy-tm-warning { background: #fff6e6; color: #804705; }
 .etsy-tm-tracks {
   display: grid;
-  gap: 4px;
-  padding: var(--cam-space-2);
-  border-radius: var(--cam-radius-xs);
-  background: var(--cam-color-surface-subtle, #f6f8fb);
-  font-size: var(--cam-font-sm);
+  gap: var(--cam-space-1);
+  font-size: var(--cam-font-xs);
+  background: var(--cam-color-surface-subtle);
 }
-.etsy-tm-track { display: flex; justify-content: space-between; gap: var(--cam-space-2); }
-.etsy-tm-track strong[data-track-state="no_match"] { color: #17614e; }
-.etsy-tm-track strong[data-track-state="LIVE"] { color: #9e2923; }
-.etsy-tm-track strong[data-track-state="review"] { color: #854505; }
-.etsy-tm-ocr-box {
-  padding: var(--cam-space-2);
-  border: 1px solid var(--cam-color-border);
-  border-radius: var(--cam-radius-xs);
-  font-size: var(--cam-font-sm);
-}
-.etsy-tm-ocr-box small { display: block; color: #526179; margin-bottom: 2px; }
-.etsy-tm-actions { display: flex; align-items: center; gap: var(--cam-space-2); flex-wrap: wrap; }
+.etsy-tm-track { justify-content: space-between; }
+.etsy-tm-track span { flex: none; color: #526179; }
+.etsy-tm-track strong { text-align: right; }
+.etsy-tm-detail [data-track-state="no_match"] { color: #17614e; }
+.etsy-tm-detail [data-track-state="LIVE"] { color: #9e2923; }
+.etsy-tm-detail [data-track-state="review"] { color: #854505; }
+.etsy-tm-ocr-box { border: 1px solid var(--cam-color-border); }
+.etsy-tm-actions, .etsy-tm-match, .etsy-tm-source { flex-wrap: wrap; font-size: var(--cam-font-xs); }
 .etsy-tm-scan-btn {
-  padding: 5px 10px;
+  min-height: var(--cam-control-sm);
+  padding-inline: var(--cam-space-2);
   border: 1px solid var(--cam-color-border);
   border-radius: var(--cam-radius-xs);
   background: var(--cam-color-surface);
+  color: #254c95;
   font: inherit;
-  font-size: var(--cam-font-sm);
   font-weight: 600;
   cursor: pointer;
 }
-.etsy-tm-scan-btn:hover:not(:disabled) { background: var(--cam-color-surface-subtle, #eef2f8); }
+.etsy-tm-scan-btn:hover:not(:disabled) { background: var(--cam-color-surface-subtle); }
+.etsy-tm-scan-btn:disabled { cursor: wait; }
+.etsy-tm-actions small { font-size: inherit; }
+.etsy-tm-match, .etsy-tm-source {
+  border-top: 1px solid var(--cam-color-border);
+  padding-top: var(--cam-space-2);
+}
+.etsy-tm-match a { margin-left: auto; color: #145ba3; text-decoration: underline; }
 .etsy-tm-surface {
-  padding: 1px 6px;
+  padding: 1px var(--cam-space-1);
   border-radius: 4px;
-  font-size: 11px;
   font-weight: 600;
   background: #eef2f8;
   color: #36475d;
 }
-.etsy-tm-surface.is-design_visual, .etsy-tm-surface.is-design_slogan {
-  background: #fde8ef;
-  color: #8f1d45;
-}
-.etsy-tm-owner { color: #526179; font-size: 12px; }
+.etsy-tm-surface:is(.is-design_visual, .is-design_slogan) { background: #fde8ef; color: #8f1d45; }
+.etsy-tm-mark-status { font-weight: 600; }
 .etsy-tm-quick-filter {
   padding: 4px 10px;
   border: 1px solid var(--cam-color-border);
@@ -145,22 +183,30 @@ dialog.etsy-title-tm-info {
   color: #17614e;
 }
 @media (max-width: 1024px), (pointer: coarse) {
-  .etsy-title-tm > button, .etsy-tm-match a { min-height: var(--cam-control-touch); }
+  .etsy-title-tm > button, .etsy-tm-match a, .etsy-tm-heading button, .etsy-tm-scan-btn {
+    min-height: var(--cam-control-touch);
+  }
+  .etsy-tm-heading button { flex-basis: var(--cam-control-touch); }
   .etsy-tm-match a { display: inline-flex; align-items: center; }
 }
-
 @media (max-width: 680px) {
-  .etsy-spy-page .etsy-table-wrap .etsy-data-table[data-etsy-layout="eligible"] .etsy-product-row td[data-etsy-col="trademark"] {
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="trademark"] {
     display: flex;
     grid-column: 1/-1 !important;
     align-items: center;
     gap: var(--cam-space-2);
     min-width: 0 !important;
+    padding: 0 !important;
   }
-  .etsy-spy-page .etsy-table-wrap .etsy-data-table[data-etsy-layout="eligible"] .etsy-product-row td[data-etsy-col="trademark"]::before {
-    content: "Trademark";
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="trademark"]::before {
+    content: "TM";
     position: static;
     white-space: nowrap;
+    width: auto;
+    margin: 0;
   }
-  .etsy-spy-page .etsy-table-wrap .etsy-data-table[data-etsy-layout="eligible"] .etsy-product-row td[data-etsy-col="design"]::before { content: "Design"; }
+  .etsy-title-tm { flex: 1; }
+  .etsy-title-tm > button { flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--cam-space-1); }
+  .etsy-tm-result, .etsy-title-sms-risk { flex: none; }
+  .etsy-spy-page .etsy-v2-results-layout .etsy-data-table.is-products .etsy-product-row td[data-etsy-col="design"]::before { content: "Design"; }
 }
