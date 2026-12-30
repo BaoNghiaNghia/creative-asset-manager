@@ -34,8 +34,8 @@ PERMISSION_DEFINITIONS = {
     "public_review.resolve": "Resolve tenant review board issues",
     "public_review.manage": "Create and manage tenant public review shares",
     "application_logs.manage": "Manage external log applications",
-    "etsy_spy.read": "Read synchronized Etsy Spy tenant data",
-    "etsy_spy.manage": "Pair, rotate and revoke Windows Etsy Spy sync agents",
+    "etsy_spy.read": "Read synchronized Tiktok Spy (Etsy & Amazon) tenant data",
+    "etsy_spy.manage": "Operate Tiktok Spy (Etsy & Amazon) workflows and manage sync agents",
     "pod_production.read": "Read POD Production workspace",
     "pod_production.run": "Prepare POD order artwork and print files",
     "realistic_review_ugc.read": "Read Realistic Review UGC workflows",
@@ -60,6 +60,8 @@ VIEWER_PERMISSIONS = {
     "realistic_review_ugc.read",
     "realistic_review_ugc.run",
     "realistic_review_ugc.configure",
+    "etsy_spy.read",
+    "etsy_spy.manage",
 }
 OPERATOR_PERMISSIONS = VIEWER_PERMISSIONS | {
     "assets.generate",
@@ -78,7 +80,7 @@ BILLING_ADMIN_PERMISSIONS = {
 SYSTEM_ROLE_DEFINITIONS = {
     "viewer": (
         "Viewer",
-        "Read assigned assets, search tenant-wide indexed assets, operate Realistic Review UGC, and fully use Review Board workflows",
+        "Read assigned assets, search tenant-wide indexed assets, operate Tiktok Spy and Realistic Review UGC, and fully use Review Board workflows",
         VIEWER_PERMISSIONS,
     ),
     "operator": ("Operator", "Operate tenant AI processing", OPERATOR_PERMISSIONS),

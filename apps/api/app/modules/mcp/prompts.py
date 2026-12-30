@@ -31,11 +31,16 @@ PROMPT_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "etsy-spy-winning-hunt",
         "description": (
-            "Find high-demand, trademark-clear Eligible Etsy Spy listings, visually "
+            "Find high-demand, trademark-clear Eligible Tiktok Spy (Etsy & Amazon) listings, visually "
             "inspect top candidates inline, verify cached USPTO trademarks, and pick "
-            "winners with TikTok Shop SEO draft generation."
+            "winners across multi-garment bundles (C1717, G180, G185, G500) with TikTok Shop SEO draft generation."
         ),
         "arguments": [
+            {
+                "name": "marketplace",
+                "description": "Optional marketplace filter: 'all' (default), 'etsy', or 'amazon'.",
+                "required": False,
+            },
             {
                 "name": "observed_day",
                 "description": "Optional VN observed day bucket YYYY-MM-DD (06:00 Asia/Ho_Chi_Minh) or 'all'.",
@@ -143,14 +148,15 @@ def get_prompt_payload(name: str, arguments: dict[str, Any] | None = None) -> di
         }
 
     if clean_name == "etsy-spy-winning-hunt":
+        marketplace = str(args.get("marketplace") or "all").strip().lower() or "all"
         observed_day = str(args.get("observed_day") or "all").strip() or "all"
         group = str(args.get("group") or "").strip()
         max_picks = str(args.get("max_picks") or "5").strip() or "5"
         group_clause = f", group={group!r}" if group else ""
         text = (
-            f"Hunt for up to {max_picks} winning Eligible listings in CAM Etsy Spy "
-            f"(observed_day={observed_day!r}{group_clause}):\n"
-            f"1. Call `cam_etsy_spy_query(dataset='listings', pick_state='eligible', observed_day={observed_day!r}{group_clause}, "
+            f"Hunt for up to {max_picks} winning Eligible listings in CAM Tiktok Spy "
+            f"(marketplace={marketplace!r}, observed_day={observed_day!r}{group_clause}):\n"
+            f"1. Call `cam_etsy_spy_query(dataset='listings', marketplace=marketplace, pick_state='eligible', observed_day={observed_day!r}{group_clause}, "
             "sort='demandScore', dir='desc', page_size=25)`.\n"
             "2. Filter out phrases with LIVE trademark conflicts and run `cam_etsy_spy_action(action='lookup_trademark', ...)` "
             "on core slogan phrases when needed.\n"

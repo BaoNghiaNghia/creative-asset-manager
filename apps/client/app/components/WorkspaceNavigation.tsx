@@ -240,5 +240,21 @@ export function WorkspaceNavigation({
       <span>{item.label}</span>
     </a>}
     </Fragment>)}
+    {items.length > 0 && (
+      <a
+        href="/settings/mcp"
+        className={
+          typeof window !== "undefined" &&
+          (window.location.pathname === "/settings/mcp" ||
+            window.location.pathname.startsWith("/settings/mcp/") ||
+            window.location.pathname === "/mcp-connect")
+            ? "active"
+            : undefined
+        }
+      >
+        <WorkspaceNavigationIcon name="access" />
+        <span>MCP &amp; API Keys</span>
+      </a>
+    )}
   </nav>;
 }

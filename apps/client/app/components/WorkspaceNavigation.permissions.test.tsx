@@ -126,6 +126,8 @@ describe("WorkspaceNavigation permissions", () => {
     expect(roleBasedNavbarModules(["etsy_spy.read"])).toContain("etsy-spy");
     expect(roleBasedNavbarModules(["etsy_spy.read"])).not.toContain("amazon-spy" as WorkspaceRoute);
     expect(allowed).toContain(">Tiktok Spy</span>");
+    expect(allowed).toContain('href="/settings/mcp"');
+    expect(allowed).toContain(">MCP &amp; API Keys</span>");
     expect(allowed).not.toContain('href="/amazon-spy"');
   });
 

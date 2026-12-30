@@ -217,13 +217,24 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertEqual(body["max_concurrent"], 4)
             self.assertEqual(
                 body["default_permissions"],
-                ["assets.read", "search.read", "realistic_review_ugc.read", "public_review.read"],
+                [
+                    "assets.read",
+                    "search.read",
+                    "realistic_review_ugc.read",
+                    "etsy_spy.read",
+                    "public_review.read",
+                ],
             )
             self.assertEqual(
                 body["mutation_permissions"],
-                ["realistic_review_ugc.run", "realistic_review_ugc.configure", "public_review.resolve"],
+                [
+                    "realistic_review_ugc.run",
+                    "realistic_review_ugc.configure",
+                    "etsy_spy.manage",
+                    "public_review.resolve",
+                ],
             )
-            self.assertEqual(len(body["tools"]), 19)
+            self.assertEqual(len(body["tools"]), 20)
             self.assertEqual(body["credentials"], [])
 
             created = client.post(
@@ -239,7 +250,13 @@ class McpSelfServiceKeysTest(unittest.TestCase):
             self.assertFalse(created_json["credential"]["allow_mutations"])
             self.assertEqual(
                 created_json["credential"]["allowed_permissions"],
-                ["assets.read", "public_review.read", "realistic_review_ugc.read", "search.read"],
+                [
+                    "assets.read",
+                    "etsy_spy.read",
+                    "public_review.read",
+                    "realistic_review_ugc.read",
+                    "search.read",
+                ],
             )
 
             # Connect over MCP JSON-RPC using the newly minted Bearer key

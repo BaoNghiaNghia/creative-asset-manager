@@ -370,9 +370,41 @@ describe("McpConnectPage self-service workflow", () => {
     const actionToggle = Array.from(
       host.querySelectorAll<HTMLLabelElement>("label.mcp-action-mode-toggle"),
     )[0]?.querySelector("input");
+    // Workflow actions (Read & Write) are pre-selected by default on load
+    expect(actionToggle!.checked).toBe(true);
+
+    // Exercise quick scope preset chips: Tiktok Spy Full -> Read-Only -> Full Access
+    const tiktokPresetBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Tiktok Spy Full",
+    );
+    const readOnlyPresetBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent === "Read-Only",
+    );
+    const fullAccessPresetBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("Full Access"),
+    );
+    expect(tiktokPresetBtn).not.toBeUndefined();
+    expect(readOnlyPresetBtn).not.toBeUndefined();
+    expect(fullAccessPresetBtn).not.toBeUndefined();
+    expect(fullAccessPresetBtn!.getAttribute("aria-pressed")).toBe("true");
+
     await act(async () => {
-      actionToggle!.click();
+      tiktokPresetBtn!.click();
     });
+    expect(tiktokPresetBtn!.getAttribute("aria-pressed")).toBe("true");
+    expect(actionToggle!.checked).toBe(true);
+
+    await act(async () => {
+      readOnlyPresetBtn!.click();
+    });
+    expect(readOnlyPresetBtn!.getAttribute("aria-pressed")).toBe("true");
+    expect(actionToggle!.checked).toBe(false);
+
+    await act(async () => {
+      fullAccessPresetBtn!.click();
+    });
+    expect(fullAccessPresetBtn!.getAttribute("aria-pressed")).toBe("true");
+    expect(actionToggle!.checked).toBe(true);
 
     const form = host.querySelector("form.mcp-create-form");
     await act(async () => {
@@ -386,6 +418,7 @@ describe("McpConnectPage self-service workflow", () => {
     expect(host.textContent).toContain("14 req (1h)");
     expect(host.textContent).toContain("Expires in 5d");
     expect(host.textContent).toContain("public_review.resolve");
+    expect(host.textContent).toContain("etsy_spy.manage");
 
     // 3. Edit key in place
     const editBtn = Array.from(host.querySelectorAll("button")).find(

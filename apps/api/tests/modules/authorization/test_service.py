@@ -69,6 +69,8 @@ class TenantAuthorizationServiceTest(unittest.TestCase):
                 "realistic_review_ugc.read",
                 "realistic_review_ugc.run",
                 "realistic_review_ugc.configure",
+                "etsy_spy.read",
+                "etsy_spy.manage",
             },
         )
         self.assertNotIn("public_review.manage", effective.permissions)

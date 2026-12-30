@@ -92,8 +92,8 @@ def list_mcp_resources(context: McpAuthContext) -> list[dict[str, Any]]:
         resources.append(
             {
                 "uri": "cam://etsy-spy/overview",
-                "name": "Etsy Spy Workspace Overview",
-                "description": "Live Etsy Spy Eligible/Picked/Later listing counts, observed VN days, occasion groups, and Scout agents.",
+                "name": "Tiktok Spy (Etsy & Amazon) Workspace Overview",
+                "description": "Live Tiktok Spy (unified Etsy & Amazon) Eligible, Picked, and Later listing counts, multi-garment options, observed VN days, occasion groups, and Scout agents.",
                 "mimeType": "application/json",
             }
         )
@@ -142,8 +142,8 @@ def list_mcp_resource_templates(context: McpAuthContext) -> list[dict[str, Any]]
         templates.append(
             {
                 "uriTemplate": "cam://etsy-spy/listings/{listing_key}",
-                "name": "Etsy Spy 360-Degree Listing Dossier",
-                "description": "Full Etsy Spy listing dossier including observations, extracted designs, 10-slot packs, TikTok draft, and Video UGC.",
+                "name": "Tiktok Spy 360-Degree Listing Dossier (Etsy ID or Amazon ASIN)",
+                "description": "Full Tiktok Spy dossier for an Etsy numeric listing_key or 10-char Amazon ASIN including observations, multi-garment bundles, extracted designs, 10-slot packs, TikTok SEO draft, and Video UGC.",
                 "mimeType": "application/json",
             }
         )
@@ -305,6 +305,8 @@ async def read_mcp_resource(
 
 _COMPLETION_CANDIDATES: dict[str, tuple[str, ...]] = {
     "workspace": ("gatorhats", "etsy-spy", "explorer", "review-board"),
+    "marketplace": ("all", "etsy", "amazon"),
+    "garment_code": ("C1717", "G180", "G185", "G500"),
     "color_key": (
         "natural-black",
         "black",

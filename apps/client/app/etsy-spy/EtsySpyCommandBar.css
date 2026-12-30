@@ -185,7 +185,12 @@
   max-width: 720px;
   gap: 6px;
 }
-.etsy-spy-page .etsy-spy-topbar :is(.scout-trigger, .cam-muse-monitor-trigger, .etsy-tools-toggle, .etsy-compact-view, .etsy-compact-market) {
+.etsy-spy-page .etsy-spy-topbar .etsy-mcp-trigger {
+  display: inline-flex;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+.etsy-spy-page .etsy-spy-topbar :is(.scout-trigger, .cam-muse-monitor-trigger, .etsy-mcp-trigger, .etsy-tools-toggle, .etsy-compact-view, .etsy-compact-market) {
   flex: none;
   align-items: center;
   justify-content: center;
@@ -201,7 +206,7 @@
   min-height: var(--bar-height);
   cursor: pointer;
 }
-.etsy-spy-page .etsy-spy-topbar :is(.scout-trigger, .cam-muse-monitor-trigger, .etsy-tools-toggle):hover {
+.etsy-spy-page .etsy-spy-topbar :is(.scout-trigger, .cam-muse-monitor-trigger, .etsy-mcp-trigger, .etsy-tools-toggle):hover {
   background: #f4f7fb;
   border-color: #aec1da;
 }
@@ -237,7 +242,7 @@
   color: #5d728d;
 }
 .etsy-spy-page .etsy-spy-topbar .etsy-stats button:focus-visible,
-.etsy-spy-page .etsy-spy-topbar :is(input, button, select):focus-visible {
+.etsy-spy-page .etsy-spy-topbar :is(input, button, select, a):focus-visible {
   outline: 2px solid var(--cam-color-focus, #315fe9);
   outline-offset: 1px;
 }

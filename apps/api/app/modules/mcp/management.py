@@ -92,11 +92,11 @@ MCP_SELECTABLE_PERMISSIONS: tuple[tuple[str, str], ...] = (
     ),
     (
         "etsy_spy.read",
-        "Read all Etsy Spy data (Eligible/Picked/Later listings, keywords, trademarks, design inventory, color analysis, TikTok drafts, Video UGC, SMS ideas).",
+        "Read all Tiktok Spy (Etsy & Amazon) data: Eligible/Picked/Later listings, multi-garment bundles (C1717, G180, G185, G500), keywords, trademarks, designs, 10-slot images & palettes, TikTok drafts, Video UGC, Trending Music, and SMS ideas.",
     ),
     (
         "etsy_spy.manage",
-        "Run Etsy Spy UI actions (Pick/Unpick/Later single & bulk, Blacklist/Win/Parent keywords, extraction retry/thumbnail, TikTok drafts, trademark lookup).",
+        "Run all Tiktok Spy (Etsy & Amazon) actions: Pick, Unpick, Later (single & bulk with multi-garment bundles), garment updates & bundle advance, Blacklist, Win & Parent keywords, extraction & TikTok SEO queues and backfill, listing image color, delete & rerun, Video UGC regen, SMS sync, and Scout agents.",
     ),
     (
         "typography_reference.read",
@@ -246,19 +246,25 @@ MCP_TOOL_SUMMARIES: tuple[dict[str, Any], ...] = (
         "name": "cam_etsy_spy_query",
         "required_permission": "etsy_spy.read",
         "read_only": True,
-        "description": "Query all Etsy Spy datasets (overview, Eligible/Picked/Later listings, observed VN days & groups, keywords, trademarks, SMS ideas, media audit, Muse, logs).",
+        "description": "Query all Tiktok Spy (Etsy & Amazon) datasets: overview, Eligible, Picked & Later listings, observed VN days & groups, garment options & palettes, image reruns, keywords, trademarks, SMS ideas, media audit, Scout & Muse status, and logs.",
     },
     {
         "name": "cam_etsy_spy_get_listing",
         "required_permission": "etsy_spy.read",
         "read_only": True,
-        "description": "Fetch full 360-degree Etsy Spy dossier for a single listing_key (observations, designs, color analysis, 10-slot packs, TikTok draft, Video UGC, SMS preflight; supports inline vision).",
+        "description": "Fetch full 360-degree Tiktok Spy dossier for any Etsy Listing ID or 10-char Amazon ASIN (observations, designs, multi-garment bundles, listing image packs & reruns, TikTok SEO draft, Video UGC, SMS preflight; supports inline vision).",
+    },
+    {
+        "name": "cam_tiktok_trending_music",
+        "required_permission": "etsy_spy.read",
+        "read_only": True,
+        "description": "Inspect the 5-tier US Commercial TikTok Trending & CC0 Studio Music pool (mood buckets, active tracks, audio hygiene, and sync telemetry).",
     },
     {
         "name": "cam_etsy_spy_action",
         "required_permission": "etsy_spy.manage",
         "read_only": False,
-        "description": "Run Etsy Spy Pick/Unpick/Later (single & bulk), Blacklist/Win/Parent keywords, extraction & TikTok draft queues, and trademark lookups.",
+        "description": "Execute all Tiktok Spy (Etsy & Amazon) workflow actions: Pick, Unpick & Later (single & bulk with multi-garment bundles), garment updates & bundle advance, Blacklist, Win & Parent keywords, extraction & TikTok SEO queues and backfill, listing image color, delete & rerun, design color feedback, Video UGC regen, SMS sync, Trending Music sync, and Scout agents.",
     },
     {
         "name": "cam_review_board_query",

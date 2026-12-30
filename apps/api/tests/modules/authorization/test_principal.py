@@ -229,6 +229,8 @@ class CurrentPrincipalTest(unittest.TestCase):
                 "realistic_review_ugc.read",
                 "realistic_review_ugc.run",
                 "realistic_review_ugc.configure",
+                "etsy_spy.read",
+                "etsy_spy.manage",
             },
         )
         self.assertEqual(principal.session_id, "safe-session-hash")

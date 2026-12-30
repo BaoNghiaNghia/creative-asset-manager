@@ -214,7 +214,23 @@ export function McpConnectPage() {
         const nextOverview = await fetchMcpKeys(effectiveScope, scopedFetch);
         setOverview(nextOverview);
         if (!permissionsInitialized) {
-          setSelectedPermissions(new Set(nextOverview.default_permissions));
+          const allGrantable = nextOverview.grantable_permissions.map(
+            (p) => p.key,
+          );
+          const urlPreset =
+            typeof window !== "undefined"
+              ? new URLSearchParams(window.location.search).get("preset")
+              : null;
+          const tiktokSpyKeys = allGrantable.filter(
+            (k) => k === "etsy_spy.read" || k === "etsy_spy.manage",
+          );
+          if (urlPreset === "tiktok-spy" && tiktokSpyKeys.length > 0) {
+            setSelectedPermissions(new Set(tiktokSpyKeys));
+          } else if (allGrantable.length > 0) {
+            setSelectedPermissions(new Set(allGrantable));
+          } else {
+            setSelectedPermissions(new Set(nextOverview.default_permissions));
+          }
           setPermissionsInitialized(true);
         }
         setPageState("ready");
@@ -533,6 +549,76 @@ export function McpConnectPage() {
   const hasAnySelectedMutation = grantableMutationKeys.some((k) =>
     selectedPermissions.has(k),
   );
+  const allGrantableKeys = overview
+    ? overview.grantable_permissions.map((p) => p.key)
+    : [];
+  const tiktokSpyGrantableKeys = allGrantableKeys.filter(
+    (k) => k === "etsy_spy.read" || k === "etsy_spy.manage",
+  );
+  const readOnlyGrantableKeys = readPermissions.map((p) => p.key);
+
+  function matchesExactScopeSet(
+    selected: Set<string>,
+    targetKeys: readonly string[],
+  ): boolean {
+    return (
+      targetKeys.length > 0 &&
+      selected.size === targetKeys.length &&
+      targetKeys.every((k) => selected.has(k))
+    );
+  }
+
+  function renderScopePresetBar(
+    selected: Set<string>,
+    disabled: boolean,
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+  ) {
+    if (allGrantableKeys.length === 0) return null;
+    const isFull = matchesExactScopeSet(selected, allGrantableKeys);
+    const isTiktokFull = matchesExactScopeSet(selected, tiktokSpyGrantableKeys);
+    const isReadOnly =
+      writePermissions.length > 0 &&
+      matchesExactScopeSet(selected, readOnlyGrantableKeys);
+    return (
+      <div
+        className="mcp-preset-chips mcp-scope-presets"
+        role="group"
+        aria-label="Quick scope presets"
+      >
+        <button
+          type="button"
+          className={isFull ? "active" : ""}
+          aria-pressed={isFull}
+          disabled={disabled}
+          onClick={() => setter(new Set(allGrantableKeys))}
+        >
+          Full Access (Read &amp; Write)
+        </button>
+        {tiktokSpyGrantableKeys.length > 0 && (
+          <button
+            type="button"
+            className={isTiktokFull ? "active" : ""}
+            aria-pressed={isTiktokFull}
+            disabled={disabled}
+            onClick={() => setter(new Set(tiktokSpyGrantableKeys))}
+          >
+            Tiktok Spy Full
+          </button>
+        )}
+        {readOnlyGrantableKeys.length > 0 && writePermissions.length > 0 && (
+          <button
+            type="button"
+            className={isReadOnly ? "active" : ""}
+            aria-pressed={isReadOnly}
+            disabled={disabled}
+            onClick={() => setter(new Set(readOnlyGrantableKeys))}
+          >
+            Read-Only
+          </button>
+        )}
+      </div>
+    );
+  }
 
   function togglePermissionInSet(
     key: string,
@@ -728,6 +814,13 @@ export function McpConnectPage() {
                     Workspace · {activeTenant.name}
                   </span>
                 ) : null}
+                {identity?.permissions.includes("etsy_spy.read") &&
+                  (identity.navigation_modules == null ||
+                    identity.navigation_modules.includes("etsy-spy")) && (
+                    <a className="workspace-page-back-link" href="/etsy-spy">
+                      Open Tiktok Spy
+                    </a>
+                  )}
                 <WorkspaceBackToAssets />
               </>
             }
@@ -897,11 +990,17 @@ export function McpConnectPage() {
                           </strong>
                           <small>
                             Allow connected AI agents to execute authorized
-                            GatorHats, Etsy Spy, Asset Explorer, Review Board
+                            Tiktok Spy (Etsy & Amazon), GatorHats, Asset Explorer, Review Board
                             &amp; Shares, and AI Job Queue actions.
                           </small>
                         </span>
                       </label>
+                    )}
+
+                    {renderScopePresetBar(
+                      selectedPermissions,
+                      creating || !overview.enabled,
+                      setSelectedPermissions,
                     )}
 
                     <fieldset className="mcp-permissions-fieldset">
@@ -1341,7 +1440,7 @@ export function McpConnectPage() {
                   <h2 id="mcp-tools-heading">Available CAM MCP tools</h2>
                   <p>
                     Read and workflow action tools across Asset Explorer,
-                    GatorHats, Etsy Spy, Review Board &amp; Shares, and AI
+                    Tiktok Spy (Etsy & Amazon), GatorHats, Review Board &amp; Shares, and AI
                     Operations &amp; Job Queue. Detail tools accept{" "}
                     <code>include_inline_image: true</code> for direct
                     multimodal vision inspection.
@@ -1473,6 +1572,12 @@ export function McpConnectPage() {
                       </small>
                     </span>
                   </label>
+                )}
+
+                {renderScopePresetBar(
+                  editPermissions,
+                  editing,
+                  setEditPermissions,
                 )}
 
                 <fieldset className="mcp-permissions-fieldset">

@@ -6,7 +6,7 @@ Creative Asset Manager exposes an opt-in **Stateless Streamable HTTP MCP** endpo
 `POST /api/v1/mcp` (`app/modules/mcp/`). It enables external AI clients and partner
 systems to query and operate tenant-scoped assets, Search V3 projections, Explorer
 hierarchies, tags, metadata profiles, **GatorHats** (`Products` & `Reviews`),
-**Etsy Spy**, **Review Board & Public Review Shares**, and **AI Operations & Processing
+**Tiktok Spy** (unified Etsy & Amazon listings, Multi-Garment Sequential Bundles `C1717`/`G180`/`G185`/`G500`, 10/13-slot Listing Images, TikTok SEO drafts, 9:16 Video UGC, US Commercial Trending Music, and SMS sync), **Review Board & Public Review Shares**, and **AI Operations & Processing
 Job Queue** without opening raw unauthenticated or stateful endpoints.
 
 - **Fail-closed configuration:** Controlled by `CAM_MCP_ENABLED` (default `False`). When
@@ -54,7 +54,7 @@ Job Queue** without opening raw unauthenticated or stateful endpoints.
      Review Board asset previews, and inline WebP vision blocks.
    - **Workspace navbar module isolation (`navigation_modules`):**
      - GatorHats tools require `realistic-review-ugc` module access and enforce non-TikTokShop SQL filters.
-     - Etsy Spy tools require `etsy-spy` module access.
+     - Tiktok Spy tools (`cam_etsy_spy_*`, `cam_tiktok_trending_music`, `cam://etsy-spy/*`) require `etsy-spy` module access; default `viewer` and `operator` roles hold both `etsy_spy.read` and `etsy_spy.manage`.
      - Review Board tools require `review-board` module access.
      - AI Operations & Job Queue tools require `operations` / `queue` module access.
 3. **Response, media link, and log hygiene:**
@@ -66,7 +66,7 @@ Job Queue** without opening raw unauthenticated or stateful endpoints.
 ## Self-Service Credential Lifecycle & Diagnostics (`/settings/mcp`)
 
 - `GET /api/v1/mcp/keys?scope=mine|tenant` — Lists endpoint metadata, 20 grantable scopes,
-  19 tool summaries, 5 workflow prompts count, and issued credentials with live
+  20 tool summaries, 5 workflow prompts count, and issued credentials with live
   `requests_last_hour`, `requests_current_minute`, and `expires_in_days_remaining`.
 - `POST /api/v1/mcp/keys` — Mints a new scoped Bearer key (`mcp_credential_created`).
 - `PATCH /api/v1/mcp/keys/{credential_id}` — Updates `name`, `allowed_permissions`,
@@ -82,7 +82,7 @@ Job Queue** without opening raw unauthenticated or stateful endpoints.
   capacity, latency, and exact authorized tools/resources/prompts for the user or an
   optional pasted Bearer `api_key` (never reflecting secrets).
 
-## CAM MCP Tools (19 Tools: 12 Read-Only + 7 Workflow Action)
+## CAM MCP Tools (20 Tools: 13 Read-Only + 7 Workflow Action)
 
 | Tool | Required Permission | Read-Only | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -98,9 +98,10 @@ Job Queue** without opening raw unauthenticated or stateful endpoints.
 | `cam_gatorhats_keyword_action` | `realistic_review_ugc.run` | No | GatorHats Stage 0 keywords, Research Inbox, Creative Brief & V3, Stage 1 artwork, and Typography V2 Style Lab. |
 | `cam_gatorhats_products_action` | `realistic_review_ugc.run` / `configure` / `assets.generate` | No | GatorHats Product Registry, placement blueprints, Hat Stock ZIP, Source Plan sync, Stage 2 Ecommerce/Colorways, and Stage 3 Seedance videos. |
 | `cam_gatorhats_reviews_and_ops_action` | `realistic_review_ugc.run` / `configure` / `typography_reference.*` | No | GatorHats Reviews campaigns, candidates, Stage 4–5 jobs, Loox exports, Cap Stack, Typography library, Scout agents, and skills. |
-| `cam_etsy_spy_query` | `etsy_spy.read` | Yes | Query all Etsy Spy datasets (overview, Eligible/Picked/Later listings, VN days, keywords, trademarks, SMS ideas, Muse, logs). |
-| `cam_etsy_spy_get_listing` | `etsy_spy.read` | Yes | 360-degree Etsy Spy listing dossier with 10-slot packs, TikTok draft, Video UGC, and inline vision. |
-| `cam_etsy_spy_action` | `etsy_spy.manage` | No | Etsy Spy Pick/Unpick/Later (single & bulk), Blacklist/Win/Parent keywords, extraction & TikTok drafts, and trademark lookup. |
+| `cam_etsy_spy_query` | `etsy_spy.read` | Yes | Query all 18 Tiktok Spy (unified Etsy & Amazon) datasets (overview, Eligible/Picked/Later listings, marketplace & garment filters, garment options/colors, image reruns, VN days, keywords, trademarks, SMS ideas, Scout/Muse, logs). |
+| `cam_etsy_spy_get_listing` | `etsy_spy.read` | Yes | 360-degree Tiktok Spy listing dossier (by numeric Etsy ID or 10-char Amazon ASIN) with Multi-Garment Sequential Bundles, 10/13-slot packs, reruns, TikTok draft, 9:16 Video UGC, and inline vision. |
+| `cam_tiktok_trending_music` | `etsy_spy.read` | Yes | Search US Commercial Music Library trending tracks and attach Tiktok Spy listing context (Etsy ID or Amazon ASIN) for TikTok drafts and 9:16 Video UGC. |
+| `cam_etsy_spy_action` | `etsy_spy.manage` | No | Execute all 39 Tiktok Spy UI actions across Etsy & Amazon: Pick/Unpick/Later (single & bulk with multi-garment bundles), update/advance garment bundles, Blacklist/Win/Parent keywords, slot color/delete/rerun & design feedback, extraction/TikTok drafts/backfill, 9:16 Video UGC regen, SMS preflight/readback/share/snapshot, trademark lookup, and Scout agent pairing/rotation/revocation. |
 | `cam_review_board_query` | `public_review.read` / `manage` | Yes | Review Board stats, annotation issues, full pinned comment threads (with inline asset vision), and Public Review shares. |
 | `cam_review_board_action` | `public_review.resolve` / `manage` | No | Resolve/reopen Review Board issues and create, update, rotate secrets, or revoke Public Review share links. |
 | `cam_ai_operations_query` | `ai_operations.read` | Yes | AI Operations summary, Processing Job Queue, failure hotspots, usage ledger, pipeline snapshot, Search V3 coverage, and budget status. |

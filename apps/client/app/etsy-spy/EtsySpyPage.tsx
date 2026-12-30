@@ -1933,6 +1933,8 @@ export function EtsySpyPage() {
           actions={<SpyTools searching={Boolean(typedSearch)}>
             <ScoutMonitor />
             <MuseMonitor />
+            <a className="etsy-btn etsy-mcp-trigger" href="/settings/mcp"
+              title="MCP Connection & API Keys (Antigravity, Cursor, Claude, Codex)">MCP</a>
             {activeTab === "products" && !isWinKeywordsView && <form className="etsy-blacklist-form"
               onSubmit={addBlacklist} aria-label="Blacklist product title phrases">
               <span className="etsy-blacklist-icon" aria-hidden="true">⊘</span>

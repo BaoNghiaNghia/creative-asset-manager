@@ -309,6 +309,13 @@
   background: #f5f8fc;
 }
 
+.mcp-preset-chips button.active {
+  background: #eef3ff;
+  border-color: #98b4f6;
+  color: #1c47b8;
+  font-weight: 700;
+}
+
 .mcp-form-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
