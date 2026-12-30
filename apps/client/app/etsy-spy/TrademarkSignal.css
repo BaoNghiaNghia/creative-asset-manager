@@ -1,0 +1,106 @@
+.etsy-title-tm button:focus-visible {
+  outline: 2px solid var(--cam-color-focus);
+  outline-offset: 1px;
+}
+
+.etsy-title-tm { text-align: left; white-space: normal; }
+.etsy-title-tm > button, .etsy-tm-heading button {
+  display: flex;
+  align-items: center;
+  gap: var(--cam-space-1);
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-height: var(--cam-control-sm);
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: var(--cam-radius-xs);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.etsy-tm-result, .etsy-title-sms-risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: var(--cam-space-1);
+  border-radius: var(--cam-radius-xs);
+  font-size: var(--cam-font-sm);
+  font-weight: 600;
+  line-height: 1.35;
+  color: #44556b;
+  background: #eef2f8;
+}
+.etsy-tm-result svg { flex-shrink: 0; }
+.etsy-title-tm > button:hover .etsy-tm-result { box-shadow: inset 0 0 0 1px currentColor; }
+.etsy-title-tm[data-state="no_match"] .etsy-tm-result { color: #17614e; background: #e4f5ee; }
+.etsy-title-tm[data-state="LIVE"] .etsy-tm-result { color: #9e2923; background: #ffebe9; }
+.etsy-title-tm:is([data-state="review"], [data-state="unverified"]) .etsy-tm-result,
+.etsy-title-sms-risk { color: #854505; background: #fff1d5; }
+
+body:has(.etsy-title-tm-info[open]) { overflow: hidden; }
+dialog.etsy-title-tm-info {
+  box-sizing: border-box;
+  width: min(420px, 100% - 2 * var(--cam-space-4));
+  max-height: 80vh;
+  overflow: auto;
+  max-height: 80dvh;
+  margin: auto;
+  border: 0;
+  padding: 0;
+  border-radius: var(--cam-radius-lg);
+  background: var(--cam-color-surface);
+  color: var(--cam-color-text);
+  font-size: var(--cam-font-md);
+  font-weight: 400;
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  box-shadow: var(--cam-shadow-modal);
+}
+.etsy-title-tm-info::backdrop { background: rgba(15, 23, 42, .35); }
+.etsy-tm-detail { display: grid; gap: var(--cam-space-2); padding: 0 var(--cam-space-4) var(--cam-space-4); }
+.etsy-tm-product { font-weight: 600; }
+.etsy-tm-source, .etsy-tm-note { color: #526179; font-size: var(--cam-font-sm); }
+.etsy-tm-warning { padding: var(--cam-space-2); background: #fff6e6; color: #804705; border-radius: var(--cam-radius-xs); }
+.etsy-tm-heading, .etsy-tm-match {
+  display: flex;
+  align-items: center;
+  gap: var(--cam-space-2);
+  border-bottom: 1px solid var(--cam-color-border);
+}
+.etsy-tm-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-content: space-between;
+  background: var(--cam-color-surface);
+  font-size: var(--cam-font-lg);
+  padding-block: var(--cam-space-1);
+}
+.etsy-tm-heading button { justify-content: center; width: var(--cam-control-touch); min-height: var(--cam-control-touch); color: inherit; }
+.etsy-tm-heading button:hover { background: var(--cam-color-surface-subtle); }
+.etsy-tm-match { flex-wrap: wrap; padding-block: var(--cam-space-1); }
+.etsy-tm-match a { margin-left: auto; color: #145ba3; text-decoration: underline; }
+@media (max-width: 1024px), (pointer: coarse) {
+  .etsy-title-tm > button, .etsy-tm-match a { min-height: var(--cam-control-touch); }
+  .etsy-tm-match a { display: inline-flex; align-items: center; }
+}
+
+@media (max-width: 680px) {
+  .etsy-spy-page .etsy-table-wrap .etsy-data-table[data-etsy-layout="eligible"] .etsy-product-row td[data-etsy-col="trademark"] {
+    display: flex;
+    grid-column: 1/-1 !important;
+    align-items: center;
+    gap: var(--cam-space-2);
+    min-width: 0 !important;
+  }
+  .etsy-spy-page .etsy-table-wrap .etsy-data-table[data-etsy-layout="eligible"] .etsy-product-row td[data-etsy-col="trademark"]::before {
+    content: "Trademark";
+    position: static;
+    white-space: nowrap;
+  }
+  .etsy-spy-page .etsy-table-wrap .etsy-data-table[data-etsy-layout="eligible"] .etsy-product-row td[data-etsy-col="design"]::before { content: "Design"; }
+}

@@ -1,0 +1,588 @@
+/* Garment Pick Modal & Sequential Bundle Bar — CAM Evo Design System */
+.etsy-garment-pick-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(4px);
+}
+
+.etsy-garment-pick-modal {
+  box-sizing: border-box;
+  width: min(700px, calc(100vw - 24px));
+  max-height: min(88dvh, 780px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  border: 1px solid #dbe4f0;
+  background: #ffffff;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  color: #0f172a;
+}
+
+.etsy-garment-pick-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid #e8eef6;
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 100%);
+}
+
+.etsy-garment-pick-header-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.etsy-garment-pick-product-thumb {
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 1px solid #dce5f2;
+  background: #f1f5f9;
+}
+
+.etsy-garment-pick-titles {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.etsy-garment-pick-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #2563eb;
+}
+
+.etsy-garment-pick-titles h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 780;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  color: #0f172a;
+}
+
+.etsy-garment-pick-titles p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.etsy-garment-pick-close {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.etsy-garment-pick-close:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+.etsy-garment-pick-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 20px;
+  background: #f8fafc;
+  border-bottom: 1px solid #eef2f7;
+  font-size: 12px;
+  color: #475569;
+}
+
+.etsy-garment-pick-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.etsy-garment-pick-preset {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.etsy-garment-pick-preset:hover:not(:disabled) {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.etsy-garment-pick-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.etsy-garment-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .etsy-garment-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.etsy-garment-card {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1.5px solid #e2e8f0;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.etsy-garment-card:hover:not(:disabled) {
+  border-color: #93c5fd;
+  background: #fafdff;
+}
+
+.etsy-garment-card.is-selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
+.etsy-garment-card.is-locked {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+  cursor: default;
+  opacity: 0.86;
+}
+
+.etsy-garment-card:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.etsy-garment-card-media {
+  position: relative;
+  flex: 0 0 82px;
+  width: 82px;
+  height: 82px;
+  border-radius: 11px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.etsy-garment-card-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.etsy-garment-card-svg {
+  width: 48px;
+  height: 48px;
+  color: #475569;
+}
+
+.etsy-garment-card-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1.5px solid #cbd5e1;
+  background: rgba(255, 255, 255, 0.94);
+  color: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.etsy-garment-card.is-selected .etsy-garment-card-check {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.etsy-garment-card.is-locked .etsy-garment-card-check {
+  border-color: #059669;
+  background: #059669;
+  color: #ffffff;
+}
+
+.etsy-garment-card-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.etsy-garment-card-topline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.etsy-garment-sku-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+}
+
+.etsy-garment-card.is-selected .etsy-garment-sku-badge {
+  background: #1d4ed8;
+}
+
+.etsy-garment-default-tag {
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1e40af;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.etsy-garment-order-tag {
+  margin-left: auto;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.etsy-garment-order-tag.is-locked {
+  background: #059669;
+}
+
+.etsy-garment-card-name {
+  font-size: 13.5px;
+  font-weight: 730;
+  color: #0f172a;
+  line-height: 1.25;
+}
+
+.etsy-garment-card-subtitle {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.etsy-garment-card-deliverables {
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #0f766e;
+}
+
+.etsy-garment-sequence-box {
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid #dbeafe;
+  background: #f8fbff;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.etsy-garment-sequence-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.etsy-garment-sequence-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.etsy-garment-sequence-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #bfdbfe;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #1e293b;
+}
+
+.etsy-garment-sequence-step.is-locked {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.etsy-garment-sequence-arrow {
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.etsy-garment-pick-error {
+  margin: 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.etsy-garment-pick-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 20px;
+  border-top: 1px solid #e8eef6;
+  background: #ffffff;
+}
+
+.etsy-garment-pick-hint {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.etsy-garment-pick-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.etsy-garment-pick-cancel {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.etsy-garment-pick-cancel:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.etsy-garment-pick-submit {
+  padding: 8px 16px;
+  border-radius: 10px;
+  border: 1px solid #1d4ed8;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.24);
+  transition: background 0.15s ease;
+}
+
+.etsy-garment-pick-submit:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.etsy-garment-pick-submit:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Picked Row GarmentBundleBar & Modal Bundle Tabs */
+.etsy-garment-bundle-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.etsy-garment-bundle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid #dbe3ee;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  line-height: 1;
+}
+
+.etsy-garment-bundle-pill:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.etsy-garment-bundle-pill.is-selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1e40af;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.16);
+}
+
+.etsy-garment-bundle-pill.state-completed {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+}
+
+.etsy-garment-bundle-pill.state-completed.is-selected {
+  border-color: #059669;
+  box-shadow: 0 0 0 1.5px rgba(5, 150, 105, 0.25);
+}
+
+.etsy-garment-bundle-pill.state-held {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.etsy-garment-bundle-dot {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.etsy-garment-bundle-add,
+.etsy-garment-bundle-advance {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.etsy-garment-bundle-add:hover:not(:disabled) {
+  border-style: solid;
+  border-color: #2563eb;
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+
+.etsy-garment-bundle-advance {
+  border-style: solid;
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.etsy-garment-bundle-advance:hover:not(:disabled) {
+  background: #fef3c7;
+  border-color: #f59e0b;
+}
+
+.etsy-garment-modal-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.etsy-garment-modal-tabs-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+  margin-right: 4px;
+}
+
+.etsy-sku-inline-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #e0e7ff;
+  color: #1e40af;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+}

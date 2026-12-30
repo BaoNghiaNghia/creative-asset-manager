@@ -91,16 +91,32 @@
   flex: none; margin: 0; overflow: visible; white-space: nowrap;
   color: #8a9aaf; font-size: 9px; font-weight: 650; letter-spacing: 0;
 }
+.etsy-tiktok-listing-open.has-preview {min-height:0;padding:4px 5px;gap:3px;}
 .etsy-tiktok-listing-open .etsy-tiktok-term-list {
-  display: grid; grid-template-columns: minmax(0, 1fr);
-  gap: 3px; width: 100%; min-width: 0;
+  display:grid; grid-template-columns:minmax(0,1fr);gap:0;width:100%;min-width:0;
 }
+.etsy-tiktok-listing-open .etsy-tiktok-term-row {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(36px,0.35fr) minmax(52px,0.45fr);
+  align-items:center;gap:5px;padding:3px 0;border-bottom:1px solid #e9edf2;min-width:0;
+  line-height:1.2;
+}
+.etsy-tiktok-listing-open .etsy-tiktok-term-row:last-child {border-bottom:0;}
 .etsy-tiktok-listing-open .etsy-tiktok-term {
-  display: block; min-width: 0; width: 100%; padding: 3px 6px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  border-radius: 5px; background: #f1f6fc; color: #355b83;
-  font-size: 10px; font-weight: 650; line-height: 1.2;
+  display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:#273b54;font-size:10px;font-weight:650;
 }
+.etsy-tiktok-listing-open .etsy-tiktok-term-count {
+  text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:10px;
+}
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-competition,
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-muted {
+  text-align:left;font-size:9px;white-space:nowrap;
+}
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-competition.is-high {color:#ad692d;}
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-competition.is-very_high {color:#a3443d;}
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-competition.is-medium {color:#8f7933;}
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-competition.is-low,
+.etsy-tiktok-listing-open .etsy-tiktok-term-row .etsy-tiktok-competition.is-very_low {color:#287750;}
 .etsy-tiktok-listing-open .etsy-tiktok-empty-preview {
   display: block; font-size: 11px; line-height: 1.45; color: #7c899a;
 }

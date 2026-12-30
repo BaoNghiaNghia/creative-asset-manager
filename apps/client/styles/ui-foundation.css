@@ -40,6 +40,9 @@
   --cam-color-surface-subtle: #f7f9fc;
   --cam-color-primary: #315fe9;
   --cam-color-focus: #315fe9;
+  --cam-scrollbar-thumb: #c4c4c4;
+  --cam-scrollbar-track: transparent;
+  --cam-scrollbar-thumb-hover: #a6a6a6;
 
   --cam-shadow-popover: 0 12px 28px rgb(33 56 94 / 18%);
   --cam-shadow-modal: 0 20px 60px rgb(15 23 42 / 22%);
@@ -59,6 +62,33 @@
   --cam-page-block: 22px;
   --cam-section-gap: 16px;
   --cam-panel-gap: 14px;
+}
+
+/* One neutral scrollbar palette for every CAM workspace, including portals.
+ * Override local color-only declarations; never change width, overflow,
+ * intentionally hidden scrollbars, touch scrolling or layout.
+ */
+:root, :root * {
+  scrollbar-color: var(--cam-scrollbar-thumb) var(--cam-scrollbar-track) !important;
+}
+
+/* Legacy WebKit fallback. Standard scrollbar-color takes precedence where supported. */
+@supports not (scrollbar-color: auto) {
+  :root::-webkit-scrollbar-thumb, :root *::-webkit-scrollbar-thumb {
+    background-color: var(--cam-scrollbar-thumb) !important;
+  }
+  :root::-webkit-scrollbar-thumb:hover, :root *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--cam-scrollbar-thumb-hover) !important;
+  }
+  :root::-webkit-scrollbar-track, :root *::-webkit-scrollbar-track {
+    background-color: var(--cam-scrollbar-track) !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :root, :root * {
+    scrollbar-color: auto !important;
+  }
 }
 
 /* Shared keyboard focus. Inputs in Asset Explorer keep their existing

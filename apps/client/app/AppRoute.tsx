@@ -44,7 +44,11 @@ export function routeForPath(pathname: string): ApplicationRoute {
     || pathname === "/branding-character" || pathname.startsWith("/branding-character/")) return "branding-dna";
   if (pathname === "/realistic-review-ugc" || pathname === "/realistic-review-ugc/") return "realistic-review-ugc";
   if (pathname === "/tiktokshop/scout-ugc" || pathname === "/tiktokshop/scout-ugc/") return "tiktokshop-scout-ugc";
-  if (pathname === "/etsy-spy" || pathname === "/etsy-spy/") return "etsy-spy";
+  if (
+    pathname === "/etsy-spy" || pathname === "/etsy-spy/"
+    || pathname === "/tiktok-spy" || pathname === "/tiktok-spy/"
+    || pathname === "/amazon-spy" || pathname === "/amazon-spy/"
+  ) return "etsy-spy";
   if (pathname === "/pod-production" || pathname.startsWith("/pod-production/")) return "pod-production";
   if (pathname === "/video-generation" || pathname.startsWith("/video-generation/")) return "video-generation";
   if (pathname.startsWith("/inventory")) return "inventory";
@@ -147,7 +151,7 @@ export function AppRoute() {
     : route === "ai-operations" ? <AiOperationsPage />
     : route === "mcp-connect" ? <McpConnectPage />
     : route === "access-management" ? <AccessManagementPage /> : <App />;
-  return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Etsy Spy workspace sidebar" : route === "pod-production" ? "POD Production workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
+  return <>{workspaceRoute && <ResponsiveWorkspaceNav active={workspaceRoute} />}{usesDesktopWorkspaceSidebar(route) && workspaceRoute ? <aside className="inventory-desktop-sidebar" aria-label={route === "etsy-spy" ? "Tiktok Spy workspace sidebar" : route === "pod-production" ? "POD Production workspace sidebar" : route === "branding-dna" ? "Branding DNA workspace sidebar" : "Inventory workspace sidebar"}><WorkspaceSidebarBrand /><WorkspaceNavigation active={workspaceRoute} /></aside> : null}<div className={usesDesktopWorkspaceSidebar(route) ? (route === "etsy-spy" ? "inventory-route-main etsy-spy-route-main" : "inventory-route-main") : "app-route-content"}><Suspense fallback={<CenteredLoadingState
     kind="application"
     title="Loading application…"
     detail="Preparing the workspace and interface."

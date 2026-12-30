@@ -14,7 +14,7 @@ const ALL_MOBILE_DESTINATIONS: readonly MobileDestination[] = [
   { id: "operations", href: "/ai-operations", title: "AI Operations", shortTitle: "AI Ops" },
   { id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "Shopify Assets", shortTitle: "Shopify Assets" },
   { id: "tiktokshop", href: "/tiktokshop/scout-ugc", title: "Tiktokshop · Scout & UGC", shortTitle: "TikTok" },
-  { id: "etsy-spy", href: "/etsy-spy", title: "Etsy Spy", shortTitle: "Etsy" },
+  { id: "etsy-spy", href: "/etsy-spy", title: "Tiktok Spy", shortTitle: "Tiktok Spy" },
   { id: "pod-production", href: "/pod-production/orders", title: "POD Production", shortTitle: "POD" },
   { id: "branding-dna", href: "/branding-dna", title: "Branding DNA", shortTitle: "Brand" },
   { id: "review-board", href: "/review-board", title: "Review Board", shortTitle: "Reviews" },

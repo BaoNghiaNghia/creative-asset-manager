@@ -48,7 +48,8 @@ describe("Etsy Spy Video UGC compact thumbnails", () => {
     ]}});
     const card = container.querySelector<HTMLButtonElement>(".etsy-video-ugc-badge");
     expect(card).toBeTruthy();
-    expect(card?.querySelector("img")?.getAttribute("loading")).toBe("lazy");
+    expect(card?.querySelectorAll("img")).toHaveLength(1);
+    expect(card?.querySelector("img")?.getAttribute("data-image-state")).toBe("loading");
     expect(card?.querySelector(".etsy-video-ugc-thumb-play")).toBeTruthy();
     expect(card?.querySelector(".etsy-video-ugc-thumb-count")?.textContent).toBe("2");
     expect(card?.textContent).not.toContain("video");
@@ -66,7 +67,8 @@ describe("Etsy Spy Video UGC poster fallback", () => {
     const image = () => cover()?.querySelector<HTMLImageElement>(".etsy-video-ugc-cover-image");
     const fail = () => act(() => image()?.dispatchEvent(new Event("error")));
     expect(image()?.getAttribute("src")).toBe("/poster/0/320");
-    expect(cover()?.querySelector(".etsy-video-ugc-cover-blur")).toBeTruthy();
+    expect(cover()?.querySelectorAll("img")).toHaveLength(1);
+    expect(cover()?.querySelector(".etsy-video-ugc-cover-blur")).toBeNull();
     fail();
     expect(image()?.getAttribute("src")).toBe("/poster/1/320");
     fail();
@@ -346,4 +348,25 @@ describe("Operator video deletion and Muse regeneration", () => {
     expect(modal()?.querySelector('[role="alert"]')?.textContent).toContain("Drive unavailable");
     expect(container.querySelector(".etsy-video-ugc-thumb-count")?.textContent).toBe("2");
   });
+});
+
+it("keeps the modal poster until a verified local frame is available and reuses it", () => {
+  mount({...base, videoUgc:{status:"saved", count:1, videos:[
+    {...videos[0], thumbnailUrl:"/poster/320", posterUrl:"/poster/640"},
+  ]}});
+  expect(activeSource()).toBeNull();
+  open();
+  const video=activeSource()!;
+  expect(video.getAttribute("poster")).toBe("/poster/640");
+  Object.defineProperties(video, {videoWidth:{value:1080},videoHeight:{value:1920}});
+  const drawImage=vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue({drawImage} as unknown as CanvasRenderingContext2D);
+  const frame="data:image/jpeg;base64,YWJj";
+  vi.spyOn(HTMLCanvasElement.prototype,"toDataURL").mockReturnValue(frame);
+  act(()=>{video.dispatchEvent(new Event("loadeddata"));});
+  expect(drawImage).toHaveBeenCalledWith(video,0,0,360,640);
+  expect(video.getAttribute("poster")).toBe(frame);
+  act(()=>{video.dispatchEvent(new Event("loadeddata"));});
+  expect(drawImage).toHaveBeenCalledTimes(1);
+  expect(video.getAttribute("src")).toBe(videos[0].url);
 });

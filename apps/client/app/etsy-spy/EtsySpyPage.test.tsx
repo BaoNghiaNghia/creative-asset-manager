@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EtsySpyPage, vietnamCalendarDay, recentObservedDays } from "./EtsySpyPage";
 import { fetchAccessIdentity } from "../../features/access_management";
-import type { DesignAsset } from "./api";
+import type { DesignAsset, SmsListingIdea } from "./api";
 
 vi.mock("../components/WorkspacePageHeader", () => ({
   WorkspacePageHeader: ({ actions, center, className, eyebrow, titleAddon, description }: {
@@ -13,7 +13,7 @@ vi.mock("../components/WorkspacePageHeader", () => ({
   }) => <header className={"workspace-page-header " + (className || "")}>
     <div className="workspace-page-header-copy">
       <small className="workspace-page-header-eyebrow">{eyebrow}</small>
-      <div className="workspace-page-header-title-row"><h1>Etsy Spy</h1>{titleAddon}</div>
+      <div className="workspace-page-header-title-row"><h1>Tiktok Spy</h1>{titleAddon}</div>
       {description && <p className="workspace-page-header-description">{description}</p>}
     </div>
     {center && <div className="workspace-page-header-center">{center}</div>}
@@ -34,12 +34,16 @@ let parentKeywords: Array<{keyword: string; keywordKey: string; priority: number
   source: "manual" | "observed"; occurrences: number}> = [];
 let pickedKeys = new Set<string>();
 let smsProjection: { status: string; code?: string; sentAt?: string } | null = null;
+let listingIdeaFixtures: Record<string, SmsListingIdea[]> | null = null;
 let designProjection: DesignAsset[] = [];
 let extractionProjection: { job_id: string; status: string; review_flags?: string[];
   upscale_factor?: number | null; rights_status: string; print_ready: boolean;
   candidate_ready?: boolean; candidate_method?: string | null } | null = null;
 let laterSeedKeys = new Set<string>();
+let autoLaterKeys = new Set<string>();
 let newSpyListingSynced = false;
+let amazonSpySynced = false;
+let occasionFacetsUnavailable = false;
 let simulatedListingPages = 1;
 let extractionPilotOn = false;
 let tiktokFeatureOn = false;
@@ -55,6 +59,11 @@ const summary = {
 };
 const listing = {
   sessionId: "one", keyword: "Rudolph", sourceKind: "search",
+  occasions: [{key: "christmas", label: "Christmas", primary: true},
+    {key: "animals", label: "Animals", primary: false},
+    {key: "sports", label: "Sports", primary: false},
+    {key: "gaming", label: "Gaming", primary: false},
+    {key: "family", label: "Family", primary: false}],
   sourceKinds: ["search", "shop"],
   listingKey: "123456789", pageTitle: "Rudolph Shirt", url: "https://www.etsy.com/listing/123456789",
   thumbnailUrl: "https://i.etsystatic.com/123/il_170x135.primary.jpg",
@@ -102,9 +111,9 @@ function json(value: unknown) {
 function installFetch() {
   observed.length = 0; blockedTerms = []; savedWinKeywords = [];
   registeredImageAgents = [];
-  pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>();
-  smsProjection = null; extractionProjection = null; designProjection = [];
-  newSpyListingSynced = false; simulatedListingPages = 1; extractionPilotOn = false;
+  pickedKeys = new Set<string>(); laterSeedKeys = new Set<string>(); autoLaterKeys = new Set<string>();
+  smsProjection = null; listingIdeaFixtures = null; extractionProjection = null; designProjection = [];
+  newSpyListingSynced = false; amazonSpySynced = false; occasionFacetsUnavailable = false; simulatedListingPages = 1; extractionPilotOn = false;
   tiktokFeatureOn = false; tiktokStatuses = {}; tiktokJobs = [];
   parentKeywords = [{keyword: "A Root Seed", keywordKey: "a root seed",
     priority: 50, source: "observed", occurrences: 1}];
@@ -178,17 +187,19 @@ function installFetch() {
     }
     if (url.includes("/listings/") && url.endsWith("/pick") && init?.method === "PUT") {
       const id = url.split("/listings/")[1]?.split("/")[0] || "";
-      const body = JSON.parse(String(init.body)) as { picked: boolean };
+      const body = JSON.parse(String(init.body)) as { picked: boolean; garments?: string[] };
       if (body.picked) pickedKeys.add(id); else pickedKeys.delete(id);
-      return json({listingKey: id, picked: body.picked});
+      return json({listingKey: id, picked: body.picked, ...(body.picked ? {targetGarments: body.garments || ["C1717"]} : {})});
     }
     if (url.includes("/listings/observed-day-groups?")) {
+      if (occasionFacetsUnavailable) return new Response("Temporarily unavailable", {status:503});
       const params = new URL(url, "http://localhost").searchParams;
       const day = params.get("day");
       const pick_state = params.get("pick_state") || "eligible";
       const days = recentObservedDays(vietnamCalendarDay());
       const items = pick_state === "picked"
-        ? day === days[0] ? [{key: "christmas", label: "Christmas", count: 1}]
+        ? day === "all" ? [{key: "books", label: "Books", count: 4}, {key: "christmas", label: "Christmas", count: 1}]
+          : day === days[0] ? [{key: "christmas", label: "Christmas", count: 1}]
           : day === days[1] ? [{key: "books", label: "Books", count: 4}] : []
         : pick_state === "later"
           ? day === days[0] ? [{key: "animals", label: "Animals", count: 2}]
@@ -199,7 +210,7 @@ function installFetch() {
           ] : day === days[1] ? [
             {key: "books", label: "Books", count: 2},
           ] : [];
-      return json({day, pick_state, timezone: "Asia/Ho_Chi_Minh", start_hour: 6,
+      return json({day, pick_state, listing_ideas: params.get("listing_ideas") || "", timezone: "Asia/Ho_Chi_Minh", start_hour: 6,
         total: items.reduce((sum, item) => sum + item.count, 0), items});
     }
     if (url.includes("/listings/observed-days?")) {
@@ -215,12 +226,22 @@ function installFetch() {
         }),
       });
     }
-    if (url.includes("/summary")) return json({
-      ...summary, picked: pickedKeys.size, picked_images: {
-        checked: pickedKeys.size, complete: 0, missing: pickedKeys.size,
-      }, later: [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
-      listings: summary.listings - pickedKeys.size - [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
-    });
+    if (url.includes("/summary")) {
+      const picked_ideas = {unlisted: 0, listed: 0, discarded: 0};
+      for (const key of pickedKeys) {
+        const ideas = listingIdeaFixtures?.[key] ?? [];
+        if (ideas.some(idea => idea.status === "discarded") ||
+            (ideas.length && ideas.every(idea => idea.status === "deleted"))) picked_ideas.discarded++;
+        else if (ideas.length) picked_ideas.listed++;
+        else picked_ideas.unlisted++;
+      }
+      return json({
+        ...summary, picked: pickedKeys.size, picked_ideas, picked_images: {
+          checked: pickedKeys.size, complete: 0, missing: pickedKeys.size,
+        }, later: [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
+        listings: summary.listings - pickedKeys.size - [...laterSeedKeys].filter(id => !pickedKeys.has(id)).length,
+      });
+    }
     if (url.includes("/sessions")) return json({ items: [
       { id: "one", keyword: "Rudolph", status: "completed" },
     ]});
@@ -284,23 +305,66 @@ function installFetch() {
         ...listing, listingKey: "333", pageTitle: "Merry Christmas Reindeer Tee",
         url: "https://www.etsy.com/listing/333/christmas-reindeer",
       };
+      const mktFilter = params.get("marketplace") || "all";
+      const amazonEligibleItem = {
+        ...listing,
+        marketplace: "amazon" as const,
+        amazonAsin: "B0B9ZFL74C",
+        listingKey: "980614933000180908",
+        fulfillmentClass: "MERCH_ON_DEMAND",
+        fulfillmentLabel: "Amazon Merch",
+        brandName: "Funny Dad Brand",
+        priceUsd: 19.99,
+        boughtPastMonth: 400,
+        bsrClothing: 28500,
+        itemReviews: 92,
+        pageTitle: "Awesome Like My Daughter Merch Tee",
+        url: "https://www.amazon.com/dp/B0B9ZLDRKS",
+        thumbnailUrl: "https://m.media-amazon.com/images/I/71daughter._AC_UL640_.jpg",
+        fullImageUrl: "https://m.media-amazon.com/images/I/71daughter._AC_SL1500_.jpg",
+        badge: "Best Seller",
+        searchBadge: "Amazon Merch",
+        tm: "no_match",
+        tmMatches: [],
+      };
       const visible = [
-        {...listing, reviewAssessment:reviewAuditProjection}, popularNoMatch, deadListing,
-        ...(newSpyListingSynced ? [newlySynced] : []),
-      ].filter(x =>
+        {...listing, marketplace: "etsy" as const, reviewAssessment:reviewAuditProjection},
+        {...popularNoMatch, marketplace: "etsy" as const},
+        {...deadListing, marketplace: "etsy" as const},
+        ...(newSpyListingSynced ? [{...newlySynced, marketplace: "etsy" as const}] : []),
+        ...(amazonSpySynced ? [amazonEligibleItem] : []),
+      ].filter(x => mktFilter === "all" || (x.marketplace || "etsy") === mktFilter).filter(x =>
         pickState === "picked" ? pickedKeys.has(x.listingKey)
-        : pickState === "later" ? laterSeedKeys.has(x.listingKey) && !pickedKeys.has(x.listingKey)
-        : !pickedKeys.has(x.listingKey) && !laterSeedKeys.has(x.listingKey)).map(x =>
+        : pickState === "later" ? autoLaterKeys.has(x.listingKey) ||
+          (laterSeedKeys.has(x.listingKey) && !pickedKeys.has(x.listingKey))
+        : !pickedKeys.has(x.listingKey) && !laterSeedKeys.has(x.listingKey) &&
+          !autoLaterKeys.has(x.listingKey)).map(x =>
           ({ ...x, picked: pickedKeys.has(x.listingKey),
              smsPush: pickedKeys.has(x.listingKey) ? smsProjection : null,
+             smsListingIdeas: pickedKeys.has(x.listingKey) ? (listingIdeaFixtures?.[x.listingKey] ?? [
+               {ideaId: "fixture-sms-idea", ideaCode: "I1742", status: "open",
+                workflow: "idea", observedAt: null, evidence: "sms_open_list"},
+             ]) : [],
              extraction: pickedKeys.has(x.listingKey) ? extractionProjection : null,
              designs: pickedKeys.has(x.listingKey) ? designProjection : [],
              tiktokListing: pickedKeys.has(x.listingKey) ? {status:tiktokStatuses[x.listingKey] || "not_queued",draft_only:true} : undefined,
-             later: laterSeedKeys.has(x.listingKey), laterManual: laterSeedKeys.has(x.listingKey),
-             laterReason: laterSeedKeys.has(x.listingKey) ? "Được chọn Later" : null }));
+             later: laterSeedKeys.has(x.listingKey) || autoLaterKeys.has(x.listingKey),
+             laterManual: laterSeedKeys.has(x.listingKey) && !autoLaterKeys.has(x.listingKey),
+             laterAutoKeyword: autoLaterKeys.has(x.listingKey) ? "Halloween" : null,
+             laterReason: autoLaterKeys.has(x.listingKey) ? "Tự động Later theo keyword: Halloween"
+               : laterSeedKeys.has(x.listingKey) ? "Được chọn Later" : null }));
+      const ideaFilter = params.get("listing_ideas");
+      const filtered = visible.filter(item => {
+        if (!ideaFilter || ideaFilter === "all") return true;
+        const ideas = item.smsListingIdeas;
+        const discarded = ideas.some(idea => idea.status === "discarded") ||
+          (ideas.length > 0 && ideas.every(idea => idea.status === "deleted"));
+        const bucket = discarded ? "discarded" : ideas.length ? "listed" : "unlisted";
+        return ideaFilter === "active" ? bucket !== "discarded" : ideaFilter === bucket;
+      });
       return json({items: simulatedListingPages > 1 && pageNumber > simulatedListingPages
-          ? [] : visible, page: pageNumber, page_size: Number(params.get("page_size") || 50),
-        total: simulatedListingPages > 1 ? simulatedListingPages * 50 : visible.length,
+          ? [] : filtered, page: pageNumber, page_size: Number(params.get("page_size") || 50),
+        total: simulatedListingPages > 1 ? simulatedListingPages * 50 : filtered.length,
         pages: simulatedListingPages, last_synced_at: summary.last_synced_at,
         source_status: "offline"});
     }
@@ -311,9 +375,9 @@ function installFetch() {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 async function start({tiktokEnabled = false, initialUrl = "/etsy-spy", listingPages = 1,
-  extractionEnabled = false}:
+  extractionEnabled = false, facetsUnavailable = false}:
   {tiktokEnabled?: boolean; initialUrl?: string; listingPages?: number;
-    extractionEnabled?: boolean} = {}) {
+    extractionEnabled?: boolean; facetsUnavailable?: boolean} = {}) {
   // jsdom does not ship ResizeObserver, while the real browser provides it.
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -321,6 +385,7 @@ async function start({tiktokEnabled = false, initialUrl = "/etsy-spy", listingPa
     disconnect() {}
   });
   installFetch();
+  occasionFacetsUnavailable = facetsUnavailable;
   extractionPilotOn = extractionEnabled;
   simulatedListingPages = listingPages;
   tiktokFeatureOn = tiktokEnabled;
@@ -342,12 +407,40 @@ afterEach(async () => {
 });
 
 describe("Etsy Spy native CAM dashboard", () => {
-  it("opens all-days saved image gallery with recent ordering and restores ordinary Picked",async()=>{
-    await start({initialUrl:"/etsy-spy?pick_state=picked&observed_day=2026-12-01&sort=observedAt"});
-    const button=Array.from(container!.querySelectorAll<HTMLButtonElement>("button"))
-      .find(node=>node.textContent==="Gallery ảnh")!;
-    expect(button).toBeTruthy();
-    await act(async()=>{button.click();await new Promise(resolve=>setTimeout(resolve,65));});
+  it.each([
+    { manage: true, optIn: true, visible: true },
+    { manage: false, optIn: true, visible: false },
+    { manage: true, optIn: false, visible: false },
+  ])("gates Windows agent enrollment (manage=$manage, optIn=$optIn)", async ({ manage, optIn, visible }) => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: manage ? ["etsy_spy.read", "etsy_spy.manage"] : ["etsy_spy.read"],
+    } as never);
+    await start({initialUrl: optIn ? "/etsy-spy?pair_windows_agent=1" : "/etsy-spy"});
+    const panel = container!.querySelector('details[aria-label="Windows synchronization agents"]');
+    expect(Boolean(panel)).toBe(visible);
+    if (panel) {
+      await act(async () => { panel.querySelector("button")!.click(); });
+      const input = panel.querySelector<HTMLInputElement>('input[aria-label="Agent name"]')!;
+      expect(input.value).toBe("");
+      expect(panel.querySelector<HTMLButtonElement>(".etsy-primary")!.disabled).toBe(true);
+    }
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) =>
+      String(url).endsWith("/agents") && init?.method === "POST")).toBe(false);
+  });
+
+  it.each(["eligible", "picked", "later"])("omits Gallery and SMS Sync from the %s product toolbar", async (state) => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start({initialUrl: `/etsy-spy?tab=products&pick_state=${state}`});
+    const toolbar = container!.querySelector(".etsy-stage-heading-actions")!;
+    expect(toolbar.querySelector('input[aria-label="Search Spy records"]')).toBeTruthy();
+    expect(toolbar.querySelector('input[aria-label="Add blacklist phrases"]')).toBeTruthy();
+    expect(toolbar.textContent).not.toMatch(/Gallery ảnh|SMS Sync/);
+  });
+
+  it("supports saved gallery links with recent ordering and restores ordinary Picked",async()=>{
+    await start({initialUrl:"/etsy-spy?pick_state=picked&image_gallery=true&observed_day=all&sort=listingImageRecent"});
     const params=new URLSearchParams(window.location.search);
     expect(params.get("image_gallery")).toBe("true");
     expect(params.get("pick_state")).toBe("picked");
@@ -538,6 +631,15 @@ describe("Etsy Spy native CAM dashboard", () => {
     });
     expect(new URLSearchParams(window.location.search).get("page")).toBe("6");
     expect(input?.value).toBe("6");
+  });
+
+  it("drops obsolete Trademark filters from bookmarked URLs without losing other filters", async () => {
+    await start({ initialUrl: "/etsy-spy?tab=products&tm=common_word&observed_day=all&q=shirt" });
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("q")).toBe("shirt");
+    expect(params.has("tm")).toBe(false);
+    expect(observed.some(url => url.includes("tm=common_word"))).toBe(false);
+    expect(container?.querySelector('td[data-etsy-col="trademark"] button')).toBeTruthy();
   });
 
   it("shows an accurate zero range for a page that has moved beyond the last page", async () => {
@@ -806,10 +908,19 @@ describe("Etsy Spy native CAM dashboard", () => {
       .map(x => x.getAttribute("data-etsy-col") === "metrics" ? "Demand" : x.querySelector(".etsy-column-sort-label")?.textContent ??
         (x.textContent || "").trim());
     expect(headings).toEqual([
-      "Product / Etsy", "Design", "Redesign", "Keyword SMS", "Etsy Badge",
-      "Demand", "Observed", "Action",
+      "Product / Etsy", "Trademark", "Design", "Redesign", "Keyword SMS", "Occasion", "Etsy Badge",
+      "Demand", "Observed", "Listing Ideas", "Action",
     ]);
-    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(9);
+    expect(container?.querySelectorAll(".etsy-product-row")[0]?.querySelectorAll("td")).toHaveLength(12);
+    const occasion = container?.querySelector(".etsy-product-row td[data-etsy-col='occasion']");
+    expect(occasion?.querySelector(".etsy-occasion-badge.is-primary")?.textContent).toBe("Christmas");
+    expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge") || [], badge => badge.textContent)).toEqual(["Christmas", "Animals", "Sports", "Gaming"]);
+    expect(Array.from(occasion?.querySelectorAll(".etsy-occasion-badge-row") || [], row =>
+      Array.from(row.querySelectorAll(".etsy-occasion-badge"), badge => badge.textContent))).toEqual([
+      ["Christmas", "Animals"], ["Sports", "Gaming"],
+    ]);
+    expect(occasion?.querySelector("[data-occasion-key='family']")).toBeNull();
+    expect(occasion?.querySelector("[data-occasion-icon='christmas'] svg")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout=\'eligible\'] .etsy-design-cell")).toBeTruthy();
     expect(container?.querySelector(".etsy-select-header input[type='checkbox']")).toBeTruthy();
     expect(container?.querySelector(".etsy-data-table.is-products .etsy-keyword-cell")).toBeNull();
@@ -839,7 +950,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(deadListing.inCarts).toBeNull();
   });
 
-  it("renders Etsy demand badges without TMHunt status or evidence", async () => {
+  it("keeps Trademark in one compact Eligible column separate from Etsy demand and titles", async () => {
     await start();
     const stacks = container?.querySelectorAll(".etsy-product-row .etsy-badge-stack");
     expect(stacks).toHaveLength(3);
@@ -850,7 +961,31 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular")?.textContent).toBe("Popular now");
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular svg.etsy-demand-icon")).toBeTruthy();
     expect(stacks?.[1]?.querySelector(".etsy-demand.popular")?.getAttribute("aria-label")).toBe("Etsy: Popular now");
-    expect(container?.querySelectorAll(".etsy-tm-badge, .etsy-tm-disclaimer, .etsy-mark-items")).toHaveLength(0);
+    expect(container?.querySelector("select[aria-label='Lọc Trademark']")).toBeNull();
+    expect(container?.querySelector(".etsy-title .etsy-title-tm")).toBeNull();
+    expect(container?.querySelectorAll('th[data-etsy-col="trademark"]')).toHaveLength(1);
+    expect(container?.querySelector('th[data-etsy-col="trademark"] :is(select,button)')).toBeNull();
+    expect(container?.querySelectorAll('td.etsy-title + td[data-etsy-col="trademark"] .etsy-title-tm')).toHaveLength(3);
+    expect(container?.querySelector(".etsy-col-pageTitle + .etsy-col-trademark + .etsy-col-design")).toBeTruthy();
+    const signal = container?.querySelector<HTMLButtonElement>(".etsy-title-tm button");
+    expect(signal?.textContent).toContain("LIVE");
+    expect(signal?.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(container?.querySelector("dialog.etsy-title-tm-info")).toBeNull();
+    await act(async () => signal?.click());
+    expect(container?.querySelector(".etsy-title-tm-info")?.textContent).toContain("Rudolph");
+    expect(container?.querySelector(".etsy-title-tm-info a")?.getAttribute("href")).toContain("caseNumber=12345678");
+    const dialog = container!.querySelector("dialog.etsy-title-tm-info")!;
+    expect(dialog.textContent).toContain(listing.pageTitle);
+    expect(signal?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { dialog.dispatchEvent(new Event("close")); });
+    expect(container?.querySelector("dialog.etsy-title-tm-info")).toBeNull();
+    expect(signal?.getAttribute("aria-expanded")).toBe("false");
+    const second = container!.querySelectorAll<HTMLButtonElement>(".etsy-title-tm > button")[1];
+    await act(async () => second.click());
+    const next = container!.querySelector("dialog.etsy-title-tm-info")!;
+    expect(next.textContent).toContain("Chưa thấy trùng");
+    expect(next.textContent).not.toContain("Rudolph");
+    expect(next.querySelector("a")).toBeNull();
     expect(container?.textContent).not.toContain("TM DEAD");
     expect(container?.textContent).not.toContain("TM: No match");
     expect(observed.some(url => url.includes("/trademarks"))).toBe(false);
@@ -868,15 +1003,39 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-stage-canvas > .etsy-spy-topbar .etsy-spy-context")?.textContent).toBe("Product Intelligence");
     expect(container?.querySelector(".etsy-stat-total[aria-pressed='true']")).toBeTruthy();
     expect(container?.querySelectorAll(".etsy-observed-day")).toHaveLength(28);
-    expect(container?.querySelector(".etsy-pager select[aria-label='Rows per page']")).toBeTruthy();
+    const pager = container?.querySelector(".etsy-pager");
+    const resultsLayout = container?.querySelector(".etsy-v2-results-layout.has-occasion-sidebar");
+    const occasionSidebar = resultsLayout?.querySelector(":scope > .etsy-occasion-sidebar");
+    expect(resultsLayout?.firstElementChild).toBe(occasionSidebar);
+    expect(occasionSidebar?.nextElementSibling?.matches("#etsy-product-results")).toBe(true);
+    expect(occasionSidebar?.querySelector('[role="group"][aria-label="Lọc Occasion"]')).toBeTruthy();
+    const occasionButtons = Array.from(occasionSidebar?.querySelectorAll(".etsy-day-group") || []);
+    expect(occasionButtons.length).toBeGreaterThan(1);
+    for (const button of occasionButtons) {
+      expect(button.firstElementChild?.matches(".etsy-occasion-icon")).toBe(true);
+      expect(button.querySelector(".etsy-occasion-icon svg")).toBeTruthy();
+      expect(button.querySelector(".etsy-occasion-icon")?.getAttribute("aria-hidden")).toBe("true");
+      expect(button.children[1]?.matches(".etsy-occasion-label")).toBe(true);
+      expect(button.lastElementChild?.matches(".etsy-occasion-count")).toBe(true);
+    }
+    expect(pager?.querySelector(".etsy-day-groups")).toBeNull();
+    expect(pager?.firstElementChild?.matches(".etsy-pager-right")).toBe(true);
+    expect(pager?.lastElementChild?.matches(".etsy-pager-right")).toBe(true);
+    expect(pager?.querySelector(".etsy-pager-right .etsy-page-range")).toBeTruthy();
+    expect(pager?.querySelector(".etsy-pager-right .etsy-page-controls")).toBeTruthy();
+    const pageSize = pager?.querySelector<HTMLSelectElement>(".etsy-pager-right select[aria-label='Rows per page']");
+    expect(pageSize?.value).toBe("200");
+    expect(Array.from(pageSize?.options || [], option => option.value)).toEqual(["200", "400", "1000"]);
+    expect(container?.querySelectorAll(".etsy-day-groups")).toHaveLength(1);
+    expect(container?.querySelector(".etsy-facet-explorer .etsy-day-groups")).toBeNull();
     expect(container?.querySelector(".etsy-page-size")?.textContent).toContain("Dòng");
     expect(container?.querySelector(".etsy-pager button[aria-label='Previous page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='Next page']")).toBeTruthy();
     expect(container?.querySelector(".etsy-pager button[aria-label='First page']")).toBeNull();
     expect(container?.querySelector(".etsy-pager button[aria-label='Last page']")).toBeNull();
-    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(9);
+    expect(container?.querySelector(".etsy-data-table.is-products[data-etsy-layout='eligible'] colgroup")?.children).toHaveLength(12);
     expect(container?.querySelector(".etsy-product-glyph")?.textContent).toBe("E");
-    expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeTruthy();
+    expect(container?.querySelector(".etsy-action-cell a[href*='etsy.com/listing']")).toBeNull();
     expect(container?.querySelector(".etsy-title-meta a[href*='etsy.com/listing']")).toBeTruthy();
     const observedTime = container?.querySelector("time.etsy-observed-age");
     expect(observedTime?.getAttribute("datetime")).toBe(listing.observedAt);
@@ -1008,6 +1167,97 @@ describe("Etsy Spy native CAM dashboard", () => {
       .toBe(afterUpdateFetches);
   });
 
+  it("refreshes Eligible on focus if the Occasion aggregate is unavailable", async () => {
+    await start({facetsUnavailable: true});
+    const before = observed.filter(url => url.includes("/listings?")).length;
+    newSpyListingSynced = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await new Promise(resolve => setTimeout(resolve, 100));
+    });
+    expect(observed.filter(url => url.includes("/listings?")).length).toBe(before + 1);
+    expect(container?.textContent).toContain("Merry Christmas Reindeer Tee");
+  });
+
+  it("filters Picked Listing Ideas by default and can restore discarded rows", async () => {
+    await start({initialUrl: "/etsy-spy?tab=products&observed_day=all"});
+    pickedKeys.add(listing.listingKey);
+    pickedKeys.add(popularNoMatch.listingKey);
+    pickedKeys.add(deadListing.listingKey);
+    listingIdeaFixtures = {
+      [listing.listingKey]: [],
+      [popularNoMatch.listingKey]: [{ideaId: "open-idea", ideaCode: "I1742", status: "open",
+        workflow: "idea", observedAt: null, evidence: "sms_open_list"}],
+      [deadListing.listingKey]: [{ideaId: "discarded-idea", ideaCode: "I1888", status: "discarded",
+        workflow: "idea", observedAt: null, evidence: "sms_discarded_list"}],
+    };
+    const select = () => container?.querySelector<HTMLSelectElement>(
+      "#etsy-product-results .etsy-listing-idea-filter");
+    const lastParams = () => new URL(observed.filter(url => url.includes("/listings?")).at(-1)!,
+      "http://localhost").searchParams;
+    const titles = () => container?.querySelector("#etsy-product-results tbody")?.textContent || "";
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });
+    expect(select()?.value).toBe("active");
+    const header = container?.querySelector('th[data-etsy-col="listingIdeas"] .etsy-listing-ideas-header');
+    expect(header?.querySelector('button[aria-label="Sort by Listing Ideas"]')).toBeTruthy();
+    expect(header?.querySelector(".etsy-listing-idea-filter-icon.active select")).toBe(select());
+    expect(header?.querySelectorAll("select").length).toBe(1);
+    await act(async () => {
+      window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
+      await new Promise(resolve => setTimeout(resolve, 90));
+    });
+    const card = container?.querySelector(".etsy-stat-picked");
+    expect(card?.querySelector("strong")?.textContent).toBe("3");
+    expect(card?.querySelector('[data-picked-idea-count="listed"]')?.textContent).toBe("1");
+    expect(card?.querySelector('[data-picked-idea-count="discarded"]')?.textContent).toBe("1");
+    expect(Array.from(card?.querySelectorAll(".etsy-picked-idea-label") ?? [])
+      .map(label => label.textContent)).toEqual(["SMS Opening", "SMS Discard"]);
+    expect(card?.querySelectorAll("button").length).toBe(0);
+    expect(lastParams().get("listing_ideas")).toBe("active");
+    expect(titles()).toContain(listing.pageTitle);
+    expect(titles()).toContain(popularNoMatch.pageTitle);
+    expect(titles()).not.toContain(deadListing.pageTitle);
+    for (const [mode, present, absent] of [
+      ["unlisted", listing.pageTitle, popularNoMatch.pageTitle],
+      ["listed", popularNoMatch.pageTitle, listing.pageTitle],
+      ["discarded", deadListing.pageTitle, listing.pageTitle],
+      ["all", deadListing.pageTitle, ""],
+    ]) {
+      await act(async () => {
+        const control = select()!;
+        control.value = mode;
+        control.dispatchEvent(new Event("change", {bubbles: true}));
+        await new Promise(resolve => setTimeout(resolve, 65));
+      });
+      expect(select()?.value).toBe(mode);
+      expect(lastParams().get("listing_ideas")).toBe(mode);
+      expect(lastParams().get("page")).toBe("1");
+      expect(titles()).toContain(present);
+      if (absent) expect(titles()).not.toContain(absent);
+    }
+    // Empty filtered views retain the selector; users can recover without
+    // navigating away. Gallery remains outside this display filter.
+    listingIdeaFixtures = Object.fromEntries([...pickedKeys].map(key => [key, []]));
+    await act(async () => {
+      const control = select()!;
+      control.value = "discarded";
+      control.dispatchEvent(new Event("change", {bubbles: true}));
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });
+    expect(container?.querySelector(".etsy-empty")).toBeTruthy();
+    expect(select()?.value).toBe("discarded");
+    await act(async () => {
+      const control = select()!;
+      control.value = "active";
+      control.dispatchEvent(new Event("change", {bubbles: true}));
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });
+    expect(titles()).toContain(listing.pageTitle);
+  });
+
   it("sorts every Picked table column through the paged API in both directions", async () => {
     await start({initialUrl: "/etsy-spy?tab=products&observed_day=all"});
     pickedKeys.add(listing.listingKey);
@@ -1022,7 +1272,15 @@ describe("Etsy Spy native CAM dashboard", () => {
     const pickedTable = container?.querySelector<HTMLTableElement>(
       ".etsy-data-table.is-products[data-etsy-layout='picked']");
     expect(pickedTable).toBeTruthy();
-    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(12);
+    expect(pickedTable?.querySelectorAll("colgroup col")).toHaveLength(14);
+    expect(pickedTable?.querySelector('[data-etsy-col="trademark"]')).toBeNull();
+    expect(pickedTable?.querySelector("col.etsy-col-tiktokListing + col.etsy-col-listingImage")).toBeTruthy();
+    expect(pickedTable?.querySelector("th[data-etsy-col=tiktokListing] + th[data-etsy-col=listingImage]")).toBeTruthy();
+    expect(pickedTable?.querySelector("tbody tr:first-child td.etsy-tiktok-listing-cell + td.etsy-listing-image-cell")).toBeTruthy();
+    expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
+    expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
+    expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ I-1742");
+    expect(pickedTable?.querySelector("tbody tr:first-child .etsy-row-actions .etsy-listing-idea-status-stack")).toBeNull();
     expect(pickedTable?.querySelectorAll("tbody tr:first-child td[data-etsy-col=redesign]")).toHaveLength(1);
     expect(pickedTable?.querySelector("th[data-etsy-col=redesign]")?.textContent).toBe("Redesign");
     expect(pickedTable?.querySelector("col.etsy-col-metrics")).toBeTruthy();
@@ -1036,6 +1294,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       ["Video UGC", "videoUgc", "desc"],
       ["Keyword SMS", "keywordSms", "asc"],
       ["Etsy Badge", "badge", "asc"],
+      ["Listing Ideas", "listingIdeas", "desc"],
       ["Observed", "observedAt", "desc"],
     ] as const;
     for (const [label, id, firstDir] of labels) {
@@ -1072,7 +1331,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     }
     const quickSort = container?.querySelector<HTMLSelectElement>("#etsy-quick-sort");
     expect(Array.from(quickSort?.options || [], option => option.value)).toEqual(
-      expect.arrayContaining(["design", "tiktokListing", "listingImage", "videoUgc", "keywordSms"]));
+      expect.arrayContaining(["design", "tiktokListing", "listingImage", "videoUgc", "keywordSms", "listingIdeas"]));
     expect(quickSort?.value).toBe("observedAt");
   }, 15_000);
 
@@ -1205,8 +1464,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(pickedFetches.at(-1)).not.toContain("group=");
     expect(pickedFetches.at(-1)).not.toContain("observed_day=");
     expect(container?.querySelector(".etsy-observed-day[aria-pressed='true']")).toBeNull();
-    expect(container?.querySelector(".etsy-day-groups-empty")?.textContent)
-      .toContain("Chọn một ngày");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Books4");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Christmas1");
     // Selecting a different day is still supported within the Picked card.
     await act(async () => {
       container?.querySelector<HTMLButtonElement>(
@@ -1251,8 +1510,8 @@ describe("Etsy Spy native CAM dashboard", () => {
     // visible; the day badges still permit narrowing to one selected day.
     expect(container?.querySelector(".etsy-observed-day[aria-pressed='true']")).toBeNull();
     expect(new URLSearchParams(window.location.search).get("observed_day")).toBe("all");
-    expect(container?.querySelector(".etsy-day-groups-empty")?.textContent)
-      .toContain("Chọn một ngày");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Books4");
+    expect(container?.querySelector(".etsy-day-groups-list")?.textContent).toContain("Christmas1");
     expect(new URLSearchParams(window.location.search).get("group")).toBeNull();
     await act(async () => {
       pickedDay?.click();
@@ -1337,9 +1596,9 @@ describe("Etsy Spy native CAM dashboard", () => {
     }
   });
 
-  it("computes Vietnamese calendar days independently from browser timezone", () => {
-    expect(vietnamCalendarDay(new Date("2026-11-06T16:59:59Z"))).toBe("2026-11-06");
-    expect(vietnamCalendarDay(new Date("2026-11-06T17:00:00Z"))).toBe("2026-11-07");
+  it("computes 06:00 Vietnamese reporting days independently from browser timezone", () => {
+    expect(vietnamCalendarDay(new Date("2026-11-06T22:59:59Z"))).toBe("2026-11-06");
+    expect(vietnamCalendarDay(new Date("2026-11-06T23:00:00Z"))).toBe("2026-11-07");
     expect(recentObservedDays("2026-11-07").slice(0, 4)).toEqual([
       "2026-11-07", "2026-11-06", "2026-11-05", "2026-11-04",
     ]);
@@ -1497,7 +1756,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(container?.querySelector(".etsy-header-shell")).toBeNull();
     expect(container?.querySelector(".etsy-stage-heading-row")).toBeNull();
     expect(header?.querySelectorAll("h1")).toHaveLength(1);
-    expect(header?.querySelector("h1")?.textContent).toBe("Etsy Spy");
+    expect(header?.querySelector("h1")?.textContent).toBe("Tiktok Spy");
     expect(header?.querySelector(".etsy-spy-context")?.textContent).toBe("Product Intelligence");
     expect(header?.querySelector(".etsy-connection")).toBeNull();
     expect(header?.querySelector(".etsy-refresh")).toBeNull();
@@ -1673,7 +1932,72 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(blockedTerms).toEqual([]);
   });
 
-  it("places Later after the Etsy link and moves a saved topic into the Later card", async () => {
+  it("guards the same ID, accepts another row and coalesces out-of-order decisions on page 2", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({permissions: ["etsy_spy.manage"]} as never);
+    await start({initialUrl: "/etsy-spy?tab=products&observed_day=all&page=2", listingPages: 3});
+    const base = window.fetch;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        writes.push(path);
+        if (path.endsWith("/pick")) await gate;
+      }
+      return base(path, init);
+    });
+    const identityReads = vi.mocked(fetchAccessIdentity).mock.calls.length;
+    observed.length = 0;
+    const first = container!.querySelector<HTMLButtonElement>(".etsy-pick-button")!;
+    const later = container!.querySelectorAll<HTMLButtonElement>(".etsy-later-button");
+    await act(async () => { first.click(); });
+    const confirmBtn = document.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]")!;
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => { confirmBtn.click(); first.click(); later[0].click(); });
+    expect(writes).toHaveLength(1);
+    expect(first.getAttribute("aria-busy")).toBe("true");
+    expect(later[0].disabled).toBe(true);
+    expect(later[1].disabled).toBe(false);
+    await act(async () => { later[1].click(); });
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(2);
+    await act(async () => { resume(); });
+    expect(writes).toHaveLength(2);
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(1);
+    expect(observed.filter(url => url.includes("/listings?"))).toHaveLength(0);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(observed.filter(url => url.includes("/listings?"))).toHaveLength(1);
+    expect(observed.filter(url => url.endsWith("/summary"))).toHaveLength(1);
+    expect(observed.some(url => /agents|overview|blacklist|win-keywords/.test(url))).toBe(false);
+    expect(vi.mocked(fetchAccessIdentity).mock.calls.length).toBe(identityReads);
+  });
+
+  it("keeps a rejected row available and ignores pre-decision table reads", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({permissions: ["etsy_spy.manage"]} as never);
+    await start();
+    const base = window.fetch;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/later")) return new Response("rejected", {status: 409});
+      const response = await base(path, init);
+      if (path.includes("/listings?")) await gate;
+      return response;
+    });
+    const later = container!.querySelector<HTMLButtonElement>(".etsy-later-button")!;
+    await act(async () => { later.click(); });
+    expect(later.disabled).toBe(false);
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain("409");
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(3);
+    await act(async () => { window.dispatchEvent(new Event("cam:etsy-spy:refresh")); });
+    await act(async () => { container!.querySelector<HTMLButtonElement>(".etsy-pick-button")!.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]")!.click(); });
+    await act(async () => { resume(); });
+    expect(container!.querySelectorAll(".etsy-product-row")).toHaveLength(2);
+    expect(container!.querySelector('[aria-label="Pick Rudolph Shirt"]')).toBeNull();
+  });
+
+  it("keeps only Pick and Later in Action and moves a saved topic into the Later card", async () => {
     vi.mocked(fetchAccessIdentity).mockResolvedValue({
       permissions: ["etsy_spy.read", "etsy_spy.manage"],
     } as never);
@@ -1681,19 +2005,21 @@ describe("Etsy Spy native CAM dashboard", () => {
     const row = Array.from(container?.querySelectorAll(".etsy-product-row") || [])
       .find(item => item.textContent?.includes("Rudolph Shirt")) as HTMLTableRowElement;
     const actions = row?.querySelector(".etsy-row-actions") as HTMLElement;
-    const openLink = actions?.querySelector<HTMLAnchorElement>('a[title="Open on Etsy"]');
+    const openLink = row.querySelector<HTMLAnchorElement>(".etsy-title-meta a");
     const laterBtn = actions?.querySelector<HTMLButtonElement>(".etsy-later-button");
     expect(openLink).toBeTruthy();
+    expect(row.querySelector(".etsy-product-title-trigger.etsy-v2-inspect-trigger")).toBeTruthy();
+    expect(actions.querySelector("a, .etsy-v2-inspect-trigger")).toBeNull();
+    expect(Array.from(actions.children).map(node => node.textContent?.trim())).toEqual(["Pick", "Later"]);
     expect(laterBtn?.textContent).toBe("Later");
     expect(laterBtn?.querySelector("svg")).toBeTruthy();
-    expect(Array.from(actions.children).indexOf(laterBtn!) >
-      Array.from(actions.children).indexOf(openLink!)).toBe(true);
     expect(container?.querySelector(".etsy-stat-later")).toBeTruthy();
     const statCards = Array.from(container?.querySelectorAll(".etsy-stats .etsy-stat") || []);
     expect(statCards.indexOf(container!.querySelector(".etsy-stat-later")!) -
       statCards.indexOf(container!.querySelector(".etsy-stat-picked")!)).toBe(1);
 
     await act(async () => { laterBtn?.click(); await new Promise(resolve => setTimeout(resolve, 75)); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(laterSeedKeys.has(listing.listingKey)).toBe(true);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(2);
     expect(container?.querySelector(".etsy-stat-later strong")?.textContent).toBe("1");
@@ -1712,6 +2038,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       container?.querySelector<HTMLButtonElement>('button[aria-label="Remove Later seed Rudolph Shirt"]')?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(laterSeedKeys.size).toBe(0);
     expect(container?.querySelector(".etsy-stat-later strong")?.textContent).toBe("0");
     await act(async () => {
@@ -1719,6 +2046,30 @@ describe("Etsy Spy native CAM dashboard", () => {
       await new Promise(resolve => setTimeout(resolve, 55));
     });
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(3);
+  });
+
+  it("locks seasonal automatic Later instead of offering a Dismiss that always fails", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start();
+    // start() reinstalls the fetch fixture and resets its key sets.
+    autoLaterKeys.add(listing.listingKey);
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>(".etsy-stat-later")?.click();
+      await new Promise(resolve => setTimeout(resolve, 70));
+    });
+    expect(new URLSearchParams(window.location.search).get("pick_state")).toBe("later");
+    const row = Array.from(container?.querySelectorAll(".etsy-product-row") || [])
+      .find(item => item.textContent?.includes("Rudolph Shirt")) as HTMLTableRowElement;
+    expect(row).toBeTruthy();
+    expect(row.querySelector(".etsy-later-match-reason")?.textContent).toContain("Theo mùa");
+    expect(row.querySelector('button[aria-label^="Dismiss Later suggestion"]')).toBeNull();
+    const locked = row.querySelector<HTMLButtonElement>('button[aria-label="Automatic Later Rudolph Shirt"]');
+    expect(locked?.disabled).toBe(true);
+    expect(locked?.title).toContain("Halloween");
+    await act(async () => { locked?.click(); await new Promise(resolve => setTimeout(resolve, 40)); });
+    expect(observed.some(url => url.includes("/listings/" + listing.listingKey + "/later"))).toBe(false);
   });
 
   it("selects multiple Eligible listings and submits one bulk Pick request", async () => {
@@ -1744,7 +2095,11 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(all?.indeterminate).toBe(false);
     const pick = container?.querySelector<HTMLButtonElement>(".etsy-bulk-actions .etsy-primary");
     expect(pick?.textContent).toContain("Pick (3)");
-    await act(async () => {pick?.click(); await new Promise(resolve => setTimeout(resolve, 100));});
+    await act(async () => { pick?.click(); });
+    const bulkConfirm = document.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]");
+    expect(bulkConfirm).toBeTruthy();
+    await act(async () => { bulkConfirm?.click(); await new Promise(resolve => setTimeout(resolve, 100)); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.size).toBe(3);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(0);
     expect(observed.filter(x => x.includes("/listings/bulk"))).toHaveLength(1);
@@ -1952,7 +2307,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(document.body.querySelector(".etsy-design-gallery")).toBe(gallery);
   });
 
-  it("shows multiple mapped Design PNGs per Picked product and a position gallery", async () => {
+  it("shows all four Design PNGs in the Picked row and all positions in its gallery", async () => {
     await start();
     pickedKeys.add(listing.listingKey);
     const job = "00000000-1111-4222-8333-444444444444";
@@ -1975,33 +2330,33 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(Array.from(container?.querySelectorAll(".etsy-data-table th .etsy-column-sort-label") || [])
       .map(x => x.textContent)).toContain("Design");
     const cell = container?.querySelector<HTMLElement>(".etsy-design-cell");
-    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(3);
-    expect(cell?.querySelectorAll("img")).toHaveLength(3);
+    expect(cell?.querySelectorAll(".etsy-design-thumb")).toHaveLength(4);
+    expect(cell?.querySelectorAll("img")).toHaveLength(4);
     expect(cell?.textContent?.trim()).toBe("");
     expect(cell?.querySelector(".etsy-design-open, .etsy-design-more, .etsy-design-review-label"))
       .toBeNull();
     // Same bottom-left body portal as Product / Etsy; mouse hover loads
     // the original PNG while preserving click-to-open multi-position gallery.
-    const secondThumb = cell?.querySelectorAll<HTMLButtonElement>(".etsy-design-thumb")[1];
+    const firstThumb = cell?.querySelector<HTMLButtonElement>(".etsy-design-thumb");
     await act(async () => {
-      secondThumb?.dispatchEvent(new MouseEvent("pointerover", {bubbles: true}));
+      firstThumb?.dispatchEvent(new MouseEvent("pointerover", {bubbles: true}));
     });
     let hoveredPreview = document.body.querySelector<HTMLElement>(".etsy-design-hover-preview");
     expect(hoveredPreview?.dataset.listingKey).toBe(listing.listingKey);
     expect(hoveredPreview?.classList.contains("etsy-product-hover-preview")).toBe(true);
-    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-1/original");
-    expect(hoveredPreview?.textContent).toContain("Ảnh Design 2/4");
+    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-0/original");
+    expect(hoveredPreview?.textContent).toContain("Ảnh Design 1/4");
     expect(document.body.querySelectorAll(".etsy-product-hover-preview")).toHaveLength(1);
     await act(async () => {
       hoveredPreview?.querySelector("img")?.dispatchEvent(new Event("error"));
     });
     hoveredPreview = document.body.querySelector<HTMLElement>(".etsy-design-hover-preview");
-    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-1/thumbnail");
+    expect(hoveredPreview?.querySelector("img")?.getAttribute("src")).toContain("mock-0/thumbnail");
     await act(async () => { window.dispatchEvent(new Event("scroll")); });
     expect(document.body.querySelector(".etsy-design-hover-preview")).toBeNull();
 
     await act(async () => {
-      cell?.querySelectorAll<HTMLButtonElement>(".etsy-design-thumb")[2]?.click();
+      firstThumb?.click();
     });
     const gallery = document.body.querySelector<HTMLElement>(
       '[role="dialog"][aria-label*="Ảnh thiết kế sản phẩm"]');
@@ -2013,7 +2368,7 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(gallery?.querySelectorAll(".etsy-design-gallery-list button"))
       .toHaveLength(1);
     expect(gallery?.querySelector<HTMLImageElement>(".etsy-design-gallery-stage img")
-      ?.getAttribute("src")).toContain("mock-2/original");
+      ?.getAttribute("src")).toContain("mock-0/original");
     await act(async () => {
       gallery?.querySelectorAll<HTMLButtonElement>(
         ".etsy-design-gallery-position-list button",
@@ -2107,15 +2462,20 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(review?.getAttribute("title")).toContain("not print-ready");
   });
 
-  it("shows SMS confirmation only when the Picked listing has a receipt", async () => {
+  it("hides normal SMS badges, retains actionable SMS states, and separates the Etsy link from the listing ID", async () => {
     await start();
     pickedKeys.add(listing.listingKey);
     await act(async () => {
       container?.querySelector<HTMLButtonElement>(".etsy-stat-picked")?.click();
       await new Promise(resolve => setTimeout(resolve, 70));
     });
-    expect(container?.querySelector(".etsy-sms-push-status")?.textContent)
-      .toContain("SMS chưa đồng bộ");
+    expect(container?.querySelector(".etsy-sms-push-status")).toBeNull();
+    const meta = container?.querySelector(".etsy-product-copy .etsy-title-meta");
+    expect(meta?.firstElementChild?.textContent).toBe("#" + listing.listingKey);
+    const etsyLink = meta?.querySelector("a");
+    expect(etsyLink?.previousElementSibling).toBe(meta?.firstElementChild);
+    expect(etsyLink?.textContent).toContain("View on Etsy");
+    expect(etsyLink?.getAttribute("href")).toBe(listing.url);
     smsProjection = { status: "pending" };
     await act(async () => {
       window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
@@ -2128,10 +2488,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
       await new Promise(resolve => setTimeout(resolve, 70));
     });
-    const badge = container?.querySelector(".etsy-sms-push-status.status-sent");
-    expect(badge?.textContent?.trim()).toBe("SMS");
-    expect(badge?.getAttribute("aria-label")).toContain("Đã có trên SMS");
-    expect(badge?.getAttribute("title")).toContain("307");
+    expect(container?.querySelector(".etsy-sms-push-status")).toBeNull();
   });
 
   it("moves a product with icon Pick into the Picked card and restores on Unpick", async () => {
@@ -2148,10 +2505,16 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(button?.querySelector("svg")).toBeTruthy();
     expect(button?.querySelector("span")?.textContent).toBe("Pick");
     expect(button?.textContent).toBe("Pick");
+    await act(async () => { button?.click(); });
+    const modal = document.querySelector(".etsy-garment-pick-modal");
+    expect(modal).toBeTruthy();
+    expect(Array.from(modal!.querySelectorAll("[data-garment-option]")).map(el => el.getAttribute("data-garment-option"))).toEqual(["C1717", "G180", "G185", "G500"]);
+    expect(modal!.querySelector('[data-garment-option="C1717"]')?.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
-      button?.click();
+      modal!.querySelector<HTMLButtonElement>("[data-garment-pick-confirm]")?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.has(listing.listingKey)).toBe(true);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(2);
     expect(container?.querySelector(".etsy-stat-picked strong")?.textContent).toBe("1");
@@ -2176,6 +2539,7 @@ describe("Etsy Spy native CAM dashboard", () => {
       unpick?.click();
       await new Promise(resolve => setTimeout(resolve, 65));
     });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 520)); });
     expect(pickedKeys.size).toBe(0);
     expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(0);
     expect(container?.querySelector(".etsy-stat-picked strong")?.textContent).toBe("0");
@@ -2217,5 +2581,87 @@ describe("Etsy Spy native CAM dashboard", () => {
     await start();
     expect(container?.querySelector<HTMLButtonElement>(
       'button[aria-label="Pick Rudolph Shirt"]')?.disabled).toBe(true);
+  });
+
+  it("dismisses compact tools on an outside click without a preceding pointer event", async () => {
+    await start();
+    const toggle = container!.querySelector<HTMLButtonElement>(".etsy-tools-toggle")!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const input = container!.querySelector<HTMLInputElement>(".etsy-search-box input")!;
+    expect(document.activeElement).toBe(input);
+    await act(async () => input.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => document.body.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps marketplace and overview filters together and shares selection with compact controls", async () => {
+    await start();
+    const bar = container!.querySelector(".etsy-spy-topbar")!;
+    expect(bar.querySelectorAll("[data-marketplace-filter]")).toHaveLength(3);
+    expect(container!.querySelector(".etsy-facet-explorer .etsy-marketplace-bar")).toBeNull();
+    const market = bar.querySelector<HTMLSelectElement>(".etsy-compact-market")!;
+    const view = bar.querySelector<HTMLSelectElement>(".etsy-compact-view")!;
+    await act(async () => {
+      market.value = "amazon";
+      market.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(bar.querySelector('[data-marketplace-filter="amazon"]')?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => {
+      view.value = "later";
+      view.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(bar.querySelector(".etsy-stat-later")?.getAttribute("aria-pressed")).toBe("true");
+    expect(market.value).toBe("amazon");
+    await act(async () => bar.querySelector<HTMLButtonElement>(".etsy-stat-blacklist")!.click());
+    expect(view.value).toBe("blacklist");
+    expect(bar.querySelector(".etsy-compact-market")).toBeNull();
+    expect(bar.querySelector(".etsy-marketplace-bar")).toBeNull();
+    expect(bar.querySelector<HTMLInputElement>(".etsy-blacklist-form input")?.disabled).toBe(true);
+  });
+
+  it("displays Amazon Eligible listings alongside Etsy and filters by marketplace pill", async () => {
+    vi.mocked(fetchAccessIdentity).mockResolvedValue({
+      permissions: ["etsy_spy.read", "etsy_spy.manage"],
+    } as never);
+    await start();
+    amazonSpySynced = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("cam:etsy-spy:refresh"));
+      await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    expect(container?.querySelectorAll(".etsy-product-row")).toHaveLength(4);
+    expect(container?.textContent).toContain("Awesome Like My Daughter Merch Tee");
+    expect(container?.textContent).toContain("Amazon Merch");
+    expect(container?.textContent).toContain("ASIN B0B9ZFL74C");
+    expect(container?.textContent).toContain("400+");
+    expect(container?.textContent).toContain("#28,500");
+
+    const amzPill = container?.querySelector<HTMLButtonElement>('button[data-marketplace-filter="amazon"]');
+    expect(amzPill).toBeTruthy();
+    await act(async () => {
+      amzPill?.click();
+      await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    expect(amzPill?.getAttribute("aria-pressed")).toBe("true");
+    const amzRows = container?.querySelectorAll(".etsy-product-row") ?? [];
+    expect(amzRows).toHaveLength(1);
+    expect(container?.textContent).toContain("Awesome Like My Daughter Merch Tee");
+    const amzLink = amzRows[0]?.querySelector<HTMLAnchorElement>(".etsy-title-meta a");
+    expect(amzLink?.textContent).toContain("View on Amazon");
+    expect(amzLink?.href).toContain("amazon.com/dp/");
+    const amzImg = amzRows[0]?.querySelector<HTMLImageElement>("img.etsy-product-thumbnail");
+    expect(amzImg).toBeTruthy();
+    expect(amzImg?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
+  });
+
+  it("defaults legacy /amazon-spy bookmarks directly into Tiktok Spy filtered to Amazon", async () => {
+    await start({ initialUrl: "/amazon-spy" });
+    const amzPill = container?.querySelector<HTMLButtonElement>('button[data-marketplace-filter="amazon"]');
+    expect(amzPill?.getAttribute("aria-pressed")).toBe("true");
+    expect(observed.some(u => u.includes("marketplace=amazon"))).toBe(true);
+    expect(window.location.pathname).toBe("/etsy-spy");
   });
 });

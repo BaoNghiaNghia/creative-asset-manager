@@ -623,7 +623,7 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
   overflow:hidden;font-size:10.5px;line-height:1.3;font-weight:760;color:#2e465f;
 }
-.etsy-title-meta{margin-top:3px;gap:6px}
+.etsy-product-copy .etsy-title-meta{display:flex;flex-direction:column;align-items:flex-start;flex-wrap:nowrap;margin-top:3px;gap:2px}
 .etsy-product-copy .etsy-title-meta small{margin:0!important;font-size:9px!important}
 .etsy-product-copy .etsy-title-meta small::before{display:none}
 .etsy-product-copy .etsy-title-meta a{font-size:9px}
@@ -1531,7 +1531,9 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
 .etsy-spy-page .etsy-design-thumbnails {
   display: flex;
   align-items: center;
+  justify-content: safe center;
   gap: 6px;
+  scroll-snap-type: x proximity;
   /* Bound the rail so wide artwork does not expand the auto-layout table. */
   width: 224px; /* 242px Design column minus its 9px inline cell padding */
   min-width: 0;
@@ -1548,6 +1550,8 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   justify-content: center;
   flex: 0 0 auto;
   width: max-content;
+  scroll-snap-align: start;
+  max-width: 100%;
   min-width: 44px; /* safe touch/focus target even for very narrow sleeve art */
   height: var(--etsy-design-thumbnail-height);
   padding: 0;
@@ -1569,7 +1573,7 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   flex: 0 0 auto;
   height: calc(var(--etsy-design-thumbnail-height) - 2px);
   width: auto;
-  max-width: none;
+  max-width: 100%;
   object-fit: contain; /* preserve true source aspect ratio, no square crop */
 }
 @media (max-width: 680px) {
@@ -1822,7 +1826,9 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   min-height: 0;
   max-width: 100%;
   max-height: 100%;
-  padding: clamp(24px, 4vw, 48px);
+  /* Fit the artwork to the review grid without stretching or clipping. */
+  box-sizing: border-box;
+  padding: 6px;
   object-fit: contain;
   pointer-events: none;
 }
@@ -1992,6 +1998,28 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   color: #7a899c;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+.etsy-design-gallery-current-details {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.etsy-design-gallery-current .etsy-design-gallery-resolution {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #e8edf4;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.etsy-design-gallery-current .etsy-design-gallery-resolution[data-resolution-status="low"] {
+  background: #fef3c7;
+  color: #92400e;
 }
 .etsy-design-gallery-navigation { display: flex; flex: 0 0 auto; gap: 8px; }
 .etsy-design-gallery-navigation button {
@@ -2337,9 +2365,6 @@ body:has(.etsy-spy-page) .app-route-content{background:#ffffff!important}
   }
   .etsy-design-gallery-viewer { gap: 7px; padding: 9px; }
   .etsy-design-gallery-stage { padding: 0; border-radius: 10px; }
-  .etsy-design-gallery-stage .etsy-design-gallery-artwork img {
-    padding: 15px;
-  }
   .etsy-design-gallery-image-footnote,
   .etsy-design-gallery-image-fallback:not(.is-empty) {
     right: 7px;

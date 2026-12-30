@@ -27,11 +27,11 @@
   "pixelThreshold": 0.1,
   "maxDiffRatio": 0.001,
   "governance": {
-    "lastAcceptedProposalId": "20261002T090335Z-11d5af33-job-queue",
-    "task": "Bootstrap fixture-backed visual regression coverage for Job Queue as the next requested UI automation phase",
-    "acceptanceReason": "User requested continuation of deterministic UI QA rollout; bootstrap the current verified Job Queue fixture states as governed baselines.",
-    "sourceHead": "11d5af33cd7577b572b350129d31b8f8f3e47358",
-    "workspaceFingerprint": "0d908638f9733476f4df52d602606ba4dd6202bcb27911100d179425ace36bdb",
-    "acceptedAt": "2026-10-02T09:04:08.186343+00:00"
+    "lastAcceptedProposalId": "20261206-cam-rounded-icons-v2-reviewed-lineage",
+    "task": "Apply 35 rounded color SVG icons to the shared CAM sidebar, preserve all routes and menu states",
+    "acceptanceReason": "User explicitly approved CAM Rounded Color Icon V2 proposal 20261206-cam-rounded-icons-v2-reviewed-lineage",
+    "sourceHead": "fcec5fc0cd07ac42c74e91b213bcf140a3c3cee0",
+    "workspaceFingerprint": "dd7f43aac435ae96100afe8eb5c9fc606ca94d5203842f9c20e048aebe5c0b59",
+    "acceptedAt": "2026-12-06T06:23:07.998115+00:00"
   }
 }

@@ -1,8 +1,9 @@
 import {useCallback, useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
-import {spyFetch, type Listing, type TikTokListingDraft, type TikTokListingView} from "./api";
+import {garmentQuerySuffix, spyFetch, type GarmentCode, type Listing, type TikTokListingDraft, type TikTokListingView} from "./api";
 import "./TikTokListingModalV4.css";
 import {ListingIdeaPreflightPanel} from "./ListingIdeaPreflightPanel";
+import {GarmentModalTabs, resolveActiveGarment, resolveGarmentBundles, resolveTargetGarments} from "./GarmentBundleBar";
 
 const LABELS: Record<string, string> = {
   not_queued: "Chưa tạo", pending: "Đang chờ", retry: "Chờ retry",
@@ -10,6 +11,38 @@ const LABELS: Record<string, string> = {
   failed: "Tạo lỗi", cancelled: "Đã hủy",
 };
 const ACTIVE_STATUSES = ["pending", "retry", "processing"];
+const MAX_PREVIEW_KEYWORDS = 3;
+
+type ResearchRow = NonNullable<TikTokListingView["ytrends_keywords_preview"]>[number];
+const COMPETITION = new Map([
+  ["very_low", "Rất thấp"], ["low", "Thấp"], ["medium", "Trung bình"],
+  ["high", "Cao"], ["very_high", "Rất cao"],
+]);
+const COMPETITION_ORDER = Array.from(COMPETITION.keys());
+
+function competitionKey(value: string | null | undefined) {
+  return value?.trim().toLowerCase().replace(/[ -]+/g, "_") ?? "";
+}
+
+function formatCompetition(value: string | null | undefined) {
+  return COMPETITION.get(competitionKey(value)) ?? "—";
+}
+
+function verifiedKeyword(row: ResearchRow) {
+  return row.status === "connected" && typeof row.listings === "number" &&
+    Number.isFinite(row.listings) && row.listings >= 0 && Boolean(row.as_of_date);
+}
+
+function byCompetition(rows: ResearchRow[] | null = []) {
+  return (rows ?? []).map(row => {
+    const verified = verifiedKeyword(row);
+    const key = verified ? competitionKey(row.competition) : "";
+    const level = COMPETITION.has(key) ? key : null;
+    const rank = level ? COMPETITION_ORDER.indexOf(level) : COMPETITION_ORDER.length;
+    return {...row, listings: verified ? row.listings : null, competition: level, rank};
+  }).sort((a, b) => a.rank - b.rank ||
+    (a.competition && b.competition ? a.listings! - b.listings! : 0));
+}
 
 export function canQueueTikTokDraft(status: string | null | undefined): boolean {
   return !status || status === "not_queued" || status === "failed";
@@ -74,10 +107,12 @@ function CopyField({label, value, count, richDescription = false}: {
   </section>;
 }
 
-export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}: {
+export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, garmentCode, onSelectGarment}: {
   item: Listing; canManage: boolean; optimizerEnabled: boolean; onQueued: () => void;
+  garmentCode?: GarmentCode; onSelectGarment?: (sku: GarmentCode) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [localGarment, setLocalGarment] = useState<GarmentCode | null>(null);
   const [detail, setDetail] = useState<TikTokListingView | null>(null);
   const [loading, setLoading] = useState(false);
   const [queueing, setQueueing] = useState(false);
@@ -91,20 +126,35 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const dialogRef = useRef<HTMLElement>(null);
   const queuedInDialog = useRef(false);
 
-  const listing = item.tiktokListing;
+  const activeGarment = localGarment ?? garmentCode ?? resolveActiveGarment(item);
+  useEffect(() => { setLocalGarment(null); }, [garmentCode, item.listingKey]);
+  const selectBundleGarment = (sku: GarmentCode) => {
+    setDetail(null);
+    setLocalGarment(sku);
+    onSelectGarment?.(sku);
+  };
+  const gQuery = garmentQuerySuffix(activeGarment);
+  const multiGarment = resolveTargetGarments(item).length > 1;
+  const activeBundle = resolveGarmentBundles(item).find(b => b.garmentCode === activeGarment);
+  const listing = item.tiktokListingByGarment?.[activeGarment] ??
+    (activeGarment === "C1717" ? item.tiktokListing : undefined);
   const status = listing?.status || "not_queued";
   // The Picked table already displays the Etsy product title. Use only
   // TikTok-specific search terms here; keep the full draft in the detail modal.
   const hasDraft = Boolean(listing?.title_preview?.trim()) || status === "needs_fact_check";
   const seoTerms = [...new Set((listing?.search_terms_preview ?? [])
     .filter((term): term is string => typeof term === "string")
-    .map(term => term.trim()).filter(Boolean))].slice(0, 2);
+    .map(term => term.trim()).filter(Boolean))].slice(0, MAX_PREVIEW_KEYWORDS);
+  const researchRows = byCompetition(listing?.ytrends_keywords_preview).slice(0, MAX_PREVIEW_KEYWORDS);
+  const previewRows = researchRows.length ? researchRows : seoTerms.map(keyword => ({
+    keyword, status: "unavailable", listings: null, competition: null, as_of_date: null,
+  }));
   const canGenerate = canManage && optimizerEnabled && canQueueTikTokDraft(status);
   const loadDetail = useCallback(async () => {
     setLoading(true); setError("");
     try {
       const next = await spyFetch<TikTokListingView>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing");
+        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing" + gQuery);
       setDetail(next);
       return next;
     } catch (err) {
@@ -113,7 +163,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     } finally {
       setLoading(false);
     }
-  }, [item.listingKey]);
+  }, [item.listingKey, gQuery]);
   const closeDialog = () => {
     setOpen(false);
     if (queuedInDialog.current) {
@@ -166,7 +216,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     try {
       await spyFetch(
         "/listings/" + encodeURIComponent(item.listingKey) +
-        (currentStatus === "failed" ? "/tiktok-listing/retry" : "/tiktok-listing/queue"),
+        (currentStatus === "failed" ? "/tiktok-listing/retry" : "/tiktok-listing/queue") + gQuery,
         {method: "POST"});
       if (open) {
         // Refresh the parent row only when the dialog closes; otherwise a
@@ -195,14 +245,9 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   const result = detail?.result ?? detail?.previous_draft;
   const metrics = result?.metrics;
   const evidence = result?.ytrends_evidence;
-  const keywordRows = evidence?.keywords ?? [];
-  const verifiedKeywords = keywordRows.filter(row => row.status === "connected" &&
-    typeof row.listings === "number" && Number.isFinite(row.listings) &&
-    Boolean(row.as_of_date)).length;
-  const formatCompetition = (value: string | null | undefined) => ({
-    very_high: "Rất cao", high: "Cao", medium: "Trung bình",
-    low: "Thấp", very_low: "Rất thấp",
-  }[value?.toLowerCase().replace(/[ -]/g, "_") ?? ""] || "Chưa xác định");
+  const keywordRows = byCompetition(evidence?.keywords);
+  const verifiedKeywords = keywordRows.filter(row => row.listings !== null).length;
+
   const detailStatus = detail?.status || status;
   const regenerate = async () => {
     if (!canManage || !optimizerEnabled || !detail?.can_regenerate ||
@@ -210,7 +255,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     setRegenerating(true); setError("");
     try {
       await spyFetch<TikTokListingView>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/regenerate",
+        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/regenerate" + gQuery,
         {method: "POST"});
       queuedInDialog.current = true;
       await loadDetail();
@@ -225,7 +270,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
     setResearching(true); setError("");
     try {
       const next = await spyFetch<TikTokListingView>(
-        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/ytrends/refresh",
+        "/listings/" + encodeURIComponent(item.listingKey) + "/tiktok-listing/ytrends/refresh" + gQuery,
         {method: "POST"});
       setDetail(next);
     } catch (err) {
@@ -247,27 +292,37 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
   return <td className="etsy-tiktok-listing-cell">
     <div className="etsy-tiktok-cell-stack">
       <button type="button" className={"etsy-tiktok-listing-open" +
-        (hasDraft || seoTerms.length > 0 ? " has-preview" : " is-empty")} ref={triggerRef}
-        title={seoTerms.length ? "Search terms TikTok: " + seoTerms.join(" · ")
-          : "Mở bản nháp TikTok SEO"}
+        (hasDraft || previewRows.length > 0 ? " has-preview" : " is-empty")} ref={triggerRef}
+        title={researchRows.length ? "YTrends · Etsy: từ khóa / số sản phẩm / mức cạnh tranh"
+          : seoTerms.length ? "Search terms TikTok: " + seoTerms.join(" · ") : "Mở bản nháp TikTok SEO"}
         aria-label={"Mở TikTok SEO cho " + item.pageTitle}
         onClick={() => setOpen(true)}>
-        {hasDraft || seoTerms.length > 0 ? <>
-          <span className="etsy-tiktok-search-heading">
-            <span>Search terms</span>
-            <small>{seoTerms.length ? seoTerms.length + " gợi ý" : "Bản nháp SEO"}</small>
-          </span>
-          {seoTerms.length > 0 ? <span className="etsy-tiktok-term-list">
-            {seoTerms.map(term => <span className="etsy-tiktok-term" key={term}
-              title={term}>{term}</span>)}
+        {hasDraft || previewRows.length > 0 ? <>
+          {previewRows.length > 0 ? <span className="etsy-tiktok-term-list">
+            {previewRows.map(row => {
+              const verified = row.listings !== null;
+              const level = row.competition;
+              return <span className="etsy-tiktok-term-row" key={row.keyword}>
+                <span className="etsy-tiktok-term" title={row.keyword}>{row.keyword}</span>
+                <span className="etsy-tiktok-term-count" title={verified ? "Sản phẩm Etsy · " + row.as_of_date : "Chưa có số liệu xác minh"}>
+                  {verified ? row.listings!.toLocaleString("vi-VN") : "—"}
+                </span>
+                <span className={level ? "etsy-tiktok-competition is-" + level : "etsy-tiktok-muted"}
+                  title={level ? "Mức cạnh tranh Etsy · " + formatCompetition(level) : "Chưa xác định"}>
+                  {formatCompetition(level)}
+                </span>
+              </span>;
+            })}
           </span> : <span className="etsy-tiktok-empty-preview">
             Mở để xem nội dung SEO
           </span>}
         </> : <span className="etsy-tiktok-empty-preview">
           {ACTIVE_STATUSES.includes(status) ? "Đang tạo nội dung SEO…"
             : status === "failed" ? "Chưa tạo được nội dung SEO"
+            : multiGarment && activeBundle?.state === "queued" ? `Chờ bộ trước (${activeGarment})`
             : "Chưa có bản nháp SEO"}
         </span>}
+        {multiGarment && <span className="etsy-sku-inline-chip">{activeGarment}</span>}
         {status !== "needs_fact_check" && status !== "not_queued" &&
           <span className="etsy-tiktok-preview-footer">
             <span className={"etsy-tiktok-state is-" + status}>
@@ -295,8 +350,9 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
             <button type="button" ref={closeRef} aria-label="Close TikTok listing"
               onClick={closeDialog}>×</button>
           </div>
+          <GarmentModalTabs item={item} activeGarment={activeGarment} onSelect={selectBundleGarment} />
           <div className="etsy-tiktok-dialog-body">
-            <ListingIdeaPreflightPanel key={item.listingKey} listingKey={item.listingKey} canManage={canManage}/>
+            <ListingIdeaPreflightPanel key={item.listingKey + ":" + activeGarment} listingKey={item.listingKey} canManage={canManage} garmentCode={activeGarment}/>
             {loading && <p role="status" className="etsy-tiktok-loading">Đang cập nhật trạng thái…</p>}
             {result ? <>
               {evidence && <section className="etsy-tiktok-research" aria-label="Nghiên cứu Etsy từ YTrends">
@@ -327,7 +383,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued}:
                             ? <span className="etsy-tiktok-muted">Chưa có số liệu</span>
                             : row.listings.toLocaleString("vi-VN")}</td>
                           <td><span className={row.competition
-                            ? "etsy-tiktok-competition is-" + row.competition.toLowerCase().replace(/[ -]/g, "_")
+                            ? "etsy-tiktok-competition is-" + row.competition
                             : "etsy-tiktok-muted"}>
                             {formatCompetition(row.competition)}</span></td>
                         </tr>)}</tbody>

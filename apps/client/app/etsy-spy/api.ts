@@ -1,6 +1,91 @@
 export type SpyTab = "products" | "keywords" | "trademarks" | "logs";
+export type MarketplaceScope = "all" | "etsy" | "amazon";
+export type GarmentCode = "C1717" | "G180" | "G185" | "G500";
+export const GARMENT_CODES: readonly GarmentCode[] = ["C1717", "G180", "G185", "G500"] as const;
+export type GarmentOption = {
+  code: GarmentCode;
+  label: string;
+  shortLabel: string;
+  category: "tshirt" | "sweatshirt" | "hoodie";
+  subtitle: string;
+  previewUrl: string;
+  defaultSelected: boolean;
+  deliverables: { images: number; videoCount: number; videoAspect: "9:16" };
+};
+export const DEFAULT_GARMENT_OPTIONS: readonly GarmentOption[] = [
+  {
+    code: "C1717",
+    label: "Comfort Colors 1717",
+    shortLabel: "C1717",
+    category: "tshirt",
+    subtitle: "Garment-Dyed Heavyweight Tee · 100% Ring-Spun Cotton",
+    previewUrl: "/garments/c1717.webp",
+    defaultSelected: true,
+    deliverables: { images: 10, videoCount: 1, videoAspect: "9:16" },
+  },
+  {
+    code: "G180",
+    label: "Gildan 18000 Crewneck",
+    shortLabel: "G180",
+    category: "sweatshirt",
+    subtitle: "Heavy Blend Crewneck Sweatshirt · Unbranded Collar",
+    previewUrl: "/garments/g180.webp",
+    defaultSelected: false,
+    deliverables: { images: 10, videoCount: 1, videoAspect: "9:16" },
+  },
+  {
+    code: "G185",
+    label: "Gildan 18500 Hoodie",
+    shortLabel: "G185",
+    category: "hoodie",
+    subtitle: "Heavy Blend Pullover Hoodie · Kangaroo Pouch Pocket",
+    previewUrl: "/garments/g185.webp",
+    defaultSelected: false,
+    deliverables: { images: 10, videoCount: 1, videoAspect: "9:16" },
+  },
+  {
+    code: "G500",
+    label: "Gildan 5000 Classic Tee",
+    shortLabel: "G500",
+    category: "tshirt",
+    subtitle: "Heavy Cotton Classic Tee · Seamless Rib Collar",
+    previewUrl: "/garments/g500.webp",
+    defaultSelected: false,
+    deliverables: { images: 10, videoCount: 1, videoAspect: "9:16" },
+  },
+];
+export type GarmentBundleState =
+  | "completed"
+  | "running_images"
+  | "running_video"
+  | "queued"
+  | "held"
+  | "advanced_override";
+export type GarmentBundleSummary = {
+  garmentCode: GarmentCode;
+  label: string;
+  shortLabel: string;
+  category: "tshirt" | "sweatshirt" | "hoodie";
+  order: number;
+  state: GarmentBundleState;
+  isActive: boolean;
+  isCompleted: boolean;
+  advancedOverride?: boolean;
+  canAdvance?: boolean;
+  imageCount: number;
+  imageTarget: number;
+  imagePlanState?: string | null;
+  previewThumbnailUrl?: string | null;
+  videoStatus: string;
+  videoReady: boolean;
+  videoCount: number;
+  videoTarget: number;
+  videoAspect: "9:16";
+  tiktokStatus?: string;
+};
 export type Page<T> = {
   items: T[]; page: number; page_size: number; total: number; pages: number;
+  visibilityDiagnostic?: { listingKey: string; reason: string };
   last_synced_at: string | null; source_status: string;
 };
 export type AgentStatus = {
@@ -32,6 +117,9 @@ export type Summary = {
   last_synced_at: string | null; last_seen_at: string | null;
   last_inventory_at?: string | null;
   picked_images?: { checked: number; complete: number; missing: number };
+  picked_ideas?: { unlisted: number; listed: number; discarded: number };
+  marketplace?: MarketplaceScope;
+  marketplace_counts?: { all: number; etsy: number; amazon: number };
 };
 export type ObservedDayBucket = { day: string; count: number; pickedCount: number };
 export type ListingScope = "eligible" | "picked" | "later";
@@ -41,7 +129,7 @@ export type ObservedDaysSummary = {
 };
 export type DayGroup = { key: string; label: string; count: number };
 export type DayGroupsSummary = {
-  day: string; pick_state: ListingScope;
+  day: string; pick_state: ListingScope; listing_ideas?: string;
   timezone: "Asia/Ho_Chi_Minh"; start_hour: 6;
   total: number; items: DayGroup[];
 };
@@ -58,6 +146,7 @@ export type DesignAsset = {
   position: string; variant: number; method: string;
   status: string; source: string; output_sha256: string;
   thumbnail_url: string; original_url: string;
+  artwork_kind?: string; native_width?: number | null; native_height?: number | null;
   print_ready: false; rights_status: "unverified";
   manual_qa_required: true; created_at?: string | null;
   inventory_v3?: {
@@ -101,9 +190,11 @@ export type TikTokListingDraft = {
     search_terms_characters_total: number; search_terms_joined_characters: number; };
 };
 export type TikTokListingView = {
-  listingKey?: string; enabled?: boolean; status: string;
+  listingKey?: string; garmentCode?: GarmentCode; enabled?: boolean; status: string;
   job_id?: string | null; draft_only: true;
   title_preview?: string | null; search_terms_preview?: string[];
+  ytrends_keywords_preview?: Array<{keyword: string; status: string; listings: number | null;
+    competition: string | null; as_of_date: string | null}>;
   ytrends_status?: string; qa_status?: string | null;
   error_code?: string | null;
   generation_engine?: "codex" | "gemini"; generation_provider?: string | null;
@@ -141,7 +232,14 @@ export type ListingImageBadge = {
   previewColorObservation?: GarmentColorObservation | null;
   previewColorDisplay?: GarmentColorDisplay;
 };
+export type ListingImageRerun = {
+  jobId: string; listingKey: string; packId: string; slot: number;
+  outputSha256: string; protocol: "CAM_MUSE_IMAGE_SLOT_RERUN_V1";
+  priority: "highest"; status: string; state: string;
+  workerContractReady: boolean; errorCode?: string | null;
+};
 export type ListingImageOutput = {
+  rerun?: ListingImageRerun | null;
   generationSource?: ListingImageGenerationSource;
   colorObservation?: GarmentColorObservation | null;
   colorDisplay?: GarmentColorDisplay;
@@ -167,12 +265,18 @@ export type ReviewAssessment = {
 };
 export type VideoUgcItem = {
   aspectRatio: "9:16" | "16:9"; url: string;
+  garmentCode?: GarmentCode;
   posterUrl?: string; thumbnailUrl?: string; sha256?: string;
   width?: number; height?: number; durationSeconds?: number;
-  qaStatus: "pending_review";
+  qaStatus: "pending_review" | "pass" | "hold";
 };
 export type VideoUgcView = {
+  garmentCode?: GarmentCode;
   status: string; count: number; videos: VideoUgcItem[];
+  targetCount?: number;
+  targetAspectRatios?: VideoUgcItem["aspectRatio"][];
+  verticalReady?: boolean;
+  missingAspectRatios?: VideoUgcItem["aspectRatio"][];
   contentQa?: string | null; artworkSha256?: string | null;
   regeneratingAspectRatios?: VideoUgcItem["aspectRatio"][];
 };
@@ -181,23 +285,55 @@ export type SmsListingIdea = {
   status: "open" | "discarded" | "deleted" | "unverified" | "reported";
   workflow: string | null; observedAt: string | null; evidence: string;
 };
+export type ListingOccasion = { key: string; label: string; primary: boolean };
 export type Listing = {
+  marketplace?: "etsy" | "amazon";
+  amazonAsin?: string | null;
+  parentAsin?: string | null;
+  representativeAsin?: string | null;
+  fulfillmentClass?: string | null;
+  fulfillmentLabel?: string | null;
+  brandName?: string | null;
+  sellerName?: string | null;
+  priceUsd?: number | null;
+  boughtPastMonth?: number | null;
+  bsrClothing?: number | null;
+  bsrSub?: number | null;
+  bsrSubCategory?: string | null;
+  dateFirstAvailable?: string | null;
+  daysOnMarket?: number | null;
+  rating?: number | null;
+  eligibilityGate?: string | null;
+  occasions?: ListingOccasion[];
   smsListingIdeas?: SmsListingIdea[];
   sessionId: string; keyword: string; sourceKind: string; sourceKinds?: string[]; listingKey: string;
   picked: boolean;
+  targetGarments?: GarmentCode[];
+  activeBundleGarment?: GarmentCode;
+  garmentBundles?: GarmentBundleSummary[];
+  videoUgcByGarment?: Partial<Record<GarmentCode, VideoUgcView>>;
+  tiktokListingByGarment?: Partial<Record<GarmentCode, TikTokListingView>>;
   designs?: DesignAsset[];
+  internalReview?: Array<{ id: string; kind: "opaque_design" | "held_design" | "muse_preview" | "picked_preview";
+    label: string; width: number; height: number; print_ready: false }>;
   listingImages?: ListingImageBadge[]; galleryLater?: boolean;
   videoUgc?: VideoUgcView;
   tiktokListing?: TikTokListingView;
   smsPush?: { status: string; code?: string | null; sentAt?: string | null;
     updatedAt?: string | null } | null;
-  extraction?: { job_id?: string | null; status: string; engine?: string;
+  extraction?: {
+    job_id?: string | null; status: string; engine?: string;
+    design_retry?: { state: "waiting" | "running" | "exhausted"; round: number };
+    extension_progress?: { state: string; accepted?: number; expected?: number | null;
+      captured?: number | null; worker_state?: string };
     manual_qa_required?: boolean; reason?: string | null;
     review_flags?: string[]; upscale_factor?: number | null;
     print_ready?: boolean; rights_status?: string;
     candidate_ready?: boolean; candidate_method?: string | null; };
   later?: boolean; laterManual?: boolean; laterReason?: string | null;
   laterScore?: number | null; laterSeedKey?: string | null;
+  // Seasonal server rule (e.g. Halloween); cannot be dismissed or picked.
+  laterAutoKeyword?: string | null;
   pageTitle: string; url: string | null; badge: string | null;
   thumbnailUrl?: string | null; fullImageUrl?: string | null;
   thumbnailOverrideUrl?: string | null;
@@ -212,8 +348,10 @@ export type Listing = {
     occurrences: number | null; keywordCount: number | null; sessionCount: number | null;
     keywordSms?: string[]; keywordSmsQuery?: string; keywordSmsStatus?: string;
     thumbnailUrl?: string | null; fullImageUrl?: string | null;
+    imageUrls?: string[];
     reviewAssessment?: ReviewAssessment | null;} | null;
-  tm: string; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;
+  tmSms?: { code: string; asOf: string };
+  tm: string; tmCommonWord?: boolean; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;
   tmSourceAsOf: string | null; tmMatches?: Mark[] | null;
 };
 export type Keyword = {
@@ -292,6 +430,47 @@ export async function spyFetch<T>(path: string, init?: RequestInit): Promise<T> 
 export function csvPath(tab: "products" | "logs", query: URLSearchParams) {
   return ROOT + (tab === "logs" ? "/logs/export.csv" : "/export.csv") +
     "?" + query.toString();
+}
+export function garmentQuerySuffix(garmentCode?: GarmentCode | null): string {
+  return garmentCode && garmentCode !== "C1717"
+    ? "?garment=" + encodeURIComponent(garmentCode)
+    : "";
+}
+export async function updatePickedListingGarments(
+  listingKey: string,
+  garments: GarmentCode[],
+  mode: "append" | "set" = "append",
+) {
+  return spyFetch<{
+    ok: boolean;
+    listingKey: string;
+    targetGarments: GarmentCode[];
+    activeBundleGarment: GarmentCode;
+    garmentBundles: GarmentBundleSummary[];
+  }>("/listings/" + encodeURIComponent(listingKey) + "/garments", {
+    method: "PUT",
+    body: JSON.stringify({ garments, mode }),
+  });
+}
+export async function advancePickedGarmentBundle(
+  listingKey: string,
+  garmentCode: GarmentCode,
+  reason = "operator_ui_advance",
+) {
+  return spyFetch<{
+    ok: boolean;
+    listingKey: string;
+    advancedGarment: GarmentCode;
+    activeBundleGarment: GarmentCode;
+    garmentBundles: GarmentBundleSummary[];
+  }>(
+    "/listings/" +
+      encodeURIComponent(listingKey) +
+      "/bundles/" +
+      encodeURIComponent(garmentCode) +
+      "/advance",
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
 }
 export function readableTime(value?: string | null): string {
   if (!value) return "—";

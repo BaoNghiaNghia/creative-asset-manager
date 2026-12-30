@@ -4,18 +4,21 @@ import {
   fetchAiOperationsConfiguration, setAiProviderPaused, setGlobalAiEmergencyStop,
   setTenantAiPaused, updateAiBudget, updateAiDefaults, updateAiMetadataPromptTemplate, updateAiVideoPromptTemplate, updateAiOperationsConfiguration,
   updateAiProvider, type AiOpsAudit, type AiOpsConfiguration,
-  type AiOpsProvider, type AiOpsProviderBreakdown,
+  type AiOpsProvider, type AiOpsProviderBreakdown, type ManagedStorageOAuthStatus,
 } from "../../features/ai_operations";
 import { formatCost } from "./presentation";
 import { InventoryGeminiCredentialSettings } from "../inventory/InventoryGeminiCredentialSettings";
 import { CreativeGeminiCredentialSettings } from "./CreativeGeminiCredentialSettings";
 import { GeminiBackupPoolSettings } from "./GeminiBackupPoolSettings";
+import { ImageGenDriveCard, type DriveStatus } from "./ImageGenDriveCard";
+import "./ProvidersCompact.css";
 import { ManagedStorageCredentialSettings } from "./ManagedStorageCredentialSettings";
 import { VideoCdnDeliverySettings } from "./VideoCdnDeliverySettings";
 import { ConfigurationCardHeader, type ConfigurationCardIconName } from "./ConfigurationCardHeader";
 import { AiOperationsActionIcon } from "./AiOperationsActionIcon";
 import geminiSparkle from "../../assets/gemini-sparkle.svg";
 import openAiLogo from "../../assets/openai-logo.svg";
+import driveLogo from "../../assets/logos/google-drive-logo.svg";
 
 type JobPriorityKey = "source_asset_download" | "asset_store" | "asset_analyze" | "asset_index" | "video_analyze" | "video_search_index";
 type JobPriorities = Record<JobPriorityKey, number>;
@@ -150,11 +153,11 @@ rendering style, thread colors, legibility, and exact visible embroidery text.`,
   is_draft: true,
 };
 
-export function ProvidersTab({ metrics, inventoryPermissions = [] }: { metrics: AiOpsProviderBreakdown[]; inventoryPermissions?: readonly string[] }) {
+export function ProvidersTab({ metrics, inventoryPermissions = [], onRefresh }: { metrics: AiOpsProviderBreakdown[]; inventoryPermissions?: readonly string[]; onRefresh?: () => void }) {
   const state = useConfiguration();
   if (state.loading) return <ConfigurationLoading />;
   if (state.error || !state.value) return <ConfigurationError error={state.error} retry={state.reload} />;
-  return <ProviderCards configuration={state.value} metrics={metrics} onChanged={state.apply} onReload={state.reload} inventoryPermissions={inventoryPermissions} />;
+  return <ProviderCards configuration={state.value} metrics={metrics} onChanged={state.apply} onReload={() => { state.reload(); onRefresh?.(); }} inventoryPermissions={inventoryPermissions} />;
 }
 
 export function ConfigurationTab() {
@@ -184,6 +187,52 @@ export function replaceProviderConfiguration(configuration: AiOpsConfiguration, 
   return { ...configuration, providers: configuration.providers.map(item => item.id === provider ? { ...item, ...changes } : item) };
 }
 
+export function GoogleDriveFolderGroup() {
+  const [image, setImage] = useState<DriveStatus | null>(null);
+  const [managed, setManaged] = useState<ManagedStorageOAuthStatus | null>(null);
+  const [round, setRound] = useState(0);
+  const shared = image?.upload_ready === true && managed?.identity_verified === true &&
+    managed.account_matches_imagegen_owner === true && managed.distinct_from_imagegen === true;
+  const mismatch = managed?.identity_verified === true && managed.account_matches_imagegen_owner === false;
+  const sameFolder = managed?.distinct_from_imagegen === false && !!image?.folder_url && image.folder_url === managed.folder_url;
+  return <section className="cam-provider-group" aria-labelledby="provider-storage-title">
+    <div className="cam-drive-account-header">
+      <img src={driveLogo} alt="" width="24" height="24" />
+      <div>
+        <h3 id="provider-storage-title">Google Drive</h3>
+        <p>{shared ? <>Một tài khoản · <b>{managed.account_email || image.expected_account_email}</b> · 2 thư mục</> :
+          mismatch ? "Hai thư mục đang dùng tài khoản khác nhau" :
+          sameFolder ? "Cảnh báo: hai cấu hình trùng thư mục" :
+          "2 thư mục lưu trữ · Chưa xác minh cùng tài khoản"}</p>
+      </div>
+      <button className="cam-providers-refresh-v18" type="button" onClick={() => { setImage(null); setManaged(null); setRound(n => n + 1); }}>Kiểm tra cả hai</button>
+    </div>
+    <div className="cam-provider-storage-grid" key={round}>
+      <ImageGenDriveCard onStatus={setImage} sharedAccount={shared} />
+      <ManagedStorageCredentialSettings onStatus={setManaged} sharedAccount={shared} />
+    </div>
+    <DriveStorageHealth health={managed?.storage_health} />
+  </section>;
+}
+
+export function DriveStorageHealth({health}: {health?: ManagedStorageOAuthStatus["storage_health"]}) {
+  const display = (value?: number) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? String(value) : "—";
+  if (!health?.enabled) return <div className="cam-drive-health" aria-label="Storage Health">
+    <strong>Storage Health</strong><span>{health?.unavailable ? "Chưa đọc được trạng thái" : health ? "Chưa bật điều phối chung" : "Chưa có số liệu"}</span>
+  </div>;
+  return <div className="cam-drive-health" aria-label="Storage Health">
+    <strong>Storage Health</strong>
+    <span>Đang ghi <b>{display(health.active)}/{display(health.limit)}</b></span>
+    <span>Chờ <b>{display(health.waiting)}</b></span>
+    <span>File lớn <b>{display(health.activeLarge)}</b></span>
+    <span>Lỗi tạm thời (tích lũy) <b>{display(health.transient)}</b></span>
+    <span>Journal chờ <b>{display(health.journalPending)}</b></span>
+    {typeof health.cooldownSeconds === "number" && health.cooldownSeconds > 0 && <span className="cam-drive-health-warning">Backoff {display(health.cooldownSeconds)}s</span>}
+    {((health.journalMaxStripe ?? 0) >= 96 || (health.journalUnreadable ?? 0) > 0) && <span className="cam-drive-health-warning">Journal cần đối soát</span>}
+    <small>Ảnh chụp tại lần kiểm tra gần nhất · toàn VPS</small>
+  </div>;
+}
+
 export function ProviderCards({ configuration, metrics, onChanged, onReload, inventoryPermissions = [] }: {
   configuration: AiOpsConfiguration; metrics: AiOpsProviderBreakdown[];
   onChanged: (value: AiOpsConfiguration) => void; onReload: () => void;
@@ -200,7 +249,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     const completed = rows.reduce((sum, row) => sum + row.completed, 0);
     const failed = rows.reduce((sum, row) => sum + row.failed, 0);
     return [provider.id, {
-      count, success: completed + failed ? completed / (completed + failed) : 0,
+      count, hasOutcome: completed + failed > 0, success: completed + failed ? completed / (completed + failed) : 0,
       highestGroupedP95: Math.max(0, ...rows.map(row => row.p95_latency_ms || 0)),
       cost: rows.reduce((sum, row) => sum + row.estimated_cost_micros, 0),
       currency: rows[0]?.currency || "USD",
@@ -233,26 +282,34 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
     finally { setPending(null); }
   }
 
-  return <section className="ops-content cam-providers-v18" aria-labelledby="providers-title">
+  return <section className="ops-content cam-providers-v18 cam-providers-compact cam-provider-table" aria-labelledby="providers-title">
     <div className="ops-section-heading cam-providers-heading-v18">
       <div className="cam-providers-heading-copy-v18">
-        <small className="workspace-page-header-eyebrow">AI Operations · Providers</small>
         <div className="cam-providers-heading-title-v18">
           <h2 id="providers-title">Providers</h2>
           <span className="cam-providers-health-v18">{configuration.providers.filter(provider => provider.enabled && provider.processing_enabled && !provider.paused).length} active · {configuration.providers.filter(provider => !provider.enabled || !provider.processing_enabled || provider.paused).length} inactive</span>
         </div>
-        <p>Tenant controls and today’s provider health. Google Gemini credentials are managed here with masked values only.</p>
       </div>
-      <button className="cam-providers-refresh-v18" type="button" onClick={onReload} aria-label="Refresh provider status">Refresh</button>
+      <button className="cam-providers-refresh-v18" type="button" onClick={onReload} aria-label="Refresh provider status">Làm mới</button>
     </div>
     <ActionMessageToast message={error} tone="error" />
     {audit && <AuditNotice audit={audit} />}
+    {configuration.permissions.platform_admin && <GoogleDriveFolderGroup />}
+    <section className="cam-provider-group" aria-labelledby="provider-ai-title">
+    <h3 id="provider-ai-title">Dịch vụ AI</h3>
     <div className="ops-provider-grid">{configuration.providers.map(provider => {
       const metric = metricByProvider.get(provider.id)!;
       const configureDisabled = pending === provider.id || !(configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant);
       const pauseDisabled = pending === provider.id || !(configuration.permissions.can_emergency_stop ?? configuration.permissions.can_manage_tenant);
       return <article className="ops-provider-card" key={provider.id}>
-        <header><div className="ops-provider-heading">{provider.id === "gemini" && <img className="ops-provider-logo" src={geminiSparkle} alt="" />} {provider.id === "openai" && <img className="ops-provider-logo ops-provider-logo-openai" src={openAiLogo} alt="" />}<div><h3>{provider.label}</h3><span className={`ops-connection ${provider.connection_configured ? "ok" : "off"}`}>{provider.connection_configured ? "Connection configured" : "Connection not configured"}</span></div></div><Status enabled={provider.enabled && provider.processing_enabled && !provider.paused} /></header>
+        <header className="cam-provider-row-heading"><div className="ops-provider-heading">{provider.id === "gemini" && <img className="ops-provider-logo" src={geminiSparkle} alt="" />} {provider.id === "openai" && <img className="ops-provider-logo ops-provider-logo-openai" src={openAiLogo} alt="" />}<div><h3>{provider.label}</h3><span className={`ops-connection ${provider.connection_configured ? "ok" : "off"}`}>{provider.connection_configured ? "Connection configured" : "Connection not configured"}</span></div></div><Status enabled={provider.enabled && provider.processing_enabled && !provider.paused} /></header>
+        <div className="cam-provider-quick">
+          <span>Model mặc định <b>{provider.default_model || "Chưa đặt"}</b></span>
+          <span>Yêu cầu hôm nay <b>{metric.count}</b></span>
+          <span>Thành công <b>{metric.hasOutcome ? (metric.success * 100).toFixed(1) + "%" : "—"}</b></span>
+          {provider.last_error && <span className="cam-provider-error">Lỗi gần nhất <code>{provider.last_error}</code></span>}
+        </div>
+        <details className="cam-provider-details cam-provider-config"><summary>Cấu hình</summary>
         <dl className="ops-provider-summary">
           <div className="ops-provider-summary-mode"><dt>Single</dt><dd>{provider.single_enabled ? "Enabled" : "Disabled"}</dd></div>
           <div className="ops-provider-summary-mode"><dt>Batch</dt><dd>{provider.batch_enabled ? "Enabled" : "Disabled"}</dd></div>
@@ -274,17 +331,18 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
         </div>
         {provider.id === "gemini" && <section className="ops-provider-gemini-credentials" aria-label="Google Gemini credential settings">
           <div className="ops-provider-gemini-credentials-grid">
-            <div className="gemini-creative-key-pool"><CreativeGeminiCredentialSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /><GeminiBackupPoolSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /></div>
-            <div className="gemini-creative-key-pool gemini-inventory-key-pool">
+            <details className="gemini-creative-key-pool cam-provider-details"><summary>API key · Image AI</summary><CreativeGeminiCredentialSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /><GeminiBackupPoolSettings canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded /></details>
+            <details className="gemini-creative-key-pool gemini-inventory-key-pool cam-provider-details"><summary>API key · Inventory AI</summary>
               <InventoryGeminiCredentialSettings canManage={inventoryPermissions.includes("inventory.credentials.manage")} embedded />
               <GeminiBackupPoolSettings kind="inventory" canManage={inventoryPermissions.includes("inventory.credentials.manage")} embedded />
-            </div>
-            <div className="gemini-creative-key-pool">
+            </details>
+            <details className="gemini-creative-key-pool cam-provider-details"><summary>API key · Video AI</summary>
               <CreativeGeminiCredentialSettings kind="video" canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded />
               <GeminiBackupPoolSettings kind="video" canManage={configuration.permissions.can_configure_provider ?? configuration.permissions.can_manage_tenant} embedded />
-            </div>
+            </details>
           </div>
         </section>}
+        </details>
         {confirmProvider === provider.id && <div className="ops-confirm" role="dialog" aria-label={`${provider.paused ? "Resume" : "Pause"} ${provider.label}`}>
           <strong>Confirm {provider.paused ? "resume" : "pause"}</strong><p>Queued work is preserved. A reason is required for the audit log.</p>
           <label>Reason<input autoFocus value={reason} onChange={event => setReason(event.target.value)} /></label>
@@ -292,7 +350,7 @@ export function ProviderCards({ configuration, metrics, onChanged, onReload, inv
         </div>}
       </article>;
     })}</div>
-    {configuration.permissions.platform_admin && <ManagedStorageCredentialSettings />}
+    </section>
   </section>;
 }
 

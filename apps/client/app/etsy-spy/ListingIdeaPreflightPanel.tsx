@@ -1,5 +1,5 @@
 import {useState} from "react";
-import {spyFetch} from "./api";
+import {garmentQuerySuffix, spyFetch, type GarmentCode} from "./api";
 import "./ListingIdeaPreflightPanel.css";
 
 type Design = {id: string; output_sha256: string; position: string; variant?: number};
@@ -35,7 +35,7 @@ const parseLinks = (text: string): VideoLink[] => text.split(/\r?\n/).map(v=>v.t
   return m ? {aspect: m[1] as VideoLink["aspect"], url: m[2].trim()} : {url: line};
 });
 
-export function ListingIdeaPreflightPanel({listingKey, canManage}: {listingKey: string; canManage: boolean}) {
+export function ListingIdeaPreflightPanel({listingKey, canManage, garmentCode}: {listingKey: string; canManage: boolean; garmentCode?: GarmentCode}) {
   const [open,setOpen] = useState(false);
   const [view,setView] = useState<View|null>(null);
   const [draft,setDraft] = useState<Draft>({});
@@ -45,7 +45,7 @@ export function ListingIdeaPreflightPanel({listingKey, canManage}: {listingKey: 
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [message,setMessage] = useState("");
-  const path = "/listings/" + encodeURIComponent(listingKey) + "/listing-idea-preflight";
+  const path = "/listings/" + encodeURIComponent(listingKey) + "/listing-idea-preflight" + garmentQuerySuffix(garmentCode);
   const apply = (next: View) => {
     const value = next.saved || {};
     const selected = next.selected_design;

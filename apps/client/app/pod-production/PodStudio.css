@@ -1,0 +1,36 @@
+/* Shared POD studio; no styles escape the CAM workspace. */
+.pod-production-page{max-width:1640px;width:100%;padding:20px 24px 32px}
+.pod-production-page .pod-page-tabs{justify-content:flex-start;align-items:center;flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:8px 0 12px;margin-bottom:16px}
+.pod-page-tabs>a{flex:0 0 auto;white-space:nowrap;line-height:1.4;padding:9px 13px}
+.pod-page-tabs>a.active{background:#e8effb;box-shadow:inset 0 -2px #315da8;color:#244a90}
+.pod-studio,.pod-overview{min-width:0}
+.pod-tool-header,.pod-studio>.pod-studio-heading{padding:16px 18px;background:#fff;border:1px solid #e1e7ef;border-radius:12px;margin-bottom:14px}
+.pod-tool-header h2,.pod-studio-heading h2{margin:0 0 4px;font-size:17px;font-weight:650;line-height:1.4}
+.pod-tool-header p,.pod-studio-heading p{margin:0;color:#64748b;font-size:13px;line-height:1.5}
+.pod-studio-layout{display:grid;grid-template-columns:minmax(290px,360px) minmax(0,1fr);align-items:start;gap:16px;min-width:0}
+.pod-studio-input,.pod-studio-results{min-width:0;background:#fff;border:1px solid #e1e7ef;border-radius:12px;padding:18px}
+.pod-studio-input{display:flex;flex-direction:column;gap:14px}
+.pod-studio-input .pod-order-fields,.pod-studio-input .pod-control-row{margin:0;display:grid;gap:12px;align-items:stretch}
+.pod-studio-input .pod-order-fields label{min-width:0}
+.pod-studio-input .pod-control-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pod-studio-input .pod-control-row label{grid-column:1/-1}
+.pod-studio-input select,.pod-studio-input textarea,.pod-studio-input input:not([type=checkbox]){width:100%;min-width:0}
+.pod-studio-input textarea{min-height:100px}
+.pod-studio-input .pod-notice{margin:0;font-size:12px;line-height:1.5}
+.pod-step-title{display:flex;gap:9px;align-items:center}
+.pod-step-title span,.pod-step-number{font-size:11px;font-weight:700;color:#315da8;background:#edf3ff;border-radius:6px;padding:5px 7px}
+.pod-step-title h3{margin:0;font-size:14px;font-weight:650}
+.pod-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:20px 12px;border:1.5px dashed #b6c6df;background:#f8faff;border-radius:10px;min-height:180px;color:#29486e}
+.pod-drop.is-dragging,.pod-drop:focus-within{border-color:#315da8;background:#edf3ff}
+.pod-drop-icon,.pod-empty-icon,.pod-tool-icon{display:inline-flex;align-items:center;justify-content:center;border-radius:11px;background:#e8effb;color:#315da8;width:46px;height:46px}
+.pod-drop>span:not(.pod-drop-icon),.pod-drop small{font-size:12px;color:#64748b}
+.pod-button{border:1px solid #bdcbe0;border-radius:7px;background:#fff;padding:7px 12px;color:#315da8;font:inherit;font-size:12px;font-weight:650;cursor:pointer}
+.pod-button:disabled{opacity:.5;cursor:not-allowed}
+.pod-visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;clip:rect(0,0,0,0);overflow:hidden;white-space:nowrap}
+.pod-studio-input .pod-actions{margin:0}
+.pod-studio-input .pod-actions .pod-primary{flex:1}
+.pod-studio-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.pod-studio-empty{display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:390px;padding:30px;text-align:center;border:1px dashed #dbe3ee;background:#fafbfd;border-radius:10px;gap:10px}
+.pod-studio-empty h3{font-size:16px;margin:6px 0 0;color:#253752}
+.pod-studio-empty p{max-width:340px;color:#64748b;font-size:13px;line-height:1.6;margin:0}
+.pod-studio-empty .pod-empty-icon{width:64px;height:64px}

@@ -36,6 +36,10 @@ describe("responsive mobile workspace navigation", () => {
       .toEqual([{ id: "realistic-review-ugc", href: "/realistic-review-ugc", title: "Shopify Assets", shortTitle: "Shopify Assets" }]);
     expect(availableMobileDestinations(["realistic_review_ugc.read"], ["tiktokshop"])
       .map(item => item.id)).toEqual(["tiktokshop"]);
+    expect(availableMobileDestinations(["etsy_spy.read"]).map(item => item.id))
+      .toEqual(["assets", "etsy-spy", "generation"]);
+    expect(availableMobileDestinations(["etsy_spy.read"], ["etsy-spy"]))
+      .toEqual([{ id: "etsy-spy", href: "/etsy-spy", title: "Tiktok Spy", shortTitle: "Tiktok Spy" }]);
   });
 
   it("keeps at most four discoverable tabs and exposes the rest in More", () => {

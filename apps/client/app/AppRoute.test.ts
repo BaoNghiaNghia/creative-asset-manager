@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { requiredPermissionForApplicationRoute, routeForPath, usesDesktopWorkspaceSidebar, workspaceRouteForApplicationRoute, shouldUnmountForMaintenance } from "./AppRoute";
 
 describe("responsive workspace routing", () => {
-  it("keeps Etsy Spy mounted during backend updates but still gates failed authorization", () => {
+  it("keeps Tiktok Spy mounted during backend updates but still gates failed authorization", () => {
     expect(shouldUnmountForMaintenance("etsy-spy", "allowed", true)).toBe(false);
     expect(shouldUnmountForMaintenance("etsy-spy", "allowed", false)).toBe(false);
     expect(shouldUnmountForMaintenance("etsy-spy", "maintenance", true)).toBe(true);
@@ -54,6 +54,10 @@ describe("responsive workspace routing", () => {
     expect(routeForPath("/tiktokshop/scout-ugc")).toBe("tiktokshop-scout-ugc");
     expect(routeForPath("/etsy-spy")).toBe("etsy-spy");
     expect(routeForPath("/etsy-spy/")).toBe("etsy-spy");
+    expect(routeForPath("/tiktok-spy")).toBe("etsy-spy");
+    expect(routeForPath("/tiktok-spy/")).toBe("etsy-spy");
+    expect(routeForPath("/amazon-spy")).toBe("etsy-spy");
+    expect(routeForPath("/amazon-spy/")).toBe("etsy-spy");
     expect(routeForPath("/under-construction")).toBe("under-construction");
     expect(routeForPath("/under-construction/")).toBe("under-construction");
   });

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { spyFetch, type Listing, type DesignAsset } from "./api";
 import { sharedGarmentColors } from "./productColorMatch";
 import { EtsyDeferredImage } from "./EtsyDeferredImage";
+import { ImageProgress, PrivateDesignThumbnails, stoppedDesignReason } from "./ImageProgress";
 import { DesignZoomStage } from "./DesignZoomStage";
 import { C1717_SMS_COLORS } from "./c1717SmsColors";
 
@@ -158,6 +159,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
     const returnFocus = returnFocusRef.current;
     document.body.style.overflow = "hidden";
     const onKey = (event: KeyboardEvent) => {
+      // Let the nested native review dialog own focus and keyboard navigation.
+      if (galleryRef.current?.querySelector("dialog[open]")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setActive(null);
@@ -229,15 +232,30 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
     setHovered(index);
   };
 
-  // No job, QA or waiting-state text belongs in the Picked Design cell.
+  const watermarkHold = item.extraction?.status === "watermark_hold" ||
+    item.extraction?.reason === "watermark_protected_source";
+  const watermarkBadge = watermarkHold ? <span className="etsy-muted"
+    role="status" data-source-review="watermark_hold"
+    title="ChatGPT báo ảnh nguồn có watermark bảo vệ. Cần ảnh gốc hợp lệ hoặc được cấp phép. Không tự tách lại nguồn này."
+    style={{display:"inline-block", fontSize:"11px", fontWeight:600,
+      color:"#b45309", border:"1px solid currentColor", borderRadius:"5px",
+      padding:"3px 6px", margin:"2px 0"}}>
+    Watermark · Cần thay nguồn
+  </span> : null;
+  // ImageProgress renders worker outcomes for both Eligible and Picked.
   if (designs.length === 0) {
+    if (item.internalReview?.some(x => x.kind === "opaque_design" || x.kind === "held_design")) return null;
+    if (watermarkBadge) return watermarkBadge;
+    if (item.extraction?.design_retry || item.extraction?.extension_progress ||
+        item.extraction?.status === "processing" ||
+        stoppedDesignReason(item) ||
+        (item.extraction?.status === "needs_review" && item.extraction.job_id)) return null;
     if (!item.picked) {
       const status = item.extraction?.status;
-      const label = status === "processing" ? "Đang tách design"
-        : status === "pending" || status === "retry" ? "Chờ tách"
+      const label = status === "pending" || status === "retry" ? "Chờ tách"
         : status === "failed" ? "Tách lỗi"
         : status === "disabled" ? "Tạm dừng"
-        : status === "needs_ai" ? "Đang chờ xử lý"
+        : status === "needs_ai" ? "Chưa có thông tin kết quả"
         : "Chưa tách";
       return <span className="etsy-muted" title={label}>{label}</span>;
     }
@@ -375,7 +393,7 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
   return <>
     <div className="etsy-design-thumbnails"
       aria-label={`Ảnh thiết kế sản phẩm ${item.listingKey}`}>
-      {designs.slice(0, 3).map((design, index) => (
+      {designs.map((design, index) => (
         <button key={design.job_id + ":" + design.id} type="button"
           className="etsy-design-thumb"
           onPointerEnter={event => {
@@ -395,6 +413,7 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
           <EtsyDeferredImage src={design.thumbnail_url} alt="" />
         </button>
       ))}
+      <PrivateDesignThumbnails item={item} watermarkHold={watermarkHold} />
     </div>
 
     {hoveredDesign && active === null && createPortal(
@@ -474,7 +493,20 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
               <footer className="etsy-design-gallery-viewer-footer">
                 <div className="etsy-design-gallery-current" aria-live="polite">
                   <strong>{selectedPosition.label} · {selectedVariant}</strong>
-                  <span>{selected + 1} / {designs.length} thiết kế</span>
+                  <div className="etsy-design-gallery-current-details">
+                    <span>{selected + 1} / {designs.length} thiết kế</span>
+                    {typeof preview.native_width === "number" && typeof preview.native_height === "number" &&
+                      Number.isInteger(preview.native_width) && Number.isInteger(preview.native_height) &&
+                      preview.native_width > 0 && preview.native_height > 0 &&
+                      <span className="etsy-design-gallery-resolution"
+                        data-resolution-status={(preview.native_width > 1000 || preview.native_height > 1000) ? "recorded" : "low"}
+                        title={(preview.native_width > 1000 || preview.native_height > 1000)
+                          ? "Đạt ngưỡng kích thước PNG; chưa xác nhận chất lượng in."
+                          : "Chưa đạt ngưỡng kích thước PNG: ít nhất một chiều phải lớn hơn 1000 px."}
+                        aria-label={`Kích thước design ${preview.native_width} × ${preview.native_height} px`}>
+                        {preview.native_width}×{preview.native_height} px
+                      </span>}
+                  </div>
                 </div>
                 <div className="etsy-design-gallery-navigation" aria-label="Chuyển ảnh">
                   <button type="button" aria-label="Thiết kế trước" title="Thiết kế trước (←)"
@@ -493,6 +525,8 @@ export function DesignCell({ item, onPreviewStart, canRetry = false, onRetryQueu
               </footer>
             </div>
             <aside className="etsy-design-gallery-side" aria-label="Vị trí và ảnh thiết kế">
+              {watermarkBadge}
+              <ImageProgress item={item} inGallery />
               <section className="etsy-design-gallery-side-section etsy-design-gallery-placement">
                 <div className="etsy-design-gallery-section-heading">
                   <strong>Vị trí in</strong>

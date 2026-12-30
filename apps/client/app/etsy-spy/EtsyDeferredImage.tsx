@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useRef, useState, type ImgHTMLAttributes 
 const observed = new Map<Element, () => void>();
 let sharedObserver: IntersectionObserver | null = null;
 
-function observeNearViewport(node: Element, reveal: () => void): () => void {
+export function observeNearViewport(node: Element, reveal: () => void): () => void {
   if (typeof IntersectionObserver === "undefined") {
     reveal();
     return () => {};
@@ -109,6 +109,8 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const finishRef = useRef<(() => void) | null>(null);
+  const failureRef = useRef(onFailure);
+  failureRef.current = onFailure;
   const reveal = useCallback(() => setNearUrl(src), [src]);
   const requested = eager || requestedUrl === src;
   const loaded = loadedUrl === src;
@@ -124,7 +126,10 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
     return queueThumbnail(finish => {
       finishRef.current = finish;
       setRequestedUrl(src);
-    }, () => setFailedUrl(src));
+    }, () => {
+      setFailedUrl(src);
+      failureRef.current?.();
+    });
   }, [src, eager, nearUrl]);
 
   useEffect(() => {
@@ -152,6 +157,7 @@ export const EtsyDeferredImage = memo(function EtsyDeferredImage({
         Native lazy would delay images a second time after entering the queue. */}
     <img {...imageProps} ref={target}
       className={className}
+      referrerPolicy={imageProps.referrerPolicy ?? "no-referrer"}
       src={requested && !failed ? src : undefined}
       loading="eager" decoding="async"
       data-image-state={state}

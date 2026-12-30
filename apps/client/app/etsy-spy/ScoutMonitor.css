@@ -1,0 +1,30 @@
+.scout-monitor {
+  box-sizing: border-box; width: min(960px, 95vw); max-height: 90dvh;
+  margin: auto; padding: 0; overflow: auto; border: 1px solid #d6dfe8;
+  border-radius: 14px; color: #172b40; background: #f5f8fb; font: inherit; font-size: 13px;
+}
+.scout-monitor::backdrop { background: #10243566; }
+.scout-monitor header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.scout-monitor > header { position: sticky; top: 0; background: white; padding: 14px 18px; border-bottom: 1px solid #d6dfe8; }
+.scout-monitor h2 { margin: 0 0 3px; font-size: 18px; }
+.scout-monitor small, .scout-monitor dt { color: #53677b; }
+.scout-monitor button { border: 1px solid #ccd6e0; border-radius: 7px; background: white; color: inherit; padding: 8px 12px; cursor: pointer; }
+.scout-monitor button:hover { background: #eff4fa; }
+.scout-monitor > p { padding-inline: 16px; }
+.scout-stations { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,350px),1fr)); gap: 12px; padding: 14px; }
+.scout-stations article { background: white; border: 1px solid #d6dfe8; border-radius: 10px; padding: 16px; min-width: 0; overflow-wrap: anywhere; }
+.scout-stations header strong { font-size: 14px; }
+.scout-stations header span { background: #e4f5ec; color: #126743; padding: 4px 8px; border-radius: 6px; font-weight: 600; }
+.scout-monitor [data-warn="true"], .scout-monitor [role="alert"] { color: #98360d; background: #fff1dc; }
+.scout-stations dl { display: grid; grid-template-columns: 1fr auto; gap: 4px; font-size: 12px; }
+.scout-stations dd { margin: 0; font-variant-numeric: tabular-nums; }
+.scout-stations progress { display: block; width: 100%; margin-top: 6px; height: 8px; accent-color: #08775e; }
+.scout-stations ul { margin: 12px 0 0; list-style: none; padding: 0; }
+.scout-stations li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(76px, 33%); gap: 10px; align-items: center; border-top: 1px solid #e3e9ef; padding: 8px 0; }
+.scout-stations li span:last-child { color: #42617a; text-align: right; font-size: 12px; }
+.scout-stations li [data-warn="true"]:last-child { color: #98360d; }
+@media(max-width: 520px) {
+  .scout-stations { padding: 8px; }
+  .scout-stations article { padding: 12px; }
+  .scout-monitor > header { padding: 10px; }
+}

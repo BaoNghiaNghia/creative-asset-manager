@@ -53,6 +53,7 @@ describe("WorkspacePageHeader", () => {
 
   it("places the authenticated account avatar after all actions on the requested workspaces", () => {
     const account = { display_name: "Test Account", email: "test@example.com", avatar_url: "https://lh3.googleusercontent.com/test-avatar" };
+    expect(WORKSPACE_PAGE_HEADERS["etsy-spy"].title).toBe("Tiktok Spy");
     for (const route of ["etsy-spy", "tiktokshop", "realistic-review-ugc"] as const) {
       const html = renderToStaticMarkup(<WorkspaceAccountContext.Provider value={account}>
         <WorkspacePageHeader route={route} actions={<button>Last action</button>} />

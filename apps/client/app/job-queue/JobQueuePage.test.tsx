@@ -98,5 +98,11 @@ describe("JobQueuePage", () => {
     expect(jobStatusLabel({ status: "pending", is_deferred: false })).toBe("Queued");
     expect(jobStatusLabel({ status: "pending", is_deferred: true })).toBe("Waiting");
     expect(jobStatusLabel({ status: "pending", is_deferred: true, waiting_reason: "gemini_image_quota_deferred" })).toBe("Waiting for Gemini quota");
+    expect(jobStatusLabel({ status: "pending", is_deferred: true, waiting_reason: "gemini_quota_deferred" })).toBe("Waiting for Gemini quota");
+    expect(jobStatusLabel({ status: "retry", is_deferred: true, waiting_reason: "gemini_model_pool_temporarily_unavailable" })).toBe("Waiting for Gemini model pool");
+    expect(jobStatusLabel({ status: "retry", is_deferred: true, waiting_reason: "ai_model_rate_limited" })).toBe("Waiting for model rate limit");
+    expect(jobStatusLabel({ status: "pending", is_deferred: true, waiting_reason: "ai_provider_rate_limited" })).toBe("Waiting for provider rate limit");
+    expect(jobStatusLabel({ status: "pending", is_deferred: true, waiting_reason: "future_code" })).toBe("Waiting");
+    expect(jobStatusLabel({ status: "completed", is_deferred: false, waiting_reason: "gemini_image_quota_deferred" })).toBe("Completed");
   });
 });
