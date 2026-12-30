@@ -157,7 +157,7 @@ def sms_tiktok_target_video_plan(table_links):
             "fields_alone_satisfy_target": False}
 
 
-def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count, saved, table_links=None):
+def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count, saved, table_links=None, design_tm=None):
     """Join existing read projections. Operator attestations never become live SMS receipts."""
     saved = saved if isinstance(saved, dict) else {}
     source = source or {}
@@ -188,6 +188,35 @@ def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count
     require(bool(saved.get("niche")), "niche_missing")
     require(bool(chosen and saved.get("rights_review_sha256") == chosen["output_sha256"]),
             "design_rights_review_required")
+    from .phrase_screening_v2 import screen_outbound_copy
+    seo_tm = (
+        screen_outbound_copy(
+            title=str(result.get("title") or ""),
+            highlights=result.get("highlights") if isinstance(result.get("highlights"), list) else [],
+            search_terms=result.get("search_terms") if isinstance(result.get("search_terms"), list) else [],
+            description=str(result.get("description") or ""),
+            target_garment=saved.get("garment_code"),
+        )
+        if result.get("title")
+        else None
+    )
+    if seo_tm is not None and seo_tm.risk == "potential_conflict":
+        blocks.append("outbound_seo_trademark_conflict")
+
+    design_live = int(getattr(design_tm, "live_count", 0) or 0) if design_tm is not None else 0
+    design_risk = getattr(design_tm, "risk", None) if design_tm is not None else None
+    design_matches = (
+        list(getattr(design_tm, "matched_json", None) or [])
+        if design_tm is not None and isinstance(getattr(design_tm, "matched_json", None), list)
+        else []
+    )
+    design_phrases = getattr(design_tm, "title", None) if design_tm is not None else None
+    if design_live > 0:
+        warnings.append("design_tm_ip_conflict_detected")
+        if not (chosen and saved.get("rights_review_sha256") == chosen["output_sha256"]):
+            blocks.append("design_tm_ip_conflict_detected")
+    elif design_risk == "warning":
+        warnings.append("design_tm_ip_review_advised")
     template = saved.get("template") or {}
     require(bool(saved.get("shop") and template.get("id") and template.get("name")
                  and template.get("version") and template.get("shop") == saved.get("shop")
@@ -245,6 +274,13 @@ def compose(*, listing_key, source, seo, designs, video_ugc, listing_image_count
         "sms_video_share_prepare_required": True,
         "sms_video_upload_requested": False,
         "listing_image_count": listing_image_count, "saved": saved,
+        "trademark_preflight": {
+            "seo_risk": seo_tm.risk if seo_tm is not None else "not_checked",
+            "seo_conflicts": [m["markText"] for m in (seo_tm.matches if seo_tm else []) if m.get("severity") == "conflict"],
+            "design_risk": design_risk or "not_checked",
+            "design_conflicts": [m.get("markText") for m in design_matches if isinstance(m, dict) and m.get("severity") == "conflict"],
+            "design_phrases": design_phrases,
+        },
         "blockers": blocks, "warnings": warnings,
         "ready_for_sms_payload_review": not blocks, "ready_for_sms_submit": False,
         "submitted_to_sms": False,

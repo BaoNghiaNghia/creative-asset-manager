@@ -198,8 +198,12 @@ def missing_amazon_eligible_query(tenant: str):
 
 
 def amazon_eligible_order():
+    from sqlalchemy import case
     from app.modules.amazon_spy.model import AmazonSpyListing
+    # Clean / pending Title TM listings extract Design PNGs ahead of confirmed Title TM conflicts.
+    tm_penalty = case((AmazonSpyListing.tm_risk == "potential_conflict", 1), else_=0)
     return (
+        tm_penalty.asc(),
         AmazonSpyListing.observed_at.desc().nulls_last(),
         AmazonSpyListing.demand_score.desc().nulls_last(),
         AmazonSpyListing.listing_key.asc(),
@@ -289,8 +293,19 @@ def verified_candidates(db, query):
 
 
 def eligible_order():
+    from sqlalchemy import case
+    from .model import EtsySpyTrademark
+    # Deprioritize listings already confirmed LIVE conflict on Title so clean Eligible rows extract first.
+    title_tm_conflict = select(literal(1)).where(
+        EtsySpyTrademark.tenant_id == EtsySpyListing.tenant_id,
+        EtsySpyTrademark.agent_id == EtsySpyListing.agent_id,
+        EtsySpyTrademark.check_id == EtsySpyListing.tm_key,
+        EtsySpyTrademark.kind == "product",
+        EtsySpyTrademark.live_count > 0,
+    ).correlate(EtsySpyListing).exists()
     # Same clock as the UI. Re-observed listings retain their immutable source.
-    return (EtsySpyListing.observed_at.desc().nulls_last(),
+    return (case((title_tm_conflict, 1), else_=0).asc(),
+            EtsySpyListing.observed_at.desc().nulls_last(),
             EtsySpyListing.demand_score.desc().nulls_last(),
             EtsySpyListing.listing_key, EtsySpyListing.agent_id,
             EtsySpyListing.source_session_id, EtsySpyListing.keyword, EtsySpyListing.source_kind)

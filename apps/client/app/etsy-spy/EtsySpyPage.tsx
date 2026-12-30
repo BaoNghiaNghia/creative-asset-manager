@@ -139,7 +139,7 @@ type Options = {
   pickState: "eligible" | "picked" | "later";
   listingIdeas: ListingIdeaView;
   blacklistView: boolean; winKeywordsView: boolean; galleryMode?: boolean;
-  observedDay: string; group: string;
+  observedDay: string; group: string; tm: string;
   sessionId: string; source: string; badge: string;
   status: string; level: string; phase: string; sort: string; dir: "asc" | "desc";
 };
@@ -171,7 +171,7 @@ export function recentObservedDays(today: string): string[] {
 
 const baseOptions: Options = {
   tab: "products", page: 1, pageSize: 200, q: "", marketplace: "all", pickState: "eligible", listingIdeas: "active",
-  blacklistView: false, winKeywordsView: false, observedDay: vietnamCalendarDay(), group: "",
+  blacklistView: false, winKeywordsView: false, observedDay: vietnamCalendarDay(), group: "", tm: "",
   sessionId: "", source: "", badge: "", status: "", level: "", phase: "",
   sort: "observedAt", dir: "desc",
 };
@@ -196,6 +196,7 @@ function fromLocation(): Options {
         : p.get("pick_state") === "picked" ? "all" : vietnamCalendarDay(),
     listingIdeas: parseListingIdeaView(p.get("listing_ideas")),
     group: (p.get("group") || "").slice(0,40),
+    tm: !wasLogsTab && p.get("tm") === "hide_live" ? "hide_live" : "",
     page: Math.max(1, Math.min(100000, Number(p.get("page")) || 1)),
     pageSize: [200, 400, 1000].includes(Number(p.get("page_size"))) ? Number(p.get("page_size")) : 200,
     q: wasLogsTab ? "" : p.get("q") || "", sessionId: p.get("session_id") || "",
@@ -219,6 +220,7 @@ function queryFor(o: Options): URLSearchParams {
     else if (o.pickState === "picked") query.set("listing_ideas", o.listingIdeas);
     query.set("observed_day", gallery ? "all" : o.observedDay);
     if (!gallery && o.group) query.set("group", o.group);
+    if (!gallery && o.tm) query.set("tm", o.tm);
     if (o.marketplace !== "all") query.set("marketplace", o.marketplace);
   }
   if (o.tab === "products" && o.blacklistView) query.set("panel", "blacklist");
@@ -241,6 +243,7 @@ function apiQuery(o: Options): URLSearchParams {
   result.delete("status");
   result.delete("level");
   result.delete("phase");
+  if (o.tab !== "products") result.delete("tm");
   if (o.tab === "products") {
     if (result.get("observed_day") === "all") result.delete("observed_day");
     for (const key of ["source", "badge"] as const) if (o[key]) result.set(key, o[key]);
@@ -666,6 +669,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             title={item.laterReason || "Grouped by Later keyword theme"}>
             {item.laterManual ? "Later mẫu" : item.laterAutoKeyword ? "Theo mùa" : "Tự gom"} · {item.laterReason || "Chủ đề thiết kế liên quan"}
           </small>}
+          {item.picked && !showTrademark && <TrademarkSignal item={item} onChanged={onListingQueued} />}
           {item.picked && <GarmentBundleBar
             item={item}
             activeGarment={activeGarment}
@@ -678,7 +682,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
         </div>
       </div>
     </td>
-    {showTrademark && <td data-etsy-col="trademark"><TrademarkSignal item={item} /></td>}
+    {showTrademark && <td data-etsy-col="trademark"><TrademarkSignal item={item} onChanged={onListingQueued} /></td>}
     {showDesign && <td className="etsy-design-cell" data-etsy-col="design"><DesignCell item={item}
       canRetry={canPick && item.picked} onRetryQueued={onListingQueued}
       onPreviewStart={() => setImagePreview(null)} />
@@ -1750,6 +1754,7 @@ export function EtsySpyPage() {
       activeProductFilters.push("Nhóm: " + (groupName || options.group));
     }
     if (options.q.trim()) activeProductFilters.push("Tìm: " + options.q.trim());
+    if (options.tm) activeProductFilters.push("TM: " + (options.tm === "hide_live" ? "Ẩn TM đỏ" : options.tm));
     if (options.badge) activeProductFilters.push("Badge: " + options.badge);
     if (options.source) activeProductFilters.push("Nguồn: " + options.source);
     if (options.sessionId) activeProductFilters.push("Session: " + options.sessionId);
@@ -1771,7 +1776,7 @@ export function EtsySpyPage() {
   const clearProductFilters = () => {
     cancelPendingSearch();
     setTypedSearch("");
-    update({ q: "", marketplace: "all", observedDay: "all", group: "", badge: "",
+    update({ q: "", marketplace: "all", observedDay: "all", group: "", tm: "", badge: "",
       source: "", sessionId: "", listingIdeas: "active" });
   };
   // Render only buckets actually returned while upgrading 10-, 14-, and
@@ -1794,7 +1799,7 @@ export function EtsySpyPage() {
     cancelPendingSearch();
     setTypedSearch("");
     update({
-      tab, q: "", sessionId: "", source: "", badge: "", group: "",
+      tab, q: "", sessionId: "", source: "", badge: "", group: "", tm: "",
       status: "", level: "", phase: "", pickState: "eligible", listingIdeas: "active",
       blacklistView: false, winKeywordsView: false, galleryMode: false,
       // Each product KPI card starts at Today + All groups, not the previous date/theme.
@@ -2106,6 +2111,17 @@ export function EtsySpyPage() {
               <span aria-hidden="true" className="etsy-facet-chevron">{facetsExpanded ? "⌃" : "⌄"}</span>
             </button>
             <div className="etsy-adaptive-quick-actions">
+              {(options.pickState === "eligible" || options.pickState === "picked") && (
+                <button
+                  type="button"
+                  className={"etsy-tm-quick-filter" + (options.tm === "hide_live" ? " active" : "")}
+                  aria-pressed={options.tm === "hide_live"}
+                  title="Ẩn các mẫu dính Trademark hoặc Bản quyền đỏ trên Title / PNG Design đã tách"
+                  onClick={() => update({ tm: options.tm === "hide_live" ? "" : "hide_live" })}
+                >
+                  Ẩn TM đỏ
+                </button>
+              )}
               <label htmlFor="etsy-quick-sort">Sắp xếp</label>
               <select id="etsy-quick-sort" aria-label="Sắp xếp sản phẩm"
                 value={columns.some(column => column.id === options.sort) || (options.pickState === "picked" && isMediaSort(options.sort)) ? options.sort : "observedAt"}

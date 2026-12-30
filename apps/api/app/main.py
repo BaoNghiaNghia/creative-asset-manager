@@ -208,6 +208,7 @@ async def lifespan(_app: FastAPI):
     shadow_started = False
     etsy_logs_task = None
     etsy_tm_task = None
+    design_tm_task = None
     muse_recovery_task = None
     muse_watchdog_task = None
     jenca_monitor_task = None
@@ -223,8 +224,9 @@ async def lifespan(_app: FastAPI):
         shadow_started = True
         etsy_logs_task = asyncio.create_task(_periodic_etsy_system_logs())
         if (settings.DATABASE_URL or "").startswith("postgresql"):
-            from app.modules.etsy_spy import title_screening
+            from app.modules.etsy_spy import design_tm_screening, title_screening
             etsy_tm_task = asyncio.create_task(title_screening.serve(SessionLocal))
+            design_tm_task = asyncio.create_task(design_tm_screening.serve(SessionLocal))
         from app.modules.muse_bridge.queue_recovery import recovery_enabled
         from app.modules.muse_bridge import jenca_control
         if jenca_control.monitor_enabled():
@@ -247,6 +249,12 @@ async def lifespan(_app: FastAPI):
             picked_approval_task = asyncio.create_task(picked_native_approval.serve())
         yield
     finally:
+        if design_tm_task is not None:
+            design_tm_task.cancel()
+            try:
+                await design_tm_task
+            except asyncio.CancelledError:
+                pass
         if etsy_tm_task is not None:
             etsy_tm_task.cancel()
             try:

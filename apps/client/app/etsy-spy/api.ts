@@ -139,6 +139,8 @@ export type Session = {
 };
 export type Mark = {
   markText: string; serialNumber: string; liveStatus: string;
+  matchedText?: string; category?: string; surface?: string; severity?: string;
+  owner?: string; reason?: string; position?: string;
   type?: string; filedOn?: string; registeredOn?: string; source?: string;
 };
 export type DesignAsset = {
@@ -353,6 +355,9 @@ export type Listing = {
   tmSms?: { code: string; asOf: string };
   tm: string; tmCommonWord?: boolean; tmStatus: string; tmSource: string | null; tmCheckedAt: string | null;
   tmSourceAsOf: string | null; tmMatches?: Mark[] | null;
+  tmTitle?: string; tmDesign?: string; tmDesignPhrases?: string | null;
+  tmDesignCheckedAt?: string | null; tmTriggerSurface?: string | null;
+  tmPrimaryConflict?: string | null;
 };
 export type Keyword = {
   sessionId: string; id: string; parentId: string | null; keyword: string;
@@ -470,6 +475,26 @@ export async function advancePickedGarmentBundle(
       encodeURIComponent(garmentCode) +
       "/advance",
     { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+export async function checkExtractedDesignTrademark(
+  listingKey: string,
+  force = false,
+) {
+  return spyFetch<{
+    status: string;
+    listing_key: string;
+    risk?: string;
+    live_count?: number;
+    review_count?: number;
+    phrases?: string;
+    matches?: Mark[];
+    advisory?: string;
+  }>(
+    "/trademarks/check-design/" +
+      encodeURIComponent(listingKey) +
+      (force ? "?force=true" : ""),
+    { method: "POST" },
   );
 }
 export function readableTime(value?: string | null): string {

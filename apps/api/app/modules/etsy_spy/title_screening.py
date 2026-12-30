@@ -1,39 +1,52 @@
-"""Tenant-scoped post-Spy title screening. No provider calls on sync or reads."""
+"""Tenant-scoped post-Spy title screening V2 (Etsy + Amazon).
+
+Uses Phrase Screener V2 (`marks_v2.sqlite` + Protected Product Terms + Curated IP / Fuzzy Evasion).
+Never checks single common English dictionary words and never glues phrases across punctuation clauses.
+No remote provider calls on sync or reads.
+"""
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import re
-
 import sqlite3
-from contextlib import closing
-from sqlalchemy import and_, or_, select, text
+from typing import Any
+
+from sqlalchemy import and_, inspect as sa_inspect, or_, select, text, update
 
 from .model import EtsySpyAgent as Agent, EtsySpyListing as L, EtsySpyTrademark as T
+from .phrase_screening_v2 import (
+    SOURCE_V2,
+    normalize_clause_text,
+    open_index as _open_phrase_index,
+    resolve_index_path,
+    screen_text,
+    split_clauses,
+)
 
 LOG = logging.getLogger("uvicorn.error")
-SOURCE = "USPTO · Class 025 (offline)"
-LIMIT = 32
+SOURCE = SOURCE_V2
+LIMIT = 128
 TTL = timedelta(days=30)
 RELEASE = Path(__file__).resolve().parents[5]
 FEED = RELEASE.parent.parent.joinpath("ops", "etsy-tm-sms-v1.json")
-INDEX = FEED.parent.joinpath("etsy-tm-data", "marks.sqlite")
-SPLIT = re.compile(r"[^a-z0-9]+")
-BLANK = re.compile(r"\b(?:comfort colou?rs?(?: (?:1717|1566|6014))?|gildan(?: (?:18000|18500|5000))?|bella canvas(?: 3001)?|c1717)\b")
+INDEX = resolve_index_path()
 CODES = re.compile(r"R-[0-9]{1,12}")
 
 
-def now():
+def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-@lru_cache(maxsize=1)
-def _read_feed(path, stamp):
+@lru_cache(maxsize=2)
+def _read_feed(path: Path, stamp: tuple[int, int]):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if data.get("enabled") is not True or not re.fullmatch(
         r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", data["agent_id"]
@@ -65,127 +78,97 @@ def sms_flags(db, tenant, keys):
     cfg = feed()
     if not cfg:
         return {}
-    hits = {k: {"code": cfg["dropped"][k], "asOf": cfg["as_of"]}
-            for k in keys if k in cfg["dropped"]}
-    if hits and db.scalar(select(Agent.id).where(
-        Agent.tenant_id == tenant, Agent.id == cfg["agent_id"], Agent.active.is_(True)
-    )):
+    hits = {
+        k: {"code": cfg["dropped"][k], "asOf": cfg["as_of"]}
+        for k in keys
+        if k in cfg["dropped"]
+    }
+    if hits and db.scalar(
+        select(Agent.id).where(
+            Agent.tenant_id == tenant, Agent.id == cfg["agent_id"], Agent.active.is_(True)
+        )
+    ):
         return hits
     return {}
 
 
-def norm(s):
-    return SPLIT.sub(" ", s.casefold()).strip()
+def norm(s: str) -> str:
+    return normalize_clause_text(s, strip_blanks=False)
 
 
-
-GENERIC = frozenset("""a the and or an of for with my i on in this to at by is are as it its
-shirt shirts t shirt tee tees tshirt tshirts tank top hoodie hoodies sweatshirt sweatshirts
-crewneck crewnecks long sleeve unisex gift gifts graphic graphics retro vintage trendy print
-printed women woman mens men girls boys kids design apparel funny cute style comfort colors
-oversized cotton christmas holiday matching youth adult adults embroidered personalized
-2024 2025 2026 2027 day birthday best family him her sale limited edition lovers lover
-black white red blue pink green brown yellow gray get were our some these them but now new only here me tell all""".split())
-
-
-# A common single word can be an actual registered mark. Preserve its status,
-# evidence and LIVE filter. Only de-emphasize it when no other signal is present.
-COMMON = frozenset("""love heart mom dad mama mother father grandma grandpa son daughter
-sister brother boyfriend girlfriend girl boy man cat cats dog dogs bird animal bear
-winter fall summer spring cozy ugly party game sports sport team ball gamer dance
-music art vacation trip crew jumper bow floral stars gold dark moon nature light
-hand face sky sun school teacher sunday favorite cute happy anniversary year time
-day night life big little small baby one two just you not from what can we their
-mine your them they about have be do been more out when who how why where like
-no off so up will us go way too idea inspired vibes funny gift""".split())
-
-
-def terms(title):
-    """Only contiguous title words. Drop supplier names and generic apparel phrases."""
-    if not title or not BLANK.sub(" ", norm(title)).strip():
+def terms(title: str) -> list[str]:
+    """Contiguous clause-bounded phrases (`2..7` words) + protected 1-word product/IP terms."""
+    if not title or not normalize_clause_text(title, strip_blanks=True):
         return []
-    seq = norm(title).split()[:90]
-    result = {}
-    for size in range(1, min(len(seq), 8) + 1):
-        for start in range(len(seq) - size + 1):
-            part = seq[start:start+size]
-            phrase = " ".join(part)
-            if not any(w not in GENERIC and len(w) > 1 and not w.isnumeric() for w in part):
-                continue
-            if len(phrase) < 3 or phrase.isnumeric() or BLANK.search(phrase) or phrase == "gildan":
-                continue
-            result[phrase] = None
-            if len(result) >= 180:
-                return list(result)
+    clauses = split_clauses(title, strip_blanks=True)
+    result: dict[str, None] = {}
+    for tokens in clauses:
+        n = len(tokens)
+        for size in range(2, min(n, 7) + 1):
+            for start in range(n - size + 1):
+                phrase = " ".join(tokens[start : start + size])
+                if len(phrase) >= 3 and not phrase.isnumeric():
+                    result[phrase] = None
+                    if len(result) >= 180:
+                        return list(result)
     return list(result)
 
 
-def match_index(index, title):
-    phrases = terms(title)
-    if not phrases:
-        return "needs_review", "insufficient", []
-    marks = []
-    # Index lookup only. Cap evidence before returning it to the web API.
-    # Select one representative per phrase and state *before* capping the
-    # evidence. Otherwise a common word with many filings buries other marks.
-    rows = index.execute(
-        "SELECT phrase, serial, state, code, registered FROM ("
-        "SELECT *, row_number() OVER (PARTITION BY phrase, state "
-        "ORDER BY registered DESC, serial DESC) AS rn FROM marks WHERE phrase IN ("
-        + ",".join("?" for _ in phrases) + ")) WHERE rn=1 "
-        "ORDER BY (state='LIVE') DESC, (state='UNKNOWN') DESC, "
-        "length(phrase) DESC, registered DESC, serial DESC", phrases,
-    )
-    for phrase, serial, state, code, registered in rows:
-        if not re.fullmatch(r"[0-9]{8}", serial):
-            continue
-        marks.append({"markText": phrase, "serialNumber": serial, "liveStatus": state,
-                      "source": SOURCE, "statusCode": code, "class": "025"})
-    live = [m for m in marks if m["liveStatus"] == "LIVE"]
-    unknown = any(m["liveStatus"] == "UNKNOWN" for m in marks)
-    if live:
-        risk = "common_word" if not unknown and all(
-            m["markText"] in COMMON for m in live
-        ) else "potential_conflict"
-        marks.sort(key=lambda m: (m["liveStatus"] != "LIVE", m["markText"] in COMMON))
-    else:
-        risk = "warning" if unknown else "dead_only" if marks else "no_match"
-    marks = marks[:10]
-    return "complete", risk, marks
+def match_index(index: sqlite3.Connection, title: str):
+    verdict = screen_text(title, index=index, surface="title", strip_blanks=True, allow_product_terms=True)
+    return verdict.status, verdict.risk, verdict.matches
 
 
-def open_index():
-    db = sqlite3.connect(INDEX.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=.15)
-    db.execute("PRAGMA trusted_schema=OFF")
-    db.execute("PRAGMA query_only=ON")
-    db.execute("PRAGMA cache_size=-4096")
-    return db
+def open_index() -> sqlite3.Connection:
+    return _open_phrase_index(INDEX)
 
 
 def tenant_for(db, config):
-    # One active pairing establishes the tenant. No discovery of other customers.
-    return db.scalar(select(Agent.tenant_id).where(
-        Agent.id == config["agent_id"], Agent.active.is_(True)))
+    return db.scalar(
+        select(Agent.tenant_id).where(Agent.id == config["agent_id"], Agent.active.is_(True))
+    )
 
 
 def guard(db):
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SET LOCAL lock_timeout = '200ms'"))
-        db.execute(text("SET LOCAL statement_timeout = '1800ms'"))
+        db.execute(text("SET LOCAL statement_timeout = '2400ms'"))
 
 
-def candidates(db, tenant, stamp, asof):
+def candidates(db, tenant: str, stamp: datetime, asof: datetime):
     linked = and_(T.tenant_id == L.tenant_id, T.agent_id == L.agent_id, T.check_id == L.tm_key)
-    due = or_(T.check_id.is_(None), and_(T.kind == "product", or_(
-        T.checked_at.is_(None), T.checked_at < stamp - TTL,
-        and_(T.source == SOURCE, T.source_as_of < asof),
-        and_(T.status.in_(["pending", "running"]), T.checked_at < stamp - timedelta(minutes=10)))))
-    rows = db.execute(select(L.agent_id, L.tm_key, L.title, L.keyword)
-        .select_from(L).outerjoin(T, linked).where(
-            L.tenant_id == tenant, L.is_current.is_(True), L.tm_key.is_not(None),
-            ~L.title.ilike("%custom%"), due)
-        .order_by(L.observed_at.desc().nulls_last(), L.listing_key).limit(LIMIT*2)).all()
-    todo = {}
+    due = or_(
+        T.check_id.is_(None),
+        and_(
+            T.kind == "product",
+            or_(
+                T.checked_at.is_(None),
+                T.checked_at < stamp - TTL,
+                T.source.is_(None),
+                T.source != SOURCE,
+                and_(T.source == SOURCE, T.source_as_of < asof),
+                and_(
+                    T.status.in_(["pending", "running"]),
+                    T.checked_at < stamp - timedelta(minutes=10),
+                ),
+            ),
+        ),
+    )
+    rows = db.execute(
+        select(L.agent_id, L.tm_key, L.title, L.keyword)
+        .select_from(L)
+        .outerjoin(T, linked)
+        .where(
+            L.tenant_id == tenant,
+            L.is_current.is_(True),
+            L.tm_key.is_not(None),
+            ~L.title.ilike("%custom%"),
+            due,
+        )
+        .order_by(L.observed_at.desc().nulls_last(), L.listing_key)
+        .limit(LIMIT * 2)
+    ).all()
+    todo: dict[tuple[str, str], tuple[str, str]] = {}
     for agent, key, title, keyword in rows:
         todo.setdefault((agent, key), (title, keyword))
         if len(todo) == LIMIT:
@@ -193,7 +176,65 @@ def candidates(db, tenant, stamp, asof):
     return todo
 
 
-def save(db, cfg, tenant, stamp, asof, updates):
+def _amazon_tables_present(db) -> bool:
+    try:
+        return bool(sa_inspect(db.connection()).has_table("amazon_spy_listings"))
+    except Exception:
+        return False
+
+
+def amazon_tm_key_for_title(title: str) -> str:
+    return "amz-title-v2:" + hashlib.sha256((title or "").encode("utf-8")).hexdigest()[:48]
+
+
+def amazon_candidates(db, tenant: str, stamp: datetime) -> list[dict[str, Any]]:
+    if not _amazon_tables_present(db):
+        return []
+    from app.modules.amazon_spy.model import AmazonSpyListing as AL, AmazonSpyTrademark as AT
+
+    linked = and_(
+        AT.tenant_id == AL.tenant_id,
+        AT.agent_id == AL.agent_id,
+        AT.check_id == AL.tm_key,
+    )
+    due = or_(
+        AL.tm_key.is_(None),
+        AT.check_id.is_(None),
+        AT.checked_at.is_(None),
+        AT.checked_at < stamp - TTL,
+        AT.source.is_(None),
+        AT.source != SOURCE,
+        AL.tm_risk.in_(("not_checked", "pending", "unknown", "common_word")),
+    )
+    rows = db.execute(
+        select(AL.listing_key, AL.agent_id, AL.tm_key, AL.title, AL.keyword)
+        .select_from(AL)
+        .outerjoin(AT, linked)
+        .where(
+            AL.tenant_id == tenant,
+            AL.is_current.is_(True),
+            ~AL.title.ilike("%custom%"),
+            due,
+        )
+        .order_by(AL.observed_at.desc().nulls_last(), AL.listing_key)
+        .limit(LIMIT)
+    ).all()
+    out: list[dict[str, Any]] = []
+    for asin, agent_id, tm_key, title, keyword in rows:
+        out.append(
+            {
+                "asin": asin,
+                "agent_id": agent_id,
+                "tm_key": tm_key or amazon_tm_key_for_title(title),
+                "had_tm_key": bool(tm_key),
+                "title": title,
+                "keyword": keyword,
+            }
+        )
+    return out
+
+
+def save(db, cfg, tenant: str, stamp: datetime, asof: datetime, updates: list[dict[str, Any]]) -> int:
     guard(db)
     if not updates or tenant_for(db, cfg) != tenant:
         return 0
@@ -202,23 +243,75 @@ def save(db, cfg, tenant, stamp, asof, updates):
     else:
         from sqlalchemy.dialects.sqlite import insert
     stmt = insert(T).values(updates)
-    result = db.execute(stmt.on_conflict_do_update(
-        index_elements=[T.tenant_id, T.agent_id, T.check_id],
-        set_={k: getattr(stmt.excluded, k) for k in updates[0]
-              if k not in {"tenant_id", "agent_id", "check_id", "kind"}},
-        where=and_(T.kind == "product", or_(T.checked_at.is_(None), T.checked_at < stamp))
-    ).returning(T.check_id))
-    # PostgreSQL can report -1 for rowcount on a multi-value upsert.
-    # Count the returned keys, excluding any rows a concurrent writer won.
+    result = db.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[T.tenant_id, T.agent_id, T.check_id],
+            set_={
+                k: getattr(stmt.excluded, k)
+                for k in updates[0]
+                if k not in {"tenant_id", "agent_id", "check_id", "kind"}
+            },
+            where=and_(
+                T.kind == "product",
+                or_(T.checked_at.is_(None), T.source != SOURCE, T.checked_at < stamp),
+            ),
+        ).returning(T.check_id)
+    )
     saved = len(result.scalars().all())
     db.commit()
     return saved
 
 
-def sweep(factory, cfg):
+def save_amazon(
+    db,
+    cfg,
+    tenant: str,
+    stamp: datetime,
+    tm_updates: list[dict[str, Any]],
+    listing_updates: list[dict[str, Any]],
+) -> int:
+    if not tm_updates and not listing_updates:
+        return 0
+    if not _amazon_tables_present(db):
+        return 0
+    guard(db)
+    if tenant_for(db, cfg) != tenant:
+        return 0
+    from app.modules.amazon_spy.model import AmazonSpyListing as AL, AmazonSpyTrademark as AT
+
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+
+    saved = 0
+    if tm_updates:
+        stmt = insert(AT).values(tm_updates)
+        res = db.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[AT.tenant_id, AT.agent_id, AT.check_id],
+                set_={
+                    k: getattr(stmt.excluded, k)
+                    for k in tm_updates[0]
+                    if k not in {"tenant_id", "agent_id", "check_id", "kind"}
+                },
+            ).returning(AT.check_id)
+        )
+        saved += len(res.scalars().all())
+    for item in listing_updates:
+        db.execute(
+            update(AL)
+            .where(AL.tenant_id == tenant, AL.listing_key == item["asin"])
+            .values(tm_key=item["tm_key"], tm_risk=item["tm_risk"])
+        )
+    db.commit()
+    return max(saved, len(listing_updates))
+
+
+def sweep(factory, cfg) -> int:
     stamp = now()
     with closing(open_index()) as index:
-        day, total = index.execute("select asof,total from meta").fetchone()
+        day, total = index.execute("SELECT asof, total FROM meta").fetchone()[:2]
         asof = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
         if total < 100000 or asof > stamp or stamp - asof > timedelta(days=90):
             raise ValueError("snapshot needs refresh")
@@ -229,47 +322,98 @@ def sweep(factory, cfg):
                 LOG.warning("etsy_tm paused inactive pairing")
                 return 0
             jobs = candidates(db, tenant, stamp, asof)
-        # Release the application connection before matching in a read-only local index.
-        updates = []
+            amz_jobs = amazon_candidates(db, tenant, stamp)
+
+        updates: list[dict[str, Any]] = []
         for (agent, key), (title, keyword) in jobs.items():
-            status, risk, marks = match_index(index, title)
-            counts = [m["liveStatus"] for m in marks]
-            updates.append(dict(tenant_id=tenant, agent_id=agent, check_id=key, kind="product",
-                title=title, keyword=keyword, status=status, risk=risk, matched_json=marks,
-                source=SOURCE, source_as_of=asof, checked_at=stamp, live_count=counts.count("LIVE"),
-                dead_count=counts.count("DEAD"), unknown_count=counts.count("UNKNOWN")))
+            verdict = screen_text(title, index=index, surface="title")
+            updates.append(
+                dict(
+                    tenant_id=tenant,
+                    agent_id=agent,
+                    check_id=key,
+                    kind="product",
+                    title=title,
+                    keyword=keyword,
+                    status=verdict.status,
+                    risk=verdict.risk,
+                    matched_json=verdict.matches,
+                    source=SOURCE,
+                    source_as_of=asof,
+                    checked_at=stamp,
+                    live_count=verdict.live_count,
+                    dead_count=verdict.dead_count,
+                    unknown_count=verdict.unknown_count,
+                )
+            )
+
+        amz_tm_dedup: dict[tuple[str, str], dict[str, Any]] = {}
+        amz_listing_updates: list[dict[str, Any]] = []
+        for job in amz_jobs:
+            verdict = screen_text(job["title"], index=index, surface="title")
+            amz_tm_dedup[(job["agent_id"], job["tm_key"])] = dict(
+                tenant_id=tenant,
+                agent_id=job["agent_id"],
+                check_id=job["tm_key"],
+                kind="product",
+                title=job["title"],
+                keyword=job["keyword"],
+                status=verdict.status,
+                risk=verdict.risk,
+                matched_json=verdict.matches,
+                source=SOURCE,
+                checked_at=stamp,
+                live_count=verdict.live_count,
+                dead_count=verdict.dead_count,
+                unknown_count=verdict.unknown_count,
+            )
+            amz_listing_updates.append(
+                {
+                    "asin": job["asin"],
+                    "tm_key": job["tm_key"],
+                    "tm_risk": verdict.risk,
+                }
+            )
+
+    saved_total = 0
     if updates:
         with factory() as db:
-            return save(db, cfg, tenant, stamp, asof, updates)
-    return 0
+            saved_total += save(db, cfg, tenant, stamp, asof, updates)
+    if amz_tm_dedup or amz_listing_updates:
+        with factory() as db:
+            saved_total += save_amazon(
+                db, cfg, tenant, stamp, list(amz_tm_dedup.values()), amz_listing_updates
+            )
+    return saved_total
 
 
 async def _loop(factory):
     import time
-    await asyncio.sleep(12)
+
+    await asyncio.sleep(8)
     checked = 0
     while True:
-        delay = 45
+        delay = 45.0
         try:
             cfg = feed()
-            if cfg and os.getloadavg()[0] < max(2, (os.cpu_count() or 1) * .85):
+            if cfg and os.getloadavg()[0] < max(2, (os.cpu_count() or 1) * 0.85):
                 start = time.monotonic()
                 n = await asyncio.to_thread(sweep, factory, cfg)
                 elapsed = time.monotonic() - start
                 if n or checked:
                     checked += n
-                    LOG.info("etsy_tm batch=%s run_total=%s elapsed_ms=%d", n, checked, elapsed*1000)
+                    LOG.info("etsy_tm_v2 batch=%s run_total=%s elapsed_ms=%d", n, checked, elapsed * 1000)
                     if not n:
                         checked = 0
-                delay = max(3, min(60, elapsed * 30)) if n else 45
+                delay = max(1.5, min(30.0, elapsed * 12)) if n else 45.0
         except Exception as exc:
-            LOG.warning("etsy_tm paused reason=%s", type(exc).__name__)
+            LOG.warning("etsy_tm_v2 paused reason=%s", type(exc).__name__)
         await asyncio.sleep(delay)
 
 
 async def serve(factory):
-    # At most one worker on this CAM host even under multi-process Uvicorn.
     import fcntl
+
     with open(__file__, "rb") as lock:
         while True:
             try:

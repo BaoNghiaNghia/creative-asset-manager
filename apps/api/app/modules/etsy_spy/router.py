@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import json
 import hashlib
@@ -713,6 +714,8 @@ def _listings_query(
                             Trademark.risk.is_distinct_from("common_word"))
     if tm == "common_word":
         tm_condition = and_(status == "LIVE", Trademark.risk == "common_word")
+    if tm == "hide_live":
+        tm_condition = status != "LIVE"
     if tm_condition is not None and pick_state not in {"eligible", "later", "picked"}:
         condition.append(tm_condition)
 
@@ -842,7 +845,7 @@ def _listings_query(
         if group_keys is not None:
             query = query.where(root.listing_key.in_(group_keys))
             total = total.where(root.listing_key.in_(group_keys))
-        if pick_state == "eligible" and tm in ("sms", "attention"):
+        if pick_state == "eligible" and tm in ("sms", "attention", "hide_live"):
             from .title_screening import feed
             config = feed()
             sms_filter = literal(False)
@@ -850,7 +853,30 @@ def _listings_query(
                 allowed = select(Agent.id).where(Agent.tenant_id == tenant,
                     Agent.id == config["agent_id"], Agent.active.is_(True)).exists()
                 sms_filter = and_(allowed, root.listing_key.in_(list(config["dropped"])))
-            tm_condition = sms_filter if tm == "sms" else or_(tm_condition, sms_filter)
+            if tm == "sms":
+                tm_condition = sms_filter
+            elif tm == "hide_live":
+                tm_condition = and_(tm_condition, not_(sms_filter))
+            else:
+                tm_condition = or_(tm_condition, sms_filter)
+        if tm in {"LIVE", "hide_live", "no_match", "attention"}:
+            from sqlalchemy.orm import aliased as _aliased
+            DesignTM = _aliased(Trademark)
+            design_live = select(literal(1)).where(
+                DesignTM.tenant_id == tenant,
+                DesignTM.agent_id == "cam-design-tm-v2",
+                DesignTM.kind == "design_listing",
+                DesignTM.check_id == (literal("lst:") + root.listing_key),
+                DesignTM.live_count > 0,
+            ).correlate(root).exists()
+            if tm == "LIVE":
+                tm_condition = or_(tm_condition, design_live)
+            elif tm == "hide_live":
+                tm_condition = and_(tm_condition, not_(design_live))
+            elif tm == "no_match":
+                tm_condition = and_(tm_condition, not_(design_live))
+            elif tm == "attention":
+                tm_condition = or_(tm_condition, design_live)
         if tm_condition is not None:
             query = query.where(tm_condition)
             total = total.where(tm_condition)
@@ -1430,7 +1456,13 @@ def listings(
         ).order_by(desc(ProcessingJobModel.created_at),
                    desc(ProcessingJobModel.id))).all():
             tiktok_by_key.setdefault(job.entity_id, project_tiktok_skill(job))
-    flags = sms_flags(db, tenant, {item.listing_key for item, _ in rows}) if pick_state == "eligible" and rows else {}
+    flags = sms_flags(db, tenant, {item.listing_key for item, _ in rows}) if pick_state in {"eligible", "picked"} and rows else {}
+    from .design_tm_screening import batch_design_checks_by_listing, merge_title_and_design_tm
+    design_checks_by_key = (
+        batch_design_checks_by_listing(db, tenant, {item.listing_key for item, _ in rows})
+        if pick_state in {"eligible", "picked"} and rows
+        else {}
+    )
     forced_group_rank = GROUP_RANKS.get(group_key) if group_key in GROUP_RANKS else None
     serialized_rows = []
     for listing, tmcheck in rows:
@@ -1445,6 +1477,12 @@ def listings(
                 auto_later_keyword=auto_by_key.get(listing.listing_key),
             )
         )
+        if pick_state in {"eligible", "picked"}:
+            base_item = merge_title_and_design_tm(
+                base_item,
+                design_check=design_checks_by_key.get(listing.listing_key),
+                has_extracted_design=bool(designs_by_key.get(listing.listing_key)),
+            )
         occ_rank = forced_group_rank if is_amz else occasion_ranks.get(listing.listing_key)
         default_extract_status = (
             ("not_queued" if eligible_extraction_enabled() else "disabled")
@@ -2406,9 +2444,11 @@ def _listing_idea_preflight_view(
     from .sms_mockup_incremental import KEY as mockup_progress_key, POLICY as incremental_policy
     from .listing_image_exif_sanitizer import CLEAN_EXPORT_KEY, public_clean_export_summary
     legacy_draft = {k: v for k, v in draft.items() if k not in (RECEIPT_KEY,mockup_progress_key,BUNDLE_OVERRIDES_KEY,CLEAN_EXPORT_KEY)}
+    from .design_tm_screening import batch_design_checks_by_listing
+    design_tm_row = batch_design_checks_by_listing(db, tenant, {key}).get(key)
     view = compose(listing_key=key, source=source, seo=seo, designs=designs,
                    video_ugc=video, listing_image_count=len(scoped_image_rows), table_links=table_links,
-                   saved=legacy_draft)
+                   saved=legacy_draft, design_tm=design_tm_row)
     view["garmentCode"] = sku
     view["media_integrity"] = audit_media(extraction, designs, scoped_muse, image_rows)
     view["sms_sync_v2"] = idea_plan(listing_key=key, source=source, seo=seo,
@@ -3493,7 +3533,9 @@ async def trademark_lookup(
     request: Request, principal: CurrentPrincipal = Depends(READ),
     db: Session = Depends(get_db),
 ):
-    # Read-only, cached EXACT/PARTIAL lookup. No remote TMHunt call or queue.
+    # Read-only offline phrase + USPTO Class 025 V2 lookup merged with tenant cache.
+    from .phrase_screening_v2 import ADVISORY_NOTE, SOURCE_V2, lookup_trademark_queries
+
     data = await request.json()
     queries = data.get("queries") if isinstance(data, dict) else None
     mode = data.get("mode") if isinstance(data, dict) else None
@@ -3504,21 +3546,68 @@ async def trademark_lookup(
     normalized = [" ".join(re.findall(r"[a-z0-9]+", x.casefold())) for x in queries]
     if any(not term for term in normalized):
         raise HTTPException(422, "Empty normalized trademark query")
+
+    seen: dict[str, dict] = {}
+    use_offline_index = (
+        db.get_bind().dialect.name == "postgresql"
+        or bool(os.getenv("CAM_ETSY_TM_INDEX_V2_PATH", "").strip())
+    )
+    if use_offline_index:
+        for match in lookup_trademark_queries(queries, mode=mode):
+            name = " ".join(re.findall(r"[a-z0-9]+", str(match.get("markText") or "").casefold()))
+            key = str(match.get("serialNumber") or "") + ":" + name + ":" + str(match.get("liveStatus") or "")
+            seen.setdefault(key, match)
+
     cached = db.scalars(select(Trademark).where(
         Trademark.tenant_id == principal.active_tenant_id,
         Trademark.matched_json.is_not(None),
-    ).limit(10_000)).all()
-    seen = {}
+    ).limit(5_000)).all()
     for item in cached:
-        for match in item.matched_json or []:
+        if not isinstance(item.matched_json, list):
+            continue
+        for match in item.matched_json:
+            if not isinstance(match, dict):
+                continue
             name = " ".join(re.findall(r"[a-z0-9]+", str(match.get("markText") or "").casefold()))
-            if not name: continue
+            if not name:
+                continue
             if any(name == query if mode == "exactMatch" else query in name for query in normalized):
-                key = match.get("serialNumber") or (name + ":" + str(match.get("liveStatus") or ""))
-                seen[key] = match
+                key = str(match.get("serialNumber") or "") + ":" + name + ":" + str(match.get("liveStatus") or "")
+                seen.setdefault(key, match)
     return {"queries": queries, "mode": mode, "matched": list(seen.values())[:200],
-            "total": len(seen), "source": "CAM cached Windows TM evidence",
-            "advisory": "No match is not legal clearance. Verify current records with USPTO."}
+            "total": len(seen), "source": SOURCE_V2,
+            "advisory": ADVISORY_NOTE}
+
+
+@router.post("/trademarks/check-design/{listing_key}")
+async def trademark_check_extracted_design(
+    listing_key: str,
+    force: bool = False,
+    principal: CurrentPrincipal = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    """On-demand synchronous TM phrase + Visual IP check on a listing's extracted Design PNG."""
+    from app.modules.amazon_spy.redesign_bridge import ASIN_RE, asin_to_redesign_key
+
+    clean_key = (listing_key or "").strip()
+    if ASIN_RE.fullmatch(clean_key.upper()):
+        clean_key = asin_to_redesign_key(clean_key.upper())
+    elif not re.fullmatch(r"[0-9]{5,24}", clean_key):
+        raise HTTPException(422, "Invalid listing key")
+    from sqlalchemy.orm import sessionmaker
+    from .design_tm_screening import screen_listing_extracted_designs
+    from .phrase_screening_v2 import ADVISORY_NOTE
+
+    bind = db.get_bind()
+    db.rollback()
+    factory = sessionmaker(bind=bind, expire_on_commit=False)
+    result = await screen_listing_extracted_designs(
+        factory,
+        tenant_id=principal.active_tenant_id,
+        listing_key=clean_key,
+        force_rescan=force,
+    )
+    return jsonable_encoder({**result, "advisory": ADVISORY_NOTE})
 
 
 def _log_query(

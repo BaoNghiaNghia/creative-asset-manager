@@ -84,6 +84,66 @@ dialog.etsy-title-tm-info {
 .etsy-tm-heading button:hover { background: var(--cam-color-surface-subtle); }
 .etsy-tm-match { flex-wrap: wrap; padding-block: var(--cam-space-1); }
 .etsy-tm-match a { margin-left: auto; color: #145ba3; text-decoration: underline; }
+.etsy-tm-tracks {
+  display: grid;
+  gap: 4px;
+  padding: var(--cam-space-2);
+  border-radius: var(--cam-radius-xs);
+  background: var(--cam-color-surface-subtle, #f6f8fb);
+  font-size: var(--cam-font-sm);
+}
+.etsy-tm-track { display: flex; justify-content: space-between; gap: var(--cam-space-2); }
+.etsy-tm-track strong[data-track-state="no_match"] { color: #17614e; }
+.etsy-tm-track strong[data-track-state="LIVE"] { color: #9e2923; }
+.etsy-tm-track strong[data-track-state="review"] { color: #854505; }
+.etsy-tm-ocr-box {
+  padding: var(--cam-space-2);
+  border: 1px solid var(--cam-color-border);
+  border-radius: var(--cam-radius-xs);
+  font-size: var(--cam-font-sm);
+}
+.etsy-tm-ocr-box small { display: block; color: #526179; margin-bottom: 2px; }
+.etsy-tm-actions { display: flex; align-items: center; gap: var(--cam-space-2); flex-wrap: wrap; }
+.etsy-tm-scan-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--cam-color-border);
+  border-radius: var(--cam-radius-xs);
+  background: var(--cam-color-surface);
+  font: inherit;
+  font-size: var(--cam-font-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.etsy-tm-scan-btn:hover:not(:disabled) { background: var(--cam-color-surface-subtle, #eef2f8); }
+.etsy-tm-surface {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #eef2f8;
+  color: #36475d;
+}
+.etsy-tm-surface.is-design_visual, .etsy-tm-surface.is-design_slogan {
+  background: #fde8ef;
+  color: #8f1d45;
+}
+.etsy-tm-owner { color: #526179; font-size: 12px; }
+.etsy-tm-quick-filter {
+  padding: 4px 10px;
+  border: 1px solid var(--cam-color-border);
+  border-radius: var(--cam-radius-xs);
+  background: var(--cam-color-surface);
+  color: var(--cam-color-text);
+  font: inherit;
+  font-size: var(--cam-font-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.etsy-tm-quick-filter.active {
+  background: #e4f5ee;
+  border-color: #17614e;
+  color: #17614e;
+}
 @media (max-width: 1024px), (pointer: coarse) {
   .etsy-title-tm > button, .etsy-tm-match a { min-height: var(--cam-control-touch); }
   .etsy-tm-match a { display: inline-flex; align-items: center; }

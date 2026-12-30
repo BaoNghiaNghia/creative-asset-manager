@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import os
 import re
 from typing import Any
 
@@ -237,8 +238,8 @@ def etsy_spy_tool_definitions(read_only_annotations: dict[str, Any]) -> list[dic
                     },
                     "tm": {
                         "type": "string",
-                        "enum": ["", "LIVE", "DEAD", "no_match", "pending", "unverified", "review", "attention", "common_word"],
-                        "description": "Trademark status filter for dataset='listings'.",
+                        "enum": ["", "LIVE", "hide_live", "DEAD", "no_match", "pending", "unverified", "review", "attention", "common_word"],
+                        "description": "Trademark status filter for dataset='listings' ('hide_live' hides confirmed red LIVE conflicts).",
                     },
                     "session_id": {
                         "type": "string",
@@ -982,7 +983,25 @@ def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipa
                             "invalid_arguments",
                             "Each trademark query must contain at least one alphanumeric character.",
                         )
+                    from app.modules.etsy_spy.phrase_screening_v2 import (
+                        ADVISORY_NOTE,
+                        SOURCE_V2,
+                        lookup_trademark_queries,
+                    )
+
                     seen: dict[str, Any] = {}
+                    use_offline_index = (
+                        session.get_bind().dialect.name == "postgresql"
+                        or bool(os.getenv("CAM_ETSY_TM_INDEX_V2_PATH", "").strip())
+                    )
+                    if use_offline_index:
+                        for match in lookup_trademark_queries([str(x) for x in tm_queries], mode=tm_mode):
+                            name = " ".join(
+                                re.findall(r"[a-z0-9]+", str(match.get("markText") or "").casefold())
+                            )
+                            key = f"{match.get('serialNumber') or ''}:{name}:{match.get('liveStatus') or ''}"
+                            seen.setdefault(key, match)
+
                     tm_sources: list[Any] = []
                     if marketplace in {"all", "etsy"}:
                         tm_sources.extend(
@@ -1033,8 +1052,8 @@ def execute_etsy_spy_query(arguments: dict[str, Any], principal: CurrentPrincipa
                                 "queries": tm_queries,
                                 "total": len(seen),
                                 "matched": list(seen.values())[:200],
-                                "source": "CAM cached Windows TM evidence (Etsy & Amazon)",
-                                "advisory": "No match is not legal clearance. Verify current records with USPTO.",
+                                "source": SOURCE_V2,
+                                "advisory": ADVISORY_NOTE,
                             }
                         )
                     )

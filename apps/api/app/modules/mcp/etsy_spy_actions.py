@@ -67,6 +67,7 @@ ETSY_SPY_ACTIONS = (
     "refresh_tiktok_ytrends",
     "backfill_tiktok_listings",
     "lookup_trademark",
+    "check_design_trademark",
     "set_listing_image_color",
     "delete_listing_image_slot",
     "rerun_listing_image_slot",
@@ -1244,6 +1245,21 @@ async def _run_etsy_spy_action(
             sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", "marketplace": mkt, **raw})
         )
 
+    if action == "check_design_trademark":
+        from app.modules.amazon_spy.redesign_bridge import ASIN_RE, asin_to_redesign_key
+
+        raw_id = str(arguments.get("listing_key") or arguments.get("asin") or "").strip()
+        if not raw_id:
+            raise McpToolExecutionError("invalid_arguments", "'listing_key' (or 'asin') is required for check_design_trademark.")
+        target_key = asin_to_redesign_key(raw_id.upper()) if ASIN_RE.fullmatch(raw_id.upper()) else raw_id
+        res = await etsy_router.trademark_check_extracted_design(
+            listing_key=target_key,
+            force=bool(arguments.get("force", False)),
+            principal=principal,
+            db=session,
+        )
+        return bounded(sanitize_mcp_payload({"action": action, "workspace": "etsy-spy", **res}))
+
     # lookup_trademark
     queries = list(arguments.get("queries") or [])
     if not queries and arguments.get("keyword"):
@@ -1257,9 +1273,6 @@ async def _run_etsy_spy_action(
         principal=principal,
         db=session,
     )
-    if mkt == "amazon":
-        raw["matched"] = []
-        raw["total"] = 0
     if mkt in {"all", "amazon"} and _amazon_tables_present(session):
         normalized = [" ".join(re.findall(r"[a-z0-9]+", str(x).casefold())) for x in queries]
         seen = {

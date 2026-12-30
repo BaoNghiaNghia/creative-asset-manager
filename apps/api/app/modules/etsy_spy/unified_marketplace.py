@@ -1022,6 +1022,8 @@ def build_amazon_listings_query(
     tm_status = _amazon_tm_expression()
     if tm in {"LIVE", "DEAD", "no_match", "pending", "unverified", "review"}:
         preds.append(tm_status == tm)
+    elif tm == "hide_live":
+        preds.append(tm_status != "LIVE")
     elif tm == "attention":
         preds.append(
             and_(

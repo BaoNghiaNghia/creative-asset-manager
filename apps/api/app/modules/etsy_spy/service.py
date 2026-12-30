@@ -437,6 +437,10 @@ def _should_update(current: Any, incoming: dict[str, Any], section: str) -> bool
             previous = previous.replace(tzinfo=timezone.utc)
         return previous is None or (updated is not None and updated >= previous)
     if section == "trademarks":
+        from .phrase_screening_v2 import SOURCE_V2
+        if getattr(current, "source", None) == SOURCE_V2 and getattr(current, "status", None) == "complete":
+            if incoming.get("source") != SOURCE_V2:
+                return False
         older = current.checked_at
         newer = incoming.get("checked_at")
         if older is not None and older.tzinfo is None:

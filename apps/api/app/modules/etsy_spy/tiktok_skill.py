@@ -350,7 +350,12 @@ def _with_draft_shipping_claim(draft: dict) -> dict:
     }
 
 
-def validate_copy(data: object, *, profile_version: str = PROFILE_VERSION) -> dict:
+def validate_copy(
+    data: object,
+    *,
+    profile_version: str = PROFILE_VERSION,
+    target_garment: str | None = None,
+) -> dict:
     """Versioned editorial QA; allow one exact user-authorized draft claim."""
     doc = ListingCopySchema.model_validate(data)
     title, description = _normalized(doc.title), _normalized(doc.description)
@@ -386,6 +391,16 @@ def validate_copy(data: object, *, profile_version: str = PROFILE_VERSION) -> di
         raise ValueError("unverified_material_or_care_claim")
     if re.search(r"https?://|www\.", full_copy, re.I):
         raise ValueError("listing_external_url")
+    from .phrase_screening_v2 import screen_outbound_copy
+    tm_verdict = screen_outbound_copy(
+        title=title,
+        highlights=list(safety_highlights),
+        search_terms=terms,
+        description=description,
+        target_garment=target_garment,
+    )
+    if tm_verdict.risk == "potential_conflict":
+        raise ValueError("trademark_conflict_in_copy")
     highlight_words = [_word_count(value) for value in highlights]
     if require_depth and (
         min(highlight_words[:4] if profile_version == V5_PROFILE_VERSION else
@@ -536,6 +551,7 @@ def _safe_validation_reason(exc: Exception) -> str:
         "product_highlights_lack_detail", "listing_external_url",
         "c1717_target_title_required", "c1717_source_garment_leak",
         "target_title_required", "source_garment_leak",
+        "trademark_conflict_in_copy",
     }
     return code if code in allowed else "schema_validation_failed"
 
@@ -602,6 +618,8 @@ def _retry_instruction(attempt: int, profile_version: str = PROFILE_VERSION) -> 
         "buyer-friendly bullets 10+ words each and at least 48 total, followed "
         "by exact draft-only shipping placeholder (unverified). "
         "6-10 distinct search phrases, joined under 250 chars. "
+        "Never use trademarked product nouns (such as Onesie, Velcro, Dri-Fit, Stanley Cup, PopSocket), "
+        "third-party IP/franchise/celebrity names, or mismatched blank garment brands. "
         "Do not infer brand, material, rights, fulfillment or TikTok metrics. "
         "Use the image as the source of visible facts. JSON only."
     )
@@ -1197,7 +1215,8 @@ class EtsyTikTokListingHandler:
         try:
             validated = attach_ytrends_evidence(
                 validate_copy(prepare_generated_copy(response_raw),
-                              profile_version=version), evidence)
+                              profile_version=version,
+                              target_garment=sku), evidence)
             if commercial.enabled(job.tenant_id):
                 validated = commercial.adapt_draft(validated, garment_code=sku)
                 commercial.validate_target(validated, garment_code=sku)

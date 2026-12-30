@@ -402,7 +402,18 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         dom_val = clean_int(l_row.get("daysOnMarket"))
         rev_val = clean_int(l_row.get("itemReviews"))
         occ_val = clean_text(l_row.get("occasionLane"), 64) or core_occasion_for_title(title) or "evergreen"
-        tm_risk_val = clean_text(l_row.get("tmRisk"), 40) or "clear"
+        raw_incoming_tm_risk = clean_text(l_row.get("tmRisk"), 40)
+        if (
+            raw_incoming_tm_risk in (None, "not_checked", "pending", "unknown")
+            and current_listing.tm_risk in ("no_match", "potential_conflict", "warning", "dead_only")
+            and current_listing.title == title
+        ):
+            tm_risk_val = current_listing.tm_risk
+        else:
+            tm_risk_val = raw_incoming_tm_risk or "clear"
+        incoming_tm_key = clean_text(l_row.get("tmKey"), 180)
+        if not incoming_tm_key:
+            incoming_tm_key = "amz-title-v2:" + hashlib.sha256(title.encode("utf-8")).hexdigest()[:48]
         obs_moment = clean_moment(l_row.get("observedAt")) or now
         resolved_img = full_img or thumb_img
 
@@ -470,7 +481,7 @@ def ingest_sync_batch(db: Session, agent: AmazonSpyAgent, payload: dict[str, Any
         )
         current_listing.eligibility_label = clean_text(l_row.get("eligibilityLabel"), 160)
         current_listing.occasion_lane = occ_val
-        current_listing.tm_key = clean_text(l_row.get("tmKey"), 180)
+        current_listing.tm_key = incoming_tm_key
         current_listing.tm_risk = tm_risk_val
         current_listing.occurrences = max(1, clean_int(l_row.get("occurrences")) or 1)
         current_listing.keyword_count = max(1, clean_int(l_row.get("keywordCount")) or 1)
