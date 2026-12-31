@@ -44,7 +44,7 @@ def test_v2_1_defaults_to_100pct_coverage_and_hits_section_3_targets() -> None:
     assert print_frames.resolve_frame_engine({"CAM_PRINT_FRAME_ENGINE": "v2"}) == "v2"
     assert print_frames.resolve_frame_engine({"CAM_PRINT_FRAME_ENGINE": "v1"}) == "v1"
 
-    expected_mm = {"C1717": 279.4, "G500": 279.4, "G180": 381.0, "G185": 304.8}
+    expected_mm = {"C1717": 279.4, "G500": 279.4, "G180": 292.1, "G185": 304.8}
     for sku, target_w in expected_mm.items():
         f = print_frames.choose_print_frame_v2(
             sku, "front", 1800, 1200, size="M", enforce_source_resolution=False
@@ -123,7 +123,7 @@ def test_4_benchmark_listings_v2_backward_compat_and_v2_1_upgrades() -> None:
 @pytest.mark.parametrize("coverage", (0.90, 0.95, 1.00))
 def test_all_15_section_9_ratios_all_sizes_and_88_pinned_shades(sku: str, coverage: float) -> None:
     flash = print_frames.FLASHPOD_SPECS[sku]
-    max_w_map = print_frames.G180_V6_MAX_WIDTH_MM if sku == "G180" else print_frames.SMS_MAX_WIDTH_MM[sku]
+    max_w_map = print_frames.G180_V7_MAX_WIDTH_MM if sku == "G180" else print_frames.SMS_MAX_WIDTH_MM[sku]
     for sz, sms_max_w in max_w_map.items():
         for ratio in SECTION_9_RATIOS:
             h = 1000
@@ -167,6 +167,7 @@ def test_picked_stock_verify_roundtrip_for_v2_1_and_legacy_v2(monkeypatch: pytes
     cases = (
         ("C1717", "True Navy", picked_stock.AUTO_FRAME_V2_1_VERSION, (2000, 2500), 10000),
         ("C1717", "Ivory", picked_stock.AUTO_FRAME_V2_1_VERSION, (1888, 1843), 10000),
+        ("G180", "Sand", picked_stock.MULTI_STOCK_V2_5_VERSION, (1600, 2000), 10000),
         ("G180", "Sand", picked_stock.MULTI_STOCK_V2_4_VERSION, (1600, 2000), 10000),
         ("G180", "White", picked_stock.MULTI_STOCK_V2_4_VERSION, (1600, 2000), 10000),
         ("G180", "Black", picked_stock.MULTI_STOCK_V2_4_VERSION, (1600, 2000), 10000),
@@ -272,6 +273,7 @@ def test_jenca_9_16_video_synchronizes_both_v2_and_v2_1_renderers() -> None:
     }
     for sku, renderer in (
         ("C1717", "C1717_STOCK_INK_7"),
+        ("G180", "GILDAN_STOCK_INK_7"),
         ("G180", "GILDAN_STOCK_INK_6"),
         ("G180", "GILDAN_STOCK_INK_5"),
         ("G180", "GILDAN_STOCK_INK_4"),
@@ -301,7 +303,7 @@ def test_bit_exact_js_python_parity_across_10032_vectors() -> None:
     all_ratios = (
         0.5, 0.7, 0.8, 1.0, 1.2, 1.4, 1.499, 1.5, 1.501, 1.65, 1.75, 2.0, 2.4, 2.5, 3.0, 3.6, 4.0, 5.0, 8.0,
     )
-    expected_js_sha256 = "d15c022b292f32f007e2b573b6c4e2f37d77b40185a3fe2181f38d6cff19eee8"
+    expected_js_sha256 = "2b4425b6032e39bb928c89a54bfa72e09904edb6824eb6f65fb4e23568580a0e"
     py_vectors = []
     for sku in GARMENTS:
         shades = list(picked_stock.PINS_BY_GARMENT[sku].keys())

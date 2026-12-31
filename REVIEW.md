@@ -3699,3 +3699,9 @@ backend rollback with --no-restart and restart only the API. Restore the old
 watchdog with its installer. New indexes are backwards compatible. Optional
 DB rollback is DROP INDEX CONCURRENTLY on each new index separately.
 No new package, billing path, external host or credential is required.
+
+## G18000 front Main · 2026-12-31
+
+The new front renderer uses a 12 inch M zone, quarter-inch side clearances and a one-inch inset below the 3.25 inch zone start. Taller artwork keeps its aspect ratio within the remaining 13 inches. The 11.5 × 2 example centers 5.25 inches below the seam. Preserve the master, small logos, source-resolution limits and non-front placements.
+
+Validation passed for 92 backend tests, 4 worker tests across 18 real blanks and a matching 10,032-case geometry digest. Deployment uses the normal backend release workflow with no migrations, new dependencies, network, credential or permission changes. For rollback retain the prior deployment and restore each changed Main from the private version snapshot after checking for subsequent revisions. Old workers can still produce historical renderers, so cross-check the live worker on release.

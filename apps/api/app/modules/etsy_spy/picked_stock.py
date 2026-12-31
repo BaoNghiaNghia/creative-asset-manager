@@ -23,6 +23,7 @@ MULTI_STOCK_V2_1_VERSION = "GILDAN_STOCK_INK_3"
 MULTI_STOCK_V2_2_VERSION = "GILDAN_STOCK_INK_4"
 MULTI_STOCK_V2_3_VERSION = "GILDAN_STOCK_INK_5"
 MULTI_STOCK_V2_4_VERSION = "GILDAN_STOCK_INK_6"
+MULTI_STOCK_V2_5_VERSION = "GILDAN_STOCK_INK_7"
 V2_LEGACY_STOCK_RENDERERS = (AUTO_FRAME_V2_VERSION, MULTI_STOCK_V2_VERSION)
 V2_1_STOCK_RENDERERS = (
     AUTO_FRAME_V2_1_VERSION,
@@ -30,6 +31,7 @@ V2_1_STOCK_RENDERERS = (
     MULTI_STOCK_V2_2_VERSION,
     MULTI_STOCK_V2_3_VERSION,
     MULTI_STOCK_V2_4_VERSION,
+    MULTI_STOCK_V2_5_VERSION,
 )
 V2_STOCK_RENDERERS = (*V2_LEGACY_STOCK_RENDERERS, *V2_1_STOCK_RENDERERS)
 C1717_FITTED_RENDERERS = (
@@ -48,6 +50,7 @@ FITTED_RENDERERS = (
     MULTI_STOCK_V2_2_VERSION,
     MULTI_STOCK_V2_3_VERSION,
     MULTI_STOCK_V2_4_VERSION,
+    MULTI_STOCK_V2_5_VERSION,
 )
 C1717_RENDERERS = (VERSION, *C1717_FITTED_RENDERERS)
 RENDERERS = (VERSION, *FITTED_RENDERERS)
@@ -253,9 +256,9 @@ def active_v2_1_renderer(sku, shade=None, placement="front"):
     if code == "C1717":
         return AUTO_FRAME_V2_1_VERSION
     if code == "G180":
-        if placement != "front" or (shade and shade in G180_PRESERVED_GILDAN_SHADES):
+        if placement != "front":
             return MULTI_STOCK_V2_2_VERSION
-        return MULTI_STOCK_V2_4_VERSION
+        return MULTI_STOCK_V2_5_VERSION
     return MULTI_STOCK_V2_1_VERSION
 
 
@@ -273,6 +276,7 @@ def neck_rows_for_garment(sku, shade="", renderer=None):
         MULTI_STOCK_V2_2_VERSION,
         MULTI_STOCK_V2_3_VERSION,
         MULTI_STOCK_V2_4_VERSION,
+        MULTI_STOCK_V2_5_VERSION,
     ):
         from .print_frames import stock_calibration_v2
         return stock_calibration_v2("G180", shade, engine_version="v2.1", renderer=renderer).neck_rows
@@ -288,7 +292,7 @@ def renderer_allowed(sku, renderer, placement):
             or placement == "front"
         )
     if sku == "G180":
-        if renderer in (MULTI_STOCK_V2_3_VERSION, MULTI_STOCK_V2_4_VERSION):
+        if renderer in (MULTI_STOCK_V2_3_VERSION, MULTI_STOCK_V2_4_VERSION, MULTI_STOCK_V2_5_VERSION):
             return placement == "front"
         return renderer in (
             MULTI_STOCK_VERSION,

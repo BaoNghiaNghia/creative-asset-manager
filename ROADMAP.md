@@ -967,3 +967,7 @@ Keep both receipts and leave all ambiguous submissions held.
 - Run selected reads on a dedicated HTTP process. Keep periodic jobs single-owner.
 - Compress static bundles and avoid simultaneous duplicate session probes.
 - Track HTTP errors separately for UI, image automation and external image transport.
+
+## G18000 front Main · 2026-12-31
+
+- Implemented GILDAN_STOCK_INK_7 for front Main across all 18 verified shades. Fit visible ink to 11.5 inches at M, with 4.25 inches from the lower collar seam to the art. Retain earlier renderer receipts, chest placement, and the physical 15 × 14 inch production platen.

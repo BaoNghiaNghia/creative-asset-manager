@@ -38,6 +38,7 @@ V2_1_RENDERER_IDS = frozenset({
     "GILDAN_STOCK_INK_4",
     "GILDAN_STOCK_INK_5",
     "GILDAN_STOCK_INK_6",
+    "GILDAN_STOCK_INK_7",
 })
 G180_LEGACY_GILDAN_RENDERERS = frozenset({"GILDAN_STOCK_INK_1", "GILDAN_STOCK_INK_2", "GILDAN_STOCK_INK_3"})
 G180_PRESERVED_GILDAN_SHADES = frozenset({"Heather Scarlet Red", "Heather Dark Navy"})
@@ -56,6 +57,10 @@ G180_V6_MAX_WIDTH_MM: dict[str, float] = {
     "5XL": 381.0,
 }
 
+# Front Main only. The reference is the lower collar seam, not the canvas top.
+# Size M: 12 in zone less 1/4 in per side. Preserve smaller XS/S bounds.
+G180_V7_TOP_MM = (3.25 + 1.0) * 25.4
+G180_V7_HEIGHT_MM = (14.0 - 1.0) * 25.4
 G180_V5_CALIBRATION: dict[str, tuple[int, int, int, int, int]] = {
     "Sand": (984, 336, 942, 395, 1650),
     "White": (984, 338, 941, 395, 1650),
@@ -87,6 +92,10 @@ SMS_MAX_WIDTH_MM: dict[str, dict[str, float]] = {
     "G180": {"XS": 254.0, "S": 279.4, "M": 304.8, "L": 330.2, "XL": 355.6, "2XL": 381.0, "3XL": 381.0, "4XL": 381.0, "5XL": 381.0},
     "G185": {"XS": 254.0, "S": 279.4, "M": 304.8, "L": 330.2, "XL": 355.6, "2XL": 381.0, "3XL": 381.0, "4XL": 381.0, "5XL": 381.0},
     "G500": {"XS": 254.0, "S": 254.0, "M": 279.4, "L": 304.8, "XL": 330.2, "2XL": 355.6, "3XL": 381.0, "4XL": 381.0, "5XL": 381.0},
+}
+
+G180_V7_MAX_WIDTH_MM = {
+    size: min(width, 304.8) - 12.7 for size, width in SMS_MAX_WIDTH_MM["G180"].items()
 }
 
 GARMENT_BODY_WIDTH_MM: dict[str, dict[str, float]] = {
@@ -234,10 +243,7 @@ def is_g180_v6_mode(
     return (
         str(sku or "").strip().upper() == "G180"
         and engine_version != "v2"
-        and (
-            renderer == "GILDAN_STOCK_INK_6"
-            or (not renderer and shade not in G180_PRESERVED_GILDAN_SHADES)
-        )
+        and renderer == "GILDAN_STOCK_INK_6"
     )
 
 
@@ -302,6 +308,20 @@ def stock_calibration_v2(
             588,
         )
     if code == "G180":
+        if renderer == "GILDAN_STOCK_INK_7" or (not renderer and not legacy_v2):
+            if legacy_v2 or (renderer and not shade):
+                raise ValueError("unverified_g180_shade")
+            # Two original Gildan photos have different seams from the S&S blanks.
+            if shade in G180_PRESERVED_GILDAN_SHADES:
+                cx, cy, bw, neck_rows, max_bottom = 1001, 495, 902, 480, 1650
+            elif (shade or "White") in G180_V5_CALIBRATION:
+                cx, cy, bw, neck_rows, max_bottom = G180_V5_CALIBRATION[shade or "White"]
+            else:
+                raise ValueError("unverified_g180_shade")
+            return StockCalibrationV2(
+                code, shade, bw, 558.8, cx, cy, neck_rows, max_bottom, None, None,
+                G180_V7_TOP_MM, G180_V7_TOP_MM, (cx + 195, cx - 195), cy + 128,
+            )
         if renderer == "GILDAN_STOCK_INK_6":
             if legacy_v2 or shade not in G180_V5_CALIBRATION:
                 raise ValueError("unverified_g180_shade")
@@ -601,7 +621,10 @@ def choose_print_frame_v2(
         analysis = analyze_design_rgba(design)
 
     g180_v6 = is_g180_v6_mode(code, shade, engine_version=eng, renderer=renderer)
+    g180_v7 = code == "G180" and eng == "v2.1" and renderer in (None, "", "GILDAN_STOCK_INK_7")
     max_width_map = G180_V6_MAX_WIDTH_MM if g180_v6 else SMS_MAX_WIDTH_MM[code]
+    if g180_v7:
+        max_width_map = G180_V7_MAX_WIDTH_MM
     cov = resolve_coverage(code, coverage=coverage, coverage_bp=coverage_bp, engine_version=eng)
     sms_max_w = max_width_map[sz]
     body_w_mm = GARMENT_BODY_WIDTH_MM[code][sz]
@@ -621,7 +644,7 @@ def choose_print_frame_v2(
         collar_gap_mm_m = G180_V6_TOP_MIN_MM
         y0_m = zone_top_y_m
     else:
-        collar_gap_mm_m = smooth_collar_gap_mm(
+        collar_gap_mm_m = G180_V7_TOP_MM if g180_v7 else smooth_collar_gap_mm(
             cal, analysis, design_class, approved_print_file=approved_print_file, preserve_approved_margins=preserve_approved_margins,
         )
         y0_m = max(cal.neck_rows, cal.collar_bottom_y + math.floor(collar_gap_mm_m * px_per_mm_m + 0.5))
@@ -630,6 +653,8 @@ def choose_print_frame_v2(
 
     target_w_mm = min(sms_max_w * cov, platen_w)
     flash_ref_h_mm = min(platen_h, (sms_max_w * int(flash["ratio_num"])) / int(flash["ratio_den"]))
+    if g180_v7:
+        flash_ref_h_mm = min(platen_h, G180_V7_HEIGHT_MM * size_ratio_to_m)
     flash_cap_h_mm = (flash_ref_h_mm * cov) if eng == "v2" else flash_ref_h_mm
     avail_h_mm = min(cloth_safe_mm, flash_cap_h_mm)
 
@@ -687,7 +712,7 @@ def choose_print_frame_v2(
             eff_h_mm_m = eff_h_mm / size_ratio_to_m
             collar_gap_mm_m = max(G180_V6_TOP_MIN_MM, G180_V6_CENTER_TARGET_MM - eff_h_mm_m / 2.0)
         y0_m = max(cal.neck_rows, cal.collar_bottom_y + math.floor(collar_gap_mm_m * px_per_mm_m + 0.5))
-    collar_gap_mm = collar_gap_mm_m * (body_w_mm / cal.body_width_mm)
+    collar_gap_mm = collar_gap_mm_m if g180_v7 else collar_gap_mm_m * (body_w_mm / cal.body_width_mm)
 
     W, H = math.floor(w_px * pixel_scale_m + 0.5), math.floor(h_px * pixel_scale_m + 0.5)
     y0 = max(cal.neck_rows, cal.max_safe_bottom_y - H) if y0_m + H > cal.max_safe_bottom_y else y0_m

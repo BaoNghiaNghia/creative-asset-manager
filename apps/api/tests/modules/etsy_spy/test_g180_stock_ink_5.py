@@ -124,7 +124,7 @@ def test_16_color_calibration_table_pins_and_derived_metrics() -> None:
 def test_all_9_benchmark_and_regression_cases_across_ink4_ink5_and_ink6() -> None:
     # Verify user diagram benchmark #1628513246 ("in my author era." White, 1482x158):
     # 15.0 in width (381.0 mm) and vertical center at ~5.25 in (5-5.5 in) below collar seam (y=338).
-    author_frame = print_frames.choose_print_frame_v2("G180", "front", 1482, 158, shade="White")
+    author_frame = print_frames.choose_print_frame_v2("G180", "front", 1482, 158, shade="White", renderer="GILDAN_STOCK_INK_6")
     assert author_frame is not None
     assert author_frame.mockup_box_m == (663, 528, 642, 68)
     assert abs(author_frame.fit_width_mm - 381.0) < 1e-6
@@ -146,7 +146,7 @@ def test_all_9_benchmark_and_regression_cases_across_ink4_ink5_and_ink6() -> Non
             for a, b in zip(box5, exp_ink5):
                 assert abs(a - b) <= tol, f"{lid} INK_5 box {box5} != {exp_ink5}"
 
-        target_renderer = picked_stock.active_v2_1_renderer("G180", shade=shade, placement=placement)
+        target_renderer = "GILDAN_STOCK_INK_6" if placement == "front" else "GILDAN_STOCK_INK_4"
         box6 = picked_stock.geometry_for_sku(
             "G180", ink_w, ink_h, shade, placement, renderer=target_renderer, coverage_bp=10000
         )
@@ -230,7 +230,7 @@ def test_fail_closed_on_unknown_shade_wrong_stock_hash_and_invalid_routing() -> 
             print_frames.choose_print_frame_v2("G180", "front", 1026, 1013, shade=bad_shade)
 
     for legacy_shade in ("Heather Scarlet Red", "Heather Dark Navy"):
-        assert picked_stock.active_v2_1_renderer("G180", shade=legacy_shade, placement="front") == "GILDAN_STOCK_INK_4"
+        assert picked_stock.active_v2_1_renderer("G180", shade=legacy_shade, placement="front") == "GILDAN_STOCK_INK_7"
         with pytest.raises(ValueError, match="unverified_g180_shade"):
             print_frames.stock_calibration_v2("G180", legacy_shade, renderer="GILDAN_STOCK_INK_6")
         with pytest.raises(ValueError, match="unverified_g180_shade"):
