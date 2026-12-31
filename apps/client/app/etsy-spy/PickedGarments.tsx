@@ -4,7 +4,7 @@ import {GARMENT_CODES, type GarmentCode, type Listing, type TikTokListingView} f
 import {resolveTargetGarments} from "./GarmentBundleBar";
 import {ListingImageCell, MediaCover, savedMediaSets} from "./ListingImageCell";
 import {TikTokListingCell} from "./TikTokListingCell";
-import {getVideoUgcState, VideoUGCCell} from "./VideoUGCCell";
+import {garmentVideo, getVideoUgcState, VideoUGCCell, VideoUgcThumbnail} from "./VideoUGCCell";
 import "./PickedGarments.css";
 
 type Tone = "ok" | "wait" | "work" | "review" | "idle";
@@ -43,18 +43,12 @@ export function garmentSets(item: Listing) {
     const draft = item.tiktokListingByGarment?.[code] ??
       (code === (item.tiktokListing?.garmentCode ?? "C1717") ? item.tiktokListing : undefined);
     const seo = seoSignal(draft?.garmentCode && draft.garmentCode !== code ? undefined : draft, bundle?.tiktokStatus);
-    const view = item.videoUgcByGarment?.[code] ?? (code === "C1717" ? item.videoUgc : undefined);
-    const files = view?.videos || [];
-    const vertical = files.find(file => file.aspectRatio === "9:16");
+    const {view, files} = garmentVideo(item, code);
     const status = view?.status || bundle?.videoStatus || "not_queued";
     const state = getVideoUgcState(status);
     let video: Signal;
-    if (files.some(f => f.qaStatus === "hold" || f.qaStatus === "pending_review")) {
-      video = {tone:"review", label:"Cần duyệt", hint:"Đã lưu video, đang chờ duyệt nội dung."};
-    } else if (vertical) {
-      video = {tone:"ok", label:vertical.qaStatus === "pass" ? "Đạt QA" : "Đã lưu", hint:"Video dọc 9:16"};
-    } else if (files.length) {
-      video = {tone:"wait", label:"Chỉ có 16:9", hint:"Chưa có video dọc 9:16."};
+    if (files.length) {
+      video = {tone:"ok", label:"Đã lưu", hint:files.map(file => file.aspectRatio).join(" / ")};
     } else if (status === "qa_hold" || bundle?.imagePlanState === "review") {
       video = {tone:"review", label:"Chờ QA ảnh", hint:"Cần kiểm tra ảnh trước khi tạo video."};
     } else if (state.tone === "attention" || status === "failed") {
@@ -70,7 +64,7 @@ export function garmentSets(item: Listing) {
     } else {
       video = {tone:state.tone === "idle" ? "idle" : "wait", label:state.label, hint:state.hint};
     }
-    return {code, badge, target, seo, video, playable:files.length > 0};
+    return {code, badge, target, seo, video, files};
   });
 }
 type SetInfo = ReturnType<typeof garmentSets>[number];
@@ -78,8 +72,8 @@ export type PickedSetRow = {item: Listing; sets: SetInfo[]};
 const scopes = [
   ["all","Tất cả", () => true],
   ["images","Thiếu ảnh", (s: SetInfo) => s.badge.count < s.target],
-  ["video","Chờ video", (s: SetInfo) => s.badge.count >= s.target && s.video.tone !== "ok" && s.video.tone !== "review"],
-  ["review","Cần duyệt", (s: SetInfo) => s.video.tone === "review"],
+  ["video","Chờ video", (s: SetInfo) => s.badge.count >= s.target && !s.files.length && s.video.tone !== "review"],
+  ["review","Cần xử lý", (s: SetInfo) => s.video.tone === "review"],
 ] as const;
 
 export function pickedPage(items: Listing[], filter: GarmentFilter) {
@@ -184,7 +178,13 @@ export function PickedGarmentCells({item,sets,mode,active,onSelect,canManage,opt
                 onOpen={sku => { onSelect(sku); if (!selectFirst) show(sku); }}/>
               {overview && <div className="picked-signals">
                 <StatusButton kind="seo" set={set} size={sets.length} onOpen={trigger => open("seo",code,trigger)}/>
-                <StatusButton kind="video" set={set} size={sets.length} onOpen={trigger => open("video",code,trigger)}/>
+                {set.files.length ? <button type="button" className="picked-video-button" data-kind="video"
+                  aria-haspopup="dialog" aria-label={"Phát video UGC " + code + " · " + set.video.hint}
+                  title={"Phát video UGC " + code + " · " + set.video.hint}
+                  onClick={event => open("video",code,event.currentTarget)}>
+                  <VideoUgcThumbnail item={item} code={code} files={set.files}/>
+                </button> : <StatusButton kind="video" set={set} size={sets.length}
+                  onOpen={trigger => open("video",code,trigger)}/>}
               </div>}
             </div>;
           })}
@@ -192,7 +192,7 @@ export function PickedGarmentCells({item,sets,mode,active,onSelect,canManage,opt
     {(!overview || detail?.kind === "seo") &&
       <TikTokListingCell {...common} canManage={writable} optimizerEnabled={optimizerEnabled}
         onQueued={onChanged} onDialogClose={overview ? close : undefined}/>}
-    {overview && detail?.kind === "video" && current && !current.playable
+    {overview && detail?.kind === "video" && current && !current.files.length
       ? <PendingVideo set={current} onClose={close}/>
       : (!overview || detail?.kind === "video") && <VideoUGCCell {...common} canDelete={writable}
         onRegenerated={onChanged} onDialogClose={overview ? close : undefined}/>}

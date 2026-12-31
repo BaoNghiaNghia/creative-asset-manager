@@ -28,17 +28,17 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
 });
-function TestRow({mode}:{mode:GarmentMode}) {
+function TestRow({mode,item}:{mode:GarmentMode;item:Listing}) {
   const [active,onSelect] = useState<GarmentCode>("C1717");
   return <table><tbody><tr><PickedGarmentCells item={item} mode={mode} sets={garmentSets(item)}
     active={active} onSelect={onSelect} canManage={false} optimizerEnabled
     onChanged={() => {}} onPreviewStart={() => {}}/></tr></tbody></table>;
 }
-function render(mode: GarmentMode) {
+function render(mode: GarmentMode, listing = item) {
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  act(() => root!.render(<TestRow mode={mode}/>));
+  act(() => root!.render(<TestRow mode={mode} item={listing}/>));
   return el;
 }
 
@@ -65,9 +65,8 @@ describe("Picked garment row", () => {
     expect(pickedPage([listing],{sku:"",status:"review"}).rows).toHaveLength(0);
     const held = {...item,videoUgc:{status:"saved",count:1,
       videos:[{qaStatus:"pending_review" as const,aspectRatio:"9:16" as const,url:"/1"}]}};
-    const [set] = pickedPage([held],{sku:"",status:"review"}).rows[0].sets;
-    expect(set.seo.label).toBe("Đã duyệt");
-    expect(set.video.label).toBe("Cần duyệt");
+    expect(pickedPage([held],{sku:"",status:"review"}).rows).toHaveLength(0);
+    expect(garmentSets(held)[0].seo.label).toBe("Đã duyệt");
   });
   it("never approves stale, partial or other garment data", () => {
     const draft = item.tiktokListing!;
@@ -90,13 +89,38 @@ describe("Picked garment row", () => {
     expect(s.video).toMatchObject({tone:"review",label:"Chờ QA ảnh"});
     expect(pickedPage([held],{sku:"C1717",status:"video"}).rows).toHaveLength(0);
   });
-  it("does not mark horizontal-only, held or pending vertical videos as passed", () => {
-    for (const qaStatus of ["hold","pending_review"] as const) {
-      const [s] = garmentSets({...item,videoUgc:{status:"saved",count:1,videos:[{qaStatus,aspectRatio:"9:16",url:"/1"}]}});
-      expect(s.video.tone).toBe("review");
-    }
-    const [s] = garmentSets({...item,videoUgc:{status:"saved",count:1,videos:[{qaStatus:"pass",aspectRatio:"16:9",url:"/1"}]}});
-    expect(s.video.tone).toBe("wait");
+  it.each(["pending_review","hold","pass"] as const)("shows and opens the %s video without changing QA", qaStatus => {
+    const file = {qaStatus,aspectRatio:"9:16" as const,url:"/1",thumbnailUrl:"/1.webp"};
+    const listing = {...item,videoUgc:{status:"partial",count:1,videos:[file]}};
+    const el = render("overview",listing);
+    const button = el.querySelector<HTMLButtonElement>('[data-code="C1717"] .picked-video-button')!;
+    expect(button.querySelector(".etsy-video-ugc-thumb-play")).toBeTruthy();
+    expect(button.querySelector("img")?.getAttribute("src")).toBe("/1.webp");
+    expect(el.textContent).not.toContain("Cần duyệt");
+    expect(el.querySelector("video")).toBeNull();
+    expect(pickedPage([listing],{sku:"C1717",status:"review"}).rows).toHaveLength(0);
+    act(() => button.click());
+    expect(document.querySelector("video")?.getAttribute("src")).toBe("/1");
+    expect(file.qaStatus).toBe(qaStatus);
+  });
+  it("shows horizontal files, prefers vertical and rejects missing or cross-garment URLs", () => {
+    const horizontal = {qaStatus:"hold" as const,aspectRatio:"16:9" as const,url:"/h",posterUrl:"/h.webp"};
+    const vertical = {...horizontal,aspectRatio:"9:16" as const,url:"/v",thumbnailUrl:"/v.webp"};
+    const listing: Listing = {...item,videoUgc:{status:"partial",count:1,videos:[horizontal]},
+      videoUgcByGarment:{
+        G180:{status:"saved",count:2,videos:[horizontal,vertical]},
+        G500:{status:"saved",count:1,videos:[{...vertical,url:" "}]},
+        G185:{status:"saved",count:1,videos:[{...vertical,garmentCode:"C1717"}]},
+      }};
+    const el = render("overview",listing);
+    expect(el.querySelectorAll(".picked-video-button")).toHaveLength(2);
+    expect(el.querySelector('[data-code="C1717"] .picked-video-button img')?.getAttribute("src")).toBe("/h.webp");
+    expect(pickedPage([listing],{sku:"",status:"video"}).rows).toHaveLength(0);
+    const button = el.querySelector<HTMLButtonElement>('[data-code="G180"] .picked-video-button')!;
+    expect(button.querySelector("img")?.getAttribute("src")).toBe("/v.webp");
+    expect(button.querySelector(".etsy-video-ugc-thumb-count")?.textContent).toBe("2");
+    act(() => button.click());
+    expect(document.querySelector("video")?.getAttribute("src")).toBe("/v");
   });
   it("uses a single row, with no eager detail requests and no writes for readers", async () => {
     const calls:string[] = [];
@@ -107,7 +131,7 @@ describe("Picked garment row", () => {
     const el = render("overview");
     expect(el.querySelectorAll("tr")).toHaveLength(1);
     expect(el.querySelectorAll(".picked-pack")).toHaveLength(4);
-    expect(el.querySelectorAll(".picked-signal")).toHaveLength(8);
+    expect(el.querySelectorAll(".picked-signals button")).toHaveLength(8);
     expect(el.querySelector('[data-media-garment="G185"]')?.textContent).toContain("0/10");
     expect(calls).toHaveLength(0);
     const seo = el.querySelector('[data-code="C1717"] [data-kind="seo"]');

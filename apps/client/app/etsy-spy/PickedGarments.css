@@ -83,6 +83,40 @@
 .picked-strip[data-mode="keywords"] .picked-pack {padding:5px 3px; flex:0 1 52px; justify-content:center;}
 .picked-strip[data-mode="keywords"] .picked-pack + .picked-pack {border:0;}
 .etsy-spy-page .etsy-data-table.is-products .etsy-listing-image-cell .picked-strip[data-mode="keywords"] .picked-pack .etsy-listing-image-badge {width:100%;max-width:48px;}
+.picked-pack .picked-video-button {
+  display:block; position:relative; min-width:0; padding:0; overflow:hidden;
+  width:min(100%,52px); height:32px; border:0; border-radius:6px;
+  box-shadow:0 0 0 1px #d6dfeb; cursor:pointer; background:#e0e7ef;
+}
+.picked-video-button .etsy-video-ugc-cover-image {object-fit:cover;}
+.picked-video-button .etsy-video-ugc-thumb-play svg {
+  box-sizing:border-box; width:19px; height:19px; padding:3px; background:#132641b0;
+}
+.picked-video-button:is(:hover,:focus-visible) .etsy-video-ugc-thumb-play svg {background:#1b51bf;}
+.picked-video-button .etsy-video-ugc-cover-fallback {
+  top:0; left:0; font-size:8px; padding:1px 2px;
+}
+.picked-video-button .etsy-video-ugc-thumb-count[data-single="true"] {display:none;}
+.picked-video-button .etsy-video-ugc-thumb-count {
+  right:1px; bottom:1px; padding:0 2px; height:12px; min-width:11px; font-size:9px; border-radius:3px;
+}
+.picked-strip[data-size="1"] .picked-video-button {width:min(100%,48px);height:60px;}
+.picked-strip[data-size="1"] .picked-video-button .etsy-video-ugc-thumb-play svg {width:24px;height:24px;}
+.picked-strip[data-size="2"] .picked-signals:has(.picked-video-button) {
+  grid-template-columns:minmax(0,1fr) 38px; gap:4px; align-items:center;
+}
+.picked-strip[data-size="2"] .picked-signals:has(.picked-video-button) .picked-signal {
+  flex-direction:column; align-items:flex-start; justify-content:center; gap:2px;
+}
+.picked-strip[data-size="2"] .picked-video-button {height:50px;}
+@container (max-width:405px) {
+  .picked-strip:is([data-size="3"],[data-size="4"]) .picked-video-button {width:32px;flex:none;}
+}
+@container (max-width:330px) {
+  .picked-strip[data-size="2"] .picked-signals:has(.picked-video-button) {
+    grid-template-columns:minmax(0,1fr) 32px; gap:2px;
+  }
+}
 .picked-video-status {
   width:min(290px,calc(100vw - 32px));padding:0;border:1px solid var(--cam-color-border);
   background:#fff; border-radius:var(--cam-radius-lg); color:#1e304c; font:inherit; font-size:13px;

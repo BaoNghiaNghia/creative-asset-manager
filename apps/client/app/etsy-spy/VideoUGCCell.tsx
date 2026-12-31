@@ -156,12 +156,12 @@ function VideoUgcCover({ item, files, posters, preferredGarment = "C1717" }: {
   };
   for (const file of ordered) {
     add(posters[file.aspectRatio], "frame");
-    add(file.thumbnailUrl || file.posterUrl, "poster");
+    add(file.thumbnailUrl, "poster");
+    add(file.posterUrl, "poster");
   }
-  const listingImages = [...(item.listingImages ?? [])].sort((a, b) =>
-    Number(b.garmentCode === preferredGarment) - Number(a.garmentCode === preferredGarment) ||
-    Number(b.garmentCode === "C1717") - Number(a.garmentCode === "C1717"));
-  for (const image of listingImages) add(image.mainThumbnailUrl || image.previewThumbnailUrl, "product");
+  for (const image of item.listingImages ?? []) {
+    if (image.garmentCode === preferredGarment) add(image.mainThumbnailUrl || image.previewThumbnailUrl, "product");
+  }
   add(item.thumbnailUrl, "product");
   const candidate = candidates.find(value => !failed.has(value.src));
   const reject = () => {
@@ -184,6 +184,32 @@ function versionedMedia(file: VideoUgcItem): VideoUgcItem {
   return {...file, url: version(file.url)!, posterUrl: version(file.posterUrl), thumbnailUrl: version(file.thumbnailUrl)};
 }
 
+// Both Picked views and the player must agree on the exact files for a garment.
+export function garmentVideo(item: Listing, code: GarmentCode) {
+  const scoped = item.videoUgcByGarment?.[code] ??
+    (code === (item.videoUgc?.garmentCode ?? "C1717") ? item.videoUgc : undefined);
+  const view = scoped?.garmentCode && scoped.garmentCode !== code ? undefined : scoped;
+  const files = (view?.videos ?? [])
+    .filter(file => file.url?.trim() && (!file.garmentCode || file.garmentCode === code))
+    .map(versionedMedia);
+  return {view, files};
+}
+
+export function VideoUgcThumbnail({item, code, files, posters = {}}: {
+  item: Listing; code: GarmentCode; files: VideoUgcItem[]; posters?: Record<string, string>;
+}) {
+  return <span className="etsy-video-ugc-thumb" aria-hidden="true">
+    <VideoUgcCover key={item.listingKey + ":" + code + ":" + files.map(file => file.url + ":" + (file.thumbnailUrl ?? "") + ":" + (file.posterUrl ?? "")).join("|")}
+      item={item} files={files} posters={posters} preferredGarment={code}/>
+    <span className="etsy-video-ugc-thumb-play">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="m8 5 12 7-12 7V5Z" />
+      </svg>
+    </span>
+    <span className="etsy-video-ugc-thumb-count" data-single={files.length === 1}>{files.length}</span>
+  </span>;
+}
+
 export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCode, onSelectGarment, onDialogClose }: {
   onDialogClose?: () => void;
   item: Listing; canDelete?: boolean; onRegenerated?: () => void;
@@ -202,13 +228,10 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
   const activeBundle = (multiGarment || activeGarment !== "C1717")
     ? resolveGarmentBundles(item).find(b => b.garmentCode === activeGarment)
     : undefined;
-  const ugcView = item.videoUgcByGarment?.[activeGarment] ??
-    (activeGarment === "C1717" ? item.videoUgc : undefined);
-  const incoming = ugcView?.videos ?? [];
+  const {view: ugcView, files: incoming} = garmentVideo(item, activeGarment);
   const delPrefix = activeGarment + ":";
   const files = incoming
-    .filter(file => !deleted[delPrefix + file.aspectRatio] || deleted[delPrefix + file.aspectRatio] !== file.sha256)
-    .map(versionedMedia);
+    .filter(file => !deleted[delPrefix + file.aspectRatio] || deleted[delPrefix + file.aspectRatio] !== file.sha256);
   const saved = files.length;
   const regenerating = [...new Set([...(ugcView?.regeneratingAspectRatios ?? []),
     ...Object.keys(deleted)
@@ -359,21 +382,9 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
     {!onDialogClose && <td className="etsy-video-ugc-cell" data-ugc-state={saved ? "saved" : status}>
     {saved ? <button type="button" className="etsy-video-ugc-badge" ref={openButtonRef}
       onClick={openModal}
-      title={label + " đã lưu trên Drive · " +
-        (files.some(file => file.qaStatus === "pending_review")
-          ? "Chờ QA nội dung, không đồng nghĩa đã đạt QA."
-          : "Mở các video đã xác minh của listing " + item.listingKey)}
+      title={"Xem video UGC " + activeGarment + " · " + files.map(f => f.aspectRatio).join(" / ")}
       aria-label={"Xem " + label + " đã lưu trên Drive cho listing " + item.listingKey}>
-      <span className="etsy-video-ugc-thumb" aria-hidden="true">
-        <VideoUgcCover key={item.listingKey + ":" + activeGarment + ":" + files.map(file => file.url + ":" + (file.thumbnailUrl ?? "") + ":" + (file.posterUrl ?? "")).join("|")}
-          item={item} files={files} posters={posters} preferredGarment={activeGarment}/>
-        <span className="etsy-video-ugc-thumb-play">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="m8 5 12 7-12 7V5Z" />
-          </svg>
-        </span>
-        <span className="etsy-video-ugc-thumb-count">{saved}</span>
-      </span>
+      <VideoUgcThumbnail item={item} code={activeGarment} files={files} posters={posters}/>
     </button> : <span className={"etsy-video-ugc-placeholder tone-" + state.tone}
       title={state.hint} aria-label={state.label + ". " + state.hint}>
       <span className="etsy-video-ugc-status-icon" aria-hidden="true">
