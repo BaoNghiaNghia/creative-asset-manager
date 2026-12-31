@@ -3,7 +3,7 @@ import {act, useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GarmentCode, Listing} from "./api";
-import {allGarments, garmentSets, pickedPage, PickedGarmentCells, type GarmentMode} from "./PickedGarments";
+import {garmentSets, PickedGarmentCells, type GarmentMode} from "./PickedGarments";
 
 (globalThis as typeof globalThis & {IS_REACT_ACT_ENVIRONMENT: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 const item: Listing = {
@@ -51,21 +51,21 @@ describe("Picked garment row", () => {
     expect(sets.map(s=>s.seo.tone)).toEqual(["ok","ok","idle","idle"]);
     expect(garmentSets({...item,targetGarments:["G180"]}).map(s=>s.code)).toEqual(["G180","C1717","G500"]);
   });
-  it("counts matching sets, not designs, and returns no row for a conflicting filter", () => {
-    const result = pickedPage([item],{...allGarments,status:"images"});
-    expect(result.counts.map(c=>c.count)).toEqual([4,2,1,0]);
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0].sets.map(s=>s.code)).toEqual(["G500","G185"]);
-    expect(pickedPage([item],{status:"review",sku:"G180"}).rows).toHaveLength(0);
+  it("renders all garments together regardless of progress or review status", () => {
+    const el = render("overview", {...item, videoUgc:{status:"qa_hold",count:0,videos:[]}});
+    expect(Array.from(el.querySelectorAll(".picked-pack"), node => node.getAttribute("data-code")))
+      .toEqual(["C1717","G180","G500","G185"]);
+    expect(el.querySelector('[data-code="C1717"] [data-kind="video"]')?.getAttribute("data-tone")).toBe("review");
+    expect(el.querySelector('[data-media-garment="G500"]')?.textContent).toContain("4/10");
   });
   it("approves complete copy per garment without requiring photos or a video", () => {
     const listing = {...item, listingImages:[], videoUgc:undefined, videoUgcByGarment:{}};
     const [tee, crew] = garmentSets(listing);
     expect([tee.seo.label, crew.seo.label]).toEqual(["Đã duyệt","Đã duyệt"]);
-    expect(pickedPage([listing],{sku:"",status:"review"}).rows).toHaveLength(0);
+    expect(garmentSets(listing).some(s => s.video.tone === "review")).toBe(false);
     const held = {...item,videoUgc:{status:"saved",count:1,
       videos:[{qaStatus:"pending_review" as const,aspectRatio:"9:16" as const,url:"/1"}]}};
-    expect(pickedPage([held],{sku:"",status:"review"}).rows).toHaveLength(0);
+    expect(garmentSets(held).some(s => s.video.tone === "review")).toBe(false);
     expect(garmentSets(held)[0].seo.label).toBe("Đã duyệt");
   });
   it("never approves stale, partial or other garment data", () => {
@@ -87,7 +87,7 @@ describe("Picked garment row", () => {
     const held = {...item, videoUgc:{status:"qa_hold",count:0,videos:[]}};
     const [s] = garmentSets(held);
     expect(s.video).toMatchObject({tone:"review",label:"Chờ QA ảnh"});
-    expect(pickedPage([held],{sku:"C1717",status:"video"}).rows).toHaveLength(0);
+    expect(s.files).toHaveLength(0);
   });
   it.each(["pending_review","hold","pass"] as const)("shows and opens the %s video without changing QA", qaStatus => {
     const file = {qaStatus,aspectRatio:"9:16" as const,url:"/1",thumbnailUrl:"/1.webp"};
@@ -98,7 +98,7 @@ describe("Picked garment row", () => {
     expect(button.querySelector("img")?.getAttribute("src")).toBe("/1.webp");
     expect(el.textContent).not.toContain("Cần duyệt");
     expect(el.querySelector("video")).toBeNull();
-    expect(pickedPage([listing],{sku:"C1717",status:"review"}).rows).toHaveLength(0);
+    expect(garmentSets(listing)[0].video.tone).toBe("ok");
     act(() => button.click());
     expect(document.querySelector("video")?.getAttribute("src")).toBe("/1");
     expect(file.qaStatus).toBe(qaStatus);
@@ -115,7 +115,7 @@ describe("Picked garment row", () => {
     const el = render("overview",listing);
     expect(el.querySelectorAll(".picked-video-button")).toHaveLength(2);
     expect(el.querySelector('[data-code="C1717"] .picked-video-button img')?.getAttribute("src")).toBe("/h.webp");
-    expect(pickedPage([listing],{sku:"",status:"video"}).rows).toHaveLength(0);
+    expect(garmentSets(listing).map(s => s.files.length)).toEqual([1,2,0,0]);
     const button = el.querySelector<HTMLButtonElement>('[data-code="G180"] .picked-video-button')!;
     expect(button.querySelector("img")?.getAttribute("src")).toBe("/v.webp");
     expect(button.querySelector(".etsy-video-ugc-thumb-count")?.textContent).toBe("2");

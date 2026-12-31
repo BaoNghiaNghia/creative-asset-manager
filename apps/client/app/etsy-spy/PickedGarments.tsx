@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
-import {GARMENT_CODES, type GarmentCode, type Listing, type TikTokListingView} from "./api";
+import type {GarmentCode, Listing, TikTokListingView} from "./api";
 import {resolveTargetGarments} from "./GarmentBundleBar";
 import {ListingImageCell, MediaCover, savedMediaSets} from "./ListingImageCell";
 import {TikTokListingCell} from "./TikTokListingCell";
@@ -10,9 +10,6 @@ import "./PickedGarments.css";
 type Tone = "ok" | "wait" | "work" | "review" | "idle";
 type Signal = {tone: Tone; label: string; hint?: string};
 export type GarmentMode = "overview" | "keywords";
-export type GarmentFilter = {sku: GarmentCode | ""; status: "all" | "images" | "video" | "review"};
-export const allGarments: GarmentFilter = {sku: "", status: "all"};
-
 function seoSignal(draft?: TikTokListingView, bundleStatus?: string): Signal {
   const status = draft?.status || bundleStatus;
   // Picked receives bounded previews of validated copy. The API projects a
@@ -68,48 +65,6 @@ export function garmentSets(item: Listing) {
   });
 }
 type SetInfo = ReturnType<typeof garmentSets>[number];
-export type PickedSetRow = {item: Listing; sets: SetInfo[]};
-const scopes = [
-  ["all","Tất cả", () => true],
-  ["images","Thiếu ảnh", (s: SetInfo) => s.badge.count < s.target],
-  ["video","Chờ video", (s: SetInfo) => s.badge.count >= s.target && !s.files.length && s.video.tone !== "review"],
-  ["review","Cần xử lý", (s: SetInfo) => s.video.tone === "review"],
-] as const;
-
-export function pickedPage(items: Listing[], filter: GarmentFilter) {
-  const scoped = items.map(item => ({item, sets: garmentSets(item).filter(s => !filter.sku || s.code === filter.sku)}));
-  const counts = scopes.map(([status, label, test]) => ({
-    status, label, count:scoped.reduce((n, row) => n + row.sets.filter(test).length, 0),
-  }));
-  const match = scopes.find(([status]) => status === filter.status)![2];
-  const rows = scoped.map(({item,sets}) => ({item,sets:sets.filter(match)})).filter(row => row.sets.length);
-  return {counts, rows};
-}
-
-export function GarmentToolbar({mode, setMode, filter, onFilter, counts}: {
-  mode: GarmentMode; setMode: (value: GarmentMode) => void;
-  filter: GarmentFilter; onFilter: (value: GarmentFilter) => void;
-  counts: ReturnType<typeof pickedPage>["counts"];
-}) {
-  return <div className="picked-toolbar">
-    <div className="picked-scopes" role="group" aria-label="Lọc bộ áo trên trang hiện tại">
-      <span>Áo trên trang</span>
-      {counts.map(({status,label,count}) => <button type="button" key={status}
-        aria-pressed={status === filter.status} onClick={() => onFilter({...filter,status})}>
-        {label} <b>{count}</b>
-      </button>)}
-    </div>
-    <select aria-label="Lọc mã áo trên trang" value={filter.sku}
-      onChange={e => onFilter({...filter,sku:e.target.value as GarmentFilter["sku"]})}>
-      <option value="">Tất cả áo</option>
-      {GARMENT_CODES.map(code => <option key={code}>{code}</option>)}
-    </select>
-    <div className="picked-modes" role="group" aria-label="Chế độ hiển thị bộ áo">
-      <button type="button" aria-pressed={mode === "overview"} onClick={() => setMode("overview")}>Tổng quan</button>
-      <button type="button" aria-pressed={mode === "keywords"} onClick={() => setMode("keywords")}>Từ khóa</button>
-    </div>
-  </div>;
-}
 
 const glyph = {
   ok:"M5 12l4 4 10-10", wait:"M12 6v6l4 2", work:"M9 7l7 5-7 5z",
