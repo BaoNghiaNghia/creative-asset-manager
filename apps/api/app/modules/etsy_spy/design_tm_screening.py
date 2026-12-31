@@ -672,6 +672,13 @@ def _select_scannable_assets(job: ProcessingJobModel) -> list[dict[str, Any]]:
     return fallback[:1]
 
 
+def _amazon_mockup_url(row) -> str | None:
+    """Discovery and download must choose the same verified source."""
+    from app.modules.amazon_spy.service import verified_amazon_image_url
+
+    return verified_amazon_image_url(row.full_image_url) or verified_amazon_image_url(row.thumbnail_url)
+
+
 def _resolve_listing_title_and_mockup_url(
     db: Session,
     tenant_id: str,
@@ -679,26 +686,16 @@ def _resolve_listing_title_and_mockup_url(
 ) -> tuple[str, str] | None:
     """Resolve `(title, verified_mockup_url)` for either an Etsy listing or Amazon `98...` / ASIN key."""
     from app.modules.amazon_spy.redesign_bridge import ASIN_RE, redesign_key_to_asin
-    from app.modules.amazon_spy.service import verified_amazon_image_url
 
     asin = listing_key.upper() if ASIN_RE.fullmatch(listing_key.upper()) else redesign_key_to_asin(listing_key)
-    if asin:
-        try:
-            if sa_inspect(db.connection()).has_table("amazon_spy_listings"):
-                from app.modules.amazon_spy.model import AmazonSpyListing
+    if asin and sa_inspect(db.connection()).has_table("amazon_spy_listings"):
+        from app.modules.amazon_spy.model import AmazonSpyListing
 
-                amz = db.scalar(
-                    select(AmazonSpyListing).where(
-                        AmazonSpyListing.tenant_id == tenant_id,
-                        AmazonSpyListing.listing_key == asin,
-                    )
-                )
-                if amz is not None:
-                    img_url = verified_amazon_image_url(amz.image_url)
-                    if img_url:
-                        return str(amz.title or ""), img_url
-        except Exception:
-            pass
+        amz = db.get(AmazonSpyListing, (tenant_id, asin))
+        if amz is not None:
+            img_url = _amazon_mockup_url(amz)
+            if img_url:
+                return str(amz.title or ""), img_url
 
     etsy = db.scalar(
         select(EtsySpyListing)
@@ -832,14 +829,8 @@ async def screen_listing_mockup_triage(
     }
 
 
-async def screen_listing_extracted_designs(
-    session_factory,
-    *,
-    tenant_id: str,
-    listing_key: str,
-    force_rescan: bool = False,
-) -> dict[str, Any]:
-    """Post-Extraction Stage 2: Screen all active extracted Design PNGs for `listing_key`."""
+def _design_screening_inputs(session_factory, tenant_id, listing_key, force_rescan):
+    # Keep blocking eligibility SQL and its Session on the same worker thread.
     with session_factory() as db:
         tenant_ip_rules = get_tenant_ip_rules(db, tenant_id)
         jobs = list(
@@ -867,7 +858,7 @@ async def screen_listing_extracted_designs(
                 break
 
         if chosen_job is None or not assets:
-            return {"status": "awaiting_design", "listing_key": listing_key, "assets": 0}
+            return None
 
         sha_ids = [sha_check_id(a["output_sha256"]) for a in assets]
         cached_by_sha: dict[str, EtsySpyTrademark] = {}
@@ -883,6 +874,23 @@ async def screen_listing_extracted_designs(
             ).all():
                 cached_by_sha[row.check_id] = row
 
+        return tenant_ip_rules, chosen_job.id, assets, cached_by_sha
+
+
+async def screen_listing_extracted_designs(
+    session_factory,
+    *,
+    tenant_id: str,
+    listing_key: str,
+    force_rescan: bool = False,
+) -> dict[str, Any]:
+    """Post-Extraction Stage 2: Screen all active extracted Design PNGs for `listing_key`."""
+    inputs = await asyncio.to_thread(
+        _design_screening_inputs, session_factory, tenant_id, listing_key, force_rescan,
+    )
+    if inputs is None:
+        return {"status": "awaiting_design", "listing_key": listing_key, "assets": 0}
+    tenant_ip_rules, chosen_job_id, assets, cached_by_sha = inputs
     asset_results: list[dict[str, Any]] = []
     stamp = utcnow()
 
@@ -908,7 +916,7 @@ async def screen_listing_extracted_designs(
         loaded = await load_extracted_design_png(
             session_factory,
             tenant_id=tenant_id,
-            job_id=chosen_job.id,
+            job_id=chosen_job_id,
             asset_id=asset["id"],
         )
         if loaded is None:
@@ -1201,7 +1209,6 @@ def _discover_next_mockup_batch(session_factory, limit: int = MOCKUP_BATCH_LIMIT
                 from app.modules.amazon_spy.eligibility import is_amazon_row_eligible
                 from app.modules.amazon_spy.model import AmazonSpyListing
                 from app.modules.amazon_spy.redesign_bridge import asin_to_redesign_key
-                from app.modules.amazon_spy.service import verified_amazon_image_url
 
                 amz_rows = db.scalars(
                     select(AmazonSpyListing)
@@ -1215,7 +1222,7 @@ def _discover_next_mockup_batch(session_factory, limit: int = MOCKUP_BATCH_LIMIT
                 for a_row in amz_rows:
                     if not is_amazon_row_eligible(a_row):
                         continue
-                    if not verified_amazon_image_url(a_row.image_url):
+                    if not _amazon_mockup_url(a_row):
                         continue
                     try:
                         rkey = asin_to_redesign_key(a_row.listing_key)

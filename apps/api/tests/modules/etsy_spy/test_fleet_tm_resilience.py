@@ -129,3 +129,54 @@ def test_tm_filters_inaccessible_and_obsolete_jobs_before_limit(monkeypatch):
     monkeypatch.setattr(tm, "extraction_access_condition", access)
     assert tm._discover_next_design_batch(factory, 2) == [("a", "800"), ("a", "300")]
     assert sorted(calls) == ["a", "b"]
+
+
+def test_amazon_mockup_discovery_and_fetch_use_the_same_verified_columns(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+    from app.modules.amazon_spy import eligibility
+    from app.modules.amazon_spy.model import AmazonSpyListing
+    from app.modules.amazon_spy.redesign_bridge import asin_to_redesign_key
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[
+        AmazonSpyListing.__table__, tm.EtsySpyListing.__table__, tm.EtsySpyTrademark.__table__,
+    ])
+    factory = sessionmaker(engine)
+    full = "https://m.media-amazon.com/images/I/71ACDEF123L.jpg"
+    thumb = "https://m.media-amazon.com/images/I/61ACDEF123L.jpg"
+    invalid = "https://example.test/unsafe.jpg"
+    asin = "B0DRPEP123"
+    key = asin_to_redesign_key(asin)
+    monkeypatch.setattr(eligibility, "is_amazon_row_eligible", lambda row: True)
+    with factory() as db:
+        for tenant, url in (("full", full), ("thumb", invalid), ("blocked", invalid)):
+            db.add(AmazonSpyListing(
+                tenant_id=tenant, listing_key=asin, agent_id="agent", source_session_id="session",
+                keyword="shirt", title="Sample", full_image_url=url,
+                thumbnail_url=thumb if tenant != "blocked" else invalid,
+            ))
+        db.commit()
+        assert set(tm._discover_next_mockup_batch(factory)) == {("full", key), ("thumb", key)}
+        assert tm._resolve_listing_title_and_mockup_url(db, "full", key) == ("Sample", full)
+        assert tm._resolve_listing_title_and_mockup_url(db, "thumb", key) == ("Sample", thumb)
+        assert tm._resolve_listing_title_and_mockup_url(db, "blocked", key) is None
+
+
+def test_picked_conflict_keeps_rollback_and_private_details(monkeypatch, caplog):
+    import logging
+    from fastapi import HTTPException
+
+    steps = []
+    db = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+        rollback=lambda: steps.append("rollback"),
+    )
+    def conflict(*args):
+        raise HTTPException(409, "private listing 1234")
+    monkeypatch.setattr(pf, "command", conflict)
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"), pytest.raises(HTTPException) as caught:
+        image_agent._picked_transaction(db, None, pf.Command(op="claim"))
+    assert caught.value.status_code == 409 and steps == ["rollback"]
+    assert "op=claim reason=conflict" in caplog.text and "1234" not in caplog.text

@@ -1070,7 +1070,10 @@ async def report_image_agent_idle(
     key = external_heartbeat_signing_key()
     if key is None:
         raise HTTPException(503, "Idle attestation signing key unavailable")
-    data = await _bounded_json(request, 4096)
+    try:
+        data = await _bounded_json(request, 4096)
+    except ClientDisconnect:
+        return Response(status_code=499, headers={"Cache-Control": "no-store"})
     return await run_in_threadpool(_finish_report_image_agent_idle, db, agent, data, key)
 
 
@@ -1757,6 +1760,7 @@ def _picked_response(db, device, body):
 
 
 def _picked_transaction(db, device, body):
+    import logging
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
     from . import picked_fleet as fleet
@@ -1768,7 +1772,17 @@ def _picked_transaction(db, device, body):
         return {"protocol":fleet.PROTOCOL, **reply}
     except Exception as exc:
         db.rollback()
+        if isinstance(exc, HTTPException) and exc.status_code == 409:
+            # Fixed operation names and machine reason codes only. No payload,
+            # listing, device, token or provider error text in the journal.
+            code = exc.detail if isinstance(exc.detail, str) and re.fullmatch(
+                "[a-z_]{2,48}", exc.detail
+            ) else "conflict"
+            logging.getLogger("uvicorn.error").info(
+                "picked_fleet conflict op=%s reason=%s", body.op, code,
+            )
         if isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) == "55P03":
+            logging.getLogger("uvicorn.error").warning("picked_fleet lock_timeout op=%s", body.op)
             raise HTTPException(503, "picked_fleet_busy", headers={"Retry-After":"3"}) from None
         raise
 

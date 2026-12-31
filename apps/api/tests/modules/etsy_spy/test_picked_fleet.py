@@ -887,4 +887,15 @@ def test_skill_scan_reads_receipts_once_after_lock(scenario, monkeypatch, tmp_pa
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert len(trace) == 1 and "drive_file_id" not in trace[0]
+    trace.clear()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        saved = pf.snapshot(db, tenant, claim_only=True)[2][key]
+        assert pf.receipts_match(saved, {"saved": {"4": [None, None, None, "c" * 64]}})
+        assert pf.usable_images(saved, {"pack": "a" * 64, "design": "b" * 64,
+                                        "source": "a" * 64, "placement": "front"})
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(trace) == 1 and "drive_file_id" in trace[0] and "drive_manifest_id" in trace[0]
+    assert "sms_color_metadata" not in trace[0] and "garment_color_observation" not in trace[0]
     assert pf.snapshot(db, tenant)[2][key][0].drive_file_id == "fixture"

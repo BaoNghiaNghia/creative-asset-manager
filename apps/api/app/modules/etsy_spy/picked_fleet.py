@@ -271,24 +271,31 @@ def _discover(db, t, key=None):
     return picked, jobs, muse
 
 
-def _gallery(db, t, picked, *, slots_only=False):
+def _gallery(db, t, picked, *, slots_only=False, claim_only=False):
     images = defaultdict(list)
     if picked:
         # A skill-only scan never adopts a legacy gallery. Only the slot,
         # pack, SKU and digest participate in its hints and deletion checks.
         fields = (Image.listing_key, Image.pack_id, Image.slot, Image.garment_code,
                   Image.output_sha256) if slots_only else (Image,)
+        if claim_only:
+            # Keep all ownership, provenance, legacy receipt and revision
+            # checks, without materializing thousands of color JSON records.
+            fields = (Image.listing_key, Image.pack_id, Image.slot, Image.garment_code,
+                      Image.design_sha256, Image.source_sha256, Image.placement,
+                      Image.output_sha256, Image.source_job_id, Image.drive_manifest_id,
+                      Image.thumbnail_sha256, Image.drive_file_id, Image.drive_thumbnail_id)
         query = select(*fields).where(Image.tenant_id == t,
             Image.listing_key.in_(set(picked)),
             _active_gallery_image(t) if len(picked) > 1 else active_image(t))
-        for item in (db.execute(query) if slots_only else db.scalars(query)):
+        for item in (db.execute(query) if slots_only or claim_only else db.scalars(query)):
             images[item.listing_key].append(item)
     return images
 
 
-def snapshot(db, t, key=None, *, slots_only=False):
+def snapshot(db, t, key=None, *, slots_only=False, claim_only=False):
     picked, jobs, muse = _discover(db, t, key)
-    images = _gallery(db, t, picked, slots_only=slots_only)
+    images = _gallery(db, t, picked, slots_only=slots_only, claim_only=claim_only)
     gone = _deleted_active_listings(db, t, picked, jobs, images)
     return picked, jobs, images, muse, gone
 
@@ -1656,7 +1663,7 @@ def command(db, device, body):
         Job.provider_key=="windows_image_agent", Job.cancellation_requested.is_(False))
     if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
         return {"task":None,"reason":"extraction_owned"}
-    picked, h, gallery, muse, deleted = snapshot(db, t)
+    picked, h, gallery, muse, deleted = snapshot(db, t, claim_only=strict_render(body))
     active_skus = _resolve_active_bundle_garments(db, t, picked, gallery, h)
     active_pks = {k: plan_entity_id(k, active_skus[k]) for k in picked}
     sku_galleries = {k: [i for i in gallery[k] if i.garment_code == active_skus[k]] for k in picked}
