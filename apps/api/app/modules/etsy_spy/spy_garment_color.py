@@ -973,7 +973,11 @@ def prefetch_claim_candidates(
     from . import picked_fleet as pf
     from .garment_bundles import parse_plan_entity_id, plan_entity_id
 
-    picked, history, gallery, _muse, deleted = pf.snapshot(db, tenant_id, listing_filter or None)
+    # Prefetch only tests slot presence. The actual claim re-reads and
+    # verifies full receipts under lock, including late arrivals.
+    picked, history, gallery, _muse, deleted = pf.snapshot(
+        db, tenant_id, listing_filter or None, slots_only=True,
+    )
     if not picked:
         return 0
     active_skus = pf._resolve_active_bundle_garments(db, tenant_id, picked, gallery, history)

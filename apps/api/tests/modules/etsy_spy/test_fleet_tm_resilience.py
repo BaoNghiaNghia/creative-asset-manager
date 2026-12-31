@@ -1,0 +1,131 @@
+"""Fleet admission and trademark discovery regressions. No live provider calls."""
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
+from starlette.requests import Request
+
+from app.modules.etsy_spy import design_tm_screening as tm
+from app.modules.etsy_spy import image_agent, picked_fleet as pf
+
+
+def test_tm_filter_visible_in_generic_postgres_plan():
+    query = str(tm._recent_extractions().compile(
+        dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True}
+    ))
+    assert "job_type = 'etsy_design_extract'" in query
+    assert "status = 'completed'" in query
+    assert "cancellation_requested IS false" in query
+    assert "processing_jobs.id DESC" in query
+
+
+@pytest.mark.parametrize("stage", ["design", "mockup"])
+def test_tm_timeout_keeps_other_batch_without_retry(monkeypatch, caplog, stage):
+    calls = []
+
+    def discover(name):
+        def read(factory, limit):
+            calls.append(name)
+            if name == stage:
+                raise OperationalError("private-sql", {}, SimpleNamespace(sqlstate="57014"))
+            return [("tenant", name)]
+        return read
+
+    for name in ("design", "mockup"):
+        monkeypatch.setattr(tm, f"_discover_next_{name}_batch", discover(name))
+    batches = asyncio.run(tm._discover_batches(None))
+    assert batches == [[] if name == stage else [("tenant", name)] for name in ("design", "mockup")]
+    assert sorted(calls) == ["design", "mockup"]
+    assert "57014" in caplog.text and "private-sql" not in caplog.text
+
+
+def test_tm_cancellation_propagates(monkeypatch):
+    def cancel(*args):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(tm, "_discover_next_design_batch", cancel)
+    monkeypatch.setattr(tm, "_discover_next_mockup_batch", lambda *args: [])
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(tm._discover_batches(None))
+
+
+def test_picked_aborted_body_never_executes(monkeypatch):
+    async def disconnected():
+        return {"type": "http.disconnect"}
+
+    monkeypatch.setattr(image_agent, "_authenticate", lambda *args: object())
+    monkeypatch.setattr(image_agent, "_enabled", lambda: None)
+    monkeypatch.setattr(image_agent, "orchestrator_enabled", lambda: True)
+    monkeypatch.setattr(image_agent, "_gemini_web_agent", lambda _: False)
+    monkeypatch.setattr(image_agent, "_picked_transaction", lambda *args: pytest.fail("dispatch"))
+    request = Request({"type": "http", "headers": []}, receive=disconnected)
+    response = asyncio.run(image_agent.picked_fleet_command("agent", request, "auth", None))
+    assert response.status_code == 499
+
+
+def test_bulk_gallery_excludes_exact_retired_pairs_only():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE processing_jobs (id TEXT, tenant_id TEXT, job_type TEXT, "
+                             "entity_type TEXT, cancellation_requested BOOLEAN, entity_id TEXT, payload_json JSON)")
+        conn.exec_driver_sql("CREATE TABLE etsy_spy_listing_images (listing_key TEXT, pack_id TEXT, "
+                             "slot INTEGER, garment_code TEXT, output_sha256 TEXT, tenant_id TEXT)")
+        conn.exec_driver_sql("INSERT INTO processing_jobs VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            ("1", "a", pf.KIND, pf.HISTORY, False, "old", '{"listing":"1"}'),
+            ("2", "b", pf.KIND, pf.HISTORY, False, "old", '{"listing":"2"}'),
+            ("3", "a", pf.KIND, pf.HISTORY, True, "new", '{"listing":"1"}'),
+        ])
+        conn.exec_driver_sql("INSERT INTO etsy_spy_listing_images VALUES (?, ?, 1, 'C1717', 'sha', ?)",
+                             [("1", "old", "a"), ("2", "old", "a"), ("1", "new", "a"),
+                              ("1", "other", "b")])
+    with Session(engine) as db:
+        active = pf._gallery(db, "a", {"1", "2"}, slots_only=True)
+        assert {k: [i.pack_id for i in v] for k, v in active.items()} == {"1": ["new"], "2": ["old"]}
+    stmt = select(pf.Image.listing_key).where(pf._active_gallery_image("a"))
+    assert "AS MATERIALIZED" in str(stmt.compile(dialect=postgresql.dialect()))
+
+
+def test_tm_filters_inaccessible_and_obsolete_jobs_before_limit(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import Base
+
+    job = tm.ProcessingJobModel
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[
+        job.__table__, tm.EtsySpyPicked.__table__, tm.EtsySpyTrademark.__table__,
+    ])
+    factory = sessionmaker(engine)
+    now = datetime.now(timezone.utc)
+    with factory() as db:
+        db.add(tm.EtsySpyPicked(tenant_id="a", listing_key="800"))
+        # A denied head page and an older job outside the screener's four
+        # attempts must never mask the next accessible, uncached Picked job.
+        for i, key in enumerate([str(k) for k in range(10)] + ["700", "300", "800"]):
+            db.add(job(id=str(i), tenant_id="a", entity_type="etsy_listing", entity_id=key,
+                       job_type=tm.EXTRACTION_JOB_TYPE, idempotency_key="old-" + key,
+                       status="completed", created_at=now - timedelta(days=1),
+                       updated_at=now - timedelta(seconds=i), payload_json={"scan": True}))
+        for i in range(4):
+            db.add(job(id="new-" + str(i), tenant_id="a", entity_type="etsy_listing", entity_id="700",
+                       job_type=tm.EXTRACTION_JOB_TYPE, idempotency_key="new-" + str(i),
+                       status="processing", created_at=now, payload_json={}))
+        db.add(job(id="b", tenant_id="b", entity_type="etsy_listing", entity_id="800",
+                   job_type=tm.EXTRACTION_JOB_TYPE, idempotency_key="other",
+                   status="completed", updated_at=now, payload_json={"scan": True}))
+        db.commit()
+
+    monkeypatch.setattr(tm, "_select_scannable_assets", lambda j: [{"output_sha256": "a" * 64}])
+    calls = []
+    def access(tenant, *, db, listing_keys):
+        calls.append(tenant)
+        return job.entity_id.in_(["300", "700", "800"] if tenant == "a" else [])
+    monkeypatch.setattr(tm, "extraction_access_condition", access)
+    assert tm._discover_next_design_batch(factory, 2) == [("a", "800"), ("a", "300")]
+    assert sorted(calls) == ["a", "b"]

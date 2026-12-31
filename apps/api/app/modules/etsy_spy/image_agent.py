@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from starlette.requests import ClientDisconnect
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
@@ -1735,6 +1736,10 @@ async def picked_fleet_command(agent_id: str, request: Request,
         raise HTTPException(403, "Picked roles require an enabled ChatGPT Image Agent")
     try:
         body = fleet.Command.model_validate(await _bounded_json(request, 250000))
+    except ClientDisconnect:
+        # The peer left during admission/body read. Nothing was dispatched.
+        # Never translate a failure after command execution into a safe retry.
+        return Response(status_code=499, headers={"Cache-Control": "no-store"})
     except ValidationError:
         raise HTTPException(422, "Invalid Picked command") from None
     # A concurrent image upload can own the tenant lock across async I/O.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { runAssertion, runState } from "./production-ui-smoke.mjs";
+import { runAssertion, runState, waitForDocument } from "./production-ui-smoke.mjs";
 
 function fakePage({ ratio = 1, overflow = 0, skillVersionLabels = [] } = {}) {
   const calls = { clicks: [], waits: [], screenshots: [] };
@@ -173,4 +173,31 @@ test("Production AI Operations viewport check detects horizontal page overflow",
     ),
     /viewport overflow: 12px > 1px/,
   );
+});
+
+test("only the two public legal documents use a verified static heading", async () => {
+  const base = new URL("https://example.test");
+  for (const [path, name] of [["/privacy-policy", "Privacy Policy"], ["/terms-of-service", "Terms of Service"]]) {
+    const route = {path, public: true, requiresAuth: false};
+    const calls = [];
+    const page = {
+      url: () => base.origin + path + "/",
+      locator: (selector) => ({
+        waitFor: async (opt) => calls.push([selector, opt.state]),
+        getByRole: (role, opts) => ({
+          waitFor: async (opt) => calls.push([role, opts, opt.state]),
+        }),
+      }),
+    };
+    await waitForDocument(page, route, base, 100);
+    assert.deepEqual(calls.splice(0), [["main", "visible"],
+      ["heading", {level: 1, name, exact: true}, "visible"]]);
+    for (const change of [{public: false}, {requiresAuth: true}, {path: "/other"}]) {
+      await waitForDocument(page, {...route, ...change}, base, 100);
+      assert.deepEqual(calls.splice(0), [["html[data-cam-ready='1']", "attached"]]);
+    }
+    for (const url of [base.origin + "/login", "https://other.test" + path]) {
+      await assert.rejects(waitForDocument({...page, url: () => url}, route, base, 100), /expected address/);
+    }
+  }
 });

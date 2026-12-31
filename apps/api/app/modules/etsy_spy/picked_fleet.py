@@ -115,6 +115,19 @@ def active_image(tenant):
     return ~previous.exists()
 
 
+def _active_gallery_image(tenant):
+    # Read the listing out of each archived JSON document once per fleet
+    # query, not once per saved image. Keep pack AND listing identity.
+    archived = rows(tenant, HISTORY).with_only_columns(
+        Job.entity_id.label("pack_id"),
+        Job.payload_json["listing"].as_string().label("listing_key"),
+    ).cte("archived_packs").prefix_with("MATERIALIZED", dialect="postgresql")
+    return ~select(archived.c.pack_id).where(
+        archived.c.pack_id == Image.pack_id,
+        archived.c.listing_key == Image.listing_key,
+    ).correlate(Image).exists()
+
+
 def _plan_identity(row) -> tuple[str, str]:
     from .garment_bundles import parse_plan_entity_id
     lkey, sku = parse_plan_entity_id(row.entity_id)
@@ -122,7 +135,7 @@ def _plan_identity(row) -> tuple[str, str]:
     return lkey, (d.get("garment_code") or sku)
 
 
-def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> dict[str, str]:
+def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None, *, inspected=None) -> dict[str, str]:
     """Resolve the single currently active garment SKU per Picked listing."""
     if not picked:
         return {}
@@ -142,15 +155,7 @@ def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> d
         return fast
 
     image_ahead = t == "creative-assets-prod" or os.getenv("CAM_MULTI_GARMENT_IMAGE_AHEAD") == "1"
-    muse_by_key = {
-        m.listing_key: m
-        for m in db.scalars(
-            select(CamMuseJob).where(
-                CamMuseJob.tenant_id == t,
-                CamMuseJob.listing_key.in_(need_lookup),
-            )
-        ).all()
-    }
+    remaining = {}
     for k in need_lookup:
         slots_by_sku = defaultdict(set)
         for img in gallery.get(k, ()):
@@ -171,9 +176,24 @@ def _resolve_active_bundle_garments(db, t, picked, gallery, extracted=None) -> d
             if next_img_sku is not None:
                 fast[k] = next_img_sku
                 continue
+        remaining[k] = slots_by_sku
+    if not remaining:
+        return fast
+
+    muse_by_key = {
+        m.listing_key: m
+        for m in db.scalars(
+            select(CamMuseJob).where(
+                CamMuseJob.tenant_id == t,
+                CamMuseJob.listing_key.in_(remaining),
+            )
+        ).all()
+    }
+    for k, slots_by_sku in remaining.items():
         exp_art = None
         if extracted is not None:
-            master_row, master_why = design(extracted.get(k, ()))
+            master_row, master_why = (inspected[k] if inspected is not None
+                                      else design(extracted.get(k, ())))
             if isinstance(master_row, dict) and master_why == "ready":
                 exp_art = master_row.get("design")
         if not exp_art:
@@ -259,15 +279,16 @@ def _gallery(db, t, picked, *, slots_only=False):
         fields = (Image.listing_key, Image.pack_id, Image.slot, Image.garment_code,
                   Image.output_sha256) if slots_only else (Image,)
         query = select(*fields).where(Image.tenant_id == t,
-            Image.listing_key.in_(set(picked)), active_image(t))
+            Image.listing_key.in_(set(picked)),
+            _active_gallery_image(t) if len(picked) > 1 else active_image(t))
         for item in (db.execute(query) if slots_only else db.scalars(query)):
             images[item.listing_key].append(item)
     return images
 
 
-def snapshot(db, t, key=None):
+def snapshot(db, t, key=None, *, slots_only=False):
     picked, jobs, muse = _discover(db, t, key)
-    images = _gallery(db, t, picked)
+    images = _gallery(db, t, picked, slots_only=slots_only)
     gone = _deleted_active_listings(db, t, picked, jobs, images)
     return picked, jobs, images, muse, gone
 
@@ -588,7 +609,7 @@ def catalog_titles(db,t,picked):
     return titles
 
 
-def recover(db, t, picked, history):
+def recover(db, t, picked, history, *, inspected=None, with_assets=None):
     # This queue intentionally also contains holds. A send timeout alone is
     # not evidence of a failed generation. Keep the exact source and owner.
     issues, created = [], 0
@@ -601,10 +622,10 @@ def recover(db, t, picked, history):
                 if job and not job.cancellation_requested:
                     created += 1
                     continue
-        if not any(project_design_assets(j) for j in h):
-            issues.append([k, design(h)[1]])
-        elif design(h)[1] == "partial_timeout":
-            issues.append([k, "partial_timeout"])
+        why = inspected[k][1] if inspected is not None else design(h)[1]
+        has_assets = k in with_assets if with_assets is not None else any(project_design_assets(j) for j in h)
+        if not has_assets or why == "partial_timeout":
+            issues.append([k, why])
     # Materialize an independent, replaceable recovery inbox, retaining
     # the original source owner on each job for the late-file reconciler.
     queue = db.scalar(rows(t, RECOVERY).where(Job.entity_id=="picked"))
@@ -1335,13 +1356,14 @@ def command(db, device, body):
         discovery = _discover(db, t)
         titles = {} if strict_render(body) or t == "creative-assets-prod" else catalog_titles(db, t, discovery[0])
         inspected = {k: design(discovery[1][k]) for k in discovery[0]}
+        with_assets = {k for k in discovery[0] if any(project_design_assets(j) for j in discovery[1][k])}
         stamps = {k: when(p.picked_at) for k, p in discovery[0].items()}
     if body.op == "claim":
         if t == "creative-assets-prod" and body.anchor_version != anchor.VERSION:
             return {"task":None, "reason":"main_anchor_worker_required"}
         from .image_agent import design_storage_capacity
         can_store = design_storage_capacity()["ready"]
-        if can_store and strict_render(body):
+        if can_store and strict_render(body) and render_admission(t, body) == "live":
             try:
                 from . import spy_garment_color as spy_color
                 spy_color.prefetch_claim_candidates(
@@ -1556,10 +1578,10 @@ def command(db, device, body):
 
     if body.op == "scan":
         require(all(ID.fullmatch(k) for k in body.local+body.active))
-        active_skus = _resolve_active_bundle_garments(db, t, picked, gallery, h)
+        active_skus = _resolve_active_bundle_garments(db, t, picked, gallery, h, inspected=inspected)
         active_pks = {k: plan_entity_id(k, active_skus[k]) for k in picked}
         sku_galleries = {k: [i for i in gallery[k] if i.garment_code == active_skus[k]] for k in picked}
-        issues, created = recover(db, t, picked, h)
+        issues, created = recover(db, t, picked, h, inspected=inspected, with_assets=with_assets)
         if worker is None:
             worker = record(db, t, ROSTER, device.id, {})
         worker.payload_json = {**worker.payload_json, "seen": now.timestamp(),

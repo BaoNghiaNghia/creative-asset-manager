@@ -112,6 +112,30 @@ async function fetchBuildInfo(context, baseUrl) {
   return data;
 }
 
+const publicDocuments = new Map([
+  ["/privacy-policy", "Privacy Policy"],
+  ["/terms-of-service", "Terms of Service"],
+]);
+
+export async function waitForDocument(page, routePlan, baseUrl, timeout) {
+  const title = routePlan.public === true && routePlan.requiresAuth === false
+    ? publicDocuments.get(routePlan.path) : undefined;
+  if (!title) {
+    await page.locator("html[data-cam-ready='1']").waitFor({state: "attached", timeout});
+    return;
+  }
+  // Static documents have no React bootstrap. Reject login/error redirects.
+  const actual = new URL(page.url());
+  if (actual.origin !== baseUrl.origin ||
+      (actual.pathname !== routePlan.path && actual.pathname !== routePlan.path + "/")) {
+    throw new Error("Public document did not resolve to its expected address.");
+  }
+  const main = page.locator("main");
+  await main.waitFor({state: "visible", timeout});
+  await main.getByRole("heading", {level: 1, name: title, exact: true})
+    .waitFor({state: "visible", timeout});
+}
+
 export async function runAssertion(page, assertion, timeoutMs) {
   const type = String(assertion?.type || "");
   const selector = String(assertion?.selector || "");
@@ -444,10 +468,7 @@ async function main() {
               message: "Route navigation did not return a successful document response.",
             });
           }
-          await page.locator("html[data-cam-ready='1']").waitFor({
-            state: "attached",
-            timeout: timeoutMs,
-          });
+          await waitForDocument(page, routePlan, baseUrl, timeoutMs);
           if (routePlan.ready) {
             const readyTimeout = Math.max(timeoutMs, viewport.name === "mobile" ? 25_000 : 15_000);
             try {
@@ -465,9 +486,7 @@ async function main() {
               warnings.push({kind: "readiness-retry", route: routePlan.name,
                 message: "Shell missed its first readiness deadline; reloaded once."});
               await page.reload({waitUntil: "domcontentloaded", timeout: timeoutMs});
-              await page.locator("html[data-cam-ready='1']").waitFor({
-                state: "attached", timeout: timeoutMs,
-              });
+              await waitForDocument(page, routePlan, baseUrl, timeoutMs);
               await page.locator(routePlan.ready).first().waitFor({
                 state: "visible", timeout: readyTimeout,
               });

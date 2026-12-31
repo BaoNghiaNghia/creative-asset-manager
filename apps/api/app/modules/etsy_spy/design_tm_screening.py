@@ -35,7 +35,8 @@ from typing import Any
 
 import httpx
 from PIL import Image
-from sqlalchemy import and_, desc, inspect as sa_inspect, or_, select, text
+from sqlalchemy import and_, desc, func, inspect as sa_inspect, literal, or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -46,7 +47,7 @@ from app.modules.ai_operations.credentials import (
 )
 from app.modules.processing.model import ProcessingJobModel
 from .design_artifacts import project_design_assets
-from .extraction import EXTRACTION_JOB_TYPE, extraction_job_allowed
+from .extraction import EXTRACTION_JOB_TYPE, extraction_access_condition, extraction_job_allowed
 from .ip_memory_v3 import get_tenant_ip_rules
 from .model import EtsySpyListing, EtsySpyPicked, EtsySpyTrademark
 from .phrase_screening_v2 import (
@@ -1046,6 +1047,44 @@ async def screen_listing_best_available(
     return res
 
 
+def _recent_extractions():
+    # Keep the invariant predicate visible to PostgreSQL even on generic
+    # prepared plans, so it can use ix_cam_tm_recent_extractions.
+    return (
+        select(ProcessingJobModel)
+        .where(
+            ProcessingJobModel.job_type == literal(EXTRACTION_JOB_TYPE, literal_execute=True),
+            ProcessingJobModel.cancellation_requested.is_(False),
+            ProcessingJobModel.status == literal("completed", literal_execute=True),
+        )
+        .order_by(desc(ProcessingJobModel.updated_at), desc(ProcessingJobModel.created_at),
+                  desc(ProcessingJobModel.id))
+        .limit(800)
+    )
+
+
+def _available_design_jobs(db, tenant: str, by_key: dict[str, str]) -> set[str]:
+    """Match the same four-record history and access gate used by the screener."""
+    job = ProcessingJobModel
+    keys = list(by_key)
+    ranked = select(
+        job.id,
+        func.row_number().over(
+            partition_by=job.entity_id, order_by=(job.created_at.desc(), job.id.desc()),
+        ).label("recency"),
+    ).where(
+        job.tenant_id == tenant, job.job_type == EXTRACTION_JOB_TYPE,
+        job.entity_id.in_(keys), job.cancellation_requested.is_(False),
+    ).subquery()
+    return set(db.scalars(select(job.id).where(
+        job.tenant_id == tenant, job.job_type == EXTRACTION_JOB_TYPE,
+        job.status == "completed", job.cancellation_requested.is_(False),
+        job.id.in_(list(by_key.values())),
+        job.id.in_(select(ranked.c.id).where(ranked.c.recency <= 4)),
+        extraction_access_condition(tenant, db=db, listing_keys=keys),
+    )))
+
+
 def _discover_next_design_batch(session_factory, limit: int = DESIGN_BATCH_LIMIT) -> list[tuple[str, str]]:
     """Find Picked first, then newest Eligible listings with extracted PNGs needing Stage 2 verification."""
     with session_factory() as db:
@@ -1064,25 +1103,17 @@ def _discover_next_design_batch(session_factory, limit: int = DESIGN_BATCH_LIMIT
                         select(AmazonSpyPicked.tenant_id, AmazonSpyPicked.redesign_listing_key)
                     ).all()
                 )
-        except Exception:
-            pass
+        except SQLAlchemyError:
+            # A failed statement invalidates this transaction on PostgreSQL.
+            raise
+        except Exception as exc:
+            LOG.warning("tm_vision_v3 optional_amazon_skipped reason=%s", type(exc).__name__)
 
-        recent_jobs = list(
-            db.scalars(
-                select(ProcessingJobModel)
-                .where(
-                    ProcessingJobModel.job_type == EXTRACTION_JOB_TYPE,
-                    ProcessingJobModel.cancellation_requested.is_(False),
-                    ProcessingJobModel.status == "completed",
-                )
-                .order_by(desc(ProcessingJobModel.updated_at), desc(ProcessingJobModel.created_at))
-                .limit(800)
-            ).all()
-        )
+        recent_jobs = db.scalars(_recent_extractions()).all()
         if not recent_jobs:
             return []
 
-        candidate_jobs: dict[tuple[str, str], tuple[bool, str]] = {}
+        candidate_jobs: dict[tuple[str, str], tuple[bool, str, str]] = {}
         for job in recent_jobs:
             key = (job.tenant_id, job.entity_id)
             if key in candidate_jobs:
@@ -1091,15 +1122,15 @@ def _discover_next_design_batch(session_factory, limit: int = DESIGN_BATCH_LIMIT
             if not assets:
                 continue
             is_picked = key in picked_pairs
-            candidate_jobs[key] = (is_picked, assets[0]["output_sha256"])
+            candidate_jobs[key] = (is_picked, assets[0]["output_sha256"], job.id)
 
         if not candidate_jobs:
             return []
 
         tenants = {t for t, _ in candidate_jobs}
         check_ids = [listing_check_id(lk) for _, lk in candidate_jobs]
-        existing_rows = db.scalars(
-            select(EtsySpyTrademark).where(
+        existing_rows = db.execute(
+            select(EtsySpyTrademark.tenant_id, EtsySpyTrademark.check_id, EtsySpyTrademark.keyword).where(
                 EtsySpyTrademark.tenant_id.in_(tenants),
                 EtsySpyTrademark.agent_id == DESIGN_TM_AGENT_ID,
                 EtsySpyTrademark.kind == KIND_DESIGN_LISTING,
@@ -1112,14 +1143,20 @@ def _discover_next_design_batch(session_factory, limit: int = DESIGN_BATCH_LIMIT
             for r in existing_rows
         }
 
-        todo: list[tuple[bool, str, str]] = []
-        for (tenant_id, listing_key), (is_picked, primary_sha) in candidate_jobs.items():
+        todo: list[tuple[bool, str, str, str]] = []
+        for (tenant_id, listing_key), (is_picked, primary_sha, job_id) in candidate_jobs.items():
             if already_done.get((tenant_id, listing_key)) == primary_sha:
                 continue
-            todo.append((is_picked, tenant_id, listing_key))
+            todo.append((is_picked, tenant_id, listing_key, job_id))
 
         todo.sort(key=lambda item: (not item[0],))
-        return [(t, lk) for _picked, t, lk in todo[:limit]]
+        # Filter BEFORE the limit. A full page of retired jobs otherwise
+        # occupies every slot forever, even when later listings are eligible.
+        allowed = set()
+        for tenant in {row[1] for row in todo}:
+            by_key = {k: jid for _, t, k, jid in todo if t == tenant}
+            allowed.update((tenant, jid) for jid in _available_design_jobs(db, tenant, by_key))
+        return [(t, k) for _, t, k, jid in todo if (t, jid) in allowed][:limit]
 
 
 def _discover_next_mockup_batch(session_factory, limit: int = MOCKUP_BATCH_LIMIT) -> list[tuple[str, str]]:
@@ -1191,8 +1228,11 @@ def _discover_next_mockup_batch(session_factory, limit: int = MOCKUP_BATCH_LIMIT
                     if ts.tzinfo is None:
                         ts = ts.replace(tzinfo=timezone.utc)
                     candidates.append((ts, a_row.tenant_id, rkey))
-        except Exception:
-            pass
+        except SQLAlchemyError:
+            # A failed statement invalidates this transaction on PostgreSQL.
+            raise
+        except Exception as exc:
+            LOG.warning("tm_vision_v3 optional_amazon_skipped reason=%s", type(exc).__name__)
 
         if not candidates:
             return []
@@ -1527,6 +1567,28 @@ async def _run_bounded(sem: asyncio.Semaphore, coro) -> bool:
             return False
 
 
+async def _discover_batches(session_factory):
+    # Each pass has its own session. A timeout in one must not discard
+    # the other pass or schedule duplicate work to retry the whole cycle.
+    batches = await asyncio.gather(
+        asyncio.to_thread(_discover_next_design_batch, session_factory, DESIGN_BATCH_LIMIT),
+        asyncio.to_thread(_discover_next_mockup_batch, session_factory, MOCKUP_BATCH_LIMIT),
+        return_exceptions=True,
+    )
+    for index, batch in enumerate(batches):
+        if isinstance(batch, Exception):
+            state = getattr(getattr(batch, "orig", None), "sqlstate", None)
+            LOG.warning(
+                "tm_vision_v3 discovery_failed stage=%s reason=%s sqlstate=%s",
+                ("design", "mockup")[index], type(batch).__name__,
+                state if isinstance(state, str) and re.fullmatch(r"[0-9A-Z]{5}", state) else "unknown",
+            )
+            batches[index] = []
+        elif isinstance(batch, BaseException):
+            raise batch
+    return batches
+
+
 async def _loop(session_factory) -> None:
     await asyncio.sleep(10)
     sem = asyncio.Semaphore(CONCURRENCY)
@@ -1534,10 +1596,7 @@ async def _loop(session_factory) -> None:
         delay = 18.0
         try:
             if os.getenv("CAM_DESIGN_TM_WORKER_ENABLED", "1") == "1":
-                design_batch, mockup_batch = await asyncio.gather(
-                    asyncio.to_thread(_discover_next_design_batch, session_factory, DESIGN_BATCH_LIMIT),
-                    asyncio.to_thread(_discover_next_mockup_batch, session_factory, MOCKUP_BATCH_LIMIT),
-                )
+                design_batch, mockup_batch = await _discover_batches(session_factory)
                 tasks = [
                     *(
                         _run_bounded(
@@ -1572,7 +1631,8 @@ async def _loop(session_factory) -> None:
                         len(design_batch) >= DESIGN_BATCH_LIMIT
                         or len(mockup_batch) >= MOCKUP_BATCH_LIMIT
                     )
-                    delay = 1.8 if full_batch else 10.0
+                    # An unavailable input must not cause an immediate busy loop.
+                    delay = (1.8 if full_batch else 10.0) if done else 35.0
                 else:
                     delay = 22.0
         except Exception as exc:

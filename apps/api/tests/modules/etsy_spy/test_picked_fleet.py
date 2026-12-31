@@ -879,4 +879,12 @@ def test_skill_scan_reads_receipts_once_after_lock(scenario, monkeypatch, tmp_pa
     assert result["picked"][0][4] == [4]
     assert len(trace) == 2 and trace[0] == "lock"
     assert "output_sha256" in trace[1] and "drive_file_id" not in trace[1]
+    from app.modules.etsy_spy import spy_garment_color
+    trace.clear()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert spy_garment_color.prefetch_claim_candidates(db, tenant, listing_filter=key) == 0
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(trace) == 1 and "drive_file_id" not in trace[0]
     assert pf.snapshot(db, tenant)[2][key][0].drive_file_id == "fixture"
