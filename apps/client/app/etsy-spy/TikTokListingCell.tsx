@@ -7,7 +7,7 @@ import {GarmentModalTabs, resolveActiveGarment, resolveGarmentBundles, resolveTa
 
 const LABELS: Record<string, string> = {
   not_queued: "Chưa tạo", pending: "Đang chờ", retry: "Chờ retry",
-  processing: "Đang tạo", needs_fact_check: "Cần duyệt",
+  processing: "Đang tạo",
   failed: "Tạo lỗi", cancelled: "Đã hủy",
 };
 const ACTIVE_STATUSES = ["pending", "retry", "processing"];
@@ -334,7 +334,7 @@ export function TikTokListingCell({item, canManage, optimizerEnabled, onQueued, 
             : "Chưa có bản nháp SEO"}
         </span>}
         {multiGarment && <span className="etsy-sku-inline-chip">{activeGarment}</span>}
-        {status !== "needs_fact_check" && status !== "not_queued" &&
+        {status !== "needs_fact_check" && status !== "completed" && status !== "not_queued" &&
           <span className="etsy-tiktok-preview-footer">
             <span className={"etsy-tiktok-state is-" + status}>
               {LABELS[status] || status}

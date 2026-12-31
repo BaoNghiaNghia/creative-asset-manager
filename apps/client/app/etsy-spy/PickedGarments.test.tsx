@@ -16,8 +16,8 @@ const item: Listing = {
     {garmentCode:"G180", count:10}, {garmentCode:"C1717", count:10},
     {garmentCode:"G500", count:4}, {garmentCode:"G500", count:4},
   ],
-  tiktokListing: {status:"needs_fact_check", draft_only:true, search_terms_preview:["cat tee"]},
-  tiktokListingByGarment: {G180:{status:"completed", draft_only:true, search_terms_preview:["cat crewneck"]}},
+  tiktokListing: {status:"needs_fact_check", draft_only:true, title_preview:"Cat tee", search_terms_preview:["cat tee"]},
+  tiktokListingByGarment: {G180:{status:"completed", draft_only:true, title_preview:"Cat crewneck", search_terms_preview:["cat crewneck"]}},
   videoUgc: {status:"saved",count:1,videos:[{aspectRatio:"9:16",qaStatus:"pass",url:"/cat-tee.mp4"}]},
   videoUgcByGarment: {G180:{status:"saved",count:1,videos:[]}},
 };
@@ -48,15 +48,41 @@ describe("Picked garment row", () => {
     expect(sets.map(s=>s.code)).toEqual(["C1717","G180","G500","G185"]);
     expect(sets.map(s=>s.badge.count)).toEqual([10,10,4,0]);
     expect(sets.map(s=>s.video.tone)).toEqual(["ok","wait","wait","wait"]);
-    expect(sets.map(s=>s.seo.tone)).toEqual(["review","ok","idle","idle"]);
+    expect(sets.map(s=>s.seo.tone)).toEqual(["ok","ok","idle","idle"]);
     expect(garmentSets({...item,targetGarments:["G180"]}).map(s=>s.code)).toEqual(["G180","C1717","G500"]);
   });
   it("counts matching sets, not designs, and returns no row for a conflicting filter", () => {
     const result = pickedPage([item],{...allGarments,status:"images"});
-    expect(result.counts.map(c=>c.count)).toEqual([4,2,1,1]);
+    expect(result.counts.map(c=>c.count)).toEqual([4,2,1,0]);
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0].sets.map(s=>s.code)).toEqual(["G500","G185"]);
     expect(pickedPage([item],{status:"review",sku:"G180"}).rows).toHaveLength(0);
+  });
+  it("approves complete copy per garment without requiring photos or a video", () => {
+    const listing = {...item, listingImages:[], videoUgc:undefined, videoUgcByGarment:{}};
+    const [tee, crew] = garmentSets(listing);
+    expect([tee.seo.label, crew.seo.label]).toEqual(["Đã duyệt","Đã duyệt"]);
+    expect(pickedPage([listing],{sku:"",status:"review"}).rows).toHaveLength(0);
+    const held = {...item,videoUgc:{status:"saved",count:1,
+      videos:[{qaStatus:"pending_review" as const,aspectRatio:"9:16" as const,url:"/1"}]}};
+    const [set] = pickedPage([held],{sku:"",status:"review"}).rows[0].sets;
+    expect(set.seo.label).toBe("Đã duyệt");
+    expect(set.video.label).toBe("Cần duyệt");
+  });
+  it("never approves stale, partial or other garment data", () => {
+    const draft = item.tiktokListing!;
+    for (const changed of [{title_preview:" "}, {search_terms_preview:[" "]},
+      {garmentCode:"G500" as const}, {search_terms_preview:[],ytrends_keywords_preview:[{
+        keyword:"research only",status:"connected",listings:1,competition:null,as_of_date:null}]}]) {
+      const [s] = garmentSets({...item,tiktokListing:{...draft,...changed}});
+      expect(s.seo.tone).toBe("idle");
+      expect(s.seo.label).not.toBe("Cần duyệt");
+    }
+    for (const status of ["failed","processing","pending","retry","cancelled","not_queued"]) {
+      const [s] = garmentSets({...item,tiktokListing:{...draft,status}});
+      expect(s.seo.tone).not.toBe("ok");
+      expect(s.seo.label).not.toBe("Cần duyệt");
+    }
   });
   it("separates image QA holds from queued videos", () => {
     const held = {...item, videoUgc:{status:"qa_hold",count:0,videos:[]}};
@@ -84,6 +110,10 @@ describe("Picked garment row", () => {
     expect(el.querySelectorAll(".picked-signal")).toHaveLength(8);
     expect(el.querySelector('[data-media-garment="G185"]')?.textContent).toContain("0/10");
     expect(calls).toHaveLength(0);
+    const seo = el.querySelector('[data-code="C1717"] [data-kind="seo"]');
+    expect(seo?.getAttribute("aria-label")).toContain("Đã duyệt");
+    expect(seo?.getAttribute("title")).toContain("cat tee");
+    expect(el.querySelector('[data-kind="seo"][title*="Cần duyệt"]')).toBeNull();
     const btn=el.querySelector<HTMLButtonElement>('[data-code="G180"] [data-kind="seo"]')!;
     await act(async () => btn.click());
     expect(document.querySelector(".etsy-tiktok-dialog")).toBeTruthy();

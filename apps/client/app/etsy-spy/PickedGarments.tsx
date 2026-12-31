@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
-import {GARMENT_CODES, type GarmentCode, type Listing} from "./api";
+import {GARMENT_CODES, type GarmentCode, type Listing, type TikTokListingView} from "./api";
 import {resolveTargetGarments} from "./GarmentBundleBar";
 import {ListingImageCell, MediaCover, savedMediaSets} from "./ListingImageCell";
 import {TikTokListingCell} from "./TikTokListingCell";
@@ -13,13 +13,21 @@ export type GarmentMode = "overview" | "keywords";
 export type GarmentFilter = {sku: GarmentCode | ""; status: "all" | "images" | "video" | "review"};
 export const allGarments: GarmentFilter = {sku: "", status: "all"};
 
-function seoSignal(status: string, keyword?: string | null): Signal {
-  if (status === "needs_fact_check") return {tone:"review", label:"Cần duyệt", hint:keyword || undefined};
+function seoSignal(draft?: TikTokListingView, bundleStatus?: string): Signal {
+  const status = draft?.status || bundleStatus;
+  // Picked receives bounded previews of validated copy. The API projects a
+  // completed job with a result as needs_fact_check, even after generation.
+  if (status === "needs_fact_check" || status === "completed") {
+    const title = draft?.title_preview?.trim();
+    const term = draft?.search_terms_preview?.find(value => value?.trim())?.trim();
+    return title && term
+      ? {tone:"ok", label:"Đã duyệt", hint:term}
+      : {tone:"idle", label:"Thiếu dữ liệu", hint:"Chưa đủ tiêu đề và từ khóa SEO."};
+  }
   if (status === "failed") return {tone:"review", label:"Tạo lỗi"};
   if (status === "processing") return {tone:"work", label:"Đang tạo"};
   if (status === "pending" || status === "retry") return {tone:"wait", label:"Đang chờ"};
   if (status === "cancelled") return {tone:"idle", label:"Đã hủy"};
-  if (keyword || status === "completed") return {tone:"ok", label:"Bản nháp", hint:keyword || undefined};
   return {tone:"idle", label:"Chưa tạo"};
 }
 
@@ -32,9 +40,9 @@ export function garmentSets(item: Listing) {
     const bundle = item.garmentBundles?.find(b => b.garmentCode === code);
     const badge = saved.find(b => b.garmentCode === code) ?? {garmentCode:code, count:0};
     const target = bundle?.imageTarget || 10;
-    const draft = item.tiktokListingByGarment?.[code] ?? (code === "C1717" ? item.tiktokListing : undefined);
-    const keyword = draft?.search_terms_preview?.find(term => term?.trim()) || draft?.ytrends_keywords_preview?.[0]?.keyword;
-    const seo = seoSignal(draft?.status || bundle?.tiktokStatus || "not_queued", keyword || draft?.title_preview);
+    const draft = item.tiktokListingByGarment?.[code] ??
+      (code === (item.tiktokListing?.garmentCode ?? "C1717") ? item.tiktokListing : undefined);
+    const seo = seoSignal(draft?.garmentCode && draft.garmentCode !== code ? undefined : draft, bundle?.tiktokStatus);
     const view = item.videoUgcByGarment?.[code] ?? (code === "C1717" ? item.videoUgc : undefined);
     const files = view?.videos || [];
     const vertical = files.find(file => file.aspectRatio === "9:16");
@@ -71,7 +79,7 @@ const scopes = [
   ["all","Tất cả", () => true],
   ["images","Thiếu ảnh", (s: SetInfo) => s.badge.count < s.target],
   ["video","Chờ video", (s: SetInfo) => s.badge.count >= s.target && s.video.tone !== "ok" && s.video.tone !== "review"],
-  ["review","Cần duyệt", (s: SetInfo) => s.seo.tone === "review" || s.video.tone === "review"],
+  ["review","Cần duyệt", (s: SetInfo) => s.video.tone === "review"],
 ] as const;
 
 export function pickedPage(items: Listing[], filter: GarmentFilter) {
@@ -119,13 +127,12 @@ function StatusButton({kind,set,size,onOpen}: {
   const {label,tone,hint} = set[kind];
   const name = kind === "seo" ? "SEO" : "UGC";
   const title = set.code + " · " + (kind === "seo" ? "TikTok SEO" : "Video UGC") + " · " + label + (hint ? " · "+hint : "");
-  const detail = size === 1 && kind === "seo" && tone === "ok" && hint ? hint : label;
   return <button type="button" className="picked-signal" data-kind={kind} data-tone={tone}
     title={title} aria-label={title} aria-haspopup="dialog" onClick={e => onOpen(e.currentTarget)}>
     <span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d={glyph[tone]}/></svg>
       {name}</span>
-    {size < 4 && <strong>{detail}</strong>}
+    {size < 4 && <strong>{label}</strong>}
   </button>;
 }
 
