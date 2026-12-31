@@ -11,4 +11,4 @@ systemctl daemon-reload
 systemctl enable --now cam-api-liveness-watchdog.timer
 systemctl start cam-api-liveness-watchdog.service
 systemctl is-active --quiet cam-api-liveness-watchdog.timer
-echo "CAM API watchdog installed: API-only, two failed local checks, 15-minute restart cooldown."
+echo "CAM API watchdog installed: API-only, two consecutive failed live rounds, 15-minute restart cooldown."

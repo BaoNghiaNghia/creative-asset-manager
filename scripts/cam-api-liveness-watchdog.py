@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed local CAM API liveness watchdog.
 
-Only the web API is restarted after two failed loopback readiness checks.
+Only the web API is restarted after consecutive rounds of failed loopback liveness checks.
 Workers, PostgreSQL, and user sessions are never modified by this script.
 """
 from __future__ import annotations
@@ -15,12 +15,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 UNIT = "creative-asset-manager-api.service"
-READY_URL = "http://127.0.0.1:8000/ready"
+READY_URL = "http://127.0.0.1:8000/live"
 READY_HOST = "creative-assets.ddns.net"
 STATE_DIR = Path("/var/lib/cam-api-watchdog")
 GRACE_SECONDS = 120
 COOLDOWN_SECONDS = 900
-PROBE_TIMEOUT_SECONDS = 3
+PROBE_TIMEOUT_SECONDS = 6
 PROBE_GAP_SECONDS = 2
 
 
@@ -98,10 +98,26 @@ def main() -> int:
         age = service_age_seconds(pid) if pid else 0
         if not eligible(service_active(), pid, age, time.time() - last_restart):
             return 0
+        # Readiness depends on PostgreSQL and search. Restarting a healthy
+        # HTTP server during a dependency outage just removes the listener.
+        failed = STATE_DIR / "failed-live"
         if ready():
+            failed.unlink(missing_ok=True)
             return 0
         time.sleep(PROBE_GAP_SECONDS)
         if ready():
+            failed.unlink(missing_ok=True)
+            return 0
+
+        now = time.monotonic()
+        try:
+            old_pid, old_time = failed.read_text().split()
+            consecutive = int(old_pid) == pid and 30 <= now - float(old_time) <= 160
+        except (OSError, ValueError):
+            consecutive = False
+        failed.write_text(f"{pid} {now}")
+        if not consecutive:
+            print("CAM API slow: both live probes failed, confirming next interval.", flush=True)
             return 0
 
         # A deploy can replace the process between checks. Never restart the
@@ -111,7 +127,7 @@ def main() -> int:
         ) or service_pid() != pid:
             return 0
 
-        print(f"CAM API liveness failure: two 3s readiness probes failed for PID {pid}; scheduling API-only restart.", flush=True)
+        print(f"CAM API liveness failure: four live probes failed across two intervals for PID {pid}; scheduling API-only restart.", flush=True)
         result = subprocess.run(
             ["systemctl", "--no-block", "restart", UNIT],
             check=False, capture_output=True, timeout=8,
@@ -119,6 +135,7 @@ def main() -> int:
         if result.returncode:
             print(f"CAM API liveness restart request failed ({result.returncode}).", flush=True)
             return 1
+        failed.unlink(missing_ok=True)
         temporary = STATE_DIR / ("stamp." + str(os.getpid()))
         temporary.write_text(str(time.time()))
         os.replace(temporary, stamp)

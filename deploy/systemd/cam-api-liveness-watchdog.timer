@@ -1,5 +1,5 @@
 [Unit]
-Description=Check CAM API local readiness every minute
+Description=Check CAM API local liveness every minute
 
 [Timer]
 OnBootSec=3min

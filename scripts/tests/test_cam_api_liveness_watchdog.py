@@ -33,11 +33,13 @@ class ApiLivenessWatchdogTests(unittest.TestCase):
             patch.object(module, "service_age_seconds", return_value=400), \
             patch.object(module, "ready", return_value=True) as probe, \
             patch.object(module.subprocess, "run") as restart:
+            (Path(tmp) / "failed-live").write_text(f"123 {module.time.monotonic()-70}")
             self.assertEqual(module.main(), 0)
+            self.assertFalse((Path(tmp) / "failed-live").exists())
             self.assertEqual(probe.call_count, 1)
             restart.assert_not_called()
 
-    def test_two_failures_restart_only_api_and_enter_cooldown(self):
+    def test_two_failed_rounds_restart_only_api_and_enter_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp, \
             patch.object(module, "STATE_DIR", Path(tmp)), \
             patch.object(module, "service_pid", return_value=123), \
@@ -46,7 +48,16 @@ class ApiLivenessWatchdogTests(unittest.TestCase):
             patch.object(module, "ready", side_effect=[False, False]) as probe, \
             patch.object(module.time, "sleep") as sleep, \
             patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as restart:
-            self.assertEqual(module.main(), 0)
+            self.assertTrue(module.READY_URL.endswith("/live"))
+            with patch.object(module.time, "monotonic", return_value=100.0):
+                self.assertEqual(module.main(), 0)
+            restart.assert_not_called()
+            self.assertEqual(probe.call_count, 2)
+            probe.reset_mock()
+            sleep.reset_mock()
+            probe.side_effect = [False, False]
+            with patch.object(module.time, "monotonic", return_value=170.0):
+                self.assertEqual(module.main(), 0)
             self.assertEqual(probe.call_count, 2)
             sleep.assert_called_once_with(module.PROBE_GAP_SECONDS)
             restart.assert_called_once_with(
@@ -64,6 +75,7 @@ class ApiLivenessWatchdogTests(unittest.TestCase):
             patch.object(module, "ready", side_effect=[False, False]), \
             patch.object(module.time, "sleep"), \
             patch.object(module.subprocess, "run") as restart:
+            (Path(tmp) / "failed-live").write_text(f"123 {module.time.monotonic()-70}")
             self.assertEqual(module.main(), 0)
             restart.assert_not_called()
 
