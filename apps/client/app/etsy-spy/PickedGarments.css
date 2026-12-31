@@ -88,6 +88,11 @@
   width:min(100%,52px); height:32px; border:0; border-radius:6px;
   box-shadow:0 0 0 1px #d6dfeb; cursor:pointer; background:#e0e7ef;
 }
+/* Keep table thumbnail styles underneath Play, including after lazy loading. */
+.picked-video-button .etsy-video-ugc-thumb {isolation:isolate;}
+.picked-video-button .etsy-video-ugc-cover {z-index:0;}
+.picked-video-button .etsy-video-ugc-thumb-play,
+.picked-video-button .etsy-video-ugc-thumb-count {z-index:2; pointer-events:none;}
 .picked-video-button .etsy-video-ugc-cover-image {object-fit:cover;}
 .picked-video-button .etsy-video-ugc-thumb-play svg {
   box-sizing:border-box; width:19px; height:19px; padding:3px; background:#132641b0;
