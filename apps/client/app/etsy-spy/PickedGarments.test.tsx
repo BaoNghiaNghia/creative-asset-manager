@@ -47,12 +47,27 @@ describe("Picked garment row", () => {
     const sets = garmentSets(item);
     const width = (...rows: typeof sets[]) => Object.values(pickedMediaStyle(rows))[0];
     expect(width(sets.slice(0,1))).toBe("max(360px)");
-    expect(width(sets.slice(0,2))).toBe("max(436px)");
+    expect(width(sets.slice(0,2))).toContain("2 * var(--picked-slot) + 1 *");
     const ready = {...sets[0],files:[...sets[0].files, ...sets[0].files]};
     const triple = [ready,ready,ready];
     expect(width(triple,sets)).toContain("3 * var(--picked-slot) + 3 *");
     expect(width(triple,sets)).toContain("4 * var(--picked-slot) + 1 *");
     expect(width(sets,sets.slice(1))).toContain("3 * var(--picked-slot) + 0 *");
+  });
+  it.each([1,2,3,4])("shows only the icon and colored SEO or UGC name for %i garments", count => {
+    const listing = {...item, targetGarments:item.targetGarments!.slice(0,count),
+      listingImages:[], videoUgc:undefined, videoUgcByGarment:{}};
+    const el = render("overview", listing);
+    const buttons = Array.from(el.querySelectorAll(".picked-signal"));
+    expect(buttons).toHaveLength(count * 2);
+    for (const button of buttons) {
+      expect(button.textContent?.trim()).toBe(button.getAttribute("data-kind") === "seo" ? "SEO" : "UGC");
+      expect(button.querySelector("svg")).toBeTruthy();
+      expect(button.getAttribute("data-tone")).toBeTruthy();
+      expect(button.getAttribute("aria-label")).toEqual(button.getAttribute("title"));
+    }
+    expect(buttons[0].getAttribute("aria-label")).toContain("Đã duyệt");
+    expect(buttons[1].getAttribute("aria-label")).toContain("Chờ ảnh");
   });
   it("keeps target order, deduplicates, includes empty and legacy sets, and scopes fallback to C1717", () => {
     const sets = garmentSets(item);

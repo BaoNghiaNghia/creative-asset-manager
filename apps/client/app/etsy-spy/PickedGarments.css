@@ -1,13 +1,14 @@
 .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="picked"][data-garment-mode] {
   --etsy-media-width:196px; --etsy-tiktok-width:142px; --etsy-video-width:98px;
+  --picked-status:50px;
   --picked-thumb:var(--etsy-row-thumbnail-height,76px);
   --picked-film:max(44px,calc(var(--picked-thumb) * .625));
 }
 @media (min-width:681px) {
-    .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="picked"][data-garment-mode="overview"] {
-    --picked-slot:calc(var(--picked-thumb) + 66px);
+  .etsy-spy-page .etsy-v2-results-layout .etsy-table-wrap .etsy-data-table.is-products[data-etsy-layout="picked"][data-garment-mode="overview"] {
+    --picked-slot:calc(var(--picked-thumb) + var(--picked-status) + 16px);
     --etsy-tiktok-width:112px;
-    --etsy-media-width:calc(var(--picked-width,436px) - var(--etsy-tiktok-width) - var(--etsy-video-width));
+    --etsy-media-width:calc(var(--picked-width,360px) - var(--etsy-tiktok-width) - var(--etsy-video-width));
   }
 }
 .picked-video-status button {
@@ -20,8 +21,8 @@
   text-align:left; white-space:normal;
 }
 .picked-pack {
-  display:flex; flex:0 1 213px; min-width:0; align-items:center; box-sizing:border-box;
-  padding:var(--cam-space-1) var(--cam-space-2); gap:var(--cam-space-2);
+  display:flex; flex:0 0 auto; min-width:0; align-items:center; box-sizing:border-box;
+  padding:var(--cam-space-1) 6px; gap:var(--cam-space-1);
   border-radius:var(--cam-radius-sm); position:relative;
 }
 .picked-pack + .picked-pack::before {
@@ -48,11 +49,11 @@
 .picked-pack .etsy-listing-image-garment {font-size:var(--cam-font-2xs);}
 .picked-pack[data-current="true"] .etsy-media-cover::after {border:2px solid var(--cam-color-primary);}
 .picked-signals {
-  display:grid; align-items:center; grid-template-columns:minmax(0,1fr);
-  flex:1; min-width:0; gap:2px;
+  display:grid; align-items:center; grid-template-columns:var(--picked-status);
+  flex:none; gap:2px;
 }
 .picked-pack .picked-signal {
-  min-width:0; padding:0 2px; display:flex; align-items:center; text-align:left; gap:5px;
+  min-width:0; padding:0; display:flex; align-items:center; justify-content:center;
   font:inherit; font-size:var(--cam-font-xs); font-weight:550; line-height:1.35; min-height:28px;
   border:0; border-radius:var(--cam-radius-xs); background:none; cursor:pointer; color:#56677f;
 }
@@ -62,16 +63,14 @@
 .picked-pack .picked-signal[data-tone="work"] {color:#1b54bd;}
 .picked-signal span {display:inline-flex; align-items:center; gap:4px; flex:none;}
 .picked-signal svg {width:14px;height:14px;flex:none;}
-.picked-signal strong {white-space:normal; overflow-wrap:anywhere; font-weight:600;}
 .picked-pack .picked-signal:hover {background:#ffffffde; text-decoration:underline; text-underline-offset:3px;}
 :is(.picked-pack,.picked-video-status) button:focus-visible {
   outline:2px solid var(--cam-color-focus); outline-offset:1px; z-index:1;
 }
 .picked-signals:has(.picked-video-button) {
-  grid-template-columns:minmax(0,1fr) var(--picked-film); gap:var(--cam-space-1);
+  grid-template-columns:var(--picked-status) var(--picked-film); gap:var(--cam-space-1);
 }
 .picked-signals:has(.picked-video-button) .picked-signal {
-  flex-direction:column; align-items:flex-start; justify-content:center; gap:2px;
   min-height:var(--cam-control-touch);
 }
 .picked-pack .picked-video-button {
@@ -79,17 +78,6 @@
   width:var(--picked-film); height:var(--picked-thumb); border:0; border-radius:var(--cam-radius-xs);
   box-shadow:0 0 0 1px #d6dfeb; cursor:pointer; background:#e0e7ef;
 }
-.picked-strip:is([data-size="3"],[data-size="4"]) .picked-pack {
-  flex:0 1 var(--picked-slot); padding-inline:6px; gap:var(--cam-space-1);
-}
-.picked-strip:is([data-size="3"],[data-size="4"]) .picked-pack:has(.picked-video-button) {
-  flex-basis:calc(var(--picked-slot) + var(--picked-film) + 4px);
-}
-.picked-strip:is([data-size="3"],[data-size="4"]) .picked-signal {
-  justify-content:center; align-items:center; padding:0;
-}
-.picked-strip:is([data-size="3"],[data-size="4"]) .picked-signal strong {display:none;}
-.picked-strip:is([data-size="3"],[data-size="4"]) .picked-signal span {gap:3px;}
 .picked-strip[data-mode="keywords"] .picked-pack {padding:5px 3px; flex:0 1 48px; justify-content:center;}
 .etsy-spy-page .etsy-data-table.is-products .etsy-listing-image-cell .picked-strip[data-mode="keywords"] .picked-pack .etsy-listing-image-badge {
   width:100%; height:auto; max-width:48px;
@@ -137,20 +125,7 @@
     overflow-x:auto; overscroll-behavior-inline:contain; scroll-snap-type:x proximity;
     scrollbar-width:thin; padding-block:var(--cam-space-1);
   }
-  .picked-strip[data-mode="overview"] .picked-pack {
-    flex:0 0 220px; scroll-snap-align:start;
-  }
-  .picked-strip[data-mode="overview"]:is([data-size="2"],[data-size="3"],[data-size="4"]) .picked-pack {
-    flex:0 0 auto; padding-inline:6px; gap:var(--cam-space-1);
-  }
-  .picked-strip[data-mode="overview"]:not([data-size="1"]) .picked-signal {
-    justify-content:center; align-items:center; min-width:var(--cam-control-touch); padding:0;
-  }
-  .picked-strip[data-mode="overview"]:not([data-size="1"]) .picked-signal strong {display:none;}
-  .picked-strip[data-mode="overview"]:not([data-size="1"]) .picked-signals {flex:none; grid-template-columns:48px;}
-  .picked-strip[data-mode="overview"]:not([data-size="1"]) .picked-signals:has(.picked-video-button) {
-    grid-template-columns:48px var(--picked-film);
-  }
+  .picked-strip[data-mode="overview"] .picked-pack {scroll-snap-align:start;}
 }
 @media (pointer:coarse) {
   .picked-pack .picked-signal {min-height:var(--cam-control-touch);}

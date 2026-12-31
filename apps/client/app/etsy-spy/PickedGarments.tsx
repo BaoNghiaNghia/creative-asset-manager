@@ -66,18 +66,15 @@ export function garmentSets(item: Listing) {
 }
 type SetInfo = ReturnType<typeof garmentSets>[number];
 
-
 export function pickedMediaStyle(rows: Iterable<SetInfo[]>) {
-  let maxSets = 0;
   const films = new Map<number, number>();
   for (const sets of rows) {
     const count = sets.length;
-    maxSets = Math.max(maxSets, count);
-    if (count < 3) continue;
+    if (count < 2) continue;
     const saved = sets.filter(set => set.files.length > 0).length;
     films.set(count, Math.max(films.get(count) ?? 0, saved));
   }
-  const widths = [maxSets === 1 ? "360px" : "436px"];
+  const widths = ["360px"];
   for (const [count, saved] of films) {
     widths.push(`${count} * var(--picked-slot) + ${saved} * (var(--picked-film) + 4px) + 12px`);
   }
@@ -99,7 +96,6 @@ function StatusButton({kind,set,onOpen}: {
     <span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d={glyph[tone]}/></svg>
       {name}</span>
-    <strong>{label}</strong>
   </button>;
 }
 
