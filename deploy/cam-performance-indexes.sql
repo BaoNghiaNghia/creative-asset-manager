@@ -1,6 +1,6 @@
 -- Non-transactional online indexes. Run as owner, outside an Alembic transaction.
 -- Revert only these new indexes with DROP INDEX CONCURRENTLY, separately.
-SET lock_timeout='3s';
+SET lock_timeout='45s';
 SET statement_timeout='150s';
 SET max_parallel_maintenance_workers=0;
 SET maintenance_work_mem='48MB';

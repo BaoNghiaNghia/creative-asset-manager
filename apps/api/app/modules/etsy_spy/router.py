@@ -4096,7 +4096,7 @@ async def agent_heartbeat(
     agent_id: str, request: Request, authorization: str | None = Header(None),
     db: Session = Depends(get_db),
 ):
-    agent = authenticate_agent(db, agent_id, authorization)
+    agent = await run_in_threadpool(authenticate_agent, db, agent_id, authorization)
     if int(request.headers.get("content-length", "0") or "0") > 4096:
         raise HTTPException(413, "Heartbeat too large")
     data = await request.json()
@@ -4105,7 +4105,7 @@ async def agent_heartbeat(
     agent.extension_version = text(data.get("extension_version"), 40)
     agent.local_api_version = text(data.get("local_api_version"), 40)
     agent.last_seen_at = utcnow()
-    db.commit()
+    await run_in_threadpool(db.commit)
     return {"ok": True, "agent_id": agent.id, "server_time": utcnow()}
 
 
@@ -4465,14 +4465,14 @@ async def ingest_listing_inventory(
     db: Session = Depends(get_db),
 ):
     """Reconcile the complete current Windows listing projection, not its history."""
-    agent = authenticate_agent(db, agent_id, authorization)
+    agent = await run_in_threadpool(authenticate_agent, db, agent_id, authorization)
     chunks, size = [], 0
     async for chunk in request.stream():
         size += len(chunk)
         if size > MAX_INVENTORY_BYTES:
             raise HTTPException(413, "Listing inventory too large")
         chunks.append(chunk)
-    return reconcile_listing_inventory(db, agent, b"".join(chunks))
+    return await run_in_threadpool(reconcile_listing_inventory, db, agent, b"".join(chunks))
 
 
 @router.post("/agents/{agent_id}/sync")
@@ -4480,13 +4480,13 @@ async def ingest_agent(
     agent_id: str, request: Request, authorization: str | None = Header(None),
     db: Session = Depends(get_db),
 ):
-    agent = authenticate_agent(db, agent_id, authorization)
+    agent = await run_in_threadpool(authenticate_agent, db, agent_id, authorization)
     chunks, size = [], 0
     async for chunk in request.stream():
         size += len(chunk)
         if size > MAX_BATCH_BYTES: raise HTTPException(413, "Sync batch too large")
         chunks.append(chunk)
-    return sync_batch(db, agent, b"".join(chunks))
+    return await run_in_threadpool(sync_batch, db, agent, b"".join(chunks))
 
 # Mounted after standard Etsy Spy routes; transport remains opt-in.
 from .image_agent import image_router

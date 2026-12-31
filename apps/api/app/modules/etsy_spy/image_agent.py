@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, Response
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -1060,7 +1061,7 @@ async def report_image_agent_idle(
     """Short-lived signed self-report. Never a browser readiness or slot lease."""
     if not idle_attestation_enabled():
         raise HTTPException(404, "Not found")
-    agent = _authenticate(db, agent_id, authorization)
+    agent = await run_in_threadpool(_authenticate, db, agent_id, authorization)
     if get_settings().AI_EMERGENCY_STOP_ENABLED:
         raise HTTPException(503, "Emergency stop enabled")
     if not transport_enabled() or not orchestrator_enabled():
@@ -1069,6 +1070,10 @@ async def report_image_agent_idle(
     if key is None:
         raise HTTPException(503, "Idle attestation signing key unavailable")
     data = await _bounded_json(request, 4096)
+    return await run_in_threadpool(_finish_report_image_agent_idle, db, agent, data, key)
+
+
+def _finish_report_image_agent_idle(db, agent, data, key):
     try:
         payload = IdleImageAgentReportRequest.model_validate(data)
     except ValidationError as exc:
@@ -1145,13 +1150,17 @@ async def attest_image_job_heartbeat(
     """
     if not external_heartbeat_enabled():
         raise HTTPException(404, "Not found")
-    agent = _authenticate(db, agent_id, authorization)
+    agent = await run_in_threadpool(_authenticate, db, agent_id, authorization)
     if get_settings().AI_EMERGENCY_STOP_ENABLED:
         raise HTTPException(503, "Emergency stop enabled")
     key = external_heartbeat_signing_key()
     if key is None:
         raise HTTPException(503, "Heartbeat signing key unavailable")
     payload = await _bounded_json(request, 4096)
+    return await run_in_threadpool(_finish_attest_image_job_heartbeat, db, agent, payload, key, x_cam_executor_session)
+
+
+def _finish_attest_image_job_heartbeat(db, agent, payload, key, x_cam_executor_session):
     try:
         body = ExternalJobHeartbeatRequest.model_validate(payload)
     except ValidationError as exc:
@@ -1223,12 +1232,17 @@ async def check_and_renew_image_job(
     The same authorized device may renew its old active lease after an outage;
     another agent cannot steal the task or replace a completed receipt.
     """
-    agent = _authenticate(db, agent_id, authorization)
+    agent = await run_in_threadpool(_authenticate, db, agent_id, authorization)
     _enabled()
     body = await _bounded_json(request, 4096)
+    return await run_in_threadpool(_finish_check_and_renew_image_job, db, agent, body, x_cam_executor_session)
+
+
+def _finish_check_and_renew_image_job(db, agent, body, x_cam_executor_session):
     job_id = str(body.get("job_id") or "")
     job = db.scalar(select(ProcessingJobModel).where(
         ProcessingJobModel.id == job_id,
+        ProcessingJobModel.tenant_id == agent.tenant_id,
     ).with_for_update())
     if (job is None or job.tenant_id != agent.tenant_id or
         job.job_type != EXTRACTION_JOB_TYPE):
@@ -1616,9 +1630,13 @@ async def report_listing_observations(
     db: Session = Depends(get_db),
 ):
     """A paired worker can only annotate its own completed handoffs."""
-    from . import extension_observations as obs
-    agent = _authenticate(db, agent_id, authorization)
+    agent = await run_in_threadpool(_authenticate, db, agent_id, authorization)
     data = await _bounded_json(request, 32768)
+    return await run_in_threadpool(_finish_report_listing_observations, db, agent, data)
+
+
+def _finish_report_listing_observations(db, agent, data):
+    from . import extension_observations as obs
     now = utcnow()
     try:
         report = obs.decode(data, now)
@@ -1722,7 +1740,15 @@ async def picked_fleet_command(agent_id: str, request: Request,
     # A concurrent image upload can own the tenant lock across async I/O.
     # Waiting for it on the event loop would also stop that owner from returning.
     # Commit and release locks in the same worker, including on failed grants.
-    return await run_in_threadpool(_picked_transaction, db, device, body)
+    # Encode large scan results on the worker thread, after commit.
+    return await run_in_threadpool(_picked_response, db, device, body)
+
+
+def _picked_response(db, device, body):
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    result = _picked_transaction(db, device, body)
+    return JSONResponse(jsonable_encoder(result), headers={"Cache-Control": "private, no-store"})
 
 
 def _picked_transaction(db, device, body):

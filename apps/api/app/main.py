@@ -222,6 +222,11 @@ async def lifespan(_app: FastAPI):
         init_database(settings)
         SHADOW_SEARCH.start()
         shadow_started = True
+        # A second HTTP process serves interactive reads and covers graceful
+        # restarts. Only the primary may start periodic job coordinators.
+        if getattr(_app.state, "http_only", False):
+            yield
+            return
         etsy_logs_task = asyncio.create_task(_periodic_etsy_system_logs())
         if (settings.DATABASE_URL or "").startswith("postgresql"):
             from app.modules.etsy_spy import design_tm_screening, title_screening

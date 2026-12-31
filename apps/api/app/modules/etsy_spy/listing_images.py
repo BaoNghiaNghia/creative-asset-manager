@@ -523,6 +523,52 @@ def read_agent_listing_image_coverage(
 
 
 @listing_image_router.get("/image-agents/{agent_id}/listing-image-slot-coverage")
+def _coverage_response(
+    agent_id: str, authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    # The receipt is already a validated JSON primitive tree. Build bytes
+    # in this synchronous worker instead of walking it on the ASGI loop.
+    from fastapi.responses import JSONResponse
+    tenant, excluded = _coverage_scope(db, agent_id, authorization)
+    return _inflight_coverage(
+        (tenant, frozenset(excluded)),
+        lambda: JSONResponse(_coverage_data(db, tenant, excluded),
+                             headers={"Cache-Control": "private, no-store"}),
+    )
+
+
+from fastapi.responses import Response
+from concurrent.futures import Future
+from threading import Lock
+_coverage_lock = Lock()
+_coverage_active = {}
+
+
+def _inflight_coverage(scope, build):
+    # Share simultaneous reads only after independent authentication and
+    # identical scheduling scope checks. Never retain receipts between polls.
+    with _coverage_lock:
+        work = _coverage_active.get(scope)
+        owner = work is None
+        if owner:
+            work = _coverage_active[scope] = Future()
+    if not owner:
+        result = work.result()
+        return Response(result.body, media_type="application/json",
+                        headers={"Cache-Control": "private, no-store"})
+    try:
+        result = build()
+        work.set_result(result)
+        return result
+    except BaseException as exc:
+        work.set_exception(exc)
+        raise
+    finally:
+        with _coverage_lock:
+            del _coverage_active[scope]
+
+
 def read_agent_listing_image_slot_coverage(
     agent_id: str, authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
@@ -534,12 +580,20 @@ def read_agent_listing_image_slot_coverage(
     saved PNG. A single SQL statement makes the three sets consistent even
     when an upload or deletion commits concurrently. Never truncate a set.
     """
+    return _coverage_data(db, *_coverage_scope(db, agent_id, authorization))
+
+
+def _coverage_scope(db, agent_id, authorization):
     agent = authenticate_agent(db, agent_id, authorization, image_only=True)
     tenant = agent.tenant_id
     # A worker which explicitly handed off *unsent* parents must not
     # schedule them again. V1 uses this endpoint as its live grant list.
     from .picked_fleet import legacy_exclusions
     relinquished = legacy_exclusions(db,tenant,agent.id)
+    return tenant, relinquished
+
+
+def _coverage_data(db, tenant, relinquished):
     picked = select(Picked.listing_key.label("listing_key")).where(
         Picked.tenant_id == tenant, Picked.listing_key.not_in(relinquished)
     ).order_by(Picked.listing_key).limit(10001).cte("picked_slot_coverage")

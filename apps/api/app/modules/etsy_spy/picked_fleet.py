@@ -1423,10 +1423,16 @@ def command(db, device, body):
             Picked.tenant_id == t, render_allowed(t, Picked.listing_key)))
         picked = {k: picked[k] for k, at in current if stamps.get(k) == when(at)}
         # Never manufacture a job from a stale pre-lock snapshot.
-        for k in [key for key in picked if not h[key]]:
-            if db.scalar(select(Job.id).where(Job.tenant_id == t, Job.entity_id == k,
-                    Job.job_type == EXTRACTION_JOB_TYPE, Job.cancellation_requested.is_(False)).limit(1)):
-                picked.pop(k)
+        # Revalidate every missing key in a single tenant-scoped read while
+        # holding the same locks. No stale discovery can grant a new job.
+        missing = [k for k in picked if not h[k]]
+        if missing:
+            found = db.scalars(select(Job.entity_id).where(
+                Job.tenant_id == t, Job.entity_id.in_(missing),
+                Job.job_type == EXTRACTION_JOB_TYPE,
+                Job.cancellation_requested.is_(False)).distinct())
+            for k in found:
+                picked.pop(k, None)
         # Refresh saved images and deletion tombstones inside the tenant lock so
         # post-lock plan states never pair with pre-lock saved slot arrays.
         fresh_gallery = defaultdict(list)

@@ -220,3 +220,29 @@ class RequestCapacityTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         self.assertEqual((await active_task)[0]["status"], 200)
         self.assertEqual((await request(app, "/api/v1/mcp", "POST"))[0]["status"], 200)
+
+
+class FleetIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_leaves_room_for_other_routes_and_releases_on_cancel(self):
+        path = "/api/v1/etsy-spy/image-agents/a/picked-fleet"
+        release = asyncio.Event()
+        active = []
+        async def endpoint(scope, receive, send):
+            if scope["path"] == path:
+                active.append(1)
+                await release.wait()
+            await ok(scope, receive, send)
+        api = RequestCapacity(endpoint, capacity=5, wait_seconds=0.05)
+        work = [asyncio.create_task(request(api,path,"POST")) for _ in range(5)]
+        await asyncio.sleep(0.02)
+        self.assertEqual(len(active),2)
+        self.assertEqual((await request(api))[0]["status"],200)
+        work[-1].cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await work[-1]
+        release.set()
+        results = await asyncio.gather(*work[:-1])
+        self.assertEqual(len(active),4)
+        self.assertTrue(all(r[0]["status"] == 200 for r in results))
+        self.assertEqual(api._fleet_waiting,0)
+        self.assertEqual(api.fleet._value,2)

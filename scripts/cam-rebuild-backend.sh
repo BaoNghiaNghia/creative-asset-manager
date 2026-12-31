@@ -1486,6 +1486,20 @@ restart_services() {
     creative-asset-manager-api.service
 
 
+  # Drain the interactive reader only after the primary is healthy. Older
+  # releases lack the HTTP-only entrypoint and require routing rollback.
+  if systemctl is-active --quiet creative-asset-manager-web.service; then
+    local web_host
+    web_host="$(trusted_host)"
+    wait_for_endpoint "primary API ready" -H "Host: $web_host" "http://127.0.0.1:8000/ready"
+    if [[ -f "$CURRENT/apps/api/app/http_only.py" ]]; then
+      systemctl restart creative-asset-manager-web.service
+      wait_for_endpoint "interactive API ready" -H "Host: $web_host" "http://127.0.0.1:8012/ready"
+    else
+      python3 "$SCRIPT_DIR/../deploy/tools/cam_web_performance.py" rollback
+    fi
+  fi
+
   info "Restarting Image worker"
 
   systemctl restart \

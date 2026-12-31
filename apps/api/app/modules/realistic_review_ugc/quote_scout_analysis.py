@@ -500,67 +500,77 @@ async def fetch_pinterest_image(
         headers={"User-Agent": "CreativeAssetManager/rrugc-quote-scout"},
     )
     try:
-        try:
-            async with http.stream("GET", url) as response:
-                if response.status_code != 200:
-                    raise QuoteScoutError(
-                        "quote_scout_image_fetch_failed",
-                        f"Pinterest image returned HTTP {response.status_code}.",
-                        status_code=502,
+        # Retry only a transient, read-only image transfer. Never repeat an
+        # AI analysis or a write, follow redirects or relax validation.
+        import asyncio
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(0.35)
+            try:
+                async with http.stream("GET", url) as response:
+                    if attempt == 0 and response.status_code in (502, 503, 504) and "Retry-After" not in response.headers:
+                        continue
+                    if response.status_code != 200:
+                        raise QuoteScoutError(
+                            "quote_scout_image_fetch_failed",
+                            f"Pinterest image returned HTTP {response.status_code}.",
+                            status_code=502,
+                        )
+                    content_type = (
+                        response.headers.get("content-type", "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
                     )
-                content_type = (
-                    response.headers.get("content-type", "")
-                    .split(";", 1)[0]
-                    .strip()
-                    .lower()
-                )
-                if content_type not in {
-                    "image/jpeg",
-                    "image/png",
-                    "image/webp",
-                }:
-                    raise QuoteScoutError(
-                        "quote_scout_image_type_rejected",
-                        "Pinterest image type is not supported.",
-                        status_code=422,
-                    )
-                content_length = response.headers.get("content-length")
-                if content_length:
-                    try:
-                        if int(content_length) > QUOTE_SCOUT_MAX_IMAGE_BYTES:
+                    if content_type not in {
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                    }:
+                        raise QuoteScoutError(
+                            "quote_scout_image_type_rejected",
+                            "Pinterest image type is not supported.",
+                            status_code=422,
+                        )
+                    content_length = response.headers.get("content-length")
+                    if content_length:
+                        try:
+                            if int(content_length) > QUOTE_SCOUT_MAX_IMAGE_BYTES:
+                                raise QuoteScoutError(
+                                    "quote_scout_image_too_large",
+                                    "Pinterest image exceeds the Quote Scout size limit.",
+                                    status_code=413,
+                                )
+                        except ValueError:
+                            pass
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > QUOTE_SCOUT_MAX_IMAGE_BYTES:
                             raise QuoteScoutError(
                                 "quote_scout_image_too_large",
                                 "Pinterest image exceeds the Quote Scout size limit.",
                                 status_code=413,
                             )
-                    except ValueError:
-                        pass
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in response.aiter_bytes():
-                    total += len(chunk)
-                    if total > QUOTE_SCOUT_MAX_IMAGE_BYTES:
+                        chunks.append(chunk)
+                    if not chunks:
                         raise QuoteScoutError(
-                            "quote_scout_image_too_large",
-                            "Pinterest image exceeds the Quote Scout size limit.",
-                            status_code=413,
+                            "quote_scout_image_empty",
+                            "Pinterest image returned no data.",
+                            status_code=502,
                         )
-                    chunks.append(chunk)
-                if not chunks:
-                    raise QuoteScoutError(
-                        "quote_scout_image_empty",
-                        "Pinterest image returned no data.",
-                        status_code=502,
-                    )
-                return b"".join(chunks), content_type
-        except QuoteScoutError:
-            raise
-        except httpx.HTTPError as exc:
-            raise QuoteScoutError(
-                "quote_scout_image_fetch_failed",
-                "Pinterest image could not be downloaded.",
-                status_code=502,
-            ) from exc
+                    return b"".join(chunks), content_type
+            except QuoteScoutError:
+                raise
+            except httpx.HTTPError as exc:
+                if not attempt and isinstance(exc, (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadError)):
+                    continue
+                raise QuoteScoutError(
+                    "quote_scout_image_fetch_failed",
+                    "Pinterest image could not be downloaded.",
+                    status_code=502,
+                ) from exc
     finally:
         if owned:
             await http.aclose()

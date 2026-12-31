@@ -960,3 +960,10 @@ outage, then probe the primary after one hour.
 ### 2026-12-23 | Refunded server interruptions
 Resume eligible refunded jobs once with fresh source and spending checks.
 Keep both receipts and leave all ambiguous submissions held.
+
+## 2026-12-31 Production latency
+- Keep image agent admission outside the shared HTTP pool until capacity exists.
+- Coalesce overlapping receipts only for identical authenticated tenant and exclusion scopes.
+- Run selected reads on a dedicated HTTP process. Keep periodic jobs single-owner.
+- Compress static bundles and avoid simultaneous duplicate session probes.
+- Track HTTP errors separately for UI, image automation and external image transport.

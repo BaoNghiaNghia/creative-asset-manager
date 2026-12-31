@@ -40,6 +40,10 @@ class RequestCapacity:
         self.video = asyncio.BoundedSemaphore(max(1, slots // 3))
         self.mcp = asyncio.BoundedSemaphore(self.mcp_slots)
         self._mcp_waiting = 0
+        # Discovery may overlap one owner. Other fleet polls wait outside
+        # the DB pool and do not occupy UI/heartbeat slots or DB locks.
+        self.fleet = asyncio.BoundedSemaphore(min(2, slots))
+        self._fleet_waiting = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not scope["path"].startswith("/api/"):
@@ -58,6 +62,22 @@ class RequestCapacity:
         # Waiting must not read the body or take a connection/thread. Release
         # partial acquisitions on cancellation or timeout, including media/MCP.
         async with AsyncExitStack() as slots:
+            if (method == "POST" and path.startswith("/api/v1/etsy-spy/image-agents/")
+                    and path.endswith("/picked-fleet")):
+                if self._fleet_waiting >= 24:
+                    await JSONResponse({"detail": "picked_fleet_busy"}, status_code=503,
+                                       headers={"Retry-After": "3"})(scope, receive, send)
+                    return
+                self._fleet_waiting += 1
+                try:
+                    async with asyncio.timeout(12):
+                        await slots.enter_async_context(self.fleet)
+                except TimeoutError:
+                    await JSONResponse({"detail": "picked_fleet_busy"}, status_code=503,
+                                       headers={"Retry-After": "3"})(scope, receive, send)
+                    return
+                finally:
+                    self._fleet_waiting -= 1
             if is_mcp_rpc:
                 needs_queue = self.mcp.locked() or self.requests.locked()
                 if needs_queue and self._mcp_waiting >= self.mcp_max_queue:

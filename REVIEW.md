@@ -3674,3 +3674,28 @@ Jenca confirmed six server errors and 3456 credits released. Check exact
 refund evidence twice and strictly limit each product to one replacement.
 Tests cover mismatched model, cost, ID, output, unconfirmed errors, stale
 receipts, dry runs and duplicate rejection.
+
+## 2026-12-31 CAM performance and availability
+
+The HTTP-only entrypoint starts no periodic job coordinators. Selected GETs use
+the new loopback listener. All mutations prefer the primary. The fallback is for
+connection errors only, with no opt-in to non-idempotent replay. Both listeners
+use the same authorization dependencies. The worker processes, stored leases,
+attempt counters, filters and idempotency keys stay intact. The watchdog now
+requires failed local liveness checks in consecutive rounds on the same PID.
+Dependency readiness remains a deployment check.
+
+Deploy the two optional PostgreSQL indexes concurrently as the table owner
+outside any transaction. Verify indisvalid and indisready. If validation was
+interrupted, reindex only that new index concurrently. No application rows or
+Alembic revision change. Keep the old release available and deploy with
+--no-migrate --no-restart --no-cleanup. Check and activate routing using
+deploy/tools/cam_web_performance.py after the immutable release switch.
+Verify the reader revision and health before a primary-only restart.
+Deploy frontend with the normal provenance guard. Observe 5xx and active leases.
+Use the normal frontend rollback if needed. To revert the backend, first run
+the routing tool with rollback once the primary is healthy, then use the
+backend rollback with --no-restart and restart only the API. Restore the old
+watchdog with its installer. New indexes are backwards compatible. Optional
+DB rollback is DROP INDEX CONCURRENTLY on each new index separately.
+No new package, billing path, external host or credential is required.
