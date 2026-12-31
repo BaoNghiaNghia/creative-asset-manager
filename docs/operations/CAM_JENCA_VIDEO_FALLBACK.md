@@ -2,6 +2,21 @@
 
 The production default allows only free checks. Keep existing Muse workers, discovery feed, leases and verification. Never submit a production job as a smoke test.
 
+### December 31 · Natural walk V3 (free garment movement)
+
+New starts use `CAM_JENCA_STREET_WALK_3`. Nothing in the prompt asks the
+wearer to smooth, pull, hold or flatten the garment any more. The shirt is
+asked to drape, crease, sway and stretch on every step and the print bends
+and folds with the fabric while keeping its size, position, spelling and
+colors; it must never be redrawn or mirrored. The opening asks the image
+model to repose the wearer into a walking step instead of copying a static
+standing pose. The middle beat is one small relaxed action chosen per
+artwork: a shoulder shrug, a glance at the scenery, brushing or tucking hair
+(hand on the side away from a chest crest), a slight torso turn, or for the
+last alternative only free arm swing. V2 and V1 receipts remain collectable.
+Visual QA already allows natural folds; judge real renders for gait, cloth
+motion and print legibility.
+
 ### December 31 · Natural walk V2 and Jenca Muse backup
 
 The automatic vertical campaign uses `CAM_JENCA_STREET_WALK_2` for new

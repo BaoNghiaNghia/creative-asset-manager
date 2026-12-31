@@ -220,7 +220,7 @@ def test_jenca_9_16_video_synchronizes_v2_scale_without_compact_downsizing() -> 
         )
         assert "full approved V2 print-to-torso scale" in opening
         assert "compact top-aligned" not in opening
-        assert "locked 1:1 to frame one's exact approved print scale" in prompt
+        assert "frame one's exact approved print scale" in prompt
         assert "reduced size" not in prompt
         if sku == "G185":
             assert "drawstrings clear of the print" in opening

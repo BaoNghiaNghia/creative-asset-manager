@@ -17,11 +17,11 @@ from app.providers.ai.codex_image import _isolated_job_codex_home
 from .jenca_codex import run_codex
 from . import jenca_occasion as occasions
 
-MOTION = "CAM_JENCA_STREET_WALK_2"
-PREVIOUS_WALK = "CAM_JENCA_STREET_WALK_1"
+MOTION = "CAM_JENCA_STREET_WALK_3"
+PREVIOUS_WALKS = ("CAM_JENCA_STREET_WALK_2", "CAM_JENCA_STREET_WALK_1")
 LEGACY_STORY_MOTION = "CAM_JENCA_DESIGN_STORY_1"
 LEGACY_MOTION = "CAM_JENCA_NATURAL_1"
-AUTO_MOTIONS = (MOTION, PREVIOUS_WALK, LEGACY_STORY_MOTION, LEGACY_MOTION)
+AUTO_MOTIONS = (MOTION, *PREVIOUS_WALKS, LEGACY_STORY_MOTION, LEGACY_MOTION)
 TREATMENT = "design_story_v1"
 VISION_SOURCE = "codex_vision_v1"
 FALLBACK_SOURCE = "deterministic_story_v1"
@@ -512,9 +512,9 @@ def _vision_instruction(placement: str, *, source_kind: str = "drive_slot4", gar
         "Never include any child, kid, baby, toddler, teen, boy, girl, son, daughter, couple, partner, friend, crowd, second person, or any live animal/pet/leash. "
         "2) Walkable Z-axis corridor only: NEVER trap the wearer behind or beside a kitchen counter, dining table, desk, or workbench. "
         "Stage an open sidewalk, tree-lined park path, boardwalk, plaza, or courtyard walkway with real background parallax and bokeh. "
-        "3) The wearer is already mid-step, walking forward in real time throughout. Keep both hands empty. "
-        "One hand briefly brushes the lower side seam on its own side, then resumes its natural swing. "
-        "The other arm swings in opposition to the legs. No objects, pulling the collar, posing or chest contact. "
+        "3) The wearer is already mid-step, walking forward in real time throughout, body loose and relaxed. Keep both hands empty "
+        "and swinging in opposition to the legs. Allow one small natural beat such as a shoulder shrug, a glance at the scenery "
+        "or brushing hair back. Never smooth, pull or hold the garment flat. No objects, posing or chest contact. "
         "4) Silent closed-lip micro-expression: calm candid mid-walk gaze and subtle end micro-reaction (wry nod, relaxed half-smile — no speaking, laughing, or frozen grin); "
         "ambient_audio must describe footsteps and subtle fabric/breeze foley only. "
         "5) Plain English phrases without quotes, URLs, hard cuts, timecode prefixes (do NOT write 0-3s, 3-6s, 6-8s, or 0-4s), or spoken dialogue: "
@@ -523,7 +523,7 @@ def _vision_instruction(placement: str, *, source_kind: str = "drive_slot4", gar
         "setting (6-13 words walkable daylight street/path corridor), "
         "prop_detail (6-13 words relaxed empty hands clear of print), "
         "beat1_hook (8-16 words continuous forward walking stride from frame one), "
-        "beat2_action (10-18 words mid-walk one-handed side seam touch clear of print), "
+        "beat2_action (10-18 words one small relaxed mid-walk beat, hands clear of print and never smoothing the garment), "
         "beat3_payoff (8-16 words continuing forward walk in the original direction), "
         "reaction (3-7 words subtle silent end micro-reaction), "
         "ambient_audio (5-11 words footsteps and subtle fabric/breeze foley only)."
@@ -769,6 +769,23 @@ _WALK_STARTS = (
 )
 
 
+# Small relaxed beats a real walker makes. None touches, smooths or holds the garment,
+# so the fabric can drape, crease and sway freely over the print.
+_FRONT_BEATS = (
+    "shoulders loosen in a small easy shrug mid-stride while both arms keep swinging",
+    "the {side} hand lifts wide beside the face to brush hair back, then drops into its swing",
+    "glances aside at the scenery for one step, then back ahead, arms swinging freely",
+    "torso turns slightly toward the {side} for one step, arms still swinging, then straightens",
+)
+_BACK_BEATS = (
+    "shoulders loosen in a small easy shrug mid-stride while both arms keep swinging",
+    "glances aside at the scenery for one step, head only, arms swinging freely",
+    "the {side} hand tucks hair behind the ear, then drops back into its swing",
+    "sways slightly around a small crack in the path, arms swinging, then walks straight on",
+)
+FREE_SWING = "both empty hands swing freely at the sides, shirt swaying and creasing on each stride"
+
+
 def _walking_story(story, cue, placement, variant, sku, artwork):
     setting, sound, reaction = occasions.CUES[cue]
     if _WALK_PATH.search(story["setting"]) and not re.search(
@@ -783,17 +800,16 @@ def _walking_story(story, cue, placement, variant, sku, artwork):
     start = _WALK_STARTS[(seed + variant) % len(_WALK_STARTS)]
     side = "right" if (seed + variant) % 2 == 0 else "left"
     if placement in ("left_chest", "right_chest"):
+        # Raise the hand on the side away from the small crest.
         side = "right" if placement == "left_chest" else "left"
-    if sku in ("G180", "G185"):
-        action = f"the {side} hand brushes the outer hip for one step, then swings free"
-    else:
-        action = f"the {side} hand smooths the {side} side hem once and releases mid-step"
+    beats = _BACK_BEATS if back else _FRONT_BEATS
+    action = beats[(seed + variant) % len(beats)].format(side=side)
     if variant == MAX_STORY_VARIANT:
-        action = "both empty hands swing freely at the sides, hem moving gently on each stride"
+        action = FREE_SWING
     return dict(
         story, setting=setting, ambient_audio=sound, reaction=reaction,
         prop_detail="empty hands swinging low, " + start,
-        beat1_hook="already walking forward at an easy pace, weight passing from leg to leg",
+        beat1_hook="already walking forward at a relaxed pace, weight passing from leg to leg",
         beat2_action=action,
         beat3_payoff="keeps walking away, back print in view" if back else "keeps walking toward the phone, print in view",
     )
@@ -825,21 +841,22 @@ def compose_prompts(
     pose_opening = (
         f"One clearly adult wearer {view}, caught mid-stride in everyday jeans or trousers along {setting}. "
         f"Show natural asymmetry: {prop}. Show both thighs and the full untucked hem. "
-        "Leave space to walk, with near and far background detail. Keep the ink sharp and unobstructed "
-        "with loose folds at the side seams and hem."
+        "Repose the wearer from the first photo into this walking step, never a static standing pose. "
+        "Leave space to walk, with near and far background detail. The shirt hangs loose with natural "
+        "drape and creases; the ink stays sharp and unobstructed and follows the fabric."
     )
     camera_motion = (
         "Chest-height follow-camera behind the wearer walking away. Stay behind"
         if back else "Chest-height backward-tracking camera walks back as the wearer walks toward it"
     )
     if norm in ("left_chest", "right_chest"):
-        lock = f"preserve the small crest on the wearer's {norm.replace('_', ' ')}, never mirror or recenter"
+        lock = f"the small crest stays on the wearer's {norm.replace('_', ' ')}, never mirrored or recentered"
     elif is_v2_front:
-        lock = "locked 1:1 to frame one's exact approved print scale, torso width proportion and neckline gap"
+        lock = "at frame one's exact approved print scale, torso width proportion and neckline gap"
     elif stock_renderer in AUTO_FRAME_STOCK_RENDERERS or (sku != "C1717" and source_kind == "drive_slot4"):
-        lock = "preserve frame one's photographed print size, center and neckline gap"
+        lock = "at frame one's photographed print size, center and neckline gap"
     else:
-        lock = "locked to frame one's reduced size, horizontal center, and uniform collar-to-ink gap"
+        lock = "at frame one's reduced size, horizontal center and collar-to-ink gap"
 
     if source_kind == "drive_slot4":
         if is_v2_front:
@@ -939,10 +956,10 @@ def compose_prompts(
     prompt = (
         f"One continuous 8s real-time handheld phone shot on {setting}. {camera_motion}. "
         "Match pace, head to mid-thigh, soft footfall bob, street parallax. "
-        "Hips shift, shoulders counter-rotate subtly, arms swing opposite the legs. "
-        "Hem ripples and settles. No gliding or marching in place. "
-        f"Keep the {'back' if back else 'front'} shirt print ({motif}) readable, {lock}. "
-        "Ink moves with cloth. Keep every letter, color and line unchanged. Hands clear of ink. "
+        "Loose relaxed body: hips shift, shoulders counter-rotate, arms swing opposite the legs. "
+        "The shirt drapes, creases, sways and stretches with every step. No gliding or marching in place. "
+        f"The {'back' if back else 'front'} shirt print ({motif}) bends and folds with the fabric {lock}, "
+        "never redrawn, respelled, recolored or mirrored, readable most of the shot. Hands pass clear of ink. "
         f"0-3s HOOK: {hook}. 3-6s ACTION: {action}. 6-8s PAYOFF: {payoff}, {reaction}. "
         f"Natural {sound} only. No speech, cuts, zoom, captions or freeze. "
         f"{v.story.BODY}{v.story.RULE}"

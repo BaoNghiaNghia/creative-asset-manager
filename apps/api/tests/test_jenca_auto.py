@@ -1393,7 +1393,7 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     sent_prompt = base.client.prepare.call_args.args[5]
     assert "humorous mahjong club tile graphic" in sent_prompt
     assert "0-3s HOOK: already walking forward" in sent_prompt
-    assert "side hem once and releases mid-step" in sent_prompt
+    assert "3-6s ACTION: " in sent_prompt and "smooths" not in sent_prompt and "hem once" not in sent_prompt
     assert "6-8s PAYOFF: keeps walking toward the phone" in sent_prompt
     assert "game table" not in sent_prompt and "tile clicks" not in sent_prompt
     assert "picks up" not in sent_prompt
@@ -1411,9 +1411,9 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     assert batch.previous()["state"] == "drive_verified"
     refreshed = db.get(op.Job, (tenant, a.listing))
     rec = refreshed.output_receipts[op.v.JOURNAL]["9:16"]
-    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_STREET_WALK_2"
+    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_STREET_WALK_3"
     assert rec["direction"]["storySource"] == "codex_vision_v1"
-    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_STREET_WALK_2"
+    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_STREET_WALK_3"
     assert video_ugc_view(refreshed)["count"] == 1
 
 
@@ -1980,7 +1980,7 @@ def test_jenca_opening_and_video_prompts_enforce_15_percent_reduction_and_top_al
     assert "15% smaller" in p_legacy_slot4["referenceImagePrompt"]
     assert "top-aligned" in p_legacy_slot4["referenceImagePrompt"]
     assert "centered horizontally" in p_legacy_slot4["referenceImagePrompt"]
-    assert "locked to frame one's reduced size, horizontal center, and uniform collar-to-ink gap" in p_legacy_slot4["prompt"]
+    assert "at frame one's reduced size, horizontal center and collar-to-ink gap" in p_legacy_slot4["prompt"]
     assert len(p_legacy_slot4["prompt"]) <= 1650
 
     # 2. Newly generated C1717_STOCK_INK_3 Slot 4 packs: preserve already-reduced 68% top-aligned scale without double-shrinking
@@ -2507,8 +2507,8 @@ def test_street_walk_mid_thigh_framing_dolly_and_garment_anchoring_all_skus_and_
     from app.operations import jenca_design_story as ds
 
     assert ds.SCHEMA_VERSION == "cam_jenca_street_walk_schema_v2"
-    assert "CAM_JENCA_STREET_WALK_1" in auto.AUTO_MOTIONS
-    assert auto.MOTION == "CAM_JENCA_STREET_WALK_2"
+    assert "CAM_JENCA_STREET_WALK_1" in auto.AUTO_MOTIONS and "CAM_JENCA_STREET_WALK_2" in auto.AUTO_MOTIONS
+    assert auto.MOTION == "CAM_JENCA_STREET_WALK_3"
     assert "CAM_JENCA_DESIGN_STORY_1" in auto.AUTO_MOTIONS
     assert "CAM_JENCA_NATURAL_1" in auto.AUTO_MOTIONS
 
@@ -2546,14 +2546,12 @@ def test_street_walk_mid_thigh_framing_dolly_and_garment_anchoring_all_skus_and_
                 assert "parallax" in vid_p.lower()
                 assert "caught mid-stride" in ref_p and "both thighs" in ref_p
                 assert "100% flat" not in ref_p and "100% flat" not in vid_p
-                assert "arms swing opposite the legs" in vid_p and "Ink moves with cloth" in vid_p
+                assert "arms swing opposite the legs" in vid_p and "bends and folds with the fabric" in vid_p
                 assert "No gliding" in vid_p and "no speech" in vid_p.lower()
                 if placement in ("left_chest", "right_chest"):
-                    assert placement.replace("_", " ") in vid_p and "never mirror or recenter" in vid_p
-                if sku in ("G180", "G185"):
-                    assert "brushes the outer hip" in vid_p and "smooths the" not in vid_p
-                else:
-                    assert "side hem once and releases mid-step" in vid_p
+                    assert placement.replace("_", " ") in vid_p and "never mirrored or recentered" in vid_p
+                assert "smooth" not in vid_p and "taut" not in vid_p and " flat" not in vid_p
+                assert "drapes, creases, sways and stretches" in vid_p and "never a static standing pose" in ref_p
                 assert len(vid_p) <= 1650
 
     for cue in ds.CUE_STORIES:
@@ -2776,3 +2774,25 @@ def test_historical_backup_is_not_an_outage_on_new_muse_route():
     rows = [failure(100), failure(110), failure(120, mcp.GROK_15_FULL)]
     assert auto.route(p, rows, 130) == (mcp.MUSE_2_8S, 0, "primary_cooldown")
     assert auto.route(p, rows, 2000) == (mcp.VEO_LITE_8S, 0, "primary")
+
+
+def test_walk_v3_never_flattens_the_garment_and_varies_relaxed_beats():
+    from app.operations import jenca_design_story as ds
+
+    assert auto.MOTION == "CAM_JENCA_STREET_WALK_3"
+    seen = set()
+    for n in range(40):
+        job = SimpleNamespace(title="Camping", keyword="hiking", listing_key="901", artwork_sha256=f"{n:064x}")
+        for placement in ("front", "back", "left_chest"):
+            plan = auto.plan(job, "outdoors", placement=placement, story_variant=n % 4)
+            action = plan["storyBeats"]["action"]
+            seen.add(action)
+            text = plan["prompt"]
+            assert "Hem ripples" not in text and "Keep every letter" not in text
+            for banned in ("smooth", "taut", "hold the hem", "side hem", "locked"):
+                assert banned not in action and banned not in text
+            if placement == "back":
+                assert action in [b.format(side=s) for b in ds._BACK_BEATS for s in ("left", "right")]
+            if placement == "left_chest" and "{side}" not in action:
+                assert "left hand" not in action
+    assert len(seen) >= 6

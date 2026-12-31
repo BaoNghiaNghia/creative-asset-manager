@@ -291,7 +291,7 @@ def test_jenca_video_prompt_and_other_garments_untouched() -> None:
             story, placement="front", source_kind="drive_slot4", stock_renderer=ren, garment_code="G180"
         )
         assert "full approved V2 print-to-torso scale" in opening
-        assert "locked 1:1 to frame one's exact approved print scale" in prompt
+        assert "frame one's exact approved print scale" in prompt
 
 
 def test_rerun_eligibility_sms_protection_midflight_abort_and_idempotency() -> None:
