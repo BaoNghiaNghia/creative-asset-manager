@@ -846,3 +846,37 @@ def test_operator_rule_approval_and_older_history_resolution(scenario, monkeypat
     }
     m_hist, st_hist = pf.design([empty_head, job])
     assert st_hist == "ready" and m_hist["job"] == job.id and m_hist["placement"] == "front"
+
+
+def test_skill_scan_reads_receipts_once_after_lock(scenario, monkeypatch, tmp_path):
+    from sqlalchemy import event
+    post, db, worker, job = setup(scenario, monkeypatch, tmp_path)
+    key = job.entity_id
+    tenant = job.tenant_id
+    def image(t, slot):
+        return pf.Image(tenant_id=t, listing_key=key, pack_id="a"*64, slot=slot,
+            garment_code="C1717", source_sha256="a"*64, design_sha256="b"*64,
+            output_sha256="c"*64, thumbnail_sha256="d"*64, placement="front",
+            drive_folder_id="fixture", drive_thumbnail_folder_id="fixture",
+            drive_file_id="fixture", drive_thumbnail_id="fixture")
+    db.add_all([image(tenant, 4), image("other", 2)])
+    db.commit()
+    trace = []
+    lock = pf.lock
+    def observe_lock(db, tenant):
+        lock(db, tenant)
+        trace.append("lock")
+    def capture(conn, cursor, sql, *args):
+        if "FROM etsy_spy_listing_images" in sql:
+            trace.append(sql)
+    monkeypatch.setattr(pf, "lock", observe_lock)
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        result = post("scan", render_policy=pf.SKILL_ONLY, skill_only=True, visual_policy=pf.VISUAL)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert result["picked"][0][4] == [4]
+    assert len(trace) == 2 and trace[0] == "lock"
+    assert "output_sha256" in trace[1] and "drive_file_id" not in trace[1]
+    assert pf.snapshot(db, tenant)[2][key][0].drive_file_id == "fixture"

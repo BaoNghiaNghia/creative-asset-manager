@@ -231,14 +231,14 @@ def prior_children(row):
     return tuple(prior)
 
 
-def snapshot(db, t, key=None):
+def _discover(db, t, key=None):
     q = select(Picked).where(Picked.tenant_id == t, render_allowed(t, Picked.listing_key))
     if key:
         q = q.where(Picked.listing_key == key)
     picked = {p.listing_key: p for p in db.scalars(q.order_by(Picked.picked_at, Picked.listing_key).limit(10001))}
     require(len(picked) <= 10000, "picked_overflow")
     keys = set(picked)
-    jobs, images, muse = defaultdict(list), defaultdict(list), defaultdict(list)
+    jobs, muse = defaultdict(list), defaultdict(list)
     from app.modules.image_orchestrator import worker_driven as wd
     if keys:
         history = select(Job).where(Job.tenant_id == t, Job.job_type == EXTRACTION_JOB_TYPE,
@@ -246,10 +246,28 @@ def snapshot(db, t, key=None):
             Job.cancellation_requested.is_(False)).order_by(Job.created_at.desc(), Job.id.desc())
         for j in db.scalars(history):
             jobs[j.entity_id].append(j)
-        for i in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(keys), active_image(t))):
-            images[i.listing_key].append(i)
         for m in db.scalars(wd.jobs(t).where(Job.entity_id.in_(keys), Job.cancellation_requested.is_(False))):
             muse[m.entity_id].append(m)
+    return picked, jobs, muse
+
+
+def _gallery(db, t, picked, *, slots_only=False):
+    images = defaultdict(list)
+    if picked:
+        # A skill-only scan never adopts a legacy gallery. Only the slot,
+        # pack, SKU and digest participate in its hints and deletion checks.
+        fields = (Image.listing_key, Image.pack_id, Image.slot, Image.garment_code,
+                  Image.output_sha256) if slots_only else (Image,)
+        query = select(*fields).where(Image.tenant_id == t,
+            Image.listing_key.in_(set(picked)), active_image(t))
+        for item in (db.execute(query) if slots_only else db.scalars(query)):
+            images[item.listing_key].append(item)
+    return images
+
+
+def snapshot(db, t, key=None):
+    picked, jobs, muse = _discover(db, t, key)
+    images = _gallery(db, t, picked)
     gone = _deleted_active_listings(db, t, picked, jobs, images)
     return picked, jobs, images, muse, gone
 
@@ -1314,7 +1332,7 @@ def command(db, device, body):
     # Separate read-only discovery from serialized ownership decisions.
     # No grants are issued by scan. Recheck membership and missing rows below.
     if body.op == "scan":
-        discovery = snapshot(db, t)
+        discovery = _discover(db, t)
         titles = {} if strict_render(body) or t == "creative-assets-prod" else catalog_titles(db, t, discovery[0])
         inspected = {k: design(discovery[1][k]) for k in discovery[0]}
         stamps = {k: when(p.picked_at) for k, p in discovery[0].items()}
@@ -1418,7 +1436,7 @@ def command(db, device, body):
         row.payload_json = d
         return {"task": details(row, images, body.ticket)}
     if body.op == "scan":
-        picked, h, gallery, muse, deleted = discovery
+        picked, h, muse = discovery
         current = db.execute(select(Picked.listing_key, Picked.picked_at).where(
             Picked.tenant_id == t, render_allowed(t, Picked.listing_key)))
         picked = {k: picked[k] for k, at in current if stamps.get(k) == when(at)}
@@ -1435,11 +1453,7 @@ def command(db, device, body):
                 picked.pop(k, None)
         # Refresh saved images and deletion tombstones inside the tenant lock so
         # post-lock plan states never pair with pre-lock saved slot arrays.
-        fresh_gallery = defaultdict(list)
-        if picked:
-            for img in db.scalars(select(Image).where(Image.tenant_id == t, Image.listing_key.in_(set(picked)), active_image(t))):
-                fresh_gallery[img.listing_key].append(img)
-        gallery = fresh_gallery
+        gallery = _gallery(db, t, picked, slots_only=strict_render(body))
         deleted = _deleted_active_listings(db, t, picked, h, gallery)
     elif body.op != "claim":
         picked, h, gallery, muse, deleted = snapshot(db, t)

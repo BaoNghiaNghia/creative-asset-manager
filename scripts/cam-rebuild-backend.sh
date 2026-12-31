@@ -899,6 +899,8 @@ cleanup_old_releases() {
   # existing process still runs from an older release.
   #
   for service in \
+    creative-asset-manager-web.service \
+    creative-asset-manager-jenca.service \
     creative-asset-manager-api.service \
     creative-asset-manager-image-worker.service \
     creative-asset-manager-image-worker-2.service \
@@ -1480,6 +1482,17 @@ verify_services() {
 
 restart_services() {
 
+  # Drain before a rollback to an API that owns its own batch. Only an
+  # explicitly enabled installation may run the independent service.
+  local separate_jenca=false
+  if systemctl is-enabled --quiet creative-asset-manager-jenca.service; then
+    if [[ -f "$CURRENT/apps/api/app/operations/jenca_supervisor.py" ]]; then
+      separate_jenca=true
+    else
+      systemctl disable --now creative-asset-manager-jenca.service
+    fi
+  fi
+
   info "Restarting API"
 
   systemctl restart \
@@ -1498,6 +1511,11 @@ restart_services() {
     else
       python3 "$SCRIPT_DIR/../deploy/tools/cam_web_performance.py" rollback
     fi
+  fi
+
+  if $separate_jenca; then
+    systemctl restart creative-asset-manager-jenca.service
+    systemctl is-active --quiet creative-asset-manager-jenca.service
   fi
 
   info "Restarting Image worker"
@@ -2121,6 +2139,7 @@ progress 84 \
 
 
 for unit in \
+  creative-asset-manager-jenca.service \
   creative-asset-manager-api.service \
   creative-asset-manager-db-backup.service \
   creative-asset-manager-db-backup.timer \
@@ -2168,6 +2187,7 @@ do
 done
 
 
+python3 "$SOURCE_DIR/deploy/tools/cam_jenca_profile.py"
 systemctl daemon-reload
 
 

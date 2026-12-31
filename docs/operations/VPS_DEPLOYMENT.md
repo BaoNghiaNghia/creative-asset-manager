@@ -249,3 +249,41 @@ The cleaner uses a lock, refuses symlinked QA roots, and only removes
 known timestamp-named directories directly inside the allowlisted QA paths.
 The cleanup is limited to Browser QA: if disk usage stays high, investigate
 the separate model cache, release storage, staging files, Docker and logs.
+
+### Jenca batch isolation (2026-12-31)
+
+The primary API owns the connection monitor only. The separate
+`creative-asset-manager-jenca.service` runs the existing supervisor with the
+same private state directory, monitor gate, per-step grant, account locks,
+receipts and cost limits. Its own nonblocking supervisor lock prevents a
+second loop. No new DB migration, package, secret, network listener, grant
+or job is needed. The deployment account may install the unit and reference
+only the existing Jenca settings drop-in. The API environment file stays in
+place. Do not enable the unit on hosts without an approved batch.
+
+For first activation use the reviewed backend release with `--no-migrate
+--no-restart --no-cleanup`. Wait for the old API's batch subprocess and
+any Codex children to finish. Verify the HTTP reader is ready, restart
+only the primary, then check its exact commit and readiness. Enable and
+start the Jenca service once. Check the supervisor message, batch progress,
+resource counters and the absence of batch children in both HTTP services.
+Refresh the reader after verifying primary health. Keep existing workers
+running. Confirm current lease renewals and API 5xx counts.
+
+The isolated service has its own 1792 MiB soft and 2 GiB hard memory limits,
+256 tasks and lower scheduling priority. A timeout kills the private CLI
+process group. SIGTERM lets the current batch step finish for up to 15
+minutes. If systemd has to interrupt the step, reconcile existing reservations
+and provider receipts before any retry. Never resubmit an unknown result.
+
+To roll back to a version with an embedded batch, disable and stop the
+separate service first and wait for it to drain. Verify the previous release,
+use backend rollback with `--no-migrate --no-restart --no-cleanup` and
+restart the primary and reader in sequence with readiness checks. Do not
+restart existing workers, delete grants or reset dispatch state. For
+versions with the isolated supervisor retain a single service owner.
+
+The Picked skill scan reads the gallery once inside the tenant lock and
+selects only identity, slot, SKU, pack and digest. Claims and non-skill
+consumers still read full receipts. Deletion, owner and tenant checks stay
+in effect. Reverting this query optimization needs only the previous code.

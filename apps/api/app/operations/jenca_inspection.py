@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 
+from .jenca_codex import run_codex
 from . import jenca_single as single, jenca_auto as auto
 from .jenca_opening import acquire_worker_profile, _isolated_job_codex_home
 
@@ -404,10 +405,11 @@ def inspect(db, settings, tenant, original, candidate, plan, *, video=False, mai
                 file = folder.joinpath(filename)
                 file.write_bytes(data)
                 cmd += ["-i", str(file)]
-            result = subprocess.run(cmd + ["--", rules + explanation], cwd=name,
+            result = run_codex(
+                cmd + ["--", rules + explanation], cwd=name, timeout=220,
                 env={"PATH": os.defpath, "HOME": name,
-                     "CODEX_HOME": str(home), "LANG": "C.UTF-8"}, timeout=220,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                     "CODEX_HOME": str(home), "LANG": "C.UTF-8"},
+            )
             if result.returncode or out.is_symlink() or not out.is_file() or out.stat().st_size > 4096:
                 raise ValueError("inspection_unavailable")
             result = json.loads(out.read_text())

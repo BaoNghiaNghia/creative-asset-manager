@@ -102,7 +102,7 @@ class ComparisonTests(TestCase):
             directory.joinpath("native.png").write_bytes(self.png)
             return SimpleNamespace(returncode=0)
 
-        with TemporaryDirectory(dir=".") as folder, patch.object(still.subprocess, "run", side_effect=fake), patch.object(still.subprocess, "check_output", return_value=self.png):
+        with TemporaryDirectory(dir=".") as folder, patch.object(still, "run_codex", side_effect=fake), patch.object(still.subprocess, "check_output", return_value=self.png):
             cfg = SimpleNamespace(IMAGE_GENERATION_STAGING_ROOT=folder, CODEX_IMAGE_BINARY="codex")
             self.assertEqual(still._edit(cfg, folder, self.png, "Still"), self.png)
             self.assertEqual(list(Path(folder).iterdir()), [])

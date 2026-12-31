@@ -1,0 +1,49 @@
+[Unit]
+Description=Creative Asset Manager isolated Jenca batch
+Wants=network-online.target
+After=network-online.target postgresql.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=creative-assets
+Group=creative-assets
+WorkingDirectory=/opt/creative-asset-manager/current/apps/api
+EnvironmentFile=/etc/creative-asset-manager/production.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+ExecStartPre=/usr/bin/test -r /etc/creative-asset-manager/production.env
+ExecStart=/usr/bin/env DATABASE_POOL_SIZE=2 DATABASE_MAX_OVERFLOW=1 /opt/creative-asset-manager/current/apps/api/.venv/bin/python -B -m app.operations.jenca_supervisor
+Restart=on-failure
+RestartSec=60s
+KillMode=mixed
+TimeoutStopSec=15min
+OOMPolicy=kill
+MemoryHigh=1792M
+MemoryMax=2G
+TasksMax=256
+CPUWeight=40
+IOWeight=40
+Nice=5
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StateDirectory=creative-asset-manager
+StateDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

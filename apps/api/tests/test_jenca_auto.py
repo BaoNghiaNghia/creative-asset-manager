@@ -407,7 +407,7 @@ def test_review_uses_both_photos_and_preserves_warnings(tmp_path, video):
           patch.object(vision, "_isolated_job_codex_home", return_value=tmp_path),
           patch.object(vision, "frames", return_value=[b"sheet"]*6),
           patch.object(vision, "details", return_value=bytes.fromhex("ffd8ffd9")),
-          patch.object(vision.subprocess, "run", side_effect=run)):
+          patch.object(vision, "run_codex", side_effect=run)):
         reviewed = vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=video, main=b"main")
         assert reviewed["issues"] == ["design"] and reviewed["samples"] == (90 if video else 1)
         assert reviewed["warnings"] == (["scene", "handheld"] if video else ["scene"])
@@ -613,7 +613,7 @@ def test_silent_or_missing_audio_becomes_visual_hold_instead_of_crashing_queue(t
           patch.object(vision, "_isolated_job_codex_home", return_value=tmp_path),
           patch.object(vision, "frames", return_value=([b"sheet"]*6, ["silent"])),
           patch.object(vision, "details", return_value=bytes.fromhex("ffd8ffd9")),
-          patch.object(vision.subprocess, "run", side_effect=run_codex)):
+          patch.object(vision, "run_codex", side_effect=run_codex)):
         reviewed = vision.inspect(Mock(), settings, "t", b"worn", b"candidate", plan, video=True, main=b"main")
         assert reviewed["issues"] == ["silent"]
         assert reviewed["samples"] == 90
@@ -1350,7 +1350,7 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
 
     monkeypatch.setattr(ds, "acquire_worker_profile", lambda *args, **kw: nullcontext((None, state)))
     monkeypatch.setattr(ds, "_isolated_job_codex_home", lambda _p, _f: state)
-    monkeypatch.setattr(ds.subprocess, "run", fake_codex_run)
+    monkeypatch.setattr(ds, "run_codex", fake_codex_run)
 
     async def fake_opening_generate(db_s, cfg, auth_h, lid, art, *, reviewed_scene=None, automatic=False, main=None):
         assert automatic is True and main == main_bytes
@@ -2091,7 +2091,7 @@ def test_physical_logic_validator_and_negative_vision_fallback_marker(state):
     with (
         patch.object(ds, "acquire_worker_profile", lambda *a, **k: nullcontext((None, state))),
         patch.object(ds, "_isolated_job_codex_home", lambda _p, _f: state),
-        patch.object(ds.subprocess, "run", side_effect=bad_codex_run),
+        patch.object(ds, "run_codex", side_effect=bad_codex_run),
     ):
         res1 = ds.ensure_design_story(
             None, fake_settings, "t1", job,

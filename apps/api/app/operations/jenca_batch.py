@@ -872,9 +872,9 @@ def delay():
             "poll": 25}.get(state, 15)
 
 
-async def supervise():
-    # Keep provider calls and visual inference off the API event loop and out of the key monitor.
-    while True:
+async def supervise(stop):
+    # SIGTERM drains the current child. Never schedule another step while stopping.
+    while not stop.is_set():
         wait = 30
         try:
             if (folder().joinpath(APPROVAL)).is_file():
@@ -901,7 +901,10 @@ async def supervise():
                     control.LOG.info("Jenca queue state=%s next_seconds=%s category=%s", state[:40], wait, reason)
         except Exception:
             wait = 300
-        await asyncio.sleep(wait)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=wait)
+        except asyncio.TimeoutError:
+            pass
 
 
 if __name__ == "__main__":

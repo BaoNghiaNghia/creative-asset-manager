@@ -8,13 +8,13 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import subprocess
 import tempfile
 import time
 
 from app.modules.muse_bridge import jenca_control as control, jenca_video as v
 from app.modules.realistic_review_ugc.codex_account_manager import acquire_worker_profile
 from app.providers.ai.codex_image import _isolated_job_codex_home
+from .jenca_codex import run_codex
 from . import jenca_occasion as occasions
 
 MOTION = "CAM_JENCA_STREET_WALK_1"
@@ -593,15 +593,7 @@ def analyze_design_with_codex(
                 "CODEX_HOME": str(home),
                 "LANG": "C.UTF-8",
             }
-            proc = subprocess.run(
-                cmd,
-                cwd=name,
-                env=env,
-                timeout=120,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            proc = run_codex(cmd, cwd=name, env=env, timeout=120)
             if (proc.returncode != 0
                     or out_file.is_symlink()
                     or not out_file.is_file()
