@@ -16,7 +16,7 @@ import { KeywordTreeView } from "./KeywordTreeView";
 import { DesignCell } from "./DesignCell";
 import { ImageProgress } from "./ImageProgress";
 import {
-  PickedGarmentCells, garmentSets,
+  PickedGarmentCells, garmentSets, pickedMediaStyle,
 } from "./PickedGarments";
 import { MuseMonitor } from "./MuseMonitor";
 import { ScoutMonitor } from "./ScoutMonitor";
@@ -1147,6 +1147,7 @@ export function EtsySpyPage() {
       ? (rows.items as Listing[]).map(item => [item.listingKey, garmentSets(item)] as const)
       : [],
   ), [rows, isPickedSelection]);
+  const mediaStyle = useMemo(() => pickedMediaStyle(visibleSets.values()), [visibleSets]);
   const rowGarment = (item: Listing) => {
     const sets = visibleSets.get(item.listingKey);
     const selected = chosen.get(item.listingKey);
@@ -2401,6 +2402,7 @@ export function EtsySpyPage() {
           <table className={"etsy-data-table is-" + activeTab +
             (selectable ? " is-selectable" : "") +
             (isPickedSelection ? " is-picked-listings" : "")}
+            style={isPickedSelection ? mediaStyle : undefined}
             data-garment-mode={isPickedSelection ? "overview" : undefined}
             data-etsy-layout={activeTab === "products" ? options.pickState : undefined}>
           {activeTab === "products" && <colgroup>

@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type CSSProperties} from "react";
 import {createPortal} from "react-dom";
 import type {GarmentCode, Listing, TikTokListingView} from "./api";
 import {resolveTargetGarments} from "./GarmentBundleBar";
@@ -66,12 +66,30 @@ export function garmentSets(item: Listing) {
 }
 type SetInfo = ReturnType<typeof garmentSets>[number];
 
+
+export function pickedMediaStyle(rows: Iterable<SetInfo[]>) {
+  let maxSets = 0;
+  const films = new Map<number, number>();
+  for (const sets of rows) {
+    const count = sets.length;
+    maxSets = Math.max(maxSets, count);
+    if (count < 3) continue;
+    const saved = sets.filter(set => set.files.length > 0).length;
+    films.set(count, Math.max(films.get(count) ?? 0, saved));
+  }
+  const widths = [maxSets === 1 ? "360px" : "436px"];
+  for (const [count, saved] of films) {
+    widths.push(`${count} * var(--picked-slot) + ${saved} * (var(--picked-film) + 4px) + 12px`);
+  }
+  return {"--picked-width": `max(${widths.join(", ")})`} as CSSProperties;
+}
+
 const glyph = {
   ok:"M5 12l4 4 10-10", wait:"M12 6v6l4 2", work:"M9 7l7 5-7 5z",
   review:"M12 6v7m0 4v.3", idle:"M8 12h8",
 };
-function StatusButton({kind,set,size,onOpen}: {
-  kind:"seo"|"video"; set:SetInfo; size:number; onOpen:(button:HTMLButtonElement)=>void;
+function StatusButton({kind,set,onOpen}: {
+  kind:"seo"|"video"; set:SetInfo; onOpen:(button:HTMLButtonElement)=>void;
 }) {
   const {label,tone,hint} = set[kind];
   const name = kind === "seo" ? "SEO" : "UGC";
@@ -81,7 +99,7 @@ function StatusButton({kind,set,size,onOpen}: {
     <span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d={glyph[tone]}/></svg>
       {name}</span>
-    {size < 4 && <strong>{label}</strong>}
+    <strong>{label}</strong>
   </button>;
 }
 
@@ -132,13 +150,13 @@ export function PickedGarmentCells({item,sets,mode,active,onSelect,canManage,opt
                 current={sets.length > 1 && code === active} selectFirst={selectFirst}
                 onOpen={sku => { onSelect(sku); if (!selectFirst) show(sku); }}/>
               {overview && <div className="picked-signals">
-                <StatusButton kind="seo" set={set} size={sets.length} onOpen={trigger => open("seo",code,trigger)}/>
+                <StatusButton kind="seo" set={set} onOpen={trigger => open("seo",code,trigger)}/>
                 {set.files.length ? <button type="button" className="picked-video-button" data-kind="video"
                   aria-haspopup="dialog" aria-label={"Phát video UGC " + code + " · " + set.video.hint}
                   title={"Phát video UGC " + code + " · " + set.video.hint}
                   onClick={event => open("video",code,event.currentTarget)}>
                   <VideoUgcThumbnail item={item} code={code} files={set.files}/>
-                </button> : <StatusButton kind="video" set={set} size={sets.length}
+                </button> : <StatusButton kind="video" set={set}
                   onOpen={trigger => open("video",code,trigger)}/>}
               </div>}
             </div>;

@@ -3,7 +3,7 @@ import {act, useState} from "react";
 import {createRoot, type Root} from "react-dom/client";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GarmentCode, Listing} from "./api";
-import {garmentSets, PickedGarmentCells, type GarmentMode} from "./PickedGarments";
+import {garmentSets, pickedMediaStyle, PickedGarmentCells, type GarmentMode} from "./PickedGarments";
 
 (globalThis as typeof globalThis & {IS_REACT_ACT_ENVIRONMENT: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 const item: Listing = {
@@ -43,6 +43,17 @@ function render(mode: GarmentMode, listing = item) {
 }
 
 describe("Picked garment row", () => {
+  it("budgets the widest row independently of film count on other rows", () => {
+    const sets = garmentSets(item);
+    const width = (...rows: typeof sets[]) => Object.values(pickedMediaStyle(rows))[0];
+    expect(width(sets.slice(0,1))).toBe("max(360px)");
+    expect(width(sets.slice(0,2))).toBe("max(436px)");
+    const ready = {...sets[0],files:[...sets[0].files, ...sets[0].files]};
+    const triple = [ready,ready,ready];
+    expect(width(triple,sets)).toContain("3 * var(--picked-slot) + 3 *");
+    expect(width(triple,sets)).toContain("4 * var(--picked-slot) + 1 *");
+    expect(width(sets,sets.slice(1))).toContain("3 * var(--picked-slot) + 0 *");
+  });
   it("keeps target order, deduplicates, includes empty and legacy sets, and scopes fallback to C1717", () => {
     const sets = garmentSets(item);
     expect(sets.map(s=>s.code)).toEqual(["C1717","G180","G500","G185"]);
