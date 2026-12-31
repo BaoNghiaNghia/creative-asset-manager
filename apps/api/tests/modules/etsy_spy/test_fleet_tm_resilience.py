@@ -180,3 +180,27 @@ def test_picked_conflict_keeps_rollback_and_private_details(monkeypatch, caplog)
         image_agent._picked_transaction(db, None, pf.Command(op="claim"))
     assert caught.value.status_code == 409 and steps == ["rollback"]
     assert "op=claim reason=conflict" in caplog.text and "1234" not in caplog.text
+
+
+def test_preview_rejection_codes_keep_private_data_and_validation_intact(caplog):
+    import base64
+    import hashlib
+    import io
+    import logging
+    from fastapi import HTTPException
+    from PIL import Image
+    from app.modules.etsy_spy import internal_review
+
+    buf = io.BytesIO()
+    Image.new("RGB", (512, 384), "blue").save(buf, "PNG")
+    encoded = base64.b64encode(buf.getvalue()).decode()
+    digest = hashlib.sha256(buf.getvalue()).hexdigest()
+    for expected, reason in [("0" * 64, "sha_mismatch"), (digest, "non_square")]:
+        caplog.clear()
+        item = {"kind": "picked_preview", "output_sha256": expected}
+        with caplog.at_level(logging.INFO, logger="uvicorn.error"), pytest.raises(HTTPException) as caught:
+            internal_review._decode(encoded, item)
+        assert caught.value.status_code == 422
+        assert "image=" + reason in caplog.text
+        assert digest not in caplog.text and encoded[:32] not in caplog.text
+        assert "width" not in item

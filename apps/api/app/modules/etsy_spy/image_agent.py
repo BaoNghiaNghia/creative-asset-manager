@@ -1814,12 +1814,30 @@ def recoverable_image_jobs(agent_id: str, after: str = "", authorization: str | 
 async def receive_internal_review(agent_id: str, request: Request,
                                   authorization: str | None = Header(None), db: Session = Depends(get_db)):
     from .internal_review import receive_managed
-    device = _authenticate(db, agent_id, authorization)
+    device = await run_in_threadpool(_authenticate, db, agent_id, authorization)
     _enabled()
     if _gemini_web_agent(device):
         raise HTTPException(403, "Unsupported review device")
-    data = await _bounded_json(request, 29_000_000)
-    return await receive_managed(db, device, data)
+    try:
+        data = await _bounded_json(request, 29_000_000)
+        return await receive_managed(db, device, data)
+    except HTTPException as exc:
+        if exc.status_code == 422 and exc.detail != "Invalid internal review PNG or SHA":
+            import logging
+            reasons = {
+                "Invalid review identity": "identity",
+                "Invalid preview evidence": "preview",
+                "Invalid Picked review evidence": "picked_identity",
+                "Invalid Picked set identity": "set_identity",
+                "Invalid benefit references": "references",
+                "Invalid collar review": "collar",
+                "Invalid stock role": "stock_role",
+                "Invalid JSON": "json",
+                "JSON object required": "object",
+            }
+            reason = reasons.get(exc.detail, "validation") if isinstance(exc.detail, str) else "validation"
+            logging.getLogger("uvicorn.error").info("internal_review rejected evidence=%s", reason)
+        raise
 
 
 @image_router.get("/internal-review/{review_id}/thumbnail")

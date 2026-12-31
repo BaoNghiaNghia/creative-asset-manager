@@ -1,8 +1,10 @@
 """Private, immutable review receipts, isolated from printable designs and listing packs."""
+import asyncio
 import base64
 import binascii
 import hashlib
 import io
+import logging
 import os
 import re
 import tempfile
@@ -11,6 +13,7 @@ from . import picked_neck as neck, picked_stock as stock
 from uuid import uuid4
 
 from fastapi import HTTPException, Response
+from starlette.concurrency import run_in_threadpool
 from PIL import Image
 from sqlalchemy import select
 
@@ -212,22 +215,34 @@ def _allowed(db, tenant, listing, item, owner, *, lock=False, ticket=None):
 
 
 def _decode(encoded, item):
+    reason = "encoding"
     try:
         if not isinstance(encoded, str) or len(encoded) > 4*((LIMIT+2)//3):
             raise ValueError
         png = base64.b64decode(encoded, validate=True)
-        if not 57 <= len(png) <= LIMIT or hashlib.sha256(png).hexdigest() != item["output_sha256"]:
+        reason = "size"
+        if not 57 <= len(png) <= LIMIT:
             raise ValueError
+        reason = "sha_mismatch"
+        if hashlib.sha256(png).hexdigest() != item["output_sha256"]:
+            raise ValueError
+        reason = "png_header"
         with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
             w, h = image.size
             # Small sleeve artwork may be useful for inspection even if unprintable.
             minimum = 1 if item["kind"] == "held_design" else 256
-            if (not minimum <= min(w,h) or max(w,h) > 4096 or image.is_animated
+            reason = "dimensions"
+            if not minimum <= min(w,h) or max(w,h) > 4096:
+                raise ValueError
+            reason = "png_format"
+            if (image.is_animated
                     or image.mode not in ("RGBA", "RGB", "P") or not png.endswith(b"IEND\xaeB\x60\x82")):
                 raise ValueError
+            reason = "png_integrity"
             image.verify()
         with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
             image.load()
+            reason = "alpha"
             if item["kind"] == "opaque_design":
                 if image.convert("RGBA").getchannel("A").getextrema() != (255,255):
                     raise ValueError
@@ -237,10 +252,13 @@ def _decode(encoded, item):
                 if lo == 255 or hi == 0:
                     raise ValueError
             elif w != h or (w >= 2000 and item["kind"] != "picked_preview"):
+                reason = "non_square" if w != h else "preview_resolution"
                 raise ValueError
         item.update(width=w, height=h)
         return png
     except (ValueError, TypeError, OSError, SyntaxError, binascii.Error, Image.DecompressionBombError):
+        # Only fixed reason codes. Never log submitted bytes, names or hashes.
+        logging.getLogger("uvicorn.error").info("internal_review rejected image=%s", reason)
         raise HTTPException(422, "Invalid internal review PNG or SHA") from None
 
 
@@ -275,10 +293,11 @@ def prepare(db, device, data):
     return tenant, owner, listing, item, key, ticket, png
 
 
-async def receive_managed(db, device, data):
-    from . import private_review_drive as remote
-    if device.tenant_id != remote.TENANT:
-        return receive(db, device, data)
+# Bound peak decoded PNG memory independently of the general HTTP pool.
+_REVIEW_DECODE = asyncio.Semaphore(2)
+
+
+def _prepare_managed(db, device, data):
     prepared = prepare(db, device, data)
     tenant, owner, listing, item, key, ticket, png = prepared
     old = db.scalar(select(Job).where(Job.tenant_id == tenant, Job.idempotency_key == key))
@@ -287,8 +306,21 @@ async def receive_managed(db, device, data):
         raise HTTPException(409, "Immutable review receipt changed")
     # No long-lived DB locks during network I/O. Retry finds the same Drive identity.
     db.rollback()
+    return prepared
+
+
+async def receive_managed(db, device, data):
+    from . import private_review_drive as remote
+    if device.tenant_id != remote.TENANT:
+        return receive(db, device, data)
+    # Run the synchronous permission checks, PNG decoding and initial
+    # receipt lookup off the API event loop. The DB session is never shared
+    # concurrently, and Drive I/O starts only after releasing the transaction.
+    async with _REVIEW_DECODE:
+        prepared = await run_in_threadpool(_prepare_managed, db, device, data)
+    tenant, _, _, item, key, _, png = prepared
     ref = await remote.put(tenant, key, item["output_sha256"], png)
-    return finish(db, prepared, ref)
+    return await run_in_threadpool(finish, db, prepared, ref)
 
 
 def receive(db, device, data):
