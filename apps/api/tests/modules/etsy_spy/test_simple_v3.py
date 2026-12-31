@@ -161,3 +161,67 @@ def test_delivery_requires_matching_parent_projection_and_stored_png():
     j.tenant_id = "tenant"
     result.pop("receipt_id")
     assert v3.delivered_slots(j) == 0
+
+
+def test_orphaned_extraction_retired_only_when_out_of_scope(scenario, monkeypatch, tmp_path):
+    from datetime import timedelta
+    from uuid import uuid4
+    post, db, w, source = setup(scenario, monkeypatch, tmp_path)
+    now = pf.utcnow()
+    data = dict(listing_key="981118151565017550", execution_mode="orchestrator_v1",
+                source_scope="eligible", marketplace="amazon")
+    old = pf.Job(tenant_id=w.tenant_id, job_type=pf.EXTRACTION_JOB_TYPE, entity_type="etsy_listing",
+                 entity_id=data["listing_key"], idempotency_key=str(uuid4()), status="processing",
+                 provider_key="windows_image_agent", claimed_by="etsy-image:"+w.id,
+                 payload_json=data, attempt_count=1, claimed_at=now-timedelta(hours=2),
+                 lease_expires_at=now-timedelta(hours=1))
+    db.add(old)
+    db.commit()
+    assert post("claim")["reason"] == "extraction_owned"
+    monkeypatch.setattr(pf, "codex_slot", lambda a: "09")
+    assert post("claim")["reason"] == "extraction_owned"
+    post("capacity", availability="ready", remaining=72)
+    for key, value in [("execution_provider", "gemini_web"), ("result", {"receipt_id": "found"}),
+                       ("design_assets", [{}]), ("retry", {"kind":"prior"}), ("listing_key","55555")]:
+        old.payload_json = {**data, key: value}
+        db.commit()
+        assert post("claim")["reason"] == "extraction_owned"
+        assert old.status == "processing"
+    old.payload_json = data
+    old.lease_expires_at = now+timedelta(minutes=1)
+    db.commit()
+    assert post("claim")["reason"] == "extraction_owned"
+    old.lease_expires_at = now-timedelta(hours=1)
+    db.commit()
+    with monkeypatch.context() as ctx:
+        ctx.setattr(ex, "extraction_job_allowed", lambda *a: True)
+        assert post("claim")["reason"] == "extraction_owned"
+    assert post("claim")["task"]["listing"] == source.entity_id
+    assert old.status == "failed" and old.last_error_code == "expired_extraction_out_of_scope"
+    assert old.claimed_by == "etsy-image:"+w.id and old.attempt_count == 1 and old.payload_json == data
+    assert post("claim")["reason"] == "owned_outstanding"
+
+
+def test_router_unknown_then_verified(scenario, monkeypatch, tmp_path):
+    from datetime import timedelta
+    post, db, w, source = setup(scenario, monkeypatch, tmp_path)
+    post("capacity", availability="paused", routing_reason="routing_unknown")
+    assert post("claim")["reason"] == "worker_paused"
+    data = v3.dashboard(db, w.tenant_id)
+    assert data["workers"][0]["routing_reason"] == "routing_unknown"
+    assert "Chờ xác minh hạn mức" in v3.html(data)
+    post("capacity", availability="ready", remaining=4)
+    data = v3.dashboard(db, w.tenant_id)
+    assert "Còn 4%" in v3.html(data)
+    assert not data["workers"][0]["idle_alert"]
+    assert post("claim")["task"]
+    now = pf.utcnow()
+    old = now - timedelta(hours=2)
+    ready = dict(state="ready", remaining=4)
+    assert v3.idle_warning(ready, 0, old, now, now)
+    assert v3.idle_warning(ready, 0, None, now, now)
+    assert not v3.idle_warning(ready, 0, old, old, now)
+    assert not v3.idle_warning(ready, 0, now, now, now)
+    assert not v3.idle_warning(ready, 1, old, now, now)
+    assert not v3.idle_warning({}, 0, old, now, now)
+    assert not v3.idle_warning(dict(state="quota"), 0, old, now, now)

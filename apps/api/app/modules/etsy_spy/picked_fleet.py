@@ -60,6 +60,8 @@ class Command(BaseModel):
     colors: list[colors10.Report] = Field(default_factory=list, max_length=12)
     apply_colors: bool = False
     availability: Literal["", "ready", "quota", "busy", "paused"] = ""
+    routing_reason: Literal["", "routing_unknown", "login_required", "cooldown", "review", "stale"] = ""
+    remaining: int | None = Field(default=None, ge=1, le=100)
     retry_seconds: int = Field(default=0, ge=0, le=604800)
     listing: str = Field(default="", pattern=r"^([0-9]{5,20})?$")
     garment_code: Literal["", "C1717", "G180", "G185", "G500"] = ""
@@ -1350,6 +1352,42 @@ def report_empty(db, device, body, now):
     return {"recorded": True, "slot": slot, "attempt": len(prior)}
 
 
+def _owns_extraction(db, device, worker, live, now):
+    """Called under the tenant claim lock. Expiry alone never authorizes replay."""
+    from . import design_retry
+    from .extraction import extraction_job_allowed
+    from .simple_v3 import capacity
+    owner = "etsy-image:" + device.id
+    owned = live.where(Job.claimed_by == owner, Job.status == "processing")
+    if not db.scalar(owned.limit(1)):
+        return False
+    if not codex_slot(device) or capacity(worker, now).get("state") != "ready":
+        return True
+    old = db.scalar(owned.with_only_columns(Job).where(
+        Job.lease_expires_at <= now - timedelta(minutes=5),
+        Job.claimed_at.is_not(None), Job.completed_at.is_(None),
+    ).order_by(Job.lease_expires_at, Job.id).limit(1)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    if old is None:
+        return True
+    data = old.payload_json or {}
+    if (data.get("execution_mode") != "orchestrator_v1" or data.get("execution_provider")
+            or data.get("retry") or data.get("result") or design_retry.evidence(old)
+            or old.attempt_count != 1 or old.entity_type != "etsy_listing"
+            or data.get("listing_key") != old.entity_id or when(old.claimed_at) >= when(old.lease_expires_at)):
+        return True
+    # The extraction endpoint ignores out-of-scope claims when choosing a
+    # previous lease. Preserve the original assignment and fence late writes.
+    if extraction_job_allowed(db, device.tenant_id, old):
+        return True
+    old.status = "failed"
+    old.last_error_code = "expired_extraction_out_of_scope"
+    old.completed_at = now
+    old.lease_expires_at = None
+    db.flush()
+    return bool(db.scalar(owned.limit(1)))
+
+
 def command(db, device, body):
     from .image_agent import (_gemini_web_agent, _orchestrator_scope_order, daily_cap, claimed_today)
     from .extraction import enqueue_next_eligible, extraction_access_condition
@@ -1394,11 +1432,15 @@ def command(db, device, body):
     require(not body.empty_reason and not body.evidence, "invalid_empty_report")
     if body.op == "capacity":
         require(body.availability and not body.child and not body.ticket and not body.listing)
+        require(not body.routing_reason or body.availability in {"paused", "busy", "quota"},
+                "bad_router_state")
+        require(body.remaining is None or body.availability == "ready", "bad_router_quota")
         # Same authenticated device only. No new roster, lease, job or scan freshness.
         worker = db.scalar(rows(t, ROSTER).where(Job.entity_id == device.id))
         require(worker, "scan_required")
         worker.payload_json = {**worker.payload_json, "v3_capacity": {
             "at": now.timestamp(), "state": body.availability,
+            "routing_reason": body.routing_reason, "remaining": body.remaining,
             "retry": now.timestamp() + body.retry_seconds if body.retry_seconds else None}}
         return {"recorded": True}
     if body.op == "status":
@@ -1661,7 +1703,7 @@ def command(db, device, body):
     # an Eligible turn. An absent queue gives the other all usable capacity.
     live = select(Job.id).where(Job.tenant_id == t, Job.job_type == EXTRACTION_JOB_TYPE,
         Job.provider_key=="windows_image_agent", Job.cancellation_requested.is_(False))
-    if db.scalar(live.where(Job.claimed_by=="etsy-image:"+device.id,Job.status=="processing").limit(1)):
+    if _owns_extraction(db, device, worker, live, now):
         return {"task":None,"reason":"extraction_owned"}
     picked, h, gallery, muse, deleted = snapshot(db, t, claim_only=strict_render(body))
     active_skus = _resolve_active_bundle_garments(db, t, picked, gallery, h)

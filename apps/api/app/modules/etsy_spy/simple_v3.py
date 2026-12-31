@@ -2,7 +2,7 @@
 from collections import Counter
 from hashlib import sha256
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from . import picked_fleet as pf
 from .design_artifacts import project_design_assets
@@ -159,6 +159,14 @@ def reconciliation(db, tenant):
     return sorted(report, key=lambda x: x["listing"])
 
 
+def idle_warning(status, busy, last, latest, now):
+    # Alert only with positive quota, a fresh ready sample and recent demand.
+    if (busy or status.get("state") != "ready" or not status.get("remaining")
+            or not latest or not 0 <= (now - pf.when(latest)).total_seconds() <= 900):
+        return False
+    return not last or (now - pf.when(last)).total_seconds() >= 3600
+
+
 def dashboard(db, tenant):
     from . import image_agent as ia
     from .extraction import eligible_available_count
@@ -177,6 +185,10 @@ def dashboard(db, tenant):
                 and plan.lease_expires_at and pf.when(plan.lease_expires_at) > now):
             owned["etsy-image:" + str(plan.claimed_by)] += 1
     roster = {r.entity_id:r for r in db.scalars(pf.rows(tenant, pf.ROSTER))}
+    sends = dict(db.execute(pf.rows(tenant, pf.SEND).with_only_columns(
+        jobs.claimed_by, func.max(jobs.claimed_at)).where(
+        jobs.claimed_at.is_not(None)).group_by(jobs.claimed_by)).all())
+    latest = max(sends.values(), default=None)
     workers = []
     for a in agents:
         age = max(0, int((now - pf.when(a.last_seen_at)).total_seconds())) if a.last_seen_at else None
@@ -191,8 +203,14 @@ def dashboard(db, tenant):
         status = capacity(roster.get(a.id), now)
         if status:
             age = max(0, int(now.timestamp() - status["at"]))
-        workers.append(dict(name=name, availability=status.get("state"), retry=status.get("retry"), lane="extraction" if gemini else pf.lane(a),
-                            age=age, busy=owned["etsy-image:" + a.id],
+        busy = owned["etsy-image:" + a.id]
+        last = sends.get(a.id)
+        workers.append(dict(name=name, availability="busy" if busy and status.get("state") == "ready" else status.get("state"),
+                            retry=status.get("retry"), lane="extraction" if gemini else pf.lane(a),
+                            routing_reason=status.get("routing_reason"), remaining=status.get("remaining"),
+                            last_listing=pf.when(last).isoformat() if last else None,
+                            idle_alert=bool(slot and idle_warning(status, busy, last, latest, now)),
+                            age=age, busy=busy,
                             fresh=age is not None and age <= 240))
     return dict(at=now.isoformat(), workers=sorted(workers, key=lambda x: x["name"]),
                 overview=overview, review_storage=ia.storage_capacity(), reviews=reviews,
@@ -225,12 +243,19 @@ def html(data):
         delay = "Chưa có tín hiệu" if age is None else (f"{age} giây trước" if age < 60 else f"{divmod(age, 60)[0]} phút trước")
         label = {"busy": "Đang bận", "paused": "Tạm dừng", "quota": "Chờ hạn mức",
                  "ready": "Sẵn sàng"}.get(w["availability"], "Có tín hiệu" if w["fresh"] else "Mất nhịp")
+        label = {"routing_unknown": "Chờ xác minh hạn mức", "login_required": "Cần đăng nhập lại",
+                 "review": "Đang đối soát", "stale": "Thiếu tín hiệu Router",
+                 "cooldown": "Tạm nghỉ"}.get(w.get("routing_reason"), label)
         if w["busy"]:
             label = "Đang giữ job" if w["fresh"] else "Mất nhịp khi giữ job"
+        if w.get("remaining") and not w["busy"]:
+            label += f' · Còn {int(w["remaining"])}%'
+        if w.get("idle_alert"):
+            label += " · Chưa nhận Listing trong 60 phút"
         if w["retry"]:
             label += " · " + datetime.fromtimestamp(w["retry"], VN_TIMEZONE).strftime("%H:%M")
         lane = {"extraction": "Tách thiết kế", "listing": "Ưu tiên listing", "shared": "Dùng chung"}[w["lane"]]
-        color = "ok" if w["fresh"] and w["availability"] not in {"quota", "paused"} else "hold"
+        color = "ok" if w["fresh"] and w["availability"] == "ready" and not w.get("idle_alert") else "hold"
         lines.append(f'<article><h2>{escape(w["name"])}</h2><b class="{color}">{label}</b>'
                      f'<p>{lane} · {w["busy"]} job</p><small>{delay}</small></article>')
     values = [("Lượt đã cấp hôm nay", str(overview["claimed_today"]) + " / " + str(overview["daily_cap"])),
