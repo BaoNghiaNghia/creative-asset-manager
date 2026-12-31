@@ -239,3 +239,38 @@ def test_veo_lite_8s_and_grok_15_full_extended_contracts():
         for ext_model in (mcp.VEO_LITE_8S, mcp.GROK_15_FULL, mcp.SERVER2):
             assert frames.recover({"model": ext_model, "hero": digest}, remote_ext) == b"approved-frame"
         assert fetch.call_count == 3
+
+
+def test_muse_backup_uses_native_720p_start_frame_and_pins_quoted_cost():
+    from app.operations import jenca_auto as auto
+
+    assert auto.PRIMARY == mcp.VEO_LITE_8S and auto.BACKUP == mcp.MUSE_2_8S
+    assert auto.BACKUP == "model-dd462a63-1dcb-466f-a3a0-a82a214db2ac"
+    assert mcp.GROK_15_FULL in auto.MODELS and mcp.GROK_15_FULL not in auto.SUBMIT_MODELS
+    api = server(price=279, charge=279)
+    args, cost = api.prepare(auto.BACKUP, "9:16", 279, b"image", "image/png", "walk")
+    expected = dict(model=auto.BACKUP, inputs=dict(
+        mode="i2v", duration="8", aspect_ratio="9:16", audio="none", upscale4k="goc",
+        prompt="walk", image_url=mcp.BASE + "/media/fixture"))
+    api.call.assert_called_once_with("quote_extended_job", expected)
+    assert cost == 279 and args == dict(expected, expectedCost=279)
+    for bad in (dict(args, expectedCost=280), dict(args, inputs=dict(args["inputs"], audio="sound")),
+                dict(args, inputs=dict(args["inputs"], mode="ref")),
+                dict(args, inputs=dict(args["inputs"], resolution="720p"))):
+        with pytest.raises(mcp.Refusal):
+            api.create(bad)
+    assert api.create(args) == "42"
+    assert api.call.call_count == 2
+    api.call.assert_called_with("create_extended_job", args)
+
+
+def test_muse_price_above_cap_honors_backoff_even_below_veo_cap():
+    from app.operations import jenca_batch as batch
+
+    api = server(price=280, charge=280)
+    with pytest.raises(mcp.PreflightHold) as error:
+        api.prepare(mcp.MUSE_2_8S, "9:16", 621, b"image", "image/png", "walk")
+    assert error.value.reason == "price_above_cap"
+    assert api.call.call_count == 1
+    status = dict(state="price_above_cap", model=mcp.MUSE_2_8S, quote=280, at=1000, nextCheck=1600)
+    assert batch.remaining(status, 1100) == 500

@@ -25,6 +25,10 @@ EXT_TOOLS = ("quote_extended_job", "create_extended_job")
 VEO_LITE_8S = "model-4b61eb44-9c99-4e6a-bba2-c2eff81be7e6"
 VEO_LITE_8S_CAP = 621
 VEO_LITE_8S_INPUT = dict(duration="8", resolution=RESOLUTION, aspect_ratio=ASPECT)
+# Muse Server 2 exposes native 720p as the default, not a resolution field.
+MUSE_2_8S = "model-dd462a63-1dcb-466f-a3a0-a82a214db2ac"
+MUSE_2_8S_CAP = 279
+MUSE_2_8S_INPUT = dict(mode="i2v", duration="8", aspect_ratio=ASPECT, audio="none", upscale4k="goc")
 GROK_15_FULL = "model-8dd23ffc-a210-4392-b275-e771fa8a7d14"
 GROK_15_FULL_CAP = 688
 GROK_15_FULL_INPUT = dict(mode="i2v", seconds="8", resolution=RESOLUTION, aspect_ratio=ASPECT)
@@ -32,6 +36,7 @@ SERVER2 = "model-97c585a6-0649-4998-b932-71e39d40f831"
 SERVER2_CAP = 688
 SERVER2_INPUT = dict(mode="i2v", seconds=DURATION.removesuffix("s"), resolution=RESOLUTION, aspect_ratio=ASPECT)
 EXTENDED_SPECS = {
+    MUSE_2_8S: (MUSE_2_8S_CAP, MUSE_2_8S_INPUT),
     VEO_LITE_8S: (VEO_LITE_8S_CAP, VEO_LITE_8S_INPUT),
     GROK_15_FULL: (GROK_15_FULL_CAP, GROK_15_FULL_INPUT),
     SERVER2: (SERVER2_CAP, SERVER2_INPUT),

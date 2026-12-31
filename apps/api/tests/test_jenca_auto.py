@@ -466,7 +466,7 @@ def test_owner_backup_needs_exact_review_and_consecutive_primary_failures():
     p = sealed_pilot()
     rows = [failure(99), failure(100)]
     assert auto.PRIMARY == mcp.VEO_LITE_8S
-    assert auto.route(p, rows, 150)[0] == auto.BACKUP == mcp.GROK_15_FULL
+    assert auto.route(p, rows, 150)[0] == auto.BACKUP == mcp.MUSE_2_8S
     assert auto.route(p, rows, 1900)[0] == auto.PRIMARY
     assert auto.route(proof(), rows, 150)[0] is None
     assert auto.route(p, rows[:1], 150)[0] == auto.PRIMARY
@@ -495,12 +495,12 @@ def test_backup_quote_is_live_and_model_is_pinned_through_poll(setup):
     tenant = regular.fixture.TENANT
     a = replace(base.a, campaign=auto.CAMPAIGN, main="d"*64, model=auto.BACKUP,
                 opening_sha=batch.plan_for(base.db.get(op.Job, (tenant, base.a.listing)), automatic=True)["openingSha"])
-    base.client.prepare.return_value = ({"model":auto.BACKUP}, 598)
+    base.client.prepare.return_value = ({"model":auto.BACKUP}, 279)
     with (patch.object(auto, "grant"), patch.object(auto, "main_photo", return_value=("p","f",a.main)),
           patch.object(auto, "snapshot", return_value=({"previous"}, {"old"}, proof(), None)),
           patch.object(auto,"pick_model", return_value=auto.BACKUP)):
-        op.submit(base.db, base.auth, a, base.png, execute=True, live_quote=598)
-        assert base.client.prepare.call_args.args[:3] == (auto.BACKUP,"9:16",598)
+        op.submit(base.db, base.auth, a, base.png, execute=True, live_quote=279)
+        assert base.client.prepare.call_args.args[:3] == (auto.BACKUP,"9:16",279)
         base.client.create.assert_called_once()
         with pytest.raises(HTTPException):
             op.collect(base.db, base.auth, replace(a,model=op.v.MODEL))
@@ -508,7 +508,7 @@ def test_backup_quote_is_live_and_model_is_pinned_through_poll(setup):
         op.collect(base.db, base.auth, a)
         base.client.poll.assert_called_once_with("123",auto.BACKUP)
         it=batch.item(base.db.get(op.Job,(tenant,a.listing)))
-        assert it["model"]==auto.BACKUP and it["reserved"]==598
+        assert it["model"]==auto.BACKUP and it["reserved"]==279
         assert base.db.get(op.Command,(tenant,regular.fixture.CID)).details[op.MARK]["model"]==auto.BACKUP
 
 
@@ -556,7 +556,7 @@ def test_verified_refund_replaced_atomically_only_once(setup,confirmed):
     job.output_receipts={**(job.output_receipts or {}),op.v.JOURNAL:{op.RATIO:receipt}}
     db.commit()
     pilot=dict(proof(),id=auto.HELD_PILOT[1])
-    base.client.prepare.return_value=({"model":auto.BACKUP},598)
+    base.client.prepare.return_value=({"model":auto.BACKUP},279)
     base.client.job_status.return_value=remote_refund() if confirmed else dict(remote_refund(),error="failed")
     with (patch.object(auto,"grant"),patch.object(auto,"main_photo",return_value=("p","m",a.main)),
           patch.object(auto,"pick_model",return_value=auto.BACKUP),
@@ -568,16 +568,16 @@ def test_verified_refund_replaced_atomically_only_once(setup,confirmed):
         assert batch.item(job)==receipt and auto.REFUND not in cmd.details
         if not confirmed:
             with pytest.raises(HTTPException):
-                op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
+                op.submit(db,base.auth,a,base.png,execute=True,live_quote=279)
             base.client.create.assert_not_called()
             assert batch.item(job)==receipt and auto.REFUND not in cmd.details
             return
-        op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
+        op.submit(db,base.auth,a,base.png,execute=True,live_quote=279)
         assert cmd.details[auto.REFUND]["id"]=="9422"
         assert job.output_receipts[auto.REFUND]["id"]=="9422"
         assert batch.item(job)["id"]=="123" and batch.item(job)["model"]==auto.BACKUP
         with pytest.raises(HTTPException):
-            op.submit(db,base.auth,a,base.png,execute=True,live_quote=598)
+            op.submit(db,base.auth,a,base.png,execute=True,live_quote=279)
         base.client.create.assert_called_once()
 
 
@@ -1356,7 +1356,8 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
         assert automatic is True and main == main_bytes
         live_plan = auto.plan(job, "gaming", tenant=tenant, main_sha=main_sha, placement="front")
         assert live_plan["storySource"] == ds.VISION_SOURCE
-        assert "mahjong tile" in live_plan["referenceImagePrompt"]
+        assert "mahjong tile" not in live_plan["referenceImagePrompt"]
+        assert "caught mid-stride" in live_plan["referenceImagePrompt"]
         return SimpleNamespace(png=base.png, source_sha=a.source, opening_sha=live_plan["openingSha"], hero_sha=a.hero)
 
     monkeypatch.setattr(auto, "grant", Mock())
@@ -1391,10 +1392,12 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     assert len(codex_calls) == 1
     sent_prompt = base.client.prepare.call_args.args[5]
     assert "humorous mahjong club tile graphic" in sent_prompt
-    assert "0-3s HOOK: steps casually up to the wooden game table" in sent_prompt
-    assert "3-6s ACTION: picks up one mahjong tile low" in sent_prompt
-    assert "6-8s PAYOFF: leans back slightly toward the handheld phone" in sent_prompt
-    assert "crisp ceramic mahjong tile clicks on wood" in sent_prompt
+    assert "0-3s HOOK: already walking forward" in sent_prompt
+    assert "side hem once and releases mid-step" in sent_prompt
+    assert "6-8s PAYOFF: keeps walking toward the phone" in sent_prompt
+    assert "game table" not in sent_prompt and "tile clicks" not in sent_prompt
+    assert "picks up" not in sent_prompt
+    assert "crisp sneaker steps on plaza pavement" in sent_prompt
 
     # Cached story is reused without a second Codex Vision subprocess call
     cached = ds.ensure_design_story(
@@ -1408,9 +1411,9 @@ def test_codex_vision_design_story_end_to_end_and_private_cache(state, setup, mo
     assert batch.previous()["state"] == "drive_verified"
     refreshed = db.get(op.Job, (tenant, a.listing))
     rec = refreshed.output_receipts[op.v.JOURNAL]["9:16"]
-    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_STREET_WALK_1"
+    assert rec["direction"]["motion"] == auto.MOTION == "CAM_JENCA_STREET_WALK_2"
     assert rec["direction"]["storySource"] == "codex_vision_v1"
-    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_STREET_WALK_1"
+    assert refreshed.output_receipts["drive_uploads"]["9:16"]["motionPromptVersion"] == "CAM_JENCA_STREET_WALK_2"
     assert video_ugc_view(refreshed)["count"] == 1
 
 
@@ -2311,7 +2314,10 @@ def test_opening_unavailable_and_refunded_grok_retries_advance_to_backup_stories
         "get_settings",
         lambda: SimpleNamespace(CODEX_IMAGE_GENERATION_ENABLED=False, IMAGE_GENERATION_ENABLED=False),
     )
-    base.client.funded_quote.return_value = ({}, 480)
+    # Jenca quotes each extended model at its own ceiling; Muse backup retries cost 279.
+    base.client.funded_quote.side_effect = lambda model, ratio, cap: ({}, 279 if model == mcp.MUSE_2_8S else 480)
+    default_args, _ = base.client.prepare.return_value
+    base.client.prepare.side_effect = lambda model, *rest: (default_args, 279 if model == mcp.MUSE_2_8S else 480)
     base.client.preflight_content.return_value = {"allowed": True, "source": None, "category": None}
 
     # 1. Frame-0 $imagegen TimeoutError rotates storyVariant 0 -> 1 instead of repeating broken prompt
@@ -2500,8 +2506,9 @@ def test_same_artwork_drive_video_auto_reconciles_and_closes_command(state, setu
 def test_street_walk_mid_thigh_framing_dolly_and_garment_anchoring_all_skus_and_placements():
     from app.operations import jenca_design_story as ds
 
-    assert ds.SCHEMA_VERSION == "cam_jenca_street_walk_schema_v1"
-    assert auto.MOTION == "CAM_JENCA_STREET_WALK_1"
+    assert ds.SCHEMA_VERSION == "cam_jenca_street_walk_schema_v2"
+    assert "CAM_JENCA_STREET_WALK_1" in auto.AUTO_MOTIONS
+    assert auto.MOTION == "CAM_JENCA_STREET_WALK_2"
     assert "CAM_JENCA_DESIGN_STORY_1" in auto.AUTO_MOTIONS
     assert "CAM_JENCA_NATURAL_1" in auto.AUTO_MOTIONS
 
@@ -2537,6 +2544,16 @@ def test_street_walk_mid_thigh_framing_dolly_and_garment_anchoring_all_skus_and_
                 else:
                     assert "dolly-back" in vid_p.lower() or "backward-tracking" in vid_p.lower()
                 assert "parallax" in vid_p.lower()
+                assert "caught mid-stride" in ref_p and "both thighs" in ref_p
+                assert "100% flat" not in ref_p and "100% flat" not in vid_p
+                assert "arms swing opposite the legs" in vid_p and "Ink moves with cloth" in vid_p
+                assert "No gliding" in vid_p and "no speech" in vid_p.lower()
+                if placement in ("left_chest", "right_chest"):
+                    assert placement.replace("_", " ") in vid_p and "never mirror or recenter" in vid_p
+                if sku in ("G180", "G185"):
+                    assert "brushes the outer hip" in vid_p and "smooths the" not in vid_p
+                else:
+                    assert "side hem once and releases mid-step" in vid_p
                 assert len(vid_p) <= 1650
 
     for cue in ds.CUE_STORIES:
@@ -2736,3 +2753,26 @@ def test_v2_renewed_plan_gates_auto_video_until_complete_ten_pack(state, setup):
     db.commit()
     s1 = auto.resolve_auto_source(db, tenant, listing, art)
     assert s1 is not None and s1.mode == "c1717_pack" and s1.stock_renderer == "C1717_STOCK_INK_6"
+
+
+def test_natural_walk_start_and_gesture_are_repeatable_with_all_five_alternates():
+    job = SimpleNamespace(title="Camping", keyword="hiking", listing_key="901", artwork_sha256="f"*64)
+    for placement in ("front", "back", "left_chest", "right_chest"):
+        plans = [auto.plan(job, "outdoors", placement=placement, story_variant=n) for n in range(5)]
+        assert len({p["openingSha"] for p in plans}) == 5
+        assert len({p["promptSha"] for p in plans}) == 5
+        assert auto.plan(job, "outdoors", placement=placement) == plans[0]
+        assert "both empty hands swing freely" in plans[-1]["prompt"]
+        for plan in plans:
+            assert all(beat in plan["prompt"] for beat in plan["storyBeats"].values())
+            assert plan["storyProp"] in plan["referenceImagePrompt"]
+            assert ("walking away" in plan["prompt"]) == (placement == "back")
+            assert ("walking toward the phone" in plan["prompt"]) == (placement != "back")
+            assert len(plan["prompt"]) <= 1650
+
+
+def test_historical_backup_is_not_an_outage_on_new_muse_route():
+    p = sealed_pilot()
+    rows = [failure(100), failure(110), failure(120, mcp.GROK_15_FULL)]
+    assert auto.route(p, rows, 130) == (mcp.MUSE_2_8S, 0, "primary_cooldown")
+    assert auto.route(p, rows, 2000) == (mcp.VEO_LITE_8S, 0, "primary")

@@ -258,7 +258,7 @@ def remaining(status, now):
     # A restart cannot shorten Retry-After. The journal always takes priority over this hint.
     if status.get("state") not in PREFLIGHT_DELAYS:
         return 0
-    if status.get("state") == "price_above_cap":
+    if status.get("state") == "price_above_cap" and status.get("model") != v.mcp.MUSE_2_8S:
         saved_quote = status.get("quote")
         if type(saved_quote) is int and 0 < saved_quote <= v.mcp.VEO_LITE_8S_CAP:
             return 0
@@ -275,9 +275,9 @@ def previous():
         return {}
 
 
-def defer_start(listing, exc):
+def defer_start(listing, exc, *, model=None):
     seconds = max(PREFLIGHT_DELAYS[exc.reason], exc.delay)
-    report(exc.reason, listing, wait=seconds, quote=exc.cost, phase=exc.phase)
+    report(exc.reason, listing, wait=seconds, quote=exc.cost, phase=exc.phase, model=model)
 
 
 def hold_content_rejected(listing, artwork, exc, *, story_variant=None, garment_code="C1717"):
@@ -401,7 +401,7 @@ async def start(db, tenant, auth, job, *, automatic=False, model=None, retry_of=
             hold_content_rejected(listing, art, exc)
     except v.mcp.PreflightHold as exc:
         # Covers both the initial free check and a balance change while preparing the opening.
-        defer_start(listing, exc)
+        defer_start(listing, exc, model=model)
     except (ValueError, TimeoutError, HTTPException, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         last = previous()
         if not automatic or last.get("listing") != listing or last.get("state") not in (

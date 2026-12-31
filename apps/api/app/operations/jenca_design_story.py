@@ -1,4 +1,4 @@
-"""Design-driven 15s handheld UGC story planner for Jenca Studio portrait videos."""
+"""Design-driven 8s handheld UGC story planner for Jenca Studio portrait videos."""
 from __future__ import annotations
 
 from hashlib import sha256
@@ -17,15 +17,16 @@ from app.providers.ai.codex_image import _isolated_job_codex_home
 from .jenca_codex import run_codex
 from . import jenca_occasion as occasions
 
-MOTION = "CAM_JENCA_STREET_WALK_1"
+MOTION = "CAM_JENCA_STREET_WALK_2"
+PREVIOUS_WALK = "CAM_JENCA_STREET_WALK_1"
 LEGACY_STORY_MOTION = "CAM_JENCA_DESIGN_STORY_1"
 LEGACY_MOTION = "CAM_JENCA_NATURAL_1"
-AUTO_MOTIONS = (MOTION, LEGACY_STORY_MOTION, LEGACY_MOTION)
+AUTO_MOTIONS = (MOTION, PREVIOUS_WALK, LEGACY_STORY_MOTION, LEGACY_MOTION)
 TREATMENT = "design_story_v1"
 VISION_SOURCE = "codex_vision_v1"
 FALLBACK_SOURCE = "deterministic_story_v1"
 BACKUP_CUE_SOURCE = "backup_cue_story_v1"
-SCHEMA_VERSION = "cam_jenca_street_walk_schema_v1"
+SCHEMA_VERSION = "cam_jenca_street_walk_schema_v2"
 
 CACHE_TTL = 14 * 86400
 FALLBACK_MARKER_TTL = 1800
@@ -42,7 +43,7 @@ ALLOWED_MOODS = (
 DEFAULT_FRAME = (
     "One clearly adult wearer framed from head through mid-thigh in a candid 3/4 street-walk shot "
     "wearing casual denim jeans or everyday trousers below the full garment hem, with hands kept low "
-    "or at outer garment edges so the entire printed design stays 100% flat and visible."
+    "or at outer garment edges so the entire printed design stays legible and visible."
 )
 
 _BANNED_TOKENS_RE = re.compile(
@@ -479,14 +480,14 @@ def _vision_instruction(placement: str, *, source_kind: str = "drive_slot4", gar
         orientation = (
             "The artwork is printed on the BACK of the garment (placement: back). "
             "Stage the wearer walking continuously forward down an open walkway while filmed from behind by a smooth follow-camera "
-            "at head-to-mid-thigh framing so the compact top-aligned back print stays flat, centered, and unobstructed, "
+            "at head-to-mid-thigh framing so the compact top-aligned back print stays readable and unobstructed, "
             "finishing with a brief calm over-the-shoulder glance without twisting the back print away."
         )
     else:
         orientation = (
             f"The artwork is printed on the FRONT of the garment (placement: {norm}). "
             "Stage a continuous forward street-walk filmed by a smooth backward-tracking dolly-back handheld camera retreating "
-            "at the wearer's exact walking pace in head-to-mid-thigh 3/4 framing so the front print stays flat, centered, and readable."
+            "at the wearer's exact walking pace in head-to-mid-thigh 3/4 framing so the front print stays in its approved position and readable."
         )
     lighting_rule = (
         "Image 2 (on-body.png) shows the adult wearer, garment fit, and baked-in 5200K daylight direction. "
@@ -511,20 +512,19 @@ def _vision_instruction(placement: str, *, source_kind: str = "drive_slot4", gar
         "Never include any child, kid, baby, toddler, teen, boy, girl, son, daughter, couple, partner, friend, crowd, second person, or any live animal/pet/leash. "
         "2) Walkable Z-axis corridor only: NEVER trap the wearer behind or beside a kitchen counter, dining table, desk, or workbench. "
         "Stage an open sidewalk, tree-lined park path, boardwalk, plaza, or courtyard walkway with real background parallax and bokeh. "
-        "3) Continuous walking + garment-anchoring hand choreography: keep the wearer walking smoothly forward across all 3 beats (never standing still staring at camera). "
-        "Keep hands empty or holding at most one slim low item by the outer hip; in Beat 2 use a subtle garment-anchoring street-fashion gesture "
-        "(lightly holding/smoothing the lower outer side hems taut below waist height so the print stays flat, hooking a thumb at the outer front jeans pocket below the hem, "
-        "or briefly touching the outer collarbone/shoulder seam clear of the artwork) — never drink, sip, eat, hug, cross arms, or pass hands across the chest. "
+        "3) The wearer is already mid-step, walking forward in real time throughout. Keep both hands empty. "
+        "One hand briefly brushes the lower side seam on its own side, then resumes its natural swing. "
+        "The other arm swings in opposition to the legs. No objects, pulling the collar, posing or chest contact. "
         "4) Silent closed-lip micro-expression: calm candid mid-walk gaze and subtle end micro-reaction (wry nod, relaxed half-smile — no speaking, laughing, or frozen grin); "
         "ambient_audio must describe footsteps and subtle fabric/breeze foley only. "
         "5) Plain English phrases without quotes, URLs, hard cuts, timecode prefixes (do NOT write 0-3s, 3-6s, 6-8s, or 0-4s), or spoken dialogue: "
         "design_motif (5-12 words paraphrasing the shirt graphic and meaning), "
         "story_mood (one schema enum), "
         "setting (6-13 words walkable daylight street/path corridor), "
-        "prop_detail (6-13 words empty low hands or slim outer-hip item clear of print), "
+        "prop_detail (6-13 words relaxed empty hands clear of print), "
         "beat1_hook (8-16 words continuous forward walking stride from frame one), "
-        "beat2_action (10-18 words mid-walk garment-anchoring lower-hem or pocket/outer-seam gesture clear of print), "
-        "beat3_payoff (8-16 words smooth continuing walk toward tracking camera keeping print flat), "
+        "beat2_action (10-18 words mid-walk one-handed side seam touch clear of print), "
+        "beat3_payoff (8-16 words continuing forward walk in the original direction), "
         "reaction (3-7 words subtle silent end micro-reaction), "
         "ambient_audio (5-11 words footsteps and subtle fabric/breeze foley only)."
     )
@@ -754,6 +754,51 @@ COLLAR_CLEAR_STOCK_RENDERER = "C1717_STOCK_INK_4"
 TOP_FIT_STOCK_RENDERERS = (TOP_FIT_STOCK_RENDERER, COLLAR_CLEAR_STOCK_RENDERER)
 
 
+# Keep the opening pose, generated motion and recorded direction in agreement.
+# A design hint may suggest a theme but it cannot make a walker stop to handle props.
+_WALK_PATH = re.compile(
+    r"\b(sidewalk|path|walkway|promenade|boardwalk|street|avenue|trail|plaza|boulevard|greenway|lane|alley|courtyard)\b",
+    re.I,
+)
+_WALK_STARTS = (
+    "right thigh leading, left hand slightly ahead of the hip",
+    "left thigh leading, right hand slightly ahead of the hip",
+    "right knee passing the left, left elbow easing forward",
+    "left knee passing the right, right elbow easing forward",
+    "weight on the right leg, left thigh starting forward and right arm swinging ahead",
+)
+
+
+def _walking_story(story, cue, placement, variant, sku, artwork):
+    setting, sound, reaction = occasions.CUES[cue]
+    if _WALK_PATH.search(story["setting"]) and not re.search(
+        r"\b(table|desk|counter|workbench|chair|seated|indoors)\b", story["setting"], re.I
+    ):
+        setting = story["setting"]
+    back = placement == "back"
+    if back:
+        reaction = "a brief over-the-shoulder glance, head only"
+    # Stable across reservation re-checks, varied between artworks and alternative openings.
+    seed = int(sha256(str(artwork).encode()).hexdigest()[:8], 16)
+    start = _WALK_STARTS[(seed + variant) % len(_WALK_STARTS)]
+    side = "right" if (seed + variant) % 2 == 0 else "left"
+    if placement in ("left_chest", "right_chest"):
+        side = "right" if placement == "left_chest" else "left"
+    if sku in ("G180", "G185"):
+        action = f"the {side} hand brushes the outer hip for one step, then swings free"
+    else:
+        action = f"the {side} hand smooths the {side} side hem once and releases mid-step"
+    if variant == MAX_STORY_VARIANT:
+        action = "both empty hands swing freely at the sides, hem moving gently on each stride"
+    return dict(
+        story, setting=setting, ambient_audio=sound, reaction=reaction,
+        prop_detail="empty hands swinging low, " + start,
+        beat1_hook="already walking forward at an easy pace, weight passing from leg to leg",
+        beat2_action=action,
+        beat3_payoff="keeps walking away, back print in view" if back else "keeps walking toward the phone, print in view",
+    )
+
+
 def compose_prompts(
     story: dict,
     *,
@@ -775,54 +820,26 @@ def compose_prompts(
     reaction = story["reaction"]
     sound = story["ambient_audio"]
 
-    if norm == "back":
-        pose_opening = (
-            "One clearly adult wearer viewed from behind as in the first photo in a natural mid-stride walking posture "
-            "wearing casual relaxed denim jeans or everyday trousers below the full garment hem so the back print faces the lens cleanly, "
-            f"staged along {setting} with open walkable depth ahead, subtle background bokeh, and {prop} kept low and clear "
-            "so the entire compact top-aligned back design stays 100% flat and unobstructed."
-        )
-        pose_video = (
-            "Keep the compact top-aligned back print flat, legible and locked to frame one's "
-            "reduced size, horizontal center, and uniform collar-to-ink gap, keeping all "
-            "art, collar and dye. Hands stay low clear of print."
-        )
-        camera_motion = (
-            "Smooth handheld follow-camera walking behind at head-to-mid-thigh framing "
-            "with real street parallax and locked daylight exposure"
-        )
+    back = norm == "back"
+    view = "viewed from behind, hair clear of the back print" if back else "facing the lens, lips relaxed"
+    pose_opening = (
+        f"One clearly adult wearer {view}, caught mid-stride in everyday jeans or trousers along {setting}. "
+        f"Show natural asymmetry: {prop}. Show both thighs and the full untucked hem. "
+        "Leave space to walk, with near and far background detail. Keep the ink sharp and unobstructed "
+        "with loose folds at the side seams and hem."
+    )
+    camera_motion = (
+        "Chest-height follow-camera behind the wearer walking away. Stay behind"
+        if back else "Chest-height backward-tracking camera walks back as the wearer walks toward it"
+    )
+    if norm in ("left_chest", "right_chest"):
+        lock = f"preserve the small crest on the wearer's {norm.replace('_', ' ')}, never mirror or recenter"
     elif is_v2_front:
-        pose_opening = (
-            "One clearly adult wearer facing toward the lens in a natural mid-stride street-walk posture wearing casual relaxed "
-            "denim jeans or everyday trousers below the full garment hem with a calm candid closed-lip expression (no stiff catalog stare or posed grin), "
-            f"staged along {setting} with open walkable Z-axis depth, soft background bokeh, and {prop} low at the outer side "
-            "so the entire approved printed design stays 100% flat, true-to-scale, and unobstructed."
-        )
-        pose_video = (
-            "Keep the shirt print flat, legible and locked 1:1 to frame one's exact approved "
-            "print scale, torso width proportion, horizontal center, and neckline-to-ink gap, keeping all "
-            "art, collar and dye. Hands stay low clear of print."
-        )
-        camera_motion = (
-            "Smooth backward-tracking dolly-back phone camera retreating at walking pace "
-            "in head-to-mid-thigh framing with real street parallax and locked daylight"
-        )
+        lock = "locked 1:1 to frame one's exact approved print scale, torso width proportion and neckline gap"
+    elif stock_renderer in AUTO_FRAME_STOCK_RENDERERS or (sku != "C1717" and source_kind == "drive_slot4"):
+        lock = "preserve frame one's photographed print size, center and neckline gap"
     else:
-        pose_opening = (
-            "One clearly adult wearer facing toward the lens in a natural mid-stride street-walk posture wearing casual relaxed "
-            "denim jeans or everyday trousers below the full garment hem with a calm candid closed-lip expression (no stiff catalog stare or posed grin), "
-            f"staged along {setting} with open walkable Z-axis depth, soft background bokeh, and {prop} low at the outer side "
-            "so the entire compact top-aligned printed design stays 100% flat and unobstructed."
-        )
-        pose_video = (
-            "Keep the compact top-aligned shirt print flat, legible and locked to frame one's "
-            "reduced size, horizontal center, and uniform collar-to-ink gap, keeping all "
-            "art, collar and dye. Hands stay low clear of print."
-        )
-        camera_motion = (
-            "Smooth backward-tracking dolly-back phone camera retreating at walking pace "
-            "in head-to-mid-thigh framing with real street parallax and locked daylight"
-        )
+        lock = "locked to frame one's reduced size, horizontal center, and uniform collar-to-ink gap"
 
     if source_kind == "drive_slot4":
         if is_v2_front:
@@ -920,12 +937,14 @@ def compose_prompts(
             f"{pose_opening} {v.story.BODY}{v.story.RULE}"
         )
     prompt = (
-        "One continuous 8s real-time handheld phone street-walk from frame one, inspired by the shirt "
-        f"{motif}, along {setting}. {camera_motion}, calm closed-lip look, no speech or grin. {pose_video} "
-        f"0-3s HOOK: {hook}. "
-        f"3-6s ACTION: {action}. "
-        f"6-8s PAYOFF: {payoff}. Finish with {reaction}. "
-        f"Natural {sound} only. No cuts, zoom, captions, pets, other people or dialogue. "
+        f"One continuous 8s real-time handheld phone shot on {setting}. {camera_motion}. "
+        "Match pace, head to mid-thigh, soft footfall bob, street parallax. "
+        "Hips shift, shoulders counter-rotate subtly, arms swing opposite the legs. "
+        "Hem ripples and settles. No gliding or marching in place. "
+        f"Keep the {'back' if back else 'front'} shirt print ({motif}) readable, {lock}. "
+        "Ink moves with cloth. Keep every letter, color and line unchanged. Hands clear of ink. "
+        f"0-3s HOOK: {hook}. 3-6s ACTION: {action}. 6-8s PAYOFF: {payoff}, {reaction}. "
+        f"Natural {sound} only. No speech, cuts, zoom, captions or freeze. "
         f"{v.story.BODY}{v.story.RULE}"
     )
     if sku != "C1717":
@@ -974,9 +993,7 @@ def compose_prompts(
                 full_desc,
             )
         if noun != "shirt":
-            prompt = prompt.replace("inspired by the shirt ", f"inspired by the {noun} ", 1).replace(
-                "shirt print", f"{noun} print"
-            )
+            prompt = prompt.replace("shirt print", f"{noun} print", 1)
     return opening, prompt
 
 
@@ -1009,6 +1026,10 @@ def plan_for_job(
         vision_story,
         placement=norm,
         story_variant=story_variant,
+    )
+    active_story = _walking_story(
+        active_story, cue, norm, resolved_variant, _normalize_garment_sku(garment_code),
+        getattr(job, "artwork_sha256", ""),
     )
     opening, prompt = compose_prompts(
         active_story,

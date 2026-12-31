@@ -24,12 +24,12 @@ CREDIT_SECONDS = 600
 # December 23 owner amendment. Only this existing approved wallet and reviewed
 # pilot can use this Jenca model. A new tenant or campaign retains its primary.
 PRIMARY = v.mcp.VEO_LITE_8S
-BACKUP = v.mcp.GROK_15_FULL
+BACKUP = v.mcp.MUSE_2_8S
 LEGACY_PRIMARY = v.MODEL
 LEGACY_SERVER2 = v.mcp.SERVER2
 LEGACY_BACKUP = "xai/grok-imagine-video"  # collect/refund only
 SUBMIT_MODELS = (PRIMARY, BACKUP, LEGACY_PRIMARY, LEGACY_SERVER2)
-MODELS = (*SUBMIT_MODELS, LEGACY_BACKUP)
+MODELS = (*SUBMIT_MODELS, LEGACY_BACKUP, v.mcp.GROK_15_FULL)  # Keep archived Grok receipts readable.
 AUTO_BOUNDS = (5.5, 15.5)
 MODEL_SECONDS = 1800
 BOTH_SECONDS = 3600

@@ -2,6 +2,51 @@
 
 The production default allows only free checks. Keep existing Muse workers, discovery feed, leases and verification. Never submit a production job as a smoke test.
 
+### December 31 · Natural walk V2 and Jenca Muse backup
+
+The automatic vertical campaign uses `CAM_JENCA_STREET_WALK_2` for new
+starts. This section supersedes the older duration and model examples for
+that campaign. Do not modify grants or resubmit existing products to upgrade
+them. Existing command IDs, reserved costs, V1 directions, older models and
+receipts remain valid for collection and reconciliation.
+
+The approved opening is one 720 × 1280 portrait with the adult in mid-step,
+thighs visible, arms out of phase with the legs and the printed side toward
+the camera. Keep one real-time 8-second take. Move backward for front and
+chest prints and follow from behind for back prints. The wearer takes a
+few steps, briefly smooths one side hem or brushes the hip of a fleece top,
+then continues walking. Only the head may glance back. The final alternative
+keeps both hands swinging free. Keep print scale, placement and spelling.
+Allow folds at the edges. Inspect actual video for planted steps, parallax,
+weight transfer, natural cloth motion and printing defects. MP4 validation
+and prompt tests cannot certify gait or print fidelity.
+
+| Jenca Studio route | Model ID | Maximum credits per new start |
+| --- | --- | ---: |
+| Veo 3.1 Lite economy | `model-4b61eb44-9c99-4e6a-bba2-c2eff81be7e6` | 621 |
+| Muse Video 2.0 Server 2 | `model-dd462a63-1dcb-466f-a3a0-a82a214db2ac` | 279 |
+
+Muse here is an extended Jenca image-to-video model. Use its single
+`image_url`, native 720p, `duration=8`, `aspect_ratio=9:16`, `mode=i2v`,
+`audio=none` and `upscale4k=goc`. Omit the unsupported resolution field.
+The cost of the exact request must pass the existing quote, credit and
+reservation checks. Pin the quoted inputs and expectedCost when submitting.
+Respect a Muse over-cap hold even below the Veo ceiling.
+
+Retain existing routing rules. Two distinct qualifying primary failures open
+a 30-minute cooldown. Only the existing verified pilot enables the backup.
+Both routes failing pauses admissions for an hour before a primary probe.
+An uncertain create is never an invitation to post the same request again.
+A content hold or insufficient credit does not trigger a model change.
+
+Release with the reviewed backend workflow, no migration and no unrelated
+worker restarts. Let the isolated Jenca service drain its step on restart.
+Verify its working revision, single supervisor, queue state and HTTP readiness.
+No new dependency, key, external host or database change. If rollback is
+needed, pause admissions and reconcile pending jobs first. The previous
+collector cannot recognize V2 or Muse receipts. Keep a compatible collector
+for recorded work and prefer a forward fix once such receipts exist.
+
 ## Vertical video profile
 
 New Jenca submissions use CAM_JENCA_VERTICAL_15_V2. Each request uses one approved
