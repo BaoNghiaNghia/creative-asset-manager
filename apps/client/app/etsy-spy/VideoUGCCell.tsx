@@ -382,7 +382,7 @@ export function VideoUGCCell({ item, canDelete = false, onRegenerated, garmentCo
     {!onDialogClose && <td className="etsy-video-ugc-cell" data-ugc-state={saved ? "saved" : status}>
     {saved ? <button type="button" className="etsy-video-ugc-badge" ref={openButtonRef}
       onClick={openModal}
-      title={"Xem video UGC " + activeGarment + " · " + files.map(f => f.aspectRatio).join(" / ")}
+      title={label + " đã lưu trên Drive · " + activeGarment}
       aria-label={"Xem " + label + " đã lưu trên Drive cho listing " + item.listingKey}>
       <VideoUgcThumbnail item={item} code={activeGarment} files={files} posters={posters}/>
     </button> : <span className={"etsy-video-ugc-placeholder tone-" + state.tone}
