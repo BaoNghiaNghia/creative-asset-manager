@@ -327,6 +327,30 @@ describe("Listing Image saved output badges",()=>{
     act(()=>window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
+  it("navigates with arrow keys, wraps and leaves color input and delete mode alone",async()=>{
+    spy.mockResolvedValue(gallery);
+    mount(item,{canDelete:true});
+    await act(async()=>container.querySelector<HTMLButtonElement>(".etsy-listing-image-badge")!.click());
+    const dialog=document.querySelector<HTMLElement>(".etsy-listing-image-dialog")!;
+    const position=()=>dialog.querySelector(".etsy-listing-image-position")?.textContent;
+    const key=(target:HTMLElement,value:string)=>act(()=>{
+      target.dispatchEvent(new KeyboardEvent("keydown",{key:value,bubbles:true}));
+    });
+    expect(document.activeElement).toBe(dialog);
+    expect(position()).toBe("01/2");
+    key(dialog,"ArrowLeft");
+    expect(position()).toBe("02/2");
+    expect(dialog.querySelector(".etsy-listing-image-fullsize img")?.getAttribute("src")).toContain("/2/preview");
+    const select=dialog.appendChild(document.createElement("select"));
+    key(select,"ArrowRight");
+    expect(position()).toBe("02/2");
+    select.remove();
+    key(dialog,"ArrowRight");
+    expect(position()).toBe("01/2");
+    act(()=>dialog.querySelector<HTMLButtonElement>(".etsy-listing-image-delete-trigger")!.click());
+    key(dialog,"ArrowRight");
+    expect(position()).toBe("01/2");
+  });
   it("loads a genuine TikTok SEO draft only after opening the image viewer",async()=>{
     const seo: TikTokListingView={
       status:"needs_fact_check",draft_only:true,
@@ -368,6 +392,21 @@ describe("Listing Image saved output badges",()=>{
     expect(seoPanel.textContent).toContain("Chỉ là bản nháp · chưa xuất bản");
     expect(seoPanel.querySelector<HTMLButtonElement>(".etsy-listing-image-seo-actions button")?.disabled)
       .toBe(false);
+    const writeText=vi.fn().mockResolvedValue(undefined);
+    const previous=Object.getOwnPropertyDescriptor(navigator,"clipboard");
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText}});
+    try {
+      const buttons=seoPanel.querySelectorAll<HTMLButtonElement>(".etsy-listing-image-copy-field");
+      await act(async()=>buttons[0].click());
+      expect(writeText).toHaveBeenLastCalledWith("Ohio Varsity Graphic Tee");
+      await act(async()=>buttons[1].click());
+      expect(writeText).toHaveBeenLastCalledWith("ohio varsity shirt, college lettering tee");
+      await act(async()=>seoPanel.querySelector<HTMLButtonElement>(".etsy-listing-image-seo-actions button")!.click());
+      expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("Vintage varsity styling"));
+    } finally {
+      if (previous) Object.defineProperty(navigator,"clipboard",previous);
+      else Reflect.deleteProperty(navigator,"clipboard");
+    }
     // No separate TikTok SEO modal is opened over the image viewer.
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
   });
@@ -835,6 +874,8 @@ describe("Compact Picked Media", () => {
     await act(async()=>{container.querySelector<HTMLButtonElement>(".etsy-listing-image-main")!.click();});
     const dialog=document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('[data-modal-bundle-pill="C1717"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelector('.etsy-listing-image-dialog-head [data-modal-bundle-pill="C1717"] small')?.textContent).toBe("2/10");
+    expect(dialog.querySelector('[data-modal-bundle-pill="G500"] small')?.textContent).toBe("0/10");
     expect(dialog.querySelectorAll(".etsy-listing-image-tile")).toHaveLength(2);
     await act(async()=>{dialog.querySelector<HTMLButtonElement>('[data-modal-bundle-pill="G500"]')!.click();});
     expect(dialog.querySelector('[data-modal-bundle-pill="G500"]')?.getAttribute("aria-pressed")).toBe("true");
