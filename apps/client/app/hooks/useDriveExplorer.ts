@@ -1,3 +1,4 @@
+import { identityResponse } from "../../features/access_management/identityRequest";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Asset,
@@ -1109,7 +1110,7 @@ export function useDriveExplorer(imageSearchEnabled = true) {
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 10_000);
         try {
-          const response = await fetch("/api/v1/auth/identity", { signal: controller.signal });
+          const response = await identityResponse(() => fetch("/api/v1/auth/identity", { signal: controller.signal }));
           if (response.status === 401) throw Object.assign(new Error("unauthenticated"), { status: 401 });
           if (!response.ok) throw Object.assign(new Error("Unable to verify workspace access"), { status: response.status });
           return await response.json();

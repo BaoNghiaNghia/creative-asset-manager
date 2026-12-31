@@ -1,3 +1,4 @@
+import { identityResponse, resetIdentityRequest } from "./identityRequest";
 import type {
   AccessApiErrorCode, AccessFilters, AccessIdentity, AccessMember, AccessPermission,
   AccessRole, AccessNavigationModule, MembershipStatus, Page, ViewerFolderOption, ViewerFolderScope,
@@ -32,10 +33,18 @@ function tenantBase(tenantId: string): string {
 }
 
 export const fetchAccessIdentity = (fetcher: Fetcher = fetch) =>
-  request<AccessIdentity>("/api/v1/auth/identity", {}, fetcher);
+  request<AccessIdentity>("/api/v1/auth/identity", {}, fetcher === fetch
+    ? (input, init) => identityResponse(() => fetch(input, { ...init, signal: AbortSignal.timeout(10_000) }))
+    : fetcher);
 
-export const switchActiveTenant = (tenantId: string, fetcher: Fetcher = fetch) =>
-  request<AccessIdentity>("/api/v1/auth/active-tenant", { method: "POST", body: JSON.stringify({ tenant_id: tenantId }) }, fetcher);
+export async function switchActiveTenant(tenantId: string, fetcher: Fetcher = fetch) {
+  resetIdentityRequest();
+  try {
+    return await request<AccessIdentity>("/api/v1/auth/active-tenant", { method: "POST", body: JSON.stringify({ tenant_id: tenantId }) }, fetcher);
+  } finally {
+    resetIdentityRequest();
+  }
+}
 
 export function fetchMembers(tenantId: string, filters: AccessFilters, fetcher: Fetcher = fetch) {
   const params = new URLSearchParams({ page: String(filters.page), page_size: "25" });
