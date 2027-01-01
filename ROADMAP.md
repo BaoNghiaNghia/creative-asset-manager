@@ -1,3 +1,7 @@
+## 2027-01-01 — TikTok Spy daily Picked totals
+
+Count Amazon picks once in Eligible and Picked, and keep the redesign record available for extraction. Both tabs use the same selection time and the 06:00 Vietnam day boundary.
+
 ## 2026-12-30 — Picked Etsy titles
 
 Remove the Etsy listing number beneath titles in Picked. Keep the link, product actions, Amazon ASINs and the numbers in Eligible and Later.

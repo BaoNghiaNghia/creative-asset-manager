@@ -1226,7 +1226,7 @@ def listing_observed_days(
     Eligible dates use observation time, Picked dates use user picked_at,
     and Later dates use the last matching time. Every count is distinct
     per Etsy Listing ID and uses the same visibility rules as /listings.
-    Eligible retains the independent Picked activity metric for its overview.
+    Eligible displays the same daily selection totals as the Picked tab.
     """
     tenant = principal.active_tenant_id
     is_pg = _is_postgresql(db)
@@ -1288,7 +1288,20 @@ def listing_observed_days(
             for since, before in windows
         ]
         counts = db.execute(select(*expressions).select_from(dated)).one()
-    elif pick_state == "picked":
+    elif pick_state == "eligible":
+        expressions = [
+            func.count(func.distinct(Listing.listing_key)).filter(
+                _state_day_condition(tenant, pick_state, since, before))
+            for since, before in windows
+        ]
+        counts = db.execute(select(*expressions).select_from(Listing).where(
+            *_listing_state_conditions(tenant, pick_state, pg_array=is_pg)
+        )).one()
+
+    # Only actual Etsy listings belong in the Etsy total. Amazon also writes
+    # a Picked row for redesign, but is counted by the Amazon query below.
+    picked_counts = [0] * len(days)
+    if pick_state in ("eligible", "picked"):
         picked_keys = (
             select(Listing.listing_key.label("listing_key"))
             .where(*_listing_state_conditions(tenant, "picked", pg_array=is_pg))
@@ -1314,31 +1327,10 @@ def listing_observed_days(
             func.count().filter(dated.c.effective_at >= since, dated.c.effective_at < before)
             for since, before in windows
         ]
-        counts = db.execute(select(*expressions).select_from(dated)).one()
-    else:
-        expressions = [
-            func.count(func.distinct(Listing.listing_key)).filter(
-                _state_day_condition(tenant, pick_state, since, before))
-            for since, before in windows
-        ]
-        counts = db.execute(select(*expressions).select_from(Listing).where(
-            *_listing_state_conditions(tenant, pick_state, pg_array=is_pg)
-        )).one()
+        picked_counts = db.execute(select(*expressions).select_from(dated)).one()
+        if pick_state == "picked":
+            counts = picked_counts
 
-    picked_counts = [0] * len(days)
-    if pick_state == "eligible":
-        # Preserve the historic right-side Picked metric in Eligible cards.
-        # It records user actions even if their source rows later disappear.
-        picked_expressions = [
-            func.count().filter(Picked.picked_at >= since, Picked.picked_at < before)
-            for since, before in windows
-        ]
-        picked_counts = db.execute(select(*picked_expressions).where(
-            Picked.tenant_id == tenant,
-            Picked.listing_key.not_in(_auto_later_ids(tenant)),
-        )).one()
-    elif pick_state == "picked":
-        picked_counts = counts
     e_counts = [int(counts[index] or 0) for index in range(len(days))]
     e_picked = [int(picked_counts[index] or 0) for index in range(len(days))]
     if mkt == "amazon":

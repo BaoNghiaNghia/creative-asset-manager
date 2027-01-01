@@ -2104,11 +2104,19 @@ def test_pick_moves_eligible_listing_and_unpick_restores_without_touching_sync(s
     assert client.get("/api/v1/etsy-spy/listings?pick_state=picked").json()["total"] == 0
 
     assert client.put(endpoint, json={"picked": True}).json() == {
-        "listingKey": listing_id, "picked": True,
+        "listingKey": listing_id, "picked": True, "targetGarments": ["C1717"],
     }
     assert client.put(endpoint, json={"picked": True}).status_code == 200
     assert db.query(EtsySpyPicked).filter_by(
         tenant_id="boostgame", listing_key=listing_id).count() == 1
+    def check_daily_picks(expected):
+        days = "/api/v1/etsy-spy/listings/observed-days"
+        eligible = client.get(days, params={"pick_state": "eligible"}).json()["items"]
+        picked = client.get(days, params={"pick_state": "picked"}).json()["items"]
+        assert {d["day"]: d["pickedCount"] for d in eligible} == {d["day"]: d["count"] for d in picked}
+        assert sum(d["pickedCount"] for d in eligible) == expected
+
+    check_daily_picks(1)
     after = client.get("/api/v1/etsy-spy/summary").json()
     assert after["listings"] == 0
     assert after["picked"] == 1
@@ -2134,6 +2142,7 @@ def test_pick_moves_eligible_listing_and_unpick_restores_without_touching_sync(s
     principal.effective_permissions = frozenset({"etsy_spy.read", "etsy_spy.manage"})
     assert client.put(endpoint, json={"picked": False}).status_code == 200
     assert client.put(endpoint, json={"picked": False}).status_code == 200
+    check_daily_picks(0)
     final = client.get("/api/v1/etsy-spy/summary").json()
     assert final["listings"] == 1 and final["picked"] == 0
     assert client.get("/api/v1/etsy-spy/listings?pick_state=picked").json()["total"] == 0

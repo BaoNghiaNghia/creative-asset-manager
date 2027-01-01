@@ -668,6 +668,34 @@ class AmazonSpyModuleTests(unittest.TestCase):
             self.assertIsNotNone(s.get(AmazonSpyPicked, (self.tenant_a.id, "B0CATDOG99")))
             self.assertIsNotNone(s.get(EtsySpyPicked, (self.tenant_a.id, amz_rkey)))
 
+        # The redesign row exists for extraction only. Count the Amazon pick
+        # once in All, and never as Etsy activity, across the 06:00 VN cutoff.
+        from datetime import timedelta
+        from app.modules.etsy_spy.router import _observed_day_bounds, scout_day
+
+        start, _ = _observed_day_bounds(scout_day(datetime.now(timezone.utc)))
+        with self.SessionLocal() as s:
+            s.get(EtsySpyPicked, (self.tenant_a.id, "1849201234")).picked_at = start
+            before = start - timedelta(seconds=1)
+            s.get(AmazonSpyPicked, (self.tenant_a.id, "B0CATDOG99")).picked_at = before
+            s.get(EtsySpyPicked, (self.tenant_a.id, amz_rkey)).picked_at = before
+            s.add(EtsySpyPicked(tenant_id=self.tenant_b.id, listing_key="1849201234", picked_at=before))
+            s.commit()
+
+        def day_counts(marketplace, state):
+            response = self.client.get("/api/v1/etsy-spy/listings/observed-days", params={
+                "pick_state": state, "marketplace": marketplace, "day_count": 28,
+            })
+            self.assertEqual(response.status_code, 200)
+            field = "pickedCount" if state == "eligible" else "count"
+            return [row[field] for row in response.json()["items"]]
+
+        for market, first_two in (("all", [1, 1]), ("etsy", [1, 0]), ("amazon", [0, 1])):
+            with self.subTest(marketplace=market):
+                expected = first_two + [0] * 26
+                self.assertEqual(day_counts(market, "picked"), expected)
+                self.assertEqual(day_counts(market, "eligible"), expected)
+
     def test_amazon_rating_or_bought_100_eligibility_gate_and_first_image_projection(self):
         pair_res = self.client.post("/api/v1/amazon-spy/agents", json={"name": "Gate-Scout"})
         self.assertEqual(pair_res.status_code, 201)

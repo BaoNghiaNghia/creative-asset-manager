@@ -604,25 +604,25 @@ def amazon_observed_day_counts(
         return [], []
     if not _amazon_tables_present(db):
         return [0] * len(windows), [0] * len(windows)
-    base_preds = amazon_state_conditions(db, tenant_id, pick_state)
-    expressions = [
-        func.count(func.distinct(AmazonSpyListing.listing_key)).filter(
-            amazon_day_condition(tenant_id, pick_state, since, before)
-        )
-        for since, before in windows
-    ]
-    counts_row = db.execute(
-        select(*expressions).select_from(AmazonSpyListing).where(*base_preds)
-    ).one()
-    counts = [int(c or 0) for c in counts_row]
+    counts = [0] * len(windows)
+    if pick_state != "picked":
+        base_preds = amazon_state_conditions(db, tenant_id, pick_state)
+        expressions = [
+            func.count(func.distinct(AmazonSpyListing.listing_key)).filter(
+                amazon_day_condition(tenant_id, pick_state, since, before)
+            )
+            for since, before in windows
+        ]
+        counts_row = db.execute(
+            select(*expressions).select_from(AmazonSpyListing).where(*base_preds)
+        ).one()
+        counts = [int(c or 0) for c in counts_row]
 
-    if pick_state == "picked":
-        return counts, list(counts)
-    if pick_state != "eligible":
-        return counts, [0] * len(windows)
+        if pick_state != "eligible":
+            return counts, [0] * len(windows)
 
     picked_exprs = [
-        func.count().filter(
+        func.count(func.distinct(AmazonSpyPicked.listing_key)).filter(
             AmazonSpyPicked.picked_at >= since,
             AmazonSpyPicked.picked_at < before,
         )
@@ -640,7 +640,8 @@ def amazon_observed_day_counts(
         )
         .where(AmazonSpyPicked.tenant_id == tenant_id)
     ).one()
-    return counts, [int(c or 0) for c in p_row]
+    picked_counts = [int(c or 0) for c in p_row]
+    return (picked_counts if pick_state == "picked" else counts), picked_counts
 
 
 def amazon_day_group_counts(

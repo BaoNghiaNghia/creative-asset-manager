@@ -1,3 +1,7 @@
+## 2027-01-01 — TikTok Spy daily Picked totals
+
+The daily Etsy count requires a tenant-scoped listing and excludes automatic Later matches. Amazon counts distinct selected listing keys with a matching source in the same tenant. Both tabs use these counts. This excludes orphan selections from Eligible as well as Picked. No changes to writes, permissions, secrets, dependencies or schema. The mixed-market test failed on the old code. All 37 targeted tests passed after the change, including the 06:00 cutoff, unpick and tenant checks. Compare the 28 daily buckets per marketplace after rollout. Restore the previous backend with scripts/cam-rebuild-backend.sh --rollback if counts diverge or service health fails.
+
 ## 2026-12-30 — Picked Etsy titles
 
 Picked skips the Etsy listing number and the empty metadata container when no link exists. Tests check the Etsy link and retained numbers for Eligible and Later. Keys still identify rows and actions. This frontend-only change needs no migration, credentials, permission changes or new dependencies. Roll back through the previous frontend release.
