@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.database import Base, get_db
 from app.modules.authorization.principal import require_authenticated_principal
 from app.modules.auth_persistence.model import AuthAuditEventModel
-from app.modules.etsy_spy.model import EtsySpyPicked, EtsySpyListing, EtsySpyListingImage
+from app.modules.etsy_spy.model import EtsySpyPicked, EtsySpyListing, EtsySpyListingImage, EtsySpyTrademark
 from app.modules.etsy_spy.extraction import EXTRACTION_JOB_TYPE
 from app.modules.etsy_spy.tiktok_skill import JOB_TYPE
 from app.modules.etsy_spy.router import router
@@ -38,7 +38,7 @@ def scenario():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
     tables = (EtsySpyPicked, EtsySpyListing, EtsySpyListingImage, ProcessingJobModel,
-              CamMuseJob, AuthAuditEventModel)
+              CamMuseJob, AuthAuditEventModel, EtsySpyTrademark)
     Base.metadata.create_all(engine, tables=[x.__table__ for x in tables])
     db = Session(engine)
     now = datetime.now(timezone.utc)

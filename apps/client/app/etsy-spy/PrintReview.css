@@ -1,0 +1,45 @@
+.picked-pack:has(.print-trigger){position:relative;padding-bottom:30px!important}
+.picked-pack .print-trigger {
+  position:absolute;bottom:2px;left:4px;right:4px;min-height:26px;padding:0 3px;
+  background:#fff1db;color:#8b4600;border:1px solid #eed0a3;border-radius:var(--cam-radius-sm);
+  cursor:pointer;line-height:1.2;font-weight:600;font-size:11px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;
+}
+.print-trigger[data-ready="true"]{color:#0d6555;background:#e9f6f2;border-color:#bee1d6}
+dialog.print-check {
+  width:min(850px,94vw); max-height:90dvh; box-sizing:border-box; overflow:auto;
+  padding:0 18px; color:#192e43; border:1px solid #d4dfea; border-radius:14px;
+  background:#fff; box-shadow:0 12px 60px #06143538; font-size:14px; line-height:1.5;
+}
+.print-check::backdrop {background:#0e223f80}
+.print-check header,.print-check footer{display:flex;align-items:center;justify-content:space-between;
+  background:#fff;position:sticky;z-index:1;gap:8px;flex-wrap:wrap;padding:12px 0}
+.print-check header{top:0;border-bottom:1px solid #dce6ee;font-size:16px}
+.print-check footer{bottom:0;border-top:1px solid #dce6ee}
+.print-check button{border-radius:var(--cam-radius-sm);border:1px solid #c9d8e4;padding:6px 12px;
+  background:#f8fafc;color:#173957;min-height:40px;font-weight:600;cursor:pointer}
+.print-check footer button:last-child{color:white;background:#184fc9}
+.print-check button:disabled{opacity:.55;cursor:default}
+.print-check :focus-visible{outline:3px solid var(--cam-color-focus);outline-offset:2px}
+.print-check .print-hint,.print-check [role="alert"]{padding:10px;background:#fff2da;color:#77370b;border-radius:6px}
+.print-check .print-views{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:10px;margin-top:14px}
+.print-views figure{margin:0;min-width:0}
+.print-views a{display:block;border-radius:8px;background:#edf2f8}
+.print-views[data-dark="true"] a{background:#253248}
+.print-views img{width:100%;aspect-ratio:1;object-fit:contain;display:block;border-radius:8px}
+.print-check label,.print-check figcaption{display:flex;align-items:center;gap:6px;min-height:40px}
+.print-check input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:#1552c1}
+.print-check .print-agree{padding:14px 0;font-weight:550}
+.print-proof {flex-wrap:wrap;margin-bottom:12px;padding:10px;background:#f3f7f9;border-radius:6px}
+.print-proof img{width:112px;height:auto}
+.print-proof input,.print-proof span,.print-proof small{max-width:100%;display:block}
+@media(max-width:680px){
+  dialog.print-check{padding:0 12px;font-size:13px}
+  .print-check .print-views{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .print-check :is(header,footer) button{min-height:44px}
+  .print-check footer button{flex:auto}
+  .print-check header{font-size:14px}
+}
+@media(pointer:coarse){
+  .picked-pack:has(.print-trigger){padding-bottom:38px!important}
+  .picked-pack .print-trigger{min-height:34px}
+}

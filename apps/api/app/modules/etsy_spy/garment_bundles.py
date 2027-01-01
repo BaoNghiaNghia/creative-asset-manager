@@ -554,6 +554,10 @@ def project_picked_garment_bundles(
         ).all():
             plans_by_eid[plan.entity_id] = plan
 
+    from . import print_review
+    review_keys = {parse_plan_entity_id(e)[0] for e, r in plans_by_eid.items()
+                   if (r.payload_json or {}).get("qa", {}).get("1") and print_review.enabled(tenant_id, r.payload_json)}
+    extractions = print_review.current_jobs(db, tenant_id, review_keys)
     tiktok_by_eid: dict[str, dict[str, Any]] = {}
     if candidate_eids:
         for job in db.scalars(
@@ -680,6 +684,9 @@ def project_picked_garment_bundles(
                     "imageCount": min(img_count, 10),
                     "imageTarget": 10,
                     "imagePlanState": plan_state,
+                    "printReview": print_review.summary(print_review.inspect(
+                        tenant_id, lkey, plan_payload, extractions.get(lkey)))
+                        if plan_payload.get("qa", {}).get("1") and print_review.enabled(tenant_id, plan_payload) else None,
                     "previewThumbnailUrl": badge.get("mainThumbnailUrl")
                     or badge.get("previewThumbnailUrl"),
                     "videoStatus": v_status,

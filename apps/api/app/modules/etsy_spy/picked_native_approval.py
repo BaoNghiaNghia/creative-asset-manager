@@ -55,6 +55,8 @@ def approved_keys(db, tenant, keys):
             if isinstance(prev, dict) and prev.get("output_sha256"):
                 result.add((listing, d["pack"], 1, prev["output_sha256"]))
         for n, evidence in d.get("gallery_approvals", {}).items():
+            if n == "1" and d.get("print_pending"):
+                continue
             digest = evidence.get("sha")
             if (evidence.get("policy") == POLICY and digest and n in d.get("saved", {})
                     and d["saved"][n][-1] == digest == d.get("qa", {}).get(n)):
@@ -202,6 +204,10 @@ def publish(db, tenant, key, stamp, staged):
             images = [i for i in images if i.slot != 1]
             d["neck_revision"] = item["neck_revision"]
             row = neck.swap(prior, row, d, pf)
+        if slot == 1:
+            d.pop("print_risk", None)
+            if item.get("print_risk"):
+                d["print_risk"] = item["print_risk"]
         if item.get("neck_review"):
             d["neck_review"] = item["neck_review"]
         if item.get("stock_main"):
@@ -235,6 +241,15 @@ def publish(db, tenant, key, stamp, staged):
     else:
         d.update(state=result, slot=pf.choose_slot(all_images) or last.slot, retry_at=0)
         d.pop("reason", None)
+    from . import print_review
+    if print_review.enabled(tenant, d) and any(r.slot == 1 for _, r in confirmed):
+        status = print_review.inspect(tenant, lkey, d, print_review.current_jobs(db, tenant, [lkey]).get(lkey))
+        if not status["ready"]:
+            # The file is durable, but no continuation may consume it yet.
+            d["print_pending"] = True
+            approvals["1"]["mode"] = "print_review_required"
+        else:
+            d.pop("print_pending", None)
     plan.payload_json = d
     db.flush()
     pf.require(not sms.render_blocked(db, tenant, lkey), "sms_discarded")

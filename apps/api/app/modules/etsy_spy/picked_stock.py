@@ -588,6 +588,11 @@ def verify(listing, item, data, png):
         h, w = ink.shape[:2]
         weight = areas(ink[:, :, 3], W, H)
         denominator = 255*int(w)*int(h)
+        # Whole-master coverage is independent of the renderer's fitted box.
+        # An exact comparison inside the box cannot catch a trimmed word outside it.
+        visible = int(np.count_nonzero(alpha >= 96))
+        clipped = visible - int(np.count_nonzero(ink[:, :, 3] >= 96))
+        contrast = np.zeros((H, W), dtype=np.int16)
         changed = 0
         for c in range(3):
             background = np.full((2000, 2000), 255, dtype=np.uint8)
@@ -609,6 +614,7 @@ def verify(listing, item, data, png):
             expected = (ink_sum + ground*(denominator-weight) + denominator//2)//denominator
             if not np.array_equal(actual[y:y+H, x:x+W], expected):
                 raise ValueError
+            np.maximum(contrast, np.abs(actual[y:y+H, x:x+W].astype(np.int16) - ground), out=contrast)
             changed += int(np.count_nonzero(ground != expected))
         if changed < 250:
             raise ValueError
@@ -631,6 +637,12 @@ def verify(listing, item, data, png):
         )
         if "coverage_bp" in p:
             neck_rev["coverage_bp"] = p["coverage_bp"]
+        # Flag ambiguous output for human inspection. Do not change color or ink.
+        solid = weight >= 96 * w * h
+        if clipped > max(8, visible // 200):
+            item["print_risk"] = "cropped_ink"
+        elif not solid.any() or np.count_nonzero(contrast[solid] >= 24) < .65 * solid.sum():
+            item["print_risk"] = "low_contrast"
         item["neck_review"] = neck_rev
     except (TypeError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
         raise HTTPException(422, "Stock or design mismatch") from None

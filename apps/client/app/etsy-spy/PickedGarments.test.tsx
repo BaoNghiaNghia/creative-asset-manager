@@ -43,6 +43,17 @@ function render(mode: GarmentMode, listing = item) {
 }
 
 describe("Picked garment row", () => {
+  it("keeps image count separate from print evidence for the selected garment", () => {
+    const listing = {...item, garmentBundles:[{garmentCode:"G180", imageTarget:10, printReview:{
+      count:2,state:"review",ready:false,placement:"front",selectedCount:1
+    }}]} as Listing;
+    const el = render("overview",listing);
+    expect(el.querySelectorAll(".print-trigger")).toHaveLength(1);
+    expect(el.querySelector("[data-code=G180] .print-trigger")?.textContent).toContain("1/2 vị trí");
+    const g180=garmentSets(listing).find(set=>set.code==="G180")!;
+    expect(g180.badge.count).toBe(10);
+    expect(g180.video.label).toBe("Chờ duyệt hình in");
+  });
   it("budgets the widest row independently of film count on other rows", () => {
     const sets = garmentSets(item);
     const width = (...rows: typeof sets[]) => Object.values(pickedMediaStyle(rows))[0];

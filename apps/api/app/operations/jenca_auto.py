@@ -240,6 +240,10 @@ def resolve_auto_source(db, tenant, listing, artwork, *, lock=False, garment_cod
                     stock_renderer=pack_stock_renderer(db, tenant, listing, artwork, lock=lock, **gkw),
                 )
 
+    # Do not fall through to an incomplete pack or artwork-only render after
+    # the production admission check rejected the ten views or print receipt.
+    if tenant == picked_fleet.neck.TENANT:
+        return None
     # Sequential multi-garment bundles and non-C1717 SKUs strictly require 10/10 listing images first.
     if sku != "C1717" or garments != ["C1717"]:
         return None

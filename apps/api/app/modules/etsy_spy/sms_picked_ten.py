@@ -6,6 +6,14 @@ from .sms_mockup_sync import SHA
 
 ORDER = tuple(range(1, 11))
 TAGS = (1, 5, 6, 7, 8, 9, 10)
+DRAFT_ORDER = (1, 2, 4, 5, 6, 7, 8, 9, 10, 3)
+
+
+def draft_order(pack):
+    order = tuple(pack.get("publication_order") or ORDER)
+    if order not in (DRAFT_ORDER, ORDER):
+        raise ValueError("invalid_draft_order")
+    return order
 ROLES = {1: "hero", 2: "macro", 3: "infographic", 4: "worn",
          **{s: "colorway" for s in TAGS[1:]}}
 
@@ -86,11 +94,17 @@ def project(items, master_sha, plan, video_sha):
     distinct = {names[s] for s in TAGS if names.get(s)}
     coherent = bool(complete and names[1] == names[2] == names[4] and names[3] is None
                     and len(distinct) == 7)
-    verified = bool(coherent and active(items, plan, video_sha))
+    status = (plan or {}).get("_print_status")
+    from . import print_review
+    permitted = (not print_review.enabled(first.tenant_id, plan or {}) if status is None
+                 else status["ready"] and not plan.get("_manual_photos"))
+    verified = bool(permitted and coherent and active(items, plan, video_sha))
     review = [p["slot"] for p in photos if p["slot"] in TAGS and
               (not p["metadata"] or p["color_advisory"] in ("plan_color_mismatch", "not_applicable"))]
     low = sum(p["preview_only"] for p in photos)
     return dict(garment_code=first.garment_code, pack_id=first.pack_id, matches_current_master=matched,
+        publication_order=(plan or {}).get("_draft_order", list(ORDER)), print_review=status,
+        separate_photos_required=bool((plan or {}).get("_manual_photos")),
         saved_count=len(items), color_metadata_count=len(items)-len(missing), full_v13=False,
         full_v10=complete, role_contract=pc.SCHEMA, palette_coherent=coherent,
         verified_ten=verified, vertical_video_sha256=video_sha, unique_color_count=len(distinct),
@@ -124,7 +138,7 @@ def target_colors(pack, choices):
         if not allowed(pack, photo):
             raise ValueError("observed_garment_color_requires_review")
         name = photo["metadata"]["color_name"]
-        result[str(slot)] = template_name(sku, name, choices)
+        result[str(draft_order(pack).index(slot) + 1)] = template_name(sku, name, choices)
     if len(set(result.values())) != 7:
         raise ValueError("seven_unique_colors_required")
     return result

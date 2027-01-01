@@ -5,6 +5,7 @@ import {resolveTargetGarments} from "./GarmentBundleBar";
 import {ListingImageCell, MediaCover, savedMediaSets} from "./ListingImageCell";
 import {TikTokListingCell} from "./TikTokListingCell";
 import {garmentVideo, getVideoUgcState, VideoUGCCell, VideoUgcThumbnail} from "./VideoUGCCell";
+import {PrintReview} from "./PrintReview";
 import "./PickedGarments.css";
 
 type Tone = "ok" | "wait" | "work" | "review" | "idle";
@@ -46,6 +47,8 @@ export function garmentSets(item: Listing) {
     let video: Signal;
     if (files.length) {
       video = {tone:"ok", label:"Đã lưu", hint:files.map(file => file.aspectRatio).join(" / ")};
+    } else if (bundle?.printReview?.ready === false) {
+      video = {tone:"review", label:"Chờ duyệt hình in", hint:"Mở Hình in để kiểm tra Main và chốt vị trí bán."};
     } else if (status === "qa_hold" || bundle?.imagePlanState === "review") {
       video = {tone:"review", label:"Chờ QA ảnh", hint:"Cần kiểm tra ảnh trước khi tạo video."};
     } else if (state.tone === "attention" || status === "failed") {
@@ -61,7 +64,7 @@ export function garmentSets(item: Listing) {
     } else {
       video = {tone:state.tone === "idle" ? "idle" : "wait", label:state.label, hint:state.hint};
     }
-    return {code, badge, target, seo, video, files};
+    return {code, badge, target, seo, video, files, print:bundle?.printReview};
   });
 }
 type SetInfo = ReturnType<typeof garmentSets>[number];
@@ -145,6 +148,9 @@ export function PickedGarmentCells({item,sets,mode,active,onSelect,canManage,opt
               <MediaCover badge={set.badge} pageTitle={item.pageTitle} target={set.target}
                 current={sets.length > 1 && code === active} selectFirst={selectFirst}
                 onOpen={sku => { onSelect(sku); if (!selectFirst) show(sku); }}/>
+              {overview && set.print && <PrintReview key={item.listingKey+code} status={set.print}
+                listing={item.listingKey} code={code} manage={canManage && resolveTargetGarments(item).includes(code)}
+                changed={onChanged} start={onPreviewStart}/>}
               {overview && <div className="picked-signals">
                 <StatusButton kind="seo" set={set} onOpen={trigger => open("seo",code,trigger)}/>
                 {set.files.length ? <button type="button" className="picked-video-button" data-kind="video"

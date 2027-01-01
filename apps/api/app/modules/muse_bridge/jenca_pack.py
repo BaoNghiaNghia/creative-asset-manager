@@ -59,4 +59,9 @@ def complete(db, tenant, listing, artwork, *, lock=False, garment_code: str = "C
         photo.tenant_id == tenant, photo.listing_key == listing,
         photo.garment_code == sku,
         photo.pack_id == plan["pack"], fleet.active_image(tenant)).order_by(photo.slot)).all()
-    return matches(images, plan, artwork)
+    if not matches(images, plan, artwork):
+        return False
+    from app.modules.etsy_spy import print_review
+    if print_review.enabled(tenant, plan):
+        return print_review.video_ready(db, tenant, listing, plan, lock=lock)
+    return True

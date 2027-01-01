@@ -134,7 +134,7 @@ def plan_chunks(pack, verified_urls, choices, *, target_id, shop):
     from . import sms_picked_ten as ten
     photos={p["slot"]:p for p in pack["photos"]}
     ten.target_colors(pack, choices)
-    order=list(ten.ORDER)
+    order=list(ten.draft_order(pack))
     if set(photos)!=set(order) or len(pack["photos"])!=len(order):
         raise ValueError("incomplete_mockup_pack")
     urls=[]; colors={}

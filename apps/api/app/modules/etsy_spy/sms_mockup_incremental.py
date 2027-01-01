@@ -73,6 +73,8 @@ def check(pack,progress,live,idea_id,target_id,shop):
     identity={"policy":POLICY,"idea_id":idea_id,"target_id":target_id,
               "shop":shop,"pack_id":pack["pack_id"],"garment_code":pack["garment_code"],
               "design_sha256":pack["photos"][0]["design_sha256"]}
+    if ten.draft_order(pack) != ORDER:
+        identity["publication_order"] = list(ten.draft_order(pack))
     if progress is None:
         if live["files"]:
             raise ValueError("untracked_existing_sms_mockups")
@@ -90,9 +92,9 @@ def check(pack,progress,live,idea_id,target_id,shop):
         if (row["position"]!=pos or row["sms_file"]!=file["file"] or p is None
             or row["output_sha256"]!=p["output_sha256"]):
             raise ValueError("sms_picture_identity_changed")
-    if pack.get("verified_ten") and [r["slot"] for r in received]!=list(ten.ORDER[:len(received)]):
+    if pack.get("verified_ten") and [r["slot"] for r in received]!=list(ten.draft_order(pack)[:len(received)]):
         raise ValueError("unexpected_ten_photo_order")
-    if pack.get("verified_ten") and any(int(pos) not in ten.TAGS for pos in live["colors"]):
+    if pack.get("verified_ten") and any(pos not in exact for pos in live["colors"]):
         raise ValueError("unexpected_existing_variant_on_non_color_photo")
     return progress
 
@@ -102,7 +104,7 @@ def pending_slots(pack,progress,live,*,idea_id,target_id,shop,allow_low_resoluti
     photos={p["slot"]:p for p in pack["photos"]}
     if not allow_low_resolution and any(p["preview_only"] for n,p in photos.items() if n not in received):
         raise ValueError("low_resolution_original_requires_confirmation")
-    return [n for n in ORDER if n not in received][:6]
+    return [n for n in ten.draft_order(pack) if n not in received][:6]
 
 def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_low_resolution=False):
     progress=check(pack,progress,live,idea_id,target_id,shop)
@@ -141,7 +143,7 @@ def plan_next(pack,progress,live,verified_urls,*,idea_id,target_id,shop,allow_lo
     desired=min(9,total)
     if total and (additions or (live["gallery"] is not None and live["gallery"]!=desired)):
         changes["gallery"]=desired
-    order=ORDER
+    order=ten.draft_order(pack)
     if total>=9 and [r["slot"] for r in all_rows[:9]]!=list(order[:9]):
         warnings.append({"reason":"gallery_keeps_append_order_no_reorder"})
     unsent=[n for n in order if n in photos and n not in {r["slot"] for r in all_rows}]

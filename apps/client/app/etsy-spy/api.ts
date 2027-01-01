@@ -61,7 +61,12 @@ export type GarmentBundleState =
   | "queued"
   | "held"
   | "advanced_override";
+export type PrintStatus = {
+  state:"verified"|"confirmed"|"hold"|"review"; placement:string; count:number;
+  reasons:string[]; ready:boolean; order:string[]; selectedCount:number;
+};
 export type GarmentBundleSummary = {
+  printReview?: PrintStatus|null;
   garmentCode: GarmentCode;
   label: string;
   shortLabel: string;

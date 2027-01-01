@@ -124,3 +124,21 @@ def test_fenced_stock_replace(scenario, monkeypatch, tmp_path, side):
         assert au.pending(db, t) == [key]
         _, _, pending, _, _ = au.inspect(db, t, key)
         assert [i["slot"] for _, i in pending] == [slot]
+
+
+@pytest.mark.parametrize("ink_value,risk", [(0, None), (240, "low_contrast")])
+def test_exact_composite_still_requires_visible_ink(ink_value, risk):
+    # Both composites pass pixel equality. Pale lettering is held for comparison.
+    design = Image.new("RGBA", (22, 22))
+    output = Image.new("RGBA", (2000, 2000), "white")
+    color = (ink_value, ink_value, ink_value, 255)
+    design.paste(color, (1, 1, 21, 21))
+    output.paste(color, (990, 780, 1010, 800))
+    photo = encoded(Image.new("RGBA", (1888, 1843), "white"))
+    ink, png = encoded(design), encoded(output)
+    item = dict(stock_main=dict(shade="Ivory", stock=st.digest(photo), renderer=st.VERSION),
+                placement="front", design_sha256=st.digest(ink), output_sha256=st.digest(png),
+                pack_id="p", source_job_id="j")
+    st.verify("12345", item, dict(stock_base64=base64.b64encode(photo).decode(),
+              master_base64=base64.b64encode(ink).decode()), png)
+    assert item.get("print_risk") == risk

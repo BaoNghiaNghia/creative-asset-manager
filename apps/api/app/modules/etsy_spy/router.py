@@ -57,6 +57,7 @@ from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY
 from .extension_observations import processing_monitors, projection as extension_progress
 from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
+from . import print_review
 from . import commercial_garment as commercial
 from .tiktok_skill import (
     JOB_TYPE as TIKTOK_LISTING_JOB_TYPE,
@@ -2549,6 +2550,23 @@ def listing_tiktok_skill_detail(
     return {"listingKey": listing_key, "garmentCode": sku, "enabled": tiktok_skill_enabled(), **view}
 
 
+@router.get("/listings/{listing_key}/print-review/{sku}")
+def get_print_review(listing_key: str, sku: Literal["C1717", "G180", "G185", "G500"],
+                     response: Response, principal: CurrentPrincipal = Depends(READ),
+                     db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return print_review.review(db, principal.active_tenant_id, listing_key, sku)
+
+
+@router.post("/listings/{listing_key}/print-review/{sku}")
+def set_print_review(listing_key: str, sku: Literal["C1717", "G180", "G185", "G500"],
+                     body: print_review.Decision, response: Response,
+                     principal: CurrentPrincipal = Depends(MANAGE), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return print_review.review(db, principal.active_tenant_id, listing_key, sku,
+                               decision=body, actor=principal.user_id)
+
+
 def _listing_idea_preflight_view(
     db: Session,
     tenant: str,
@@ -2690,10 +2708,32 @@ def _listing_idea_preflight_view(
             video_shas_by_sku[g_sku] = g_cand[0]["sha256"] if g_cand else None
         else:
             video_shas_by_sku[g_sku] = None
+    # SMS draft order is separate from the immutable ten-role generation contract.
+    # Never reinterpret an existing append-only transfer as a fresh one.
+    prior = draft.get(mockup_progress_key)
+    if not isinstance(prior, dict):
+        prior = {}
+    for code, raw in list(valid_plans_by_sku.items()):
+        if not print_review.enabled(tenant, raw):
+            continue
+        check = print_review.inspect(tenant, key, raw, extraction)
+        extra = bool(check["photos"]) or check["placement"] == "back"
+        order = list(ten.ORDER) if prior.get("pack_id") == raw.get("pack") and not prior.get(
+            "publication_order") else list(ten.DRAFT_ORDER)
+        valid_plans_by_sku[code] = {**raw, "_print_status": {**print_review.summary(check),
+                                                               "version": check["version"]},
+                                     "_manual_photos": extra, "_draft_order": order}
+        if code == sku:
+            view["print_review"] = print_review.summary(check)
+            if not check["ready"] or extra:
+                gate = view["sms_sync_v2"]
+                gate["ready_for_idea_review"] = False
+                gate["blockers"].append("separate_product_photos_required" if extra else "print_review_required")
+                gate.update(payload=None, candidate_id=None)
     view["sms_mockups_v4"] = project_sms_mockups(
         image_rows,
         master_sha,
-        picked_plan=active,
+        picked_plan=valid_plans_by_sku.get(sku),
         video_sha=vertical[0]["sha256"] if vertical else None,
         picked_plans_by_sku=valid_plans_by_sku,
         video_shas_by_sku=video_shas_by_sku,

@@ -11,7 +11,7 @@ import re
 import secrets
 
 from . import picked_backfill as backfill
-from . import picked_neck as neck
+from . import picked_neck as neck, print_review as prints
 from . import picked_main_anchor as anchor
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone
@@ -946,6 +946,8 @@ def inspect_plan(db, t, row, *, owned=None, ticket=None, allowed=("reserved", "s
     sku_images = [i for i in gallery[k] if i.garment_code == sku]
     master, _ = design(h[k])
     require(master and all(d[a] == b for a, b in master.items()), "master_changed")
+    if d.get("slot") != 1 and d.get("qa", {}).get("1") and prints.enabled(t, d):
+        require(prints.inspect(t, k, d, h[k][0] if h[k] else None)["ready"], "print_review_required")
     if d.get("visual_policy") == VISUAL:
         if d.get("render_policy") == SKILL_ONLY:
             require("view" not in d and not d.get("legacy_images") and
@@ -1072,7 +1074,7 @@ def continuation(worker, plans, now):
     if not plan or plan.claimed_by != worker.entity_id:
         return None
     d = plan.payload_json
-    if (d.get("pack") == hint["pack"] and d.get("child") == hint["child"]
+    if not d.get("print_pending") and (d.get("pack") == hint["pack"] and d.get("child") == hint["child"]
             and d.get("render_policy") == SKILL_ONLY and d["state"] in ("review", "available")):
         return plan.entity_id
 
@@ -1090,7 +1092,7 @@ def assigned_gallery(worker, plans):
     if not row or row.tenant_id != worker.tenant_id or row.claimed_by != worker.entity_id:
         return None
     d = row.payload_json
-    if (d.get("render_policy") != SKILL_ONLY or d.get("pack") != hint["pack"]
+    if (d.get("print_pending") or d.get("render_policy") != SKILL_ONLY or d.get("pack") != hint["pack"]
             or d.get("state") == "complete" or d.get("reason") == "operator_retired"):
         return None
     if assignment:
@@ -1762,6 +1764,9 @@ def command(db, device, body):
                         rows(t,SEND).where(Job.payload_json["listing"].as_string()==pk).limit(1)):
                     return "backoff"
             if not usable_images(sku_imgs, d): return "gallery_conflict"
+            if prints.enabled(t, d) and d.get("qa", {}).get("1") and not revision(pk):
+                if not prints.inspect(t, k, d, h[k][0] if h[k] else None)["ready"]:
+                    return "print_review_required"
         return None
     candidates = {body.listing} & set(picked) if body.listing else set(picked)
     if body.listing and body.garment_code:
@@ -2144,5 +2149,7 @@ def upload_check(db, agent, payload, *, final=False, native_size=None):
             d = {**d, "visual_passes": {**d.get("visual_passes", {}), str(slot): payload["sha256"]}}
         state = receipt_state(d, images, slot, payload["sha256"], qa)
         row.payload_json={**d, "state":state,"saved":saved,"qa":qa}
+        if prints.enabled(t, d) and slot == 1 and good:
+            row.payload_json = {**row.payload_json, "print_pending": True}
         after_role(db, agent, utcnow(), plan_eid, row.payload_json)
     return True
