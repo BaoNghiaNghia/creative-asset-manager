@@ -1,6 +1,6 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type CSSProperties} from "react";
 import {createPortal} from "react-dom";
-import {GARMENT_CODES, type GarmentCode, type Listing, type TikTokListingView} from "./api";
+import type {GarmentCode, Listing, TikTokListingView} from "./api";
 import {resolveTargetGarments} from "./GarmentBundleBar";
 import {ListingImageCell, MediaCover, savedMediaSets} from "./ListingImageCell";
 import {TikTokListingCell} from "./TikTokListingCell";
@@ -10,9 +10,6 @@ import "./PickedGarments.css";
 type Tone = "ok" | "wait" | "work" | "review" | "idle";
 type Signal = {tone: Tone; label: string; hint?: string};
 export type GarmentMode = "overview" | "keywords";
-export type GarmentFilter = {sku: GarmentCode | ""; status: "all" | "images" | "video" | "review"};
-export const allGarments: GarmentFilter = {sku: "", status: "all"};
-
 function seoSignal(draft?: TikTokListingView, bundleStatus?: string): Signal {
   const status = draft?.status || bundleStatus;
   // Picked receives bounded previews of validated copy. The API projects a
@@ -68,55 +65,28 @@ export function garmentSets(item: Listing) {
   });
 }
 type SetInfo = ReturnType<typeof garmentSets>[number];
-export type PickedSetRow = {item: Listing; sets: SetInfo[]};
-const scopes = [
-  ["all","Tất cả", () => true],
-  ["images","Thiếu ảnh", (s: SetInfo) => s.badge.count < s.target],
-  ["video","Chờ video", (s: SetInfo) => s.badge.count >= s.target && !s.files.length && s.video.tone !== "review"],
-  ["review","Cần xử lý", (s: SetInfo) => s.video.tone === "review"],
-] as const;
 
-export function pickedPage(items: Listing[], filter: GarmentFilter) {
-  const scoped = items.map(item => ({item, sets: garmentSets(item).filter(s => !filter.sku || s.code === filter.sku)}));
-  const counts = scopes.map(([status, label, test]) => ({
-    status, label, count:scoped.reduce((n, row) => n + row.sets.filter(test).length, 0),
-  }));
-  const match = scopes.find(([status]) => status === filter.status)![2];
-  const rows = scoped.map(({item,sets}) => ({item,sets:sets.filter(match)})).filter(row => row.sets.length);
-  return {counts, rows};
-}
-
-export function GarmentToolbar({mode, setMode, filter, onFilter, counts}: {
-  mode: GarmentMode; setMode: (value: GarmentMode) => void;
-  filter: GarmentFilter; onFilter: (value: GarmentFilter) => void;
-  counts: ReturnType<typeof pickedPage>["counts"];
-}) {
-  return <div className="picked-toolbar">
-    <div className="picked-scopes" role="group" aria-label="Lọc bộ áo trên trang hiện tại">
-      <span>Áo trên trang</span>
-      {counts.map(({status,label,count}) => <button type="button" key={status}
-        aria-pressed={status === filter.status} onClick={() => onFilter({...filter,status})}>
-        {label} <b>{count}</b>
-      </button>)}
-    </div>
-    <select aria-label="Lọc mã áo trên trang" value={filter.sku}
-      onChange={e => onFilter({...filter,sku:e.target.value as GarmentFilter["sku"]})}>
-      <option value="">Tất cả áo</option>
-      {GARMENT_CODES.map(code => <option key={code}>{code}</option>)}
-    </select>
-    <div className="picked-modes" role="group" aria-label="Chế độ hiển thị bộ áo">
-      <button type="button" aria-pressed={mode === "overview"} onClick={() => setMode("overview")}>Tổng quan</button>
-      <button type="button" aria-pressed={mode === "keywords"} onClick={() => setMode("keywords")}>Từ khóa</button>
-    </div>
-  </div>;
+export function pickedMediaStyle(rows: Iterable<SetInfo[]>) {
+  const films = new Map<number, number>();
+  for (const sets of rows) {
+    const count = sets.length;
+    if (count < 2) continue;
+    const saved = sets.filter(set => set.files.length > 0).length;
+    films.set(count, Math.max(films.get(count) ?? 0, saved));
+  }
+  const widths = ["360px"];
+  for (const [count, saved] of films) {
+    widths.push(`${count} * var(--picked-slot) + ${saved} * (var(--picked-film) + 4px) + 12px`);
+  }
+  return {"--picked-width": `max(${widths.join(", ")})`} as CSSProperties;
 }
 
 const glyph = {
   ok:"M5 12l4 4 10-10", wait:"M12 6v6l4 2", work:"M9 7l7 5-7 5z",
   review:"M12 6v7m0 4v.3", idle:"M8 12h8",
 };
-function StatusButton({kind,set,size,onOpen}: {
-  kind:"seo"|"video"; set:SetInfo; size:number; onOpen:(button:HTMLButtonElement)=>void;
+function StatusButton({kind,set,onOpen}: {
+  kind:"seo"|"video"; set:SetInfo; onOpen:(button:HTMLButtonElement)=>void;
 }) {
   const {label,tone,hint} = set[kind];
   const name = kind === "seo" ? "SEO" : "UGC";
@@ -126,7 +96,6 @@ function StatusButton({kind,set,size,onOpen}: {
     <span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
       strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d={glyph[tone]}/></svg>
       {name}</span>
-    {size < 4 && <strong>{label}</strong>}
   </button>;
 }
 
@@ -177,13 +146,13 @@ export function PickedGarmentCells({item,sets,mode,active,onSelect,canManage,opt
                 current={sets.length > 1 && code === active} selectFirst={selectFirst}
                 onOpen={sku => { onSelect(sku); if (!selectFirst) show(sku); }}/>
               {overview && <div className="picked-signals">
-                <StatusButton kind="seo" set={set} size={sets.length} onOpen={trigger => open("seo",code,trigger)}/>
+                <StatusButton kind="seo" set={set} onOpen={trigger => open("seo",code,trigger)}/>
                 {set.files.length ? <button type="button" className="picked-video-button" data-kind="video"
                   aria-haspopup="dialog" aria-label={"Phát video UGC " + code + " · " + set.video.hint}
                   title={"Phát video UGC " + code + " · " + set.video.hint}
                   onClick={event => open("video",code,event.currentTarget)}>
                   <VideoUgcThumbnail item={item} code={code} files={set.files}/>
-                </button> : <StatusButton kind="video" set={set} size={sets.length}
+                </button> : <StatusButton kind="video" set={set}
                   onOpen={trigger => open("video",code,trigger)}/>}
               </div>}
             </div>;

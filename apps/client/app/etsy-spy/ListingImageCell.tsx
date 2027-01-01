@@ -124,6 +124,10 @@ function ImageColorSelector({image,garment,listingKey,onSaved}: {
   if(!image.colorDisplay||image.colorDisplay.status==="not_applicable")return null;
   return <div className="etsy-image-color-editor">
     {!editing ? <button type="button" className="etsy-image-color-edit-button" onClick={()=>setEditing(true)}>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+        <path d="m3 21 5-1L21 7l-4-4L4 16zM14 6l4 4" />
+      </svg>
       Sửa màu
     </button> : <>
       <select aria-label="Màu áo SMS" value={choice} disabled={busy} onChange={e=>setChoice(e.target.value)}>
@@ -181,8 +185,8 @@ const constrainOffset = (position: number, scale: number, extent: number) => {
  * The middle mouse button resets to fit; switching images remounts the view.
  * Using a non-passive native listener avoids Chrome's passive React wheel trap.
  */
-function ListingZoomPreview({ image, garmentCode }: {
-  image: ListingImageOutput; garmentCode: string;
+function ListingZoomPreview({ image, garmentCode, children }: {
+  image: ListingImageOutput; garmentCode: string; children?: React.ReactNode;
 }) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
@@ -297,6 +301,7 @@ function ListingZoomPreview({ image, garmentCode }: {
       {garmentCode && <GarmentTag code={garmentCode} />}
     </a>
     <GarmentColorBadge observation={image.colorObservation} metadata={image.colorMetadata} display={image.colorDisplay} full />
+    {children}
   </div>;
 }
 
@@ -366,7 +371,13 @@ function TikTokSeoAside({ item, garmentCode }: { item: Listing; garmentCode?: Ga
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  const [copied, setCopied] = useState(false);
+  type CopyField = "title" | "terms" | "draft";
+  const [copied, setCopied] = useState<CopyField | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   const [copyError, setCopyError] = useState(false);
   const sku = garmentCode || "C1717";
   const gQuery = garmentQuerySuffix(sku);
@@ -407,28 +418,47 @@ function TikTokSeoAside({ item, garmentCode }: { item: Listing; garmentCode?: Ga
     .filter((value): value is string => typeof value === "string")
     .map(value => value.trim()).filter(Boolean))];
   const description = draft?.description?.trim() || "";
-  const onCopy = async () => {
+  const onCopy = async (field: CopyField) => {
     if (!draft) return;
+    const value = field === "draft" ? formatTikTokDraft(draft)
+      : field === "title" ? draft.title.trim() : terms.join(", ");
     try {
-      await navigator.clipboard.writeText(formatTikTokDraft(draft));
-      setCopied(true);
+      await navigator.clipboard.writeText(value);
+      setCopied(field);
       setCopyError(false);
     } catch {
-      setCopied(false);
+      setCopied(null);
       setCopyError(true);
     }
   };
+  const copyIcon = (field: CopyField) => (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" aria-hidden="true">
+      {copied === field ? <path d="m4 12 5 5L20 6"/> : <>
+        <rect x="8" y="8" width="13" height="13" rx="2"/>
+        <path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/>
+      </>}
+    </svg>
+  );
+  const copyField = (field: "title" | "terms", label: string) => (
+    <button type="button" className="etsy-listing-image-copy-field" title={label}
+      aria-label={copied === field ? "Đã sao chép" : label} onClick={() => void onCopy(field)}>
+      {copyIcon(field)}
+    </button>
+  );
 
   return <aside className="etsy-listing-image-seo" aria-label="TikTok SEO">
     <div className="etsy-listing-image-seo-topline">
-      <span>TIKTOK SHOP · SEO</span>
+      <span>TikTok Shop · SEO</span>
       {status !== "needs_fact_check" && <span
         className="etsy-listing-image-seo-state" data-seo-status={status}>
         {SEO_STATUS[status] || status}
       </span>}
     </div>
     {title ? <section className="etsy-listing-image-seo-section is-title">
-      <span className="etsy-listing-image-seo-label">Product title</span>
+      <h4>Tiêu đề sản phẩm
+        {draft?.title?.trim() && copyField("title", "Sao chép tiêu đề")}
+      </h4>
       <h3>{title}</h3>
     </section> : <div className="etsy-listing-image-seo-empty">
       <strong>Chưa có bản nháp TikTok SEO</strong>
@@ -436,17 +466,19 @@ function TikTokSeoAside({ item, garmentCode }: { item: Listing; garmentCode?: Ga
         "Khi Listing Optimizer tạo xong, nội dung SEO sẽ hiển thị tại đây."}</p>
     </div>}
     {terms.length > 0 && <section className="etsy-listing-image-seo-section">
-      <h4>Search terms <small>{terms.length}</small></h4>
+      <h4>Từ khóa <small>{terms.length}</small>
+        {draft?.search_terms?.length ? copyField("terms", "Sao chép từ khóa") : null}
+      </h4>
       <div className="etsy-listing-image-seo-terms">
         {terms.map(term => <span key={term}>{term}</span>)}
       </div>
     </section>}
     {!!draft?.highlights?.length && <section className="etsy-listing-image-seo-section">
-      <h4>Product highlights</h4>
+      <h4>Điểm nổi bật</h4>
       <ul>{draft.highlights.map((value, i) => <li key={i}>{value}</li>)}</ul>
     </section>}
     {description && <section className="etsy-listing-image-seo-section">
-      <h4>Product description</h4>
+      <h4>Mô tả sản phẩm</h4>
       <p className="etsy-listing-image-seo-description">
         {description.length > 260 ? description.slice(0, 260).trimEnd() + "…" : description}
       </p>
@@ -460,8 +492,9 @@ function TikTokSeoAside({ item, garmentCode }: { item: Listing; garmentCode?: Ga
       {error} <button type="button" onClick={() => setRetry(v => v + 1)}>Thử lại</button>
     </div>}
     <div className="etsy-listing-image-seo-actions">
-      <button type="button" onClick={() => void onCopy()} disabled={!draft}>
-        {copied ? "Đã sao chép" : "Sao chép TikTok SEO"}
+      <button type="button" onClick={() => void onCopy("draft")} disabled={!draft} aria-live="polite">
+        {copyIcon("draft")}
+        {copied === "draft" ? "Đã sao chép" : "Sao chép TikTok SEO"}
       </button>
       <span>Chỉ là bản nháp · chưa xuất bản</span>
       {copyError && <small role="alert">Không thể sao chép tự động. Hãy thử lại.</small>}
@@ -514,6 +547,8 @@ export function MediaCover({ badge, current, pageTitle, onOpen, target, selectFi
 
 export const ListingImageCell = memo(function ListingImageCell({item, garmentCode, onSelectGarment, sourceSort, onPreviewStart, canDelete, onImageDeleted, renderSets, overview}: Props) {
   const [open, setOpen] = useState(false);
+  const libraryRef = useRef<HTMLElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
   const targetGarments = resolveTargetGarments(item);
   const badges = savedMediaSets(item, targetGarments);
   const hasBundleTabs = Boolean(renderSets) || targetGarments.length > 1 || (targetGarments[0] && targetGarments[0] !== "C1717");
@@ -699,13 +734,36 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
       setDeleting(false);
     }
   };
+  const selectedIndex = selected ? orderedImages.findIndex(image =>
+    imageSelectionKey(image) === imageSelectionKey(selected)) : -1;
   const moveImage = (step: -1 | 1) => {
     if (orderedImages.length < 2) return;
-    const index = orderedImages.findIndex(image =>
-      image.packId === selected?.packId && image.slot === selected?.slot &&
-      image.sha256 === selected?.sha256);
-    setSelected(orderedImages[(index + step + orderedImages.length) % orderedImages.length]);
+    setSelected(orderedImages[(selectedIndex + step + orderedImages.length) % orderedImages.length]);
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const trigger = document.activeElement;
+    dialogRef.current?.focus({preventScroll: true});
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({preventScroll: true});
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const library = libraryRef.current;
+    const tile = library?.querySelector<HTMLElement>(".etsy-listing-image-tile.is-selected");
+    if (!library || !tile) return;
+    const row = library.getBoundingClientRect();
+    const rect = tile.getBoundingClientRect();
+    if (rect.left < row.left || rect.right > row.right) {
+      library.scrollLeft += rect.left - row.left - (row.width - rect.width)/2;
+    }
+    if (rect.top < row.top || rect.bottom > row.bottom) {
+      library.scrollTop += rect.top - row.top - (row.height - rect.height)/2;
+    }
+  }, [open, selectedIndex, activeModalGarment]);
 
   useEffect(() => {
     if (!open || deleteMode || confirmDelete || deleting) return;
@@ -847,11 +905,43 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
         onMouseDown={event => {
           if (event.target === event.currentTarget && !deleting && !confirmDelete) closeGallery();
         }}>
-        <section role="dialog" aria-modal="true"
+        <section role="dialog" aria-modal="true" ref={dialogRef} tabIndex={-1}
+          onKeyDown={event => {
+            if (confirmDelete || deleting || deleteMode || event.altKey || event.ctrlKey ||
+              event.metaKey || event.shiftKey || orderedImages.length < 2 ||
+              (event.target instanceof Element && event.target.closest("select, input, textarea, [contenteditable]"))) return;
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            event.stopPropagation();
+            moveImage(event.key === "ArrowLeft" ? -1 : 1);
+          }}
           aria-label={"Listing Image đã lưu cho " + item.pageTitle}
           className={"etsy-listing-image-dialog" + (gallery && gallery.total <= 2 ? " is-sparse" : "")}>
           <header className="etsy-listing-image-dialog-head">
-            <h2>Listing Image</h2>
+            <div className="etsy-listing-image-heading">
+              <h2>Listing Image</h2>
+              {selectedIndex >= 0 && <span className="etsy-listing-image-position" aria-live="polite">
+                {String(selectedIndex + 1).padStart(2, "0")}/{orderedImages.length}
+              </span>}
+            </div>
+            <GarmentModalTabs
+              imagesOnly
+              item={item}
+              activeGarment={activeModalGarment}
+              onSelect={sku => {
+                setModalGarment(sku);
+                onSelectGarment?.(sku);
+                setDeleteMode(false);
+                setMarkedImageKeys([]);
+                setConfirmDelete(false);
+                setDeleteError("");
+                if (gallery) {
+                  setSelected(preferredGalleryImage(gallery, sourceSort, sku, true));
+                } else {
+                  setSelected(null);
+                }
+              }}
+            />
             <div className="etsy-listing-image-head-actions">
               {canDelete && selected && !deleteMode && <button type="button"
                 className="etsy-listing-image-rerun-trigger"
@@ -862,10 +952,10 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                   strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M20 11a8 8 0 1 0-2.1 5.4M20 4v7h-7"/>
                 </svg>
-                {rerunBusy ? "Đang gửi…" : rerunPending ?
+                <span>{rerunBusy ? "Đang gửi…" : rerunPending ?
                   (selectedRerun?.state === "waiting_worker_contract" ? "Chờ Muse hỗ trợ" :
                     selectedRerun?.status === "processing" ? "Đang tạo lại…" : "Đã ưu tiên") :
-                  "Tạo lại ảnh"}
+                  "Tạo lại ảnh"}</span>
               </button>}
               {canDelete && orderedImages.length > 0 && (deleteMode ? <>
                 <span className="etsy-listing-image-selected-count" aria-live="polite">
@@ -900,30 +990,17 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                   setDeleteNotice("");
                   setDeleteError("");
                 }}>
-                Chọn ảnh để xóa
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7" />
+                </svg>
+                <span>Chọn ảnh để xóa</span>
               </button>)}
               <button type="button" className="etsy-listing-image-close"
                 disabled={deleting} onClick={closeGallery}
                 aria-label="Đóng Listing Image">×</button>
             </div>
           </header>
-          <GarmentModalTabs
-            item={item}
-            activeGarment={activeModalGarment}
-            onSelect={sku => {
-              setModalGarment(sku);
-              onSelectGarment?.(sku);
-              setDeleteMode(false);
-              setMarkedImageKeys([]);
-              setConfirmDelete(false);
-              setDeleteError("");
-              if (gallery) {
-                setSelected(preferredGalleryImage(gallery, sourceSort, sku, true));
-              } else {
-                setSelected(null);
-              }
-            }}
-          />
           {(rerunError || rerunNotice) && <p className={"etsy-listing-image-rerun-notice" + (rerunError ? " is-error" : "")}
             role={rerunError ? "alert" : "status"}>{rerunError || rerunNotice}</p>}
           {deleteNotice && <p className="etsy-listing-image-delete-notice" role="status">
@@ -994,10 +1071,10 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
               <div className="etsy-listing-image-notice">
                 {gallery.total === 0 ? "Chưa có ảnh đã lưu." : "Chưa có ảnh đã lưu cho mẫu " + activeModalGarment + "."}
               </div>
-              <TikTokSeoAside item={item} garmentCode={activeModalGarment} />
+              <TikTokSeoAside key={activeModalGarment} item={item} garmentCode={activeModalGarment} />
             </div> : <div className={"etsy-listing-image-workspace" +
               (orderedImages.length <= 2 ? " is-sparse" : "")}>
-              <aside className="etsy-listing-image-library" aria-label="Danh sách ảnh theo sản phẩm">
+              <aside ref={libraryRef} className="etsy-listing-image-library" aria-label="Danh sách ảnh theo sản phẩm">
                 {visibleGroups.map(group => <section
                   className="etsy-listing-image-group" key={group.garmentCode}>
                   <h3 className="etsy-listing-image-group-heading">{group.garmentCode}</h3>
@@ -1007,7 +1084,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                       <div className="etsy-listing-image-grid">
                         {designImages.map(image => <button type="button"
                           className={"etsy-listing-image-tile" +
-                            (selected?.packId === image.packId && selected?.sha256 === image.sha256 ? " is-selected" : "") +
+                            (!!selected && imageSelectionKey(selected) === imageSelectionKey(image) ? " is-selected" : "") +
                             (deleteMode && markedSet.has(imageSelectionKey(image)) ? " is-marked" : "")}
                           key={image.packId + "-" + image.slot}
                           disabled={deleting}
@@ -1018,7 +1095,7 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                             : "Xem ảnh " + image.slot + " / " + group.garmentCode) + " · " + sourceLabel(image.generationSource)}
                           aria-pressed={deleteMode
                             ? markedSet.has(imageSelectionKey(image))
-                            : selected?.packId === image.packId && selected?.sha256 === image.sha256}
+                            : !!selected && imageSelectionKey(selected) === imageSelectionKey(image)}
                           onClick={() => {
                             setSelected(image);
                             if (deleteMode) setMarkedImageKeys(current => {
@@ -1046,28 +1123,29 @@ export const ListingImageCell = memo(function ListingImageCell({item, garmentCod
                 </section>)}
               </aside>
               <section className="etsy-listing-image-preview" aria-label="Ảnh xem trước">
-                {selected && <ListingZoomPreview key={selected.packId + ":" + selected.sha256}
-                  image={selected} garmentCode={selectedGarment || ""} />}
+                {selected && <ListingZoomPreview key={imageSelectionKey(selected)}
+                  image={selected} garmentCode={selectedGarment || ""}>
+                    {selectedGarment && canDelete && !deleteMode && <ImageColorSelector
+                      key={imageSelectionKey(selected)} image={selected} garment={selectedGarment} listingKey={item.listingKey}
+                      onSaved={display=>{
+                        const next={...selected,colorDisplay:display};
+                        setSelected(current=>current&&imageSelectionKey(current)===imageSelectionKey(next)?next:current);galleryCache.current=null;
+                        setGallery(current=>current?{...current,groups:current.groups.map(g=>({...g,images:g.images.map(i=>imageSelectionKey(i)===imageSelectionKey(next)?next:i)}))}:current);
+                        onImageDeleted?.();
+                      }}/>}
+                </ListingZoomPreview>}
                 {selected?.nativeMuseOutput && <small className="etsy-native-muse-note"
                   title="Ảnh native đã lưu và khớp receipt CAM; không thay thế manifest hay QA SMS">
                   Native Muse · {selected.width} × {selected.height}
                 </small>}
-                {selected && selectedGarment && canDelete && !deleteMode && <ImageColorSelector
-                  key={imageSelectionKey(selected)} image={selected} garment={selectedGarment} listingKey={item.listingKey}
-                  onSaved={display=>{
-                    const next={...selected,colorDisplay:display};
-                    setSelected(current=>current&&imageSelectionKey(current)===imageSelectionKey(next)?next:current);galleryCache.current=null;
-                    setGallery(current=>current?{...current,groups:current.groups.map(g=>({...g,images:g.images.map(i=>imageSelectionKey(i)===imageSelectionKey(next)?next:i)}))}:current);
-                    onImageDeleted?.();
-                  }}/>}
                 {orderedImages.length > 1 && <>
                   <button type="button" className="etsy-listing-image-nav is-prev"
-                    onClick={() => moveImage(-1)} aria-label="Ảnh trước" title="Ảnh trước">‹</button>
+                    onClick={() => moveImage(-1)} aria-label="Ảnh trước" title="Ảnh trước (←)" aria-keyshortcuts="ArrowLeft">‹</button>
                   <button type="button" className="etsy-listing-image-nav is-next"
-                    onClick={() => moveImage(1)} aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo">›</button>
+                    onClick={() => moveImage(1)} aria-label="Ảnh tiếp theo" title="Ảnh tiếp theo (→)" aria-keyshortcuts="ArrowRight">›</button>
                 </>}
               </section>
-              <TikTokSeoAside item={item} garmentCode={activeModalGarment} />
+              <TikTokSeoAside key={activeModalGarment} item={item} garmentCode={activeModalGarment} />
             </div>}
           </div>}
         </section>

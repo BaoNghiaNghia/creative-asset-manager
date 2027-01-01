@@ -89,128 +89,125 @@
     content:"Media · Ảnh";
   }
 }
-/* Etsy-inspired three-column listing workspace:
-   filmstrip | square preview | existing TikTok SEO draft.
-   Thumbnails are gallery-size derivatives, never original PNGs. */
 .etsy-listing-image-overlay{
-  position:fixed;inset:0;z-index:2147483000;display:flex;
-  align-items:center;justify-content:center;padding:clamp(16px,4vw,48px);
-  box-sizing:border-box;background:rgba(31,32,38,.68);backdrop-filter:blur(2px);
+  position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;
+  background:rgba(16,25,45,.6);backdrop-filter:blur(3px);
 }
-.etsy-listing-image-overlay *{box-sizing:border-box}
-.etsy-listing-image-dialog,.etsy-listing-image-dialog.is-sparse{
-  display:flex;flex-direction:column;overflow:hidden;min-width:0;
-  /* Compact centered modal with visible breathing space around the dialog. */
-  width:min(1160px,calc(100vw - 64px));height:min(76dvh,750px);
-  max-height:calc(100dvh - 48px);
-  border-radius:16px;background:#fff;color:#302d36;
-  box-shadow:0 24px 100px rgba(12,17,28,.32);
+.etsy-listing-image-overlay,.etsy-listing-image-overlay *{box-sizing:border-box}
+.etsy-listing-image-dialog{
+  --gallery-line:#e1e7ef;--gallery-accent:#3359cc;--gallery-muted:#566780;
+  position:relative;display:flex;flex-direction:column;min-width:0;overflow:hidden;
+  width:min(1440px,calc(100vw - 40px));height:min(960px,calc(100dvh - 40px));
+  border-radius:16px;background:#fff;color:#18273d;
+  box-shadow:0 20px 80px #0a173343;outline:0;
 }
 .etsy-listing-image-dialog-head{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  flex:none;min-height:48px;padding:7px 14px 7px 18px;
-  border-bottom:1px solid #e9e6e4;background:#fff;
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;
+  flex:none;height:auto;min-height:0;padding:11px 14px 11px 18px;border-bottom:1px solid var(--gallery-line);
 }
-.etsy-listing-image-dialog-head h2{
-  margin:0;color:#292630;font-size:14px;font-weight:800;line-height:1.3;
+.etsy-listing-image-heading{display:flex;align-items:center;gap:9px}
+.etsy-listing-image-heading h2{margin:0;font-size:15px;font-weight:760;line-height:1.4;white-space:nowrap}
+.etsy-listing-image-position{
+  padding:3px 7px;border-radius:6px;background:#edf1f7;color:#425472;
+  font-size:11px;line-height:1.35;font-weight:700;font-variant-numeric:tabular-nums;
+}
+.etsy-listing-image-dialog .etsy-garment-modal-tabs{
+  display:flex;align-items:center;flex-wrap:wrap;gap:3px;min-width:0;
+  padding:3px;background:#eef2f8;border:0;border-radius:10px;
+}
+.etsy-listing-image-dialog-head .etsy-garment-modal-tabs .etsy-garment-bundle-pill{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
+  height:30px;padding:0 10px;border-radius:7px;border:1px solid transparent;
+  font-size:12px;font-weight:700;line-height:1;color:#485a76;background:transparent;
+  box-shadow:none;cursor:pointer;white-space:nowrap;
+}
+.etsy-listing-image-dialog-head .etsy-garment-modal-tabs .etsy-garment-bundle-pill:hover{background:#f9fbff}
+.etsy-listing-image-dialog-head .etsy-garment-modal-tabs .etsy-garment-bundle-pill.is-selected{
+  background:#fff;color:#244bc0;box-shadow:0 1px 3px #17243c20;border-color:#bfd1fc;
+}
+.etsy-listing-image-dialog .etsy-garment-bundle-pill small{
+  font-size:10px;line-height:1;font-weight:600;font-variant-numeric:tabular-nums;
 }
 .etsy-listing-image-close{
-  display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;
-  padding:0;border:1px solid #e7e5e1;border-radius:50%;
-  background:#faf9f7;color:#494650;font-size:22px;line-height:1;cursor:pointer;
+  display:grid;place-items:center;flex:none;width:34px;height:34px;
+  border:0;padding:0;border-radius:8px;color:var(--gallery-muted);
+  background:#f1f4f9;font-size:22px;line-height:1;cursor:pointer;
 }
-.etsy-listing-image-close:hover{background:#eee9e4}
-.etsy-listing-image-close:focus-visible,
-.etsy-listing-image-tile:focus-visible,
-.etsy-listing-image-seo button:focus-visible{
-  outline:2px solid #d47d50;outline-offset:2px;
+.etsy-listing-image-close:hover{background:#e4eaf4}
+.etsy-listing-image-dialog :is(button,summary):focus-visible{
+  outline:2px solid var(--gallery-accent);outline-offset:2px;
 }
 .etsy-listing-image-body{flex:1;min-width:0;min-height:0;overflow:hidden}
-.etsy-listing-image-workspace,.etsy-listing-image-workspace.is-sparse{
-  /* Slim filmstrip + dominant preview + compact SEO rail. */
-  display:grid;grid-template-columns:80px minmax(0,1fr) clamp(268px,24vw,310px);
+.etsy-listing-image-workspace{
+  display:grid;grid-template-columns:clamp(76px,10dvh,96px) minmax(0,1fr) clamp(276px,26vw,350px);
   width:100%;height:100%;min-height:0;overflow:hidden;
 }
-/* Left: one portrait-oriented, independently scrolling filmstrip. */
+.etsy-listing-image-workspace>.etsy-listing-image-notice{grid-column:1/3;align-self:center}
 .etsy-listing-image-library{
-  grid-column:1;grid-row:1;min-height:0;min-width:0;
-  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
-  padding:10px 6px 14px;background:#f9f8f6;border-right:1px solid #e8e5e2;
+  display:block;grid-column:1;grid-row:1;min-height:0;min-width:0;container-type:size;
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  padding:10px 7px;background:#fff;border-right:1px solid var(--gallery-line);
 }
-.etsy-listing-image-group{min-width:0;margin:0;padding:0 0 14px}
-.etsy-listing-image-group+.etsy-listing-image-group{
-  border-top:1px solid #e9e4df;padding-top:12px;
-}
-.etsy-listing-image-group:last-child{padding-bottom:0}
-.etsy-listing-image-group-heading{
-  margin:0 0 9px;color:#67626d;font-size:11px;line-height:1.3;
-  text-align:center;font-weight:800;letter-spacing:.04em;
-}
-.etsy-listing-image-design{min-width:0}
+.etsy-listing-image-group,.etsy-listing-image-design{min-width:0}
+.etsy-listing-image-group+.etsy-listing-image-group,
 .etsy-listing-image-design+.etsy-listing-image-design{
-  margin-top:10px;padding-top:10px;border-top:1px dashed #e1ddd7;
+  margin-top:10px;padding-top:10px;border-top:1px solid var(--gallery-line);
 }
-.etsy-listing-image-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.etsy-listing-image-group-heading{
+  margin:0 0 7px;color:var(--gallery-muted);font-size:11px;line-height:14px;
+  text-align:center;font-weight:750;
+}
+.etsy-listing-image-grid{
+  display:grid;justify-items:center;grid-template-columns:minmax(0,1fr);gap:5px;
+}
 .etsy-listing-image-tile{
-  position:relative;isolation:isolate;display:block;width:100%;
-  min-width:0;aspect-ratio:1;padding:3px;border:2px solid transparent;
-  border-radius:9px;background:#fff;cursor:pointer;overflow:hidden;line-height:0;
-  transition:box-shadow .15s,border-color .15s,transform .15s;
+  position:relative;isolation:isolate;display:block;aspect-ratio:1;
+  width:min(100%,clamp(48px,calc(10cqh - 7px),80px));min-width:0;
+  padding:2px;border:1px solid var(--gallery-line);border-radius:9px;
+  background:#fff;cursor:pointer;overflow:hidden;line-height:0;
+  transition:box-shadow .15s,border-color .15s;
 }
 .etsy-listing-image-tile img{
   display:block;width:100%;height:100%;aspect-ratio:1;
-  object-fit:contain;border-radius:5px;background:#f0efed;
+  object-fit:contain;border-radius:5px;background:#f1f4f9;
 }
-.etsy-listing-image-tile:hover{border-color:#cfb69f;transform:translateY(-1px)}
+.etsy-listing-image-tile:hover{border-color:#89a7eb}
 .etsy-listing-image-tile.is-selected{
-  border-color:#292630;box-shadow:0 0 0 2px rgba(41,38,48,.09);
+  border-color:var(--gallery-accent);box-shadow:0 0 0 1px var(--gallery-accent),0 0 0 3px #e5ecff;
 }
+.etsy-listing-image-tile .etsy-listing-image-garment{display:none}
 .etsy-listing-image-slot{
-  position:absolute;bottom:5px;z-index:1;padding:4px 5px;
-  border-radius:4px;font-size:10px;font-weight:800;line-height:1;
-  font-variant-numeric:tabular-nums;pointer-events:none;
+  position:absolute;bottom:1px;left:1px;z-index:1;padding:2px 4px;
+  border-radius:4px;background:#162841d9;color:#fff;font-size:9px;
+  font-variant-numeric:tabular-nums;font-weight:700;line-height:1;pointer-events:none;
 }
-.etsy-listing-image-slot{left:5px;background:rgba(37,37,42,.8);color:#fff}
-.etsy-listing-image-tile .etsy-listing-image-slot{
-  left:2px;bottom:2px;padding:2px 3px;font-size:9px;
-}
-.etsy-listing-image-tile .etsy-listing-image-garment{
-  padding:2px;font-size:8px;
-}
-.etsy-listing-image-fullsize .etsy-listing-image-garment{
-  right:12px;bottom:12px;padding:var(--cam-space-1,4px) 6px;
-  font-size:var(--cam-font-2xs,10px);
-}
+.etsy-listing-image-tile.is-selected .etsy-listing-image-slot{background:var(--gallery-accent)}
+.etsy-listing-image-tile .etsy-garment-color{top:2px;left:2px;padding:1px;gap:1px;border-radius:9px}
+.etsy-listing-image-tile :is(.is-planned,.is-verified) .etsy-garment-color-label{display:none}
+.etsy-listing-image-fullsize .etsy-listing-image-garment{right:12px;bottom:12px;padding:4px 7px;font-size:10px}
 
-/* Middle: preview is centered like the Etsy primary product photograph. */
 .etsy-listing-image-preview{
   position:relative;grid-column:2;grid-row:1;display:flex;align-items:center;justify-content:center;
-  /* Give the image a square stage bounded by the available card height. */
-  min-width:0;min-height:0;padding:10px;container-type:size;
-  overflow:hidden;background:#f6f5f3;
+  min-width:0;min-height:0;padding:14px;container-type:size;overflow:hidden;background:#f2f5fa;
 }
 .etsy-listing-image-nav{
   position:absolute;top:50%;z-index:4;display:grid;place-items:center;
-  width:36px;height:36px;transform:translateY(-50%);
-  border:0;border-radius:50%;background:rgba(255,255,255,.96);
-  color:#352f36;box-shadow:0 3px 14px rgba(30,26,30,.15);
-  font-size:26px;line-height:1;cursor:pointer;
+  width:38px;height:38px;transform:translateY(-50%);padding:0 0 3px;
+  border:1px solid var(--gallery-line);border-radius:50%;background:#fffffff5;
+  color:#21344f;box-shadow:0 2px 8px #1020381c;font-size:26px;line-height:1;cursor:pointer;
 }
-.etsy-listing-image-nav.is-prev{left:clamp(12px,2vw,26px)}
-.etsy-listing-image-nav.is-next{right:clamp(12px,2vw,26px)}
-.etsy-listing-image-nav:hover{background:#fff;box-shadow:0 4px 18px rgba(30,26,30,.23)}
-.etsy-listing-image-nav:focus-visible{outline:2px solid #d47d50;outline-offset:2px}
-/* One predictable preview mode: a square card that fits inside its panel. */
+.etsy-listing-image-nav.is-prev{left:10px}
+.etsy-listing-image-nav.is-next{right:10px}
+.etsy-listing-image-nav:hover{color:var(--gallery-accent);border-color:#a6bdf1}
 .etsy-listing-image-review-frame{
+  display:flex;align-items:flex-start;gap:5px;
   position:relative;flex:none;width:min(100%,100cqh);aspect-ratio:1;
   height:auto;max-height:100%;min-width:0;min-height:0;
-  border-radius:7px;
-  overflow:hidden;background:#eeece9;
-  box-shadow:0 1px 5px rgba(35,30,25,.08);
+  border-radius:12px;overflow:hidden;background:#fff;
+  box-shadow:0 1px 5px #192f5014,0 0 0 1px #192f500a;
 }
 .etsy-listing-image-fullsize{
-  position:relative;display:flex;align-items:center;justify-content:center;
-  width:100%;height:100%;cursor:zoom-in;text-decoration:none;
+  position:absolute;inset:0;display:block;cursor:zoom-in;text-decoration:none;
 }
 .etsy-listing-image-fullsize img{
   display:block;width:100%;height:100%;object-fit:contain;
@@ -228,185 +225,147 @@
   color:#fff;font-size:19px;font-weight:600;line-height:1;
 }
 .etsy-listing-image-fullsize:hover .etsy-listing-image-open-icon{background:#292630}
-/* Right: a genuine TikTok SEO draft, not the Etsy product title or invented metrics. */
 .etsy-listing-image-seo{
-  grid-column:3;grid-row:1;display:flex;flex-direction:column;
-  min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;
-  scrollbar-width:thin;padding:18px 16px 0;background:#fff;
-  border-left:1px solid #e9e6e3;overflow-wrap:anywhere;
+  grid-column:3;grid-row:1;display:flex;flex-direction:column;min-width:0;min-height:0;
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-bottom:90px;
+  padding:0 17px;background:#fff;border-left:1px solid var(--gallery-line);overflow-wrap:anywhere;
 }
 .etsy-listing-image-seo-topline{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  margin-bottom:14px;color:#776f70;font-size:10px;font-weight:850;letter-spacing:.08em;
+  display:flex;align-items:center;justify-content:space-between;gap:6px;padding:16px 0 12px;
+  color:#243450;font-size:14px;font-weight:760;border-bottom:1px solid var(--gallery-line);
 }
 .etsy-listing-image-seo-state{
-  flex:none;padding:5px 7px;border-radius:99px;background:#f3f1ef;
-  color:#67616a;font-size:10px;font-weight:750;letter-spacing:0;
+  padding:4px 7px;border-radius:6px;background:#edf2fc;color:#445f92;font-size:10px;font-weight:700;
 }
-.etsy-listing-image-seo-state[data-seo-status="needs_fact_check"]{
-  background:#fff4e2;color:#9b5c20;
-}
-.etsy-listing-image-seo-state[data-seo-status="processing"],
-.etsy-listing-image-seo-state[data-seo-status="pending"]{
-  background:#eef4ff;color:#456d9d;
-}
-.etsy-listing-image-seo-section{
-  padding:0 0 19px;margin:0 0 18px;border-bottom:1px solid #eeeae6;
-}
-.etsy-listing-image-seo-section.is-title{padding-bottom:22px}
-.etsy-listing-image-seo-label{
-  display:block;margin-bottom:9px;color:#897f7a;
-  font-size:10px;text-transform:uppercase;font-weight:750;letter-spacing:.07em;
-}
+.etsy-listing-image-seo-state[data-seo-status="failed"]{color:#af3329;background:#fef2f2}
+.etsy-listing-image-seo-section{padding:12px 0 14px}
+.etsy-listing-image-seo-section+.etsy-listing-image-seo-section{border-top:1px solid var(--gallery-line)}
 .etsy-listing-image-seo-section h3{
-  margin:0;color:#2c2730;font:400 clamp(19px,1.6vw,25px)/1.18 Georgia,serif;
-  letter-spacing:-.015em;
+  margin:0;color:#18273d;font:inherit;font-size:15px;font-weight:650;line-height:1.45;
 }
 .etsy-listing-image-seo-section h4{
-  display:flex;align-items:center;gap:8px;margin:0 0 11px;
-  color:#39333a;font-size:12px;font-weight:800;
+  display:flex;align-items:center;gap:6px;margin:0 0 6px;
+  color:var(--gallery-muted);font-size:12px;font-weight:660;
 }
 .etsy-listing-image-seo-section h4 small{
-  border-radius:9px;background:#f0ede9;padding:2px 6px;
-  color:#81726a;font-size:10px;font-weight:700;
+  border-radius:5px;background:#edf2fb;padding:2px 5px;color:#405884;font-size:10px;font-weight:700;
 }
-.etsy-listing-image-seo-terms{display:flex;flex-wrap:wrap;gap:6px}
+.etsy-listing-image-copy-field{
+  display:grid;place-items:center;margin-left:auto;flex:none;width:28px;height:28px;
+  border:1px solid var(--gallery-line);border-radius:7px;color:#566780;background:#fff;cursor:pointer;
+}
+.etsy-listing-image-copy-field:hover{background:#edf2ff;color:var(--gallery-accent)}
+.etsy-listing-image-seo-terms{display:flex;flex-wrap:wrap;gap:5px}
 .etsy-listing-image-seo-terms span{
-  border:1px solid #ebe3dc;border-radius:15px;background:#faf6f1;
-  padding:5px 9px;color:#765640;font-size:11px;line-height:1.35;
+  max-width:100%;border-radius:6px;background:#f0f4fa;
+  padding:4px 7px;color:#364c69;font-size:11px;line-height:1.4;
 }
-.etsy-listing-image-seo-section ul{margin:0;padding-left:17px}
-.etsy-listing-image-seo-section li{
-  margin:0 0 8px;color:#4d464d;font-size:12px;line-height:1.55;
+.etsy-listing-image-seo-section ul{margin:0;padding-left:16px}
+.etsy-listing-image-seo-section li{margin:0 0 5px;color:#384a64;font-size:12px;line-height:1.5}
+.etsy-listing-image-seo-description,.etsy-listing-image-seo-more p{
+  margin:0;color:#384a64;font-size:12px;font-weight:400;letter-spacing:normal;line-height:1.6;white-space:pre-wrap;
 }
-.etsy-listing-image-seo-description{
-  margin:0;color:#554e55;font-size:12px;line-height:1.6;white-space:pre-wrap;
-}
-.etsy-listing-image-seo-more{margin-top:10px}
 .etsy-listing-image-seo-more summary{
-  cursor:pointer;color:#965c38;font-size:12px;font-weight:800;
+  margin:7px 0;cursor:pointer;color:var(--gallery-accent);font-size:12px;font-weight:650;
 }
-.etsy-listing-image-seo-more p{
-  margin:9px 0 0;color:#554e55;font-size:12px;line-height:1.55;white-space:pre-wrap;
-}
+.etsy-listing-image-seo-section:has(details[open]) .etsy-listing-image-seo-description{display:none}
 .etsy-listing-image-seo-empty{
-  margin:14px 0 20px;padding:19px 16px;border:1px dashed #e8dfd8;
-  border-radius:12px;background:#fdfbf8;
+  margin:14px 0 20px;padding:16px;border:1px dashed #ced9e9;border-radius:10px;background:#f8faff;
 }
-.etsy-listing-image-seo-empty strong{font-size:13px;color:#453b42}
-.etsy-listing-image-seo-empty p{margin:8px 0 0;font-size:12px;line-height:1.6;color:#746a70}
+.etsy-listing-image-seo-empty strong{font-size:13px}
+.etsy-listing-image-seo-empty p{margin:7px 0 0;font-size:12px;line-height:1.6;color:var(--gallery-muted)}
 .etsy-listing-image-seo-activity,.etsy-listing-image-seo-error{
-  font-size:11px;line-height:1.5;color:#756a70;
+  font-size:11px;line-height:1.5;color:var(--gallery-muted);
 }
-.etsy-listing-image-seo-error{color:#a34a40}
+.etsy-listing-image-seo-error,.etsy-listing-image-seo-actions small{color:#a33441}
 .etsy-listing-image-seo-error button{
   margin-left:6px;border:0;background:transparent;color:inherit;
-  text-decoration:underline;font-weight:800;cursor:pointer;
+  text-decoration:underline;font-weight:700;cursor:pointer;
 }
 .etsy-listing-image-seo-actions{
-  position:sticky;bottom:0;display:flex;flex-direction:column;
-  gap:9px;margin-top:auto;padding:14px 0 18px;
-  background:linear-gradient(0deg,#fff 85%,rgba(255,255,255,.92));
+  position:sticky;bottom:0;display:flex;flex-direction:column;gap:7px;
+  margin-top:auto;padding:12px 0;background:#fff;border-top:1px solid var(--gallery-line);
 }
 .etsy-listing-image-seo-actions>button{
-  width:100%;min-height:43px;padding:9px 12px;border:0;
-  border-radius:22px;background:#302b34;color:#fff;
-  font-size:12px;font-weight:800;cursor:pointer;
+  display:flex;gap:7px;align-items:center;justify-content:center;
+  width:100%;min-height:38px;padding:8px 12px;border:0;border-radius:8px;
+  background:var(--gallery-accent);color:#fff;font-size:12px;font-weight:700;cursor:pointer;
 }
-.etsy-listing-image-seo-actions>button:hover{background:#4c414d}
-.etsy-listing-image-seo-actions>button:disabled{
-  background:#eae7e5;color:#a19a9b;cursor:not-allowed;
-}
-.etsy-listing-image-seo-actions>span{
-  color:#968e92;font-size:10px;text-align:center;
-}
-.etsy-listing-image-seo-actions small{color:#a34a40;font-size:11px}
-.etsy-listing-image-notice{
-  padding:26px;color:#786c72;text-align:center;font-size:13px;
-}
+.etsy-listing-image-seo-actions>button:hover{background:#2547ae}
+.etsy-listing-image-seo-actions>button:disabled{background:#edf1f7;color:#64748b;cursor:not-allowed}
+.etsy-listing-image-seo-actions>span{color:var(--gallery-muted);font-size:10px;text-align:center}
+.etsy-listing-image-notice{padding:26px;color:var(--gallery-muted);text-align:center;font-size:13px}
 .etsy-listing-image-notice.is-error{color:#a33441}
 .etsy-listing-image-notice button{
-  margin-left:8px;padding:5px 9px;border:1px solid #e1d9d4;
+  margin-left:8px;padding:5px 9px;border:1px solid var(--gallery-line);
   border-radius:7px;background:#fff;color:inherit;cursor:pointer;
 }
-/* On compact laptops retain all three columns without squeezing preview. */
-@media(min-width:851px) and (max-width:1150px){
-  .etsy-listing-image-workspace,.etsy-listing-image-workspace.is-sparse{
-    grid-template-columns:72px minmax(0,1fr) 252px;
-  }
-  .etsy-listing-image-library{padding:9px 5px 12px}
-  .etsy-listing-image-seo{padding:15px 12px 0}
-  .etsy-listing-image-seo-section h3{font-size:20px}
+@media(min-width:851px) and (max-height:670px){
+  .etsy-listing-image-workspace{grid-template-columns:132px minmax(0,1fr) clamp(260px,25vw,330px)}
+  .etsy-listing-image-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .etsy-listing-image-tile{width:100%}
 }
-/* Tablet: strip and preview remain side-by-side, SEO moves below. */
+@media(max-width:1050px){
+  .etsy-listing-image-dialog{width:calc(100vw - 24px);height:calc(100dvh - 24px)}
+  .etsy-listing-image-dialog-head{gap:8px;padding:9px 12px}
+  .etsy-listing-image-dialog-head .etsy-garment-modal-tabs .etsy-garment-bundle-pill{padding:0 7px}
+  .etsy-listing-image-preview{padding:9px}
+  .etsy-listing-image-seo{padding:0 12px}
+}
 @media(max-width:850px){
-  .etsy-listing-image-dialog,.etsy-listing-image-dialog.is-sparse{
-    width:min(92vw,760px);height:min(84dvh,740px);
-    max-height:calc(100dvh - 36px);
-  }
   .etsy-listing-image-body{overflow-y:auto;overscroll-behavior:contain}
-  .etsy-listing-image-workspace,.etsy-listing-image-workspace.is-sparse{
-    grid-template-columns:86px minmax(0,1fr);
-    grid-template-rows:minmax(0,54dvh) auto;height:auto;overflow:visible;
+  .etsy-listing-image-dialog .etsy-garment-modal-tabs{order:2;flex:1 0 100%}
+  .etsy-listing-image-dialog-head .etsy-garment-modal-tabs .etsy-garment-bundle-pill{flex:1 0 auto}
+  .etsy-listing-image-workspace{
+    grid-template-columns:78px minmax(0,1fr);grid-template-rows:clamp(300px,56dvh,660px) auto;
+    height:auto;overflow:visible;
   }
-  .etsy-listing-image-library{grid-column:1;grid-row:1;max-height:54dvh}
-  .etsy-listing-image-preview{grid-column:2;grid-row:1;max-height:54dvh}
+  .etsy-listing-image-workspace:has(>.etsy-listing-image-notice){grid-template-rows:auto auto}
   .etsy-listing-image-seo{
-    grid-column:1/-1;grid-row:2;overflow:visible;max-height:none;
-    padding:20px clamp(18px,4vw,36px) 6px;border-left:0;border-top:1px solid #e9e6e3;
+    grid-column:1/-1;grid-row:2;overflow:visible;padding:0 16px;
+    border-left:0;border-top:1px solid var(--gallery-line);
   }
-  .etsy-listing-image-seo-section h3{font-size:23px}
   .etsy-listing-image-seo-actions{position:static}
+  .etsy-listing-image-copy-field{width:34px;height:34px}
 }
-/* Phone: keep the image large; thumbnails become a horizontal touch rail
-   instead of a tiny vertical column. SEO follows without nested scrolling. */
-@media(max-width:600px){
-  .etsy-listing-image-overlay{align-items:center;padding:10px}
-  .etsy-listing-image-dialog,.etsy-listing-image-dialog.is-sparse{
-    width:calc(100vw - 20px);height:min(88dvh,720px);
-    max-height:calc(100dvh - 20px);border-radius:16px;
+@media(max-width:680px){
+  .etsy-listing-image-dialog{width:100vw;height:100dvh;border-radius:0}
+  .etsy-listing-image-dialog-head{padding:8px 10px}
+  .etsy-listing-image-dialog-head .etsy-garment-modal-tabs .etsy-garment-bundle-pill{
+    height:40px;flex-direction:column;gap:3px;padding:0 6px;
   }
-  .etsy-listing-image-dialog-head{min-height:48px;padding:7px 14px}
-  .etsy-listing-image-workspace,.etsy-listing-image-workspace.is-sparse{
-    display:flex;flex-direction:column;height:auto;max-height:none;overflow:visible;
-  }
-  .etsy-listing-image-preview{
-    order:0;flex:none;width:100%;height:min(88vw,43dvh);
-    min-height:200px;padding:10px;
-  }
+  .etsy-listing-image-heading{gap:5px}
+  .etsy-listing-image-heading h2{font-size:14px}
+  .etsy-listing-image-workspace{display:flex;flex-direction:column;height:auto;overflow:visible}
+  .etsy-listing-image-preview{order:0;flex:none;width:100%;height:min(100vw,55dvh);min-height:230px}
   .etsy-listing-image-library{
-    order:1;display:flex;align-items:flex-start;gap:12px;
-    width:100%;max-height:none;min-height:0;padding:11px 12px;
-    overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;
-    border-right:0;border-bottom:1px solid #e9e4df;
+    order:1;display:flex;align-items:flex-start;gap:10px;container-type:normal;
+    width:100%;padding:9px 10px;overflow-x:auto;overflow-y:hidden;border:0;
   }
-  .etsy-listing-image-group{
-    display:flex;flex-direction:column;flex:none;min-width:0;padding:0;
-  }
+  .etsy-listing-image-group{display:flex;flex-direction:column;flex:none}
   .etsy-listing-image-group+.etsy-listing-image-group{
-    border-top:0;border-left:1px solid #e9e4df;padding:0 0 0 12px;
+    margin:0;border-top:0;border-left:1px solid var(--gallery-line);padding:0 0 0 10px;
   }
-  .etsy-listing-image-group-heading{margin:0 0 6px;text-align:left}
-  .etsy-listing-image-design,.etsy-listing-image-design+.etsy-listing-image-design{
-    margin:0;padding:0;border:0;
+  .etsy-listing-image-group-heading{margin-bottom:4px;text-align:left}
+  .etsy-listing-image-group:only-child .etsy-listing-image-group-heading{display:none}
+  .etsy-listing-image-design+.etsy-listing-image-design{margin:6px 0 0;padding:0;border:0}
+  .etsy-listing-image-grid{display:flex;gap:6px}
+  .etsy-listing-image-tile{width:58px;flex:none}
+  .etsy-listing-image-seo{order:2;width:100%}
+  .etsy-listing-image-nav{width:34px;height:34px}
+  .etsy-listing-image-nav.is-prev{left:5px}
+  .etsy-listing-image-nav.is-next{right:5px}
+  .etsy-listing-image-dialog .etsy-listing-image-head-actions button:has(svg){
+    width:36px;height:36px;padding:0;
   }
-  .etsy-listing-image-grid{display:flex;gap:7px}
-  .etsy-listing-image-tile{width:68px;flex:0 0 68px}
-  .etsy-listing-image-seo{
-    order:2;display:flex;flex-direction:column;
-    width:100%;padding:19px 19px 4px;
+  .etsy-listing-image-head-actions button:has(svg)>span{
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
   }
-  .etsy-listing-image-seo-section h3{font-size:22px}
-}
-@media(max-width:380px){
-  .etsy-listing-image-tile{width:60px;flex-basis:60px}
-  .etsy-listing-image-preview{min-height:215px}
+  .etsy-listing-image-head-actions button svg{width:17px;height:17px}
 }
 
 /* Single-slot destructive action: always visible for Etsy Spy managers,
    never hidden over the source photo or coupled to the TikTok SEO panel. */
-.etsy-listing-image-dialog{position:relative}
-.etsy-listing-image-dialog-head{flex-wrap:wrap}
 .etsy-listing-image-head-actions{
   display:flex;align-items:center;justify-content:flex-end;
   flex-wrap:wrap;gap:7px;margin-left:auto;
@@ -418,13 +377,13 @@
 .etsy-listing-image-select-all,
 .etsy-listing-image-select-cancel{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  min-height:32px;padding:6px 10px;border:1px solid #dfd9d5;
-  border-radius:8px;background:#fff;color:#413b42;
+  min-height:32px;padding:6px 10px;border:1px solid #d8e0ed;
+  border-radius:8px;background:#fff;color:#425472;
   font-size:11px;line-height:1.2;font-weight:750;cursor:pointer;
 }
 .etsy-listing-image-delete-trigger:hover,
 .etsy-listing-image-select-all:hover,
-.etsy-listing-image-select-cancel:hover{background:#f7f3ef}
+.etsy-listing-image-select-cancel:hover{background:#f1f4fa}
 .etsy-listing-image-delete-trigger.is-danger{
   border-color:#eac7c5;background:#fff7f6;color:#a1322b;
 }
@@ -529,12 +488,33 @@
 .etsy-listing-image-thumbnail-frame:has(.etsy-listing-image-select-mark) .etsy-garment-color-label{display:none}
 
 .etsy-garment-color.is-mismatch{color:#8b5a16;background:#fff8e9;border-color:#f1dfb5}
-.etsy-image-color-editor{position:absolute;left:8px;bottom:8px;z-index:6;display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:calc(100% - 16px);background:#fff;border:1px solid #e4e6eb;border-radius:6px;padding:5px 7px;font-size:12px;color:#27313c}
-.etsy-image-color-editor button,.etsy-image-color-editor select{font:inherit;border:1px solid #dfe3e8;border-radius:4px;padding:3px 6px;background:#fff;color:inherit;cursor:pointer}
+.etsy-listing-image-review-frame .etsy-garment-color.is-full{
+  position:relative;inset:auto;margin:10px 0 0 10px;min-height:30px;
+  max-width:calc(100% - 72px);padding:5px 9px;border-radius:7px;box-shadow:0 1px 6px #12305b1a;
+}
+.etsy-listing-image-review-frame:has(.etsy-image-color-edit-button) .etsy-garment-color.is-full{
+  max-width:calc(100% - 166px);
+}
+.etsy-image-color-editor{
+  position:absolute;left:10px;top:47px;z-index:6;display:flex;align-items:center;gap:6px;
+  flex-wrap:wrap;max-width:calc(100% - 20px);max-height:calc(100% - 60px);overflow:auto;
+  background:#fff;border:1px solid var(--gallery-line);box-shadow:0 6px 20px #12305b20;
+  border-radius:8px;padding:8px;font-size:12px;color:#273a56;
+}
+.etsy-image-color-editor:has(.etsy-image-color-edit-button){
+  position:relative;top:auto;left:auto;flex:none;margin-top:10px;padding:0;
+  border:none;box-shadow:0 1px 6px #12305b1a;border-radius:7px;
+}
+.etsy-image-color-editor button,.etsy-image-color-editor select{
+  max-width:100%;font:inherit;border:1px solid var(--gallery-line);
+  border-radius:6px;min-height:30px;padding:4px 7px;background:#fff;color:inherit;cursor:pointer;
+}
+.etsy-image-color-editor button:hover{color:var(--gallery-accent);background:#f1f5ff}
 .etsy-image-color-editor button:disabled{opacity:.5;cursor:default}
 .etsy-image-color-edit-button{display:flex;align-items:center;gap:3px}
 .etsy-image-color-suggestions{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
 
+.etsy-listing-image-preview>.etsy-native-muse-note{position:absolute;left:14px;bottom:14px;background:white;border-radius:5px}
 .etsy-native-muse-note{display:block;color:#047857;font-size:10px;font-weight:600;line-height:1.3;text-align:center;padding:3px 4px}
 
 /* Manual single-slot Muse rerun is distinct from the destructive action. */

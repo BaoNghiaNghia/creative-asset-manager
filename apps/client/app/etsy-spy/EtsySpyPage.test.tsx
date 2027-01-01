@@ -1289,8 +1289,9 @@ describe("Etsy Spy native CAM dashboard", () => {
     expect(pickedTable?.querySelector("th[data-etsy-col=listingImage] + th[data-etsy-col=tiktokListing]")).toBeTruthy();
     expect(row.querySelector('td.etsy-listing-image-cell[colspan="3"] .picked-strip[data-mode="overview"]')).toBeTruthy();
     expect(row.querySelectorAll(".picked-pack .picked-signal")).toHaveLength(2);
-    await act(async () => container!.querySelectorAll<HTMLButtonElement>(".picked-modes button")[1].click());
-    expect(row.querySelector("td.etsy-listing-image-cell + td.etsy-tiktok-listing-cell + td.etsy-video-ugc-cell")).toBeTruthy();
+    expect(container?.querySelector(".picked-toolbar, .picked-scopes, .picked-modes")).toBeNull();
+    expect(container?.querySelector('[aria-label="Lọc mã áo trên trang"]')).toBeNull();
+    expect(container?.textContent).not.toContain("Áo trên trang");
     expect(pickedTable?.querySelector("th[data-etsy-col=listingIdeas] .etsy-column-sort-label")?.textContent).toBe("Listing Ideas");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas]")?.nextElementSibling?.getAttribute("data-etsy-col")).toBe("action");
     expect(pickedTable?.querySelector("tbody tr:first-child td[data-etsy-col=listingIdeas] .status-open")?.textContent).toBe("✓ I-1742");
@@ -2476,6 +2477,24 @@ describe("Etsy Spy native CAM dashboard", () => {
       "/api/v1/etsy-spy/image-agents/candidates/" + extractionProjection.job_id);
     expect(review?.textContent).toContain("Review draft PNG");
     expect(review?.getAttribute("title")).toContain("not print-ready");
+  });
+
+  it("keeps only the Amazon link below the Picked title, without the fulfillment, ASIN or price line", async () => {
+    await start();
+    amazonSpySynced = true;
+    pickedKeys.add("980614933000180908");
+    await act(async () => {
+      container!.querySelector<HTMLButtonElement>(".etsy-stat-picked")!.click();
+      await new Promise(resolve => setTimeout(resolve, 70));
+    });
+    const copy = container!.querySelector('[data-etsy-layout="picked"] .etsy-product-copy')!;
+    expect(copy.textContent).toContain("Awesome Like My Daughter Merch Tee");
+    expect(copy.querySelector(".etsy-amz-meta-line, .etsy-marketplace-tag, .etsy-amz-price")).toBeNull();
+    expect(copy.textContent).not.toMatch(/Amazon Merch|Amazon FBA|ASIN|B0B9ZFL74C|19[.]99/);
+    const link = copy.querySelector<HTMLAnchorElement>(".etsy-title-meta a.is-amazon")!;
+    expect(link.textContent).toContain("View on Amazon");
+    expect(link.href).toBe("https://www.amazon.com/dp/B0B9ZLDRKS");
+    expect(link.rel).toBe("noopener noreferrer");
   });
 
   it("keeps the Etsy link without the ID in Picked and shows only actionable SMS states", async () => {

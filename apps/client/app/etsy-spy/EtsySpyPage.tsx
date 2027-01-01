@@ -16,8 +16,7 @@ import { KeywordTreeView } from "./KeywordTreeView";
 import { DesignCell } from "./DesignCell";
 import { ImageProgress } from "./ImageProgress";
 import {
-  PickedGarmentCells, GarmentToolbar, allGarments, pickedPage, garmentSets,
-  type GarmentMode, type PickedSetRow,
+  PickedGarmentCells, garmentSets, pickedMediaStyle,
 } from "./PickedGarments";
 import { MuseMonitor } from "./MuseMonitor";
 import { ScoutMonitor } from "./ScoutMonitor";
@@ -521,8 +520,8 @@ function ReviewAssessmentBadge({ audit, itemReviews, cartLowerBound, inCarts }: 
 
 const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPick, onLater, selectable, selectDisabled, selected,
   onSelect, onListingQueued, optimizerEnabled, onInspect, isInspected, showDesign, showTrademark, mediaSort,
-  onAddGarment, onAdvanceBundle, advancingBundle, garmentMode, sets, activeGarment, selectGarment }: {
-  garmentMode: GarmentMode; sets?: PickedSetRow["sets"]; activeGarment: GarmentCode;
+  onAddGarment, onAdvanceBundle, advancingBundle, sets, activeGarment, selectGarment }: {
+  sets?: ReturnType<typeof garmentSets>; activeGarment: GarmentCode;
   selectGarment: (key: string, code: GarmentCode) => void;
   item: Listing; canPick: boolean; busy: boolean; pending?: "pick" | "later";
   onPick: (item: Listing) => void; onLater: (item: Listing) => void;
@@ -616,9 +615,9 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
             title="Xem nhanh sản phẩm" onClick={() => { setImagePreview(null); onInspect(item); }}>
             <strong title={item.pageTitle}>{item.pageTitle}</strong>
           </button>
-          {(isAmazon || !item.picked || externalUrl) && <div className="etsy-title-meta">
+          {(!item.picked || externalUrl) && <div className="etsy-title-meta">
             {isAmazon ? <>
-              <span className="etsy-amz-meta-line">
+              {!item.picked && <span className="etsy-amz-meta-line">
                 <span className="etsy-marketplace-tag is-amazon"
                   title={(item.fulfillmentLabel || "Amazon") + (item.brandName ? " · " + item.brandName : "")}>
                   {item.fulfillmentClass === "MERCH_ON_DEMAND" ? "Amazon Merch"
@@ -626,7 +625,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
                 </span>
                 <small title={"Redesign ID #" + item.listingKey}>ASIN {item.amazonAsin || item.representativeAsin || item.listingKey}</small>
                 {item.priceUsd != null && <small className="etsy-amz-price">${item.priceUsd.toFixed(2)}</small>}
-              </span>
+              </span>}
               {externalUrl && <a className="etsy-view-marketplace-link is-amazon" href={externalUrl} target="_blank" rel="noopener noreferrer">View on Amazon <span aria-hidden="true">↗</span></a>}
             </> : <>
               {!item.picked && <small>#{item.listingKey}</small>}
@@ -695,7 +694,7 @@ const ProductRow = memo(function ProductRow({ item, canPick, busy, pending, onPi
     {showDesign && <td className="etsy-redesign-cell" data-etsy-col="redesign">
       <span className="etsy-redesign-placeholder" title="Chưa có dữ liệu Redesign riêng">—</span>
     </td>}
-    {item.picked && <PickedGarmentCells item={item} sets={sets ?? garmentSets(item)} mode={garmentMode}
+    {item.picked && <PickedGarmentCells item={item} sets={sets ?? garmentSets(item)} mode="overview"
       active={activeGarment} onSelect={setManualGarment} sourceSort={mediaSort} canManage={canPick}
       optimizerEnabled={optimizerEnabled} onChanged={onListingQueued} onPreviewStart={() => setImagePreview(null)}/>}
     <td className="etsy-sms-cell" data-etsy-col="keywordSms">
@@ -1138,21 +1137,17 @@ export function EtsySpyPage() {
   const selectable = options.tab === "products" &&
     (options.pickState === "eligible" || isPickedSelection) &&
     !options.blacklistView && !options.winKeywordsView;
-  const [garmentMode, setGarmentMode] = useState<GarmentMode>("overview");
-  const [garmentFilter, setGarmentFilter] = useState(allGarments);
   const [chosen, setChosen] = useState(() => new Map<string, GarmentCode>());
   const selectGarment = useCallback((key: string, code: GarmentCode) => {
     setChosen(prev => prev.get(key) === code ? prev : new Map(prev).set(key, code));
   }, []);
-  const changeGarmentFilter = (next: typeof allGarments) => {
-    setGarmentFilter(next);
-    setSelectedListings(new Set());
-    setInspectedKey(null);
-  };
-  const page = useMemo(() => isPickedSelection && rows
-    ? pickedPage(rows.items as Listing[], garmentFilter) : null, [rows, isPickedSelection, garmentFilter]);
-  const visibleListings = page ? page.rows.map(row => row.item) : (rows?.items ?? []) as Listing[];
-  const visibleSets = new Map(page?.rows.map(({item,sets}) => [item.listingKey, sets] as const));
+  const visibleListings = (rows?.items ?? []) as Listing[];
+  const visibleSets = useMemo(() => new Map(
+    isPickedSelection && rows
+      ? (rows.items as Listing[]).map(item => [item.listingKey, garmentSets(item)] as const)
+      : [],
+  ), [rows, isPickedSelection]);
+  const mediaStyle = useMemo(() => pickedMediaStyle(visibleSets.values()), [visibleSets]);
   const rowGarment = (item: Listing) => {
     const sets = visibleSets.get(item.listingKey);
     const selected = chosen.get(item.listingKey);
@@ -1200,7 +1195,6 @@ export function EtsySpyPage() {
     setSelectedListings(new Set());
     setInspectedKey(null);
     setChosen(new Map());
-    setGarmentFilter(allGarments);
   }, [selectionScope]);
   const update = useCallback((changes: Partial<Options>) => {
     setOptions(old => ({ ...old, ...changes, page: changes.page ?? 1 }));
@@ -2311,8 +2305,6 @@ export function EtsySpyPage() {
           </section>
         )}
       <div className="etsy-table-card" id="etsy-product-results">
-      {page && !!rows?.items.length && <GarmentToolbar mode={garmentMode} setMode={setGarmentMode}
-        counts={page.counts} filter={garmentFilter} onFilter={changeGarmentFilter}/>}
       {loading ? (fitProductViewport && (options.pickState === "eligible" || options.pickState === "picked")
         ? <EtsyTableViewport scope={selectionScope} fillViewport={fitProductViewport}>
             <EtsyProductTableSkeleton columns={columns} scope={options.pickState} selectable={selectable} />
@@ -2405,16 +2397,13 @@ export function EtsySpyPage() {
             <p className="etsy-empty-description">Thử điều chỉnh bộ lọc hoặc từ khóa tìm kiếm.</p>
           </>}
         </div>
-        : page && !page.rows.length ? <div className="etsy-empty" role="status">
-            Không có bộ áo phù hợp trên trang này.
-            <button type="button" className="etsy-btn" onClick={() => changeGarmentFilter(allGarments)}>Xóa bộ lọc áo</button>
-          </div>
         : <EtsyTableViewport scope={selectionScope}
             fillViewport={fitProductViewport}>
           <table className={"etsy-data-table is-" + activeTab +
             (selectable ? " is-selectable" : "") +
             (isPickedSelection ? " is-picked-listings" : "")}
-            data-garment-mode={isPickedSelection ? garmentMode : undefined}
+            style={isPickedSelection ? mediaStyle : undefined}
+            data-garment-mode={isPickedSelection ? "overview" : undefined}
             data-etsy-layout={activeTab === "products" ? options.pickState : undefined}>
           {activeTab === "products" && <colgroup>
             {selectable && <col className="etsy-col-select" />}
@@ -2495,7 +2484,7 @@ export function EtsySpyPage() {
           </tr></thead><tbody>
             {activeTab === "products" ? <ObservedClock>{visibleListings.map(item =>
               <ProductRow key={item.listingKey} activeGarment={rowGarment(item)} selectGarment={selectGarment}
-                sets={visibleSets.get(item.listingKey)} garmentMode={garmentMode} showTrademark={options.pickState !== "later"}
+                sets={visibleSets.get(item.listingKey)} showTrademark={options.pickState !== "later"}
                 item={item} canPick={canManage && !options.galleryMode} showDesign={options.pickState !== "later"}
                 mediaSort={options.sort === "listingImageMuse" ? "muse" : options.sort === "listingImageExtension" ? "extension" : options.sort === "listingImageRecent" ? "recent" : undefined}
                 pending={pending.get(item.listingKey)}

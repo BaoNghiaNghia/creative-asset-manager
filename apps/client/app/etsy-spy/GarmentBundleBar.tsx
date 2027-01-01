@@ -223,7 +223,9 @@ export function GarmentModalTabs({
   item,
   activeGarment,
   onSelect,
+  imagesOnly = false,
 }: {
+  imagesOnly?: boolean;
   item: Listing;
   activeGarment: GarmentCode;
   onSelect: (sku: GarmentCode) => void;
@@ -236,13 +238,14 @@ export function GarmentModalTabs({
       role="group"
       aria-label="Chuyển đổi bộ mẫu áo"
     >
-      <span className="etsy-garment-modal-tabs-label">Bộ mẫu áo:</span>
+      {!imagesOnly && <span className="etsy-garment-modal-tabs-label">Bộ mẫu áo:</span>}
       {bundles.map(bundle => {
         const selected = bundle.garmentCode === activeGarment;
         return (
           <button
             type="button"
             key={bundle.garmentCode}
+            title={imagesOnly ? bundle.label + " · " + bundleProgressText(bundle) : undefined}
             data-modal-bundle-pill={bundle.garmentCode}
             aria-pressed={selected}
             className={
@@ -252,10 +255,15 @@ export function GarmentModalTabs({
             }
             onClick={() => onSelect(bundle.garmentCode)}
           >
-            <span className="etsy-garment-bundle-dot" aria-hidden="true">
-              {bundleIcon(bundle)}
-            </span>
-            <span>{bundleProgressText(bundle)}</span>
+            {imagesOnly ? <>
+              <span>{bundle.garmentCode}</span>
+              <small>{bundle.imageCount}/{bundle.imageTarget || 10}</small>
+            </> : <>
+              <span className="etsy-garment-bundle-dot" aria-hidden="true">
+                {bundleIcon(bundle)}
+              </span>
+              <span>{bundleProgressText(bundle)}</span>
+            </>}
           </button>
         );
       })}
