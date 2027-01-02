@@ -2195,3 +2195,28 @@ async def review_image_asset(
         headers={"Cache-Control": "private, no-store",
                  "X-Content-Type-Options": "nosniff",
                  "Content-Disposition": 'inline; filename="cam-design-review.png"'})
+
+@image_router.post("/{agent_id}/multi-print/{action}")
+async def multi_print_worker(agent_id: str, action: Literal["claim","source","finish","fail"],
+                             request: Request, authorization: str | None = Header(None),
+                             db: Session = Depends(get_db)):
+    from . import multi_print as mp
+    device = _authenticate(db, agent_id, authorization)
+    _enabled()
+    if not orchestrator_enabled() or _gemini_web_agent(device) or not mp.pf.codex_slot(device):
+        raise HTTPException(403, "not_listing_worker")
+    if action == "claim":
+        return {"task": mp.claim(db, device)}
+    key = request.headers.get("x-cam-plan","")
+    ticket = request.headers.get("x-cam-ticket","")
+    if action == "source":
+        return await mp.source(db,device,key,ticket,int(request.query_params.get("index","-1")))
+    data = bytearray()
+    if action == "finish":
+        async for chunk in request.stream():
+            if len(data)+len(chunk)>20*1024*1024:
+                raise HTTPException(413,"oversize")
+            data.extend(chunk)
+        if not data:
+            raise HTTPException(422,"empty")
+    return mp.finish(db,device,key,ticket,bytes(data))

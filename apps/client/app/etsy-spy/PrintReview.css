@@ -43,3 +43,10 @@ dialog.print-check {
   .picked-pack:has(.print-trigger){padding-bottom:38px!important}
   .picked-pack .print-trigger{min-height:34px}
 }
+
+.multi-draft{padding:14px;border:1px solid #95bcb4;background:#f2faf7;color:#143d37;border-radius:12px;margin:12px 0}
+.multi-draft button{padding:8px 12px;border:1px solid #287366;border-radius:8px;color:#15534b;background:white;margin:4px;cursor:pointer}
+.multi-draft button:disabled{opacity:.55;cursor:default}
+.multi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}
+.multi-grid a{font-size:12px;color:#195448}
+.multi-grid a img{width:100%;aspect-ratio:1;object-fit:contain;display:block;border-radius:8px}

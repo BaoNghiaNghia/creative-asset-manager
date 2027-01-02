@@ -17,7 +17,8 @@ const reasons: Record<string,string> = {
 };
 type View = {id:string; position:string; group:string|null; set:string|null; variant:number;
   primary:boolean; thumbnail:string; original:string};
-type Review = PrintStatus & {views:View[]; main:string; pack:string; selected:string[];
+type Draft = {state:string; ids:string[]; batch:string; slot:number; outputs:string[]};
+type Review = PrintStatus & {draft?:Draft|null;views:View[]; main:string; pack:string; selected:string[];
   version:string; shade:string|null; photos:Record<string,string>};
 type Photo = {url:string; sha:string; ext:string};
 
@@ -52,7 +53,7 @@ function ReviewDialog({listing,code,manage,close,changed}:{
     node.showModal();
     const abort = new AbortController();
     spyFetch<Review>(path,{signal:abort.signal}).then(data=>{
-      if (!abort.signal.aborted) {setReview(data);setIds(data.selected);}
+      if (!abort.signal.aborted) {setReview(data);setIds(data.draft && !["stale","stopped"].includes(data.draft.state)?data.draft.ids:data.selected);}
     }).catch(()=>{if(!abort.signal.aborted)setError("Không tải được bản hiện tại. Đóng và mở lại để kiểm tra.");});
     return ()=>{abort.abort();node.close();links.forEach(u=>URL.revokeObjectURL(u));links.clear();};
   },[path]);
@@ -93,6 +94,33 @@ function ReviewDialog({listing,code,manage,close,changed}:{
     } catch {setError("Chưa lưu được. Kiểm tra phiên bản ảnh, vị trí và quyền duyệt rồi mở lại.");}
     finally {setBusy(false);}
   };
+  const draft=review?.draft;
+  const [seenMain,setSeenMain]=useState("");
+  const same=!!draft && draft.ids.length===ids.length && ids.every(id=>draft.ids.includes(id));
+  const pending=draft?.state==="queued"||draft?.state==="running";
+  useEffect(()=>{
+    if(!pending||busy)return;
+    const ac=new AbortController();
+    const timer=setInterval(()=>{
+      spyFetch<Review>(path,{signal:ac.signal}).then(r=>{
+        if(!ac.signal.aborted&&r.version===review?.version)setReview(r);
+        else if(!ac.signal.aborted)setError("Nguồn đã đổi. Mở lại để kiểm tra.");
+      }).catch(()=>{});
+    },12000);
+    return ()=>{clearInterval(timer);ac.abort();};
+  },[pending,busy,path,review?.version]);
+  const updateDraft=async(action:string)=>{
+    if(!review||!manage||busy)return;
+    setBusy(true);setError("");
+    try{
+      const value=await spyFetch<Draft>(path+"/draft",{method:"POST", body:JSON.stringify({
+        action,version:review.version,positions:action==="stop"?draft?.ids:ids,main:draft?.outputs[0]||"",
+        batch:draft?.batch||""
+      })});
+      setReview({...review,draft:value});
+    }catch{setError("Chưa cập nhật được bản nháp. Kiểm tra lại nhóm thiết kế, bảng màu và phiên bản bộ ảnh.");}
+    finally{setBusy(false);}
+  };
   const mainUrl = review ? "/api/v1/etsy-spy/listing-images/"+encodeURIComponent(review.pack)+
     "/1/original?v="+review.main.slice(0,12) : "";
   return createPortal(<dialog className="print-check" ref={dialog} aria-label="Đối chiếu hình in"
@@ -128,6 +156,31 @@ function ReviewDialog({listing,code,manage,close,changed}:{
       {review.views.length>0&&<p>Đã chọn {chosen.length} file cho áo bán. Bấm ảnh để xem kích thước gốc.</p>}
       {review.count>1&&<p className="print-hint">Bộ ảnh nội bộ chỉ thể hiện {label(review.placement).toLowerCase()}.
         Kiểm tra kích thước logo ngực, bên tay của người mặc và dòng chữ nhỏ hoặc cong. Nếu chưa rõ, hãy tạm giữ.</p>}
+      {(chosen.length>1||draft)&&<section className="multi-draft">
+        <strong>Bản nháp đa vị trí · {draft && !["stale","stopped"].includes(draft.state)?draft.outputs.length:0}/10</strong>
+        <p>Chọn đúng các hình cùng in trên một áo. Codex tạo Main trước, sau đó chờ bạn duyệt để làm 9 ảnh còn lại. Bộ gốc và ảnh thật gửi xưởng được giữ riêng.</p>
+        {draft&&!["stale","stopped"].includes(draft.state)&&<>
+          {!same&&<p>Đang xem bản nháp của lựa chọn trước. <button type="button" onClick={()=>{setIds(draft.ids);setChecked(false);setPhotos({});}}>Chọn lại bộ này</button></p>}
+          <div className="multi-grid">{draft.outputs.map((sha,i)=>{
+            const src="/api/v1/etsy-spy"+path+"/draft/"+draft.batch+"/"+(i+1);
+            return <a href={src} key={sha} target="_blank" rel="noreferrer"><img src={src} loading="lazy"
+              onLoad={()=>{if(i===0)setSeenMain(sha);}} alt={"Ảnh "+(i+1)}/>{i+1} · {i===0?"Main":i===2?"Bảng màu":"Xem ảnh"}</a>;
+          })}</div>
+          {pending&&<p role="status">{draft.state==="queued"?"Chờ Codex nhận":"Đang tạo"} ảnh {draft.slot}.</p>}
+          {draft.state==="complete"&&<p>Đã tạo đủ 10 ảnh nháp. Kiểm tra từng ảnh trước khi sử dụng.</p>}
+          {manage&&draft.state==="review_main"&&<button type="button" disabled={!same||busy||seenMain!==draft.outputs[0]}
+            onClick={()=>void updateDraft("continue")}>Đã kiểm tra Main · Tạo 9 ảnh tiếp</button>}
+          {manage&&draft.state==="failed"&&<button type="button" disabled={!same||busy}
+            onClick={()=>void updateDraft("retry")}>Thử lại ảnh {draft.slot}</button>}
+          {manage&&<button type="button" disabled={busy} onClick={()=>{
+            if(window.confirm("Dừng bộ nháp này và gỡ khỏi màn hình? Ảnh gốc vẫn được giữ."))void updateDraft("stop");
+          }}>Dừng bản nháp</button>}
+        </>}
+        {draft?.state==="stale"&&<p>Nguồn đã đổi, bản nháp cũ hết hiệu lực.</p>}
+        {manage&&(!draft||["stale","stopped"].includes(draft.state))&&<button type="button"
+          disabled={busy||!visible||chosen.length<2||!primary||review.state==="hold"}
+          onClick={()=>void updateDraft("create")}>Tạo Main đa vị trí</button>}
+      </section>}
       {required.length>0&&<section>
         <strong>Ảnh thật theo thứ tự đăng · cùng phôi và màu</strong>
         <p>Chỉ in lưng thì dùng ảnh mặt trước trơn. CAM lưu mã đối chiếu của ảnh, file thật vẫn ở máy bạn. Bộ này cần đăng ảnh riêng.</p>

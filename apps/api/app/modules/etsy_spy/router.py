@@ -57,7 +57,7 @@ from .groups import (CATEGORY_GROUPS, GROUP_LABELS, GROUP_RANKS, OTHER_GROUP_KEY
 from .extension_observations import processing_monitors, projection as extension_progress
 from .extraction import (EXTRACTION_JOB_TYPE, create_extraction_on_pick, create_extraction_retry, latest_extraction_job, cancel_pending_extractions, extraction_enabled, eligible_extraction_enabled, extraction_job_allowed, lock_extraction_queue, thumbnail_override_url, latest_thumbnail_override, create_thumbnail_reextraction)
 from .design_artifacts import project_design_assets, MAX_DESIGNS_PER_JOB
-from . import print_review
+from . import print_review, multi_print
 from . import commercial_garment as commercial
 from .tiktok_skill import (
     JOB_TYPE as TIKTOK_LISTING_JOB_TYPE,
@@ -2555,7 +2555,29 @@ def get_print_review(listing_key: str, sku: Literal["C1717", "G180", "G185", "G5
                      response: Response, principal: CurrentPrincipal = Depends(READ),
                      db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "private, no-store"
-    return print_review.review(db, principal.active_tenant_id, listing_key, sku)
+    tenant = principal.active_tenant_id
+    audit = print_review.review(db, tenant, listing_key, sku)
+    audit["draft"] = multi_print.summary(multi_print.row_for(db, tenant, listing_key, sku), audit)
+    return audit
+
+
+@router.post("/listings/{listing_key}/print-review/{sku}/draft")
+def create_print_draft(listing_key: str, sku: Literal["C1717","G180","G185","G500"],
+                       body: multi_print.RequestDraft, principal: CurrentPrincipal = Depends(MANAGE),
+                       db: Session = Depends(get_db)):
+    return multi_print.change(db, principal.active_tenant_id, listing_key, sku, body, principal.user_id)
+
+
+@router.get("/listings/{listing_key}/print-review/{sku}/draft/{batch}/{slot}")
+def view_print_draft(listing_key: str, sku: Literal["C1717","G180","G185","G500"],
+                     batch: str, slot: int, principal: CurrentPrincipal = Depends(READ),
+                     db: Session = Depends(get_db)):
+    t = principal.active_tenant_id
+    row = multi_print.row_for(db,t,listing_key,sku)
+    if not row or row.payload_json["batch"] != batch:
+        raise HTTPException(404, "missing_draft")
+    multi_print.current(db,t,row.payload_json)
+    return multi_print.photo(t,row.payload_json,slot)
 
 
 @router.post("/listings/{listing_key}/print-review/{sku}")
