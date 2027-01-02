@@ -392,3 +392,22 @@ def test_multi_garment_image_ahead_unblocks_second_sku_while_video_pending(scena
     assert listing_key in handoff1["handoff_listings"]
     mjob = db.get(CamMuseJob, (tenant, listing_key))
     assert mjob is not None and (mjob.output_receipts or {}).get("activeGarment", "C1717") == "C1717"
+
+
+def test_deleted_complete_plan_and_pending_main_are_held(scenario, monkeypatch, tmp_path):
+    post, db, _, job = setup(scenario, monkeypatch, tmp_path)
+    CamMuseCommand.__table__.create(db.get_bind(), checkfirst=True)
+    tenant, key = job.tenant_id, job.entity_id
+    assert post("claim")["task"]
+    plan = db.scalar(pf.rows(tenant).where(pf.Job.entity_id == key))
+    for state, pending in (("complete", False), ("available", True)):
+        plan.payload_json = {**plan.payload_json, "state": state, "print_pending": pending}
+        db.flush()
+        bundle = project_picked_garment_bundles(
+            db, tenant, {key}, listing_image_badges={key: [{"garmentCode": "C1717", "count": 10}]}
+        )[key]["garmentBundles"][0]
+        assert bundle["state"] == "held"
+        assert bundle["imagePlanState"] == ("review" if not pending else "available")
+        assert bundle["imageCount"] == 0 and not bundle["isCompleted"]
+        assert bundle["printReview"] is None
+        assert plan.payload_json["state"] == state

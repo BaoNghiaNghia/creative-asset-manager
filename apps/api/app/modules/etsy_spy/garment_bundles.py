@@ -625,7 +625,11 @@ def project_picked_garment_bundles(
             tiktok_by_garment[sku] = t_view
 
             badge = badges_lookup.get(lkey, {}).get(sku, {})
-            img_count = int(badge.get("count") or len(sku_slots.get(sku, set())))
+            # A historical completion survives deliberate deletes. Only active
+            # receipts count, even when a cached gallery badge still reports ten.
+            img_count = len(sku_slots.get(sku, set()))
+            if plan_state == "complete" and img_count < 10:
+                plan_state = "review"
             v_ready = bool(v_view.get("verticalReady"))
             v_status = str(v_view.get("status") or "not_queued")
             is_overridden = sku in overrides
@@ -639,6 +643,7 @@ def project_picked_garment_bundles(
 
             is_held = (
                 plan_state == "review"
+                or bool(plan_payload.get("print_pending"))
                 or v_status in ("qa_hold", "failed", "missing_source")
             )
             if done and not is_overridden:
@@ -686,7 +691,7 @@ def project_picked_garment_bundles(
                     "imagePlanState": plan_state,
                     "printReview": print_review.summary(print_review.inspect(
                         tenant_id, lkey, plan_payload, extractions.get(lkey)))
-                        if plan_payload.get("qa", {}).get("1") and print_review.enabled(tenant_id, plan_payload) else None,
+                        if 1 in sku_slots.get(sku, set()) and plan_payload.get("qa", {}).get("1") and print_review.enabled(tenant_id, plan_payload) else None,
                     "previewThumbnailUrl": badge.get("mainThumbnailUrl")
                     or badge.get("previewThumbnailUrl"),
                     "videoStatus": v_status,
