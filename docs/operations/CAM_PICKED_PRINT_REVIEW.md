@@ -18,3 +18,11 @@ Trong Tổng quan của Picked, mở nút dưới bộ ảnh của đúng phôi.
 Áp dụng cho luồng Picked production. Trạng thái và mã bằng chứng nằm trong JSON của kế hoạch hiện hữu, nhật ký dùng sự kiện picked_print_review. Không cần đổi schema, thêm thư viện hoặc cấp thông tin đăng nhập. Không cập nhật hàng loạt bộ cũ. Bộ thiếu bằng chứng phải chờ người kiểm tra nên hàng đợi có thể tăng.
 
 Kiểm tra sau phát hành bằng version, build-info, live, ready, các worker và production-ui-smoke. Khi cần hoàn tác, dùng chế độ rollback của deploy-cam-frontend.sh và cam-rebuild-backend.sh, giữ nhật ký và dữ liệu. Bản cũ không áp dụng kiểm tra mới, cần kiểm soát hàng đợi trước khi cho chạy tiếp.
+
+## Bản nháp đa vị trí · worker 07 · phiên bản 2
+
+Chọn đúng phôi và các hình cùng áo trong Picked. Tạo Main riêng và kiểm tra tất cả vị trí trước khi duyệt tạo tiếp 9 ảnh. Giữ bộ gốc, SMS và video riêng. Với bản thử hai mặt, lệnh vận hành picked_multi_print xem trước đúng một cặp trước/lưng cùng nhóm. Chỉ gửi Main khi phiên bản xem trước còn khớp và chưa có nháp.
+
+Worker xác nhận bắt đầu trước khi gửi, báo hoạt động mỗi phút và chỉ gửi kết quả có PASS đúng số ảnh. CAM kiểm tra mã băm đã khai báo trước khi lưu. Mất liên lạc 5 phút hoặc vượt 30 phút sẽ làm mã nhận việc cũ hết hiệu lực. Lần hỏi việc tiếp theo chỉ tự nhận lại khi chưa xác nhận bắt đầu. Nếu đã gửi, kiểm tra kết quả trên máy trước khi dùng Thử lại. Khi tệp đã ghi xong nhưng giao dịch bị gián đoạn, CAM chỉ nhận lại tệp khớp mã băm đã duyệt. Khi HOLD hoặc thiếu kết luận, kiểm tra bản in trước khi thử lại.
+
+Không đổi schema, thư viện, tài khoản hoặc quyền. Khi hoàn tác, dừng nhận nháp, kiểm tra các lượt đang chạy, hoàn tác backend và khôi phục mô-đun nháp cũ trên máy 2, sau đó khởi động lại riêng worker 07 khi rảnh. Không chạy đồng thời hai phiên bản cho cùng một lượt.

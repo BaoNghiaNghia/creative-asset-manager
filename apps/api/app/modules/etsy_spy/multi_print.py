@@ -2,6 +2,7 @@
 import hashlib
 import io
 import secrets
+import time
 from typing import Literal
 from uuid import uuid4
 
@@ -14,6 +15,40 @@ from . import picked_fleet as pf, print_review as pr, picked_colors
 from .sms_listing_idea_lifecycle import render_blocked
 
 KIND = "picked_multi_print_v1"
+PROTOCOL = "2"
+LEASE = 300
+MAX_RUN = 1800
+
+
+def expired(d):
+    return d["state"] == "running" and time.time() >= d.get("expires", 0)
+
+
+def release(d):
+    # Only a preparation with a known version and no start is transferable.
+    safe = d.get("protocol") == PROTOCOL and d.get("started") is False
+    return {**d, "state": "queued" if safe else "failed", "ticket": None,
+            "failure": None if safe else "check_before_retry"}
+
+
+def advance(d, sha):
+    slot = d["slot"]
+    state = "review_main" if slot == 1 else "complete" if slot == 10 else "queued"
+    return {**d, "slot": min(slot + 1, 10), "state": state, "outputs": d["outputs"] + [sha],
+            "ticket": None, "offered": None, "failure": None}
+
+
+def retry(t, d):
+    # A crash between file persistence and commit leaves an orphan. Only adopt
+    # the bytes whose exact digest passed the current slot's explicit QA.
+    path = target(t, d, d["slot"])
+    if path.exists():
+        pf.require(d.get("offered") and path.stat().st_size <= 20*1024*1024 and
+                   hashlib.sha256(path.read_bytes()).hexdigest() == d["offered"],
+                   "unmatched_draft_file")
+        return advance(d, d["offered"])
+    return {**d, "state": "queued", "ticket": None, "offered": None, "failure": None}
+
 
 
 class RequestDraft(BaseModel):
@@ -47,6 +82,8 @@ def summary(row, audit):
     if not row:
         return None
     d = row.payload_json
+    if expired(d):
+        d = release(d)
     return dict(state=d["state"] if d["scope"] == audit["scope"] else "stale",
                 ids=d["ids"], outputs=d["outputs"], slot=d["slot"], batch=d["batch"])
 
@@ -87,8 +124,10 @@ def change(db, t, k, sku, req, actor):
             pf.require(d["state"] == "review_main" and req.main == d["outputs"][0], "main_changed")
             d.update(state="queued", approved_by=str(actor))
         elif req.action == "retry":
+            if expired(d):
+                d = release(d)
             pf.require(d["state"] == "failed", "not_failed")
-            d["state"] = "queued"
+            d = retry(t, d)
         else:
             d.update(state="stopped", ticket=None)
     d.update(actor=str(actor), changed=pf.utcnow().isoformat())
@@ -106,9 +145,18 @@ def current(db, t, d):
 
 def claim(db, device):
     t = device.tenant_id
-    q = pf.rows(t, KIND).where(pf.Job.payload_json["state"].as_string() == "queued")
+    state = pf.Job.payload_json["state"].as_string()
+    # Gate every send on a separate start acknowledgement. Expired tickets
+    # cannot upload or start, including after reassignment to the same device.
+    leases = pf.rows(t, KIND).where(state == "running").with_for_update(skip_locked=True)
+    for old in db.scalars(leases.execution_options(populate_existing=True)):
+        if expired(old.payload_json):
+            old.payload_json = release(old.payload_json)
+    db.flush()
+    q = pf.rows(t, KIND).where(state == "queued")
     row = db.scalar(q.order_by(pf.Job.created_at).limit(1).with_for_update(skip_locked=True))
     if not row:
+        db.commit()
         return None
     d = dict(row.payload_json)
     try:
@@ -118,8 +166,11 @@ def claim(db, device):
         db.commit()
         return None
     ticket = secrets.token_hex(24)
-    row.payload_json = {**d, "state":"running", "worker":device.id, "ticket":pf.proof(ticket)}
-    result = dict(key=row.entity_id, ticket=ticket, slot=d["slot"], colors=d["colors"], sku=d["sku"],
+    now = int(time.time())
+    row.payload_json = {**d, "state":"running", "worker":device.id, "ticket":pf.proof(ticket),
+                        "protocol": PROTOCOL, "expires": now + LEASE, "deadline": now + MAX_RUN,
+                        "started": False, "offered": None, "failure": None}
+    result = dict(protocol=PROTOCOL, key=row.entity_id, ticket=ticket, slot=d["slot"], colors=d["colors"], sku=d["sku"],
                   inputs=[dict(position=v["position"], sha=v["sha"]) for v in views],
                   main=d["outputs"][0] if d["outputs"] else None)
     db.commit()
@@ -130,9 +181,31 @@ def owned(db, device, key, ticket):
     row = db.scalar(pf.rows(device.tenant_id, KIND).where(pf.Job.entity_id == key)
                     .with_for_update().execution_options(populate_existing=True))
     d = row.payload_json if row else {}
-    pf.require(d.get("state") == "running" and d["worker"] == device.id and
+    pf.require(d.get("state") == "running" and not expired(d) and d.get("protocol") == PROTOCOL
+               and d["worker"] == device.id and
                secrets.compare_digest(d["ticket"], pf.proof(ticket)), "closed_draft")
     return row, d
+
+
+def progress(db, device, key, ticket, action, qa="", digest=""):
+    row, d = owned(db, device, key, ticket)
+    lease = {**d, "expires": min(int(time.time()) + LEASE, d["deadline"])}
+    if action == "start":
+        current(db, device.tenant_id, d)
+        pf.require(not d["started"], "already_started")
+        lease["started"] = True
+    elif action == "stage":
+        views = current(db, device.tenant_id, d)
+        pf.require(d["started"] and qa == "pass" and pr.SHA.fullmatch(digest)
+                   and d.get("offered") in (None, digest), "draft_qa_required")
+        pf.require(digest not in d["outputs"] and all(v["sha"] != digest for v in views),
+                   "duplicate_image")
+        lease["offered"] = digest
+    else:
+        pf.require(action == "heartbeat", "bad_progress")
+    row.payload_json = lease
+    db.commit()
+    return {"ok": True}
 
 
 def target(t, d, slot):
@@ -171,25 +244,29 @@ async def source(db, device, key, ticket, index):
     return Response(data, media_type="image/png", headers={"Cache-Control":"private, no-store"})
 
 
-def finish(db, device, key, ticket, data):
+def finish(db, device, key, ticket, data, *, reason="failed"):
     from . import image_agent as ia
     row, d = owned(db, device, key, ticket)
     if not data:
-        row.payload_json = {**d, "state":"failed", "ticket":None}
+        row.payload_json = {**d, "state":"failed", "ticket":None,
+                            "failure":"qa_hold" if reason == "qa_hold" else "failed"}
     else:
         t = device.tenant_id
         views = current(db, t, d)
         sha = hashlib.sha256(data).hexdigest()
+        pf.require(d.get("started") and d.get("offered") == sha, "draft_qa_required")
         pf.require(sha not in d["outputs"] and all(v["sha"] != sha for v in views), "duplicate_image")
-        with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
-            pf.require(im.size == (2000,2000) and not im.is_animated, "wrong_dimensions")
-            im.verify()
+        try:
+            with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
+                pf.require(im.size == (2000,2000) and not im.is_animated, "wrong_dimensions")
+                im.verify()
+            with Image.open(io.BytesIO(data), formats=["PNG"]) as im:
+                im.load()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise HTTPException(422, "invalid_draft_png") from None
         slot = d["slot"]
         path = target(t, d, slot)
         ia.persist_pending(db, path, path.with_suffix(".pending"), data)
-        state = "review_main" if slot == 1 else "complete" if slot == 10 else "queued"
-        row.payload_json = {**d, "slot":min(slot+1,10), "state":state,
-                            "outputs":d["outputs"]+[sha], "ticket":None}
+        row.payload_json = advance(d, sha)
     db.commit()
     return {"ok":True}
-

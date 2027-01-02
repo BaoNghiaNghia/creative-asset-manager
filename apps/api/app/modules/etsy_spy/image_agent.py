@@ -2197,7 +2197,7 @@ async def review_image_asset(
                  "Content-Disposition": 'inline; filename="cam-design-review.png"'})
 
 @image_router.post("/{agent_id}/multi-print/{action}")
-async def multi_print_worker(agent_id: str, action: Literal["claim","source","finish","fail"],
+async def multi_print_worker(agent_id: str, action: Literal["claim","source","start","heartbeat","stage","finish","fail"],
                              request: Request, authorization: str | None = Header(None),
                              db: Session = Depends(get_db)):
     from . import multi_print as mp
@@ -2205,12 +2205,20 @@ async def multi_print_worker(agent_id: str, action: Literal["claim","source","fi
     _enabled()
     if not orchestrator_enabled() or _gemini_web_agent(device) or not mp.pf.codex_slot(device):
         raise HTTPException(403, "not_listing_worker")
+    if request.headers.get("x-cam-draft-protocol") != mp.PROTOCOL:
+        raise HTTPException(409, "draft_worker_update_required")
     if action == "claim":
         return {"task": mp.claim(db, device)}
     key = request.headers.get("x-cam-plan","")
     ticket = request.headers.get("x-cam-ticket","")
+    if action in ("start", "heartbeat", "stage"):
+        return mp.progress(db, device, key, ticket, action, request.headers.get("x-cam-draft-qa", ""),
+                           request.headers.get("x-cam-draft-sha", ""))
     if action == "source":
-        return await mp.source(db,device,key,ticket,int(request.query_params.get("index","-1")))
+        index = request.query_params.get("index", "")
+        if index not in {"0", "1", "2", "3", "4", "5", "6"}:
+            raise HTTPException(422, "invalid_index")
+        return await mp.source(db,device,key,ticket,int(index))
     data = bytearray()
     if action == "finish":
         async for chunk in request.stream():
@@ -2219,4 +2227,4 @@ async def multi_print_worker(agent_id: str, action: Literal["claim","source","fi
             data.extend(chunk)
         if not data:
             raise HTTPException(422,"empty")
-    return mp.finish(db,device,key,ticket,bytes(data))
+    return mp.finish(db,device,key,ticket,bytes(data), reason=request.headers.get("x-cam-failure"))
